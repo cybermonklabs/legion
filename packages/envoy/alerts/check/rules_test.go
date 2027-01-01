@@ -31,6 +31,7 @@ var (
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
 	catchupSeries  = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
+	roleSeries     = filepath.Join("..", "..", "internal", "roleservice", "server", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -43,6 +44,7 @@ const (
 	probeInterval      = 10 * time.Second
 	listenerInterval   = time.Minute
 	catchupInterval    = 30 * time.Second
+	roleInterval       = time.Minute
 )
 
 var targetLabels = []string{"pod", "instance"}
@@ -91,7 +93,7 @@ func (by *servedBy) carries(label, value string) bool {
 func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
 	series := map[string]*servedBy{deploymentSeries: {program: "read service"}}
-	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "read service", file: catchupSeries}} {
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}, {program: "read service", file: catchupSeries}, {program: "role service", file: roleSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -157,7 +159,7 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 	case !named:
 		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
 	case !ok:
-		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s) and the read service (%s) serves", rule, name, listenerSeries, probeSeries, catchupSeries)}
+		return []string{fmt.Sprintf("%s: it names the series %s, which none of the listener (%s), the probe (%s), the read service (%s) and the role service (%s) serves", rule, name, listenerSeries, probeSeries, catchupSeries, roleSeries)}
 	case name == deploymentSeries:
 		return deploymentProblems(rule, vs)
 	}
@@ -197,8 +199,8 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 }
 
 // Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
-// equality, is one the listener, the probe or the read service serves, or
-// the one that kube-state-metrics serves of the read service's Deployment. Each value a label matcher
+// equality, is one the listener, the probe, the read service or the role service
+// serves, or the one that kube-state-metrics serves of the read service's Deployment. Each value a label matcher
 // of it selects or excludes is that label's value on a sample the program's list holds for the series,
 // from its scrape, where a sample without the label reads "", and each rule's thresholds are its
 // parameters, each compared at its production value. A matcher on a label the scrape adds, not the process
@@ -296,11 +298,12 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 }
 
 // The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s, the probe's every 10 s, or the read service's every 30 s, and each rule has a
-// group whose input passes its production threshold, where its alert fires after an empty alert
-// list at every evaluation before, and a group whose input stands at that threshold, where its
-// alert list is empty. A group shows where its input stands by a promql_expr_test of the expression
-// the rule compares with its threshold, at the evaluation its alert_rule_test names.
+// or the role service's series every 60 s, the probe's every 10 s, or the read service's
+// every 30 s, and each rule has a group whose input passes its production threshold, where its alert
+// fires after an empty alert list at every evaluation before, and a group whose input stands at that
+// threshold, where its alert list is empty. A group shows where its input stands by a
+// promql_expr_test of the expression the rule compares with its threshold, at the evaluation its
+// alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -663,6 +666,8 @@ func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[strin
 		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
 	case programs["read service"] && interval != catchupInterval:
 		problems = append(problems, fmt.Sprintf("group %q: it gives the read service's series every %s, and the read service is scraped every %s", g.Name, model.Duration(interval), model.Duration(catchupInterval)))
+	case programs["role service"] && interval != roleInterval:
+		problems = append(problems, fmt.Sprintf("group %q: it gives the role service's series every %s, and the role service is scraped every %s", g.Name, model.Duration(interval), model.Duration(roleInterval)))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

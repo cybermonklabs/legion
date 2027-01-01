@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var errNobodyKnows = errors.New("nobody can say whether the project is public")
@@ -76,7 +78,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			r.put(t, bucket, "filler", make([]byte, 10_000))
 		}
 		if stream == projectsStream {
-			r.put(t, bucket, bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+			r.put(t, bucket, bus.PrivateProjectsSyncedKey, rolestoretest.Synced())
 		}
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
@@ -129,8 +131,8 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
-	if named, err := stores.Projects.Named(testwait.Context(t)); err == nil && !slices.Contains(named, "ACME") {
-		t.Errorf("the private projects are read as %v, without the one in a block that does not open", named)
+	if private, err := stores.Projects.Private(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Errorf("the private projects, with one in a block that does not open, are read as %v (%v), want %v", private, err, bus.ErrUnreadableSubject)
 	}
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
@@ -152,6 +154,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
 	}
+	if private, err := stores.Projects.Private(testwait.Context(t)); err != nil || !slices.Equal(private, []string{"ACME", "filler"}) {
+		t.Errorf("the private projects once their block opens again are read as %v (%v)", private, err)
+	}
 }
 
 func askedByAnybody(t *testing.T, url string) *nats.Conn {
@@ -162,12 +167,15 @@ func askedByAnybody(t *testing.T, url string) *nats.Conn {
 }
 
 // The member had a write error, and answers the first asking of each question until its server is restarted.
-// Where it answers each one, a read ends after the second for which the leader is asked, and not after five.
+// Where it answers each one, a read ends after the second for which the leader is asked, and not after five. So it
+// does where each answer comes late, as from a server that knows no leader of JetStream itself. A read has time for
+// one question and two more there, and the two reads of a presence share the time for asking again. The leases have
+// a watch, which asks at times of its own, so the questions are counted at the links and not at the leases.
 func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	r := start(t)
 	url := r.cluster.Servers[0].URL()
 	var members []*testnats.LeaderlessMember
-	for _, stream := range []string{leasesStream, presenceStream} {
+	for _, stream := range []string{leasesStream, presenceStream, linksStream} {
 		member := testnats.StartLeaderlessMember(t, url, stream)
 		members, url = append(members, member), member.URL()
 	}
@@ -217,6 +225,50 @@ func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 			t.Errorf("read %s where a member without a leader answers each question: %v after %s", name, err, time.Since(started))
 		}
 	}
+
+	for _, member := range members {
+		member.Answers(testnats.AnswersLate, testnats.AnswersLate)
+	}
+	for name, read := range map[string]func(ctx context.Context) error{
+		"a link":       func(ctx context.Context) error { _, err := stores.Links.Read(ctx, "ses_1"); return err },
+		"the links":    func(ctx context.Context) error { _, err := stores.Links.Keys(ctx, ">"); return err },
+		"the copy":     reads["the copy"],
+		"the presence": reads["the presence"],
+	} {
+		err := read(testwait.Context(t))
+		if code, _ := bus.ClusterStateAnswer(err); code != int(nats.JSErrCodeJetStreamNotAvailable) {
+			t.Errorf("read %s where each answer says after %s that JetStream has no leader: %v", name, testnats.LateAnswer, err)
+		}
+	}
+	if asked := members[1].Asked(); asked > 4 {
+		t.Errorf("the presence was read with %d questions, want at most 3 for its first read and 1 for the next", asked)
+	}
+	if asked := members[2].Asked(); asked > 6 {
+		t.Errorf("a link and the links were read with %d questions, want at most 3 for each", asked)
+	}
+}
+
+// A server says that JetStream has no leader only half a second after it was asked. A try that ends before the
+// second of asking again is over hides that, and the read goes on until its whole time is up.
+func TestAReadWithoutALeaderOfJetStreamEndsWithThatCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unavailable := &nats.APIError{Code: http.StatusServiceUnavailable, ErrorCode: nats.JSErrCodeJetStreamNotAvailable}
+		started, asked := time.Now(), 0
+		_, err := rolestore.AtLeader(t.Context(), func(ctx context.Context) (string, error) {
+			return bus.AskLeader(ctx, func(ctx context.Context) (string, error) {
+				asked++
+				select {
+				case <-time.After(testnats.LateAnswer):
+					return "", unavailable
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			})
+		})
+		if took, want := time.Since(started), testnats.LateAnswer+bus.LeaderAskLimit; !errors.Is(err, unavailable) || took != want || asked != 3 {
+			t.Errorf("the read ends after %s and %d questions with %v, want %v after %s and 3", took, asked, err, unavailable, want)
+		}
+	})
 }
 
 // A member that has no Raft node yet names itself as the leader and holds nothing. A server can also give
@@ -226,9 +278,9 @@ func TestTheStoresDoNotOpenOnAnAnswerThatIsNotTheStreamsOwn(t *testing.T) {
 	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
 	member.Answers(func(bool) bool { return true })
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+bus.Stream)
-	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+native.RoleMailboxStream)
+	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+topology.RoleMailStream(0).Name())
 	for url, want := range map[string]error{member.URL(): bus.ErrNotFromLeader, relay.URL(): bus.ErrOtherAnswer} {
-		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
+		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 		if err == nil {
 			end()
 		}
@@ -301,7 +353,6 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		if _, fails := calls[got.what]; fails && got.err == nil {
 			t.Errorf("%s: it worked without a leader", got.what)
 		}
-		// A call without an answer returns just after its five seconds, and one more try would end just after six.
 		if got.took > 6*time.Second {
 			t.Errorf("%s: without a leader it took %s", got.what, got.took)
 		}
@@ -388,7 +439,7 @@ func TestAStreamThatStandsStill(t *testing.T) {
 // A request compares the clock with its deadline too, and gives its error a moment before the context has
 // one. A read that waited for the context's error took that one for an answer, and ended with time left.
 func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
-	const try, tries = 1250 * time.Millisecond, 4
+	const try, tries = 1750 * time.Millisecond, 3
 	for name, timeIsUp := range map[string]error{
 		"with the context's error":  fmt.Errorf("the window elapsed: %w", context.DeadlineExceeded),
 		"with an error of its own":  errors.New("the window elapsed"),
@@ -429,6 +480,140 @@ func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Each case changes the key after it was read, so the write's own answer is a refusal.
+func TestACrossedAcknowledgementIsNoAnswer(t *testing.T) {
+	const key = "ACME.reviewer"
+	r := start(t)
+	for bucket, of := range map[string]func(roleservice.Stores) roleservice.Bucket{
+		bus.RoleLeasesBucket:     func(s roleservice.Stores) roleservice.Bucket { return s.Leases },
+		bus.RoleSuccessionBucket: func(s roleservice.Stores) roleservice.Bucket { return s.Links },
+		bus.RoleOutcomesBucket:   func(s roleservice.Stores) roleservice.Bucket { return s.Outcomes },
+	} {
+		t.Run(bucket, func(t *testing.T) {
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bucket+"."+key)
+			store := of(r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))))
+			r.put(t, bucket, "filler", storetest.Record("filler"))
+			r.put(t, bucket, key, storetest.Record("read"))
+			read, err := store.Read(testwait.Context(t), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.put(t, bucket, key, storetest.Record("newer"))
+			if landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision); landed || err != nil {
+				t.Fatalf("the write with its own answer: %t, %v, want refused", landed, err)
+			}
+			for name, acknowledged := range map[string]string{
+				"own":   fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, read.Revision),
+				"other": `{"stream":"OTHER","seq":900000}`,
+			} {
+				crossed := "crossed." + name + "." + bucket
+				testnats.RespondOn(t, r.conn, crossed, acknowledged)
+				relay.Misdirect(0, 1, crossed)
+				landed, err := store.Write(testwait.Context(t), key, storetest.Record("ours"), read.Revision)
+				if landed || !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+					t.Errorf("the write that hears %s is %t, %v after %d sends, want %v after 1: nobody knows whether it landed", acknowledged, landed, err, relay.Sent(), bus.ErrOtherAnswer)
+				}
+			}
+		})
+	}
+}
+
+// A claim hears the acknowledgement of another write, so it cannot say who holds the role. The same claim again says what
+// the store has.
+func TestAClaimThatHearsACrossedAcknowledgementIsUnavailable(t *testing.T) {
+	r := start(t)
+	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bus.RoleLeasesBucket+"."+role)
+	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+	engine := engineOn(stores, nil)
+	taken := func(t *testing.T, session string) {
+		t.Helper()
+		got := engine.Claim(testwait.Context(t), agent(session), claim)
+		record, err := stores.Leases.Read(testwait.Context(t), role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := rolelease.DecodeLease(rolelease.Role{Project: claim.Project, Name: claim.Role}, record.Value)
+		if err != nil || got.Result != native.RoleClaimResultHeld || lease.Holder == nil || lease.Holder.Session != session || lease.Epoch != got.HolderEpoch {
+			t.Fatalf("the claim of %s hears %+v, and the store has %s (%v)", session, got, record.Value, err)
+		}
+		release := native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease, HeldRole: native.HeldRole{Role: claim.Role, Project: claim.Project, HolderEpoch: got.HolderEpoch}}
+		if got := engine.Release(testwait.Context(t), agent(session), release); got.Result != native.RoleEndResultDone {
+			t.Fatalf("the release by %s hears %+v", session, got)
+		}
+	}
+	for name, acknowledged := range map[string]func(read uint64) string{
+		"other": func(uint64) string { return `{"stream":"OTHER","seq":900000}` },
+		"read":  func(read uint64) string { return fmt.Sprintf(`{"stream":%q,"seq":%d}`, leasesStream, read) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			taken(t, "ses_1")
+			testnats.RespondOn(t, r.conn, "crossed.claim."+name, acknowledged(r.last(t, leasesStream)))
+			relay.Misdirect(0, 1, "crossed.claim."+name)
+			if got := engine.Claim(testwait.Context(t), agent("ses_2"), claim); got.Result != native.RoleClaimResultUnavailable || relay.Sent() != 1 {
+				t.Errorf("the claim hears %+v after %d writes, want unavailable after 1", got, relay.Sent())
+			}
+			taken(t, "ses_2")
+		})
+	}
+}
+
+func TestANoticeIsNotStoredByACrossedAcknowledgement(t *testing.T) {
+	r := start(t)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), storetest.NoticeSubject)
+	stores := r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+	for name, acknowledged := range map[string]string{"other": `{"stream":"OTHER","seq":9}`, "empty": `{"stream":"` + bus.Stream + `"}`} {
+		testnats.RespondOn(t, r.conn, "crossed.notice."+name, acknowledged)
+		relay.Misdirect(0, 1, "crossed.notice."+name)
+		if err := stores.Notices.Store(testwait.Context(t), storetest.NoticeSubject, "notice.role.1", nil); !errors.Is(err, bus.ErrOtherAnswer) || relay.Sent() != 1 {
+			t.Errorf("a notice that hears %s: %v after %d sends, want %v after 1", acknowledged, err, relay.Sent(), bus.ErrOtherAnswer)
+		}
+	}
+}
+
+func TestACrossedAnswerOpensNoStore(t *testing.T) {
+	r := start(t)
+	for name, row := range map[string]struct {
+		stream, other string
+		pass          int
+	}{
+		"the bucket":                          {leasesStream, linksStream, 0},
+		"the handle of its watch":             {leasesStream, linksStream, 1},
+		"the bucket's settings":               {leasesStream, linksStream, 2},
+		"a mail stream's settings":            {topology.RoleMailStream(2).Name(), bus.Stream, 0},
+		"the settings of another mail stream": {topology.RoleMailStream(2).Name(), topology.RoleMailStream(1).Name(), 0},
+	} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrOtherAnswer} {
+			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {
+				relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+row.stream)
+				relay.Misdirect(row.pass, others, "$JS.API.STREAM.INFO."+row.other)
+				client := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
+				_, end, err := rolestore.Open(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+				if err == nil {
+					end()
+				}
+				if !errors.Is(err, fails) {
+					t.Errorf("after %d answers of %s Open says %v, want %v", others, row.other, err, fails)
+				}
+			})
+		}
+	}
+}
+
+func TestACrossedBucketIsRefusedAlsoBesideItsOwnWatch(t *testing.T) {
+	const key, info = "ACME.reviewer", "$JS.API.STREAM.INFO."
+	r := start(t)
+	r.put(t, bus.RoleLeasesBucket, key, storetest.Record("held"))
+	bucket := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), info+leasesStream)
+	bucket.Misdirect(0, 1, info+linksStream)
+	watch := testnats.StartUnansweredRelayOn(t, bucket.URL(), info+linksStream)
+	watch.Misdirect(0, 1, info+leasesStream)
+	stores := r.open(t, testnats.Connect(t, watch.URL(), nats.ReconnectBufSize(-1)))
+	if err := isHeld(testwait.Context(t), stores, key); err != nil {
+		t.Errorf("after a crossed answer for the bucket and one for its watch: %v", err)
 	}
 }
 

@@ -129,7 +129,7 @@ func (r *GroupReader) groupsOn(conn *nats.Conn) groups {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.on != conn || r.groups.seen == nil {
-		r.on, r.groups = conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler))
+		r.on, r.groups = conn, looksAt(conn, r.seen, unfit, nil, slog.New(slog.DiscardHandler))
 	}
 	return r.groups
 }

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The role service's `holders` call names in `unreadable` each role whose lease it cannot decode, on every
+  page. Until now such a role was missing from the list, and only the service's log said so, so a reader took
+  the role for free. With more than 100 of them the whole answer is `unavailable`. The field is absent where
+  there is none. Nothing reads the list yet.
+time: 2027-01-01T02:30:00Z
+custom:
+  Issue: INFRA-8535

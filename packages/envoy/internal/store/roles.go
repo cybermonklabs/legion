@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -105,6 +106,9 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if contracts.IsCutoffKey(entry.Key) {
+			return nil
+		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
 			return nil
 		}
@@ -147,6 +151,9 @@ func encodeRoleClaim(claim RoleClaim) ([]byte, error) {
 
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
+		if contracts.IsCutoffKey(entry.Key) {
+			return "", false, nil
+		}
 		claim, err := DecodeRoleClaim(entry.Value)
 		if err != nil {
 			return "", false, err

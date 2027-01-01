@@ -786,7 +786,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		w.judgeRefused(c, a.holder)
 	}
 	r.lostAgain = r.lostAgain || a.reason == native.RoleClaimRefusalHeldByOther && r.askSent && r.askMode != ""
-	if h := a.holder; stands && c.mode == native.RoleClaimModeHard && a.reason == native.RoleClaimRefusalHeldByOther && h != nil && (h.HolderState != native.HolderLive || h.HandedBack) && r.askMode != "" {
+	if h := a.holder; stands && c.mode == native.RoleClaimModeHard && a.reason == native.RoleClaimRefusalHeldByOther && (h == nil || h.HolderState != native.HolderLive || h.HandedBack) && r.askMode != "" {
 		r.askMode, r.askSent = native.RoleClaimModeSoft, false
 		r.asks++
 		own = true
@@ -981,7 +981,8 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 	asked := c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultLease)
 	refused := c.verb == native.RoleCallVerbClaim && a.reason == native.RoleClaimRefusalHeldByOther
 	if h := a.holder; asked || refused {
-		r.yields = h != nil && h.Session != env.Session && (h.HolderState != native.HolderLive || h.HandedBack || h.Session == env.Previous && h.ClientInstanceID == env.Process)
+		isHidden := refused && h == nil && c.mode == native.RoleClaimModeHard
+		r.yields = isHidden || h != nil && h.Session != env.Session && (h.HolderState != native.HolderLive || h.HandedBack || h.Session == env.Previous && h.ClientInstanceID == env.Process)
 		r.givenUp = refused && r.yields && c.mode == native.RoleClaimModeSoft && h.HandedBack && h.HolderState == native.HolderLive
 		r.mayPend = r.mayPend || r.givenUp && !r.lost
 		r.yields = r.yields && (asked || r.givenUp || c.mode == native.RoleClaimModeHard)
@@ -1050,6 +1051,7 @@ func (w *world) judgeRefused(c call, h *native.RoleLeaseHolder) {
 	switch r := w.of[c.l]; {
 	case h != nil && h.Session == w.out.env.Session:
 		w.wantsToHear(c.l, ToldPending)
+	case h == nil && c.mode == native.RoleClaimModeHard:
 	case h == nil || w.keepsRole(h):
 		w.wantsBy(c.l, ToldLost, w.settledBy(c.l)+lostWithin)
 	case c.mode == native.RoleClaimModeSoft && h.HandedBack && h.HolderState == native.HolderLive:

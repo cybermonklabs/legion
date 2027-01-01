@@ -24,7 +24,7 @@ func HasOtherStores(ctx context.Context, conn *nats.Conn) (bool, error) {
 	said := make([]error, len(others))
 	for i, stream := range others {
 		asked.Go(func() {
-			_, err := askStreamInfo(ctx, conn, stream, "")
+			_, err := askStreamInfo(ctx, conn, stream)
 			// A hub without a role service has none of these streams, and each listener asks it every few seconds.
 			if !bus.BucketMissing(err) {
 				eventline.APIError("HasOtherStores", "STREAM.INFO", err)
