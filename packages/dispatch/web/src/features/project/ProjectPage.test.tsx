@@ -186,7 +186,7 @@ test("Finished opens the project only after its Plans request succeeds", async (
   );
   const page = renderPage("/projects/CORE/finished");
   try {
-    await screen.findByText("Loading project…");
+    await screen.findByText("Loading finished issues…");
     expect(screen.queryByRole("heading", { name: "Core" })).not.toBeInTheDocument();
     expect((await requested.promise).searchParams.get("offset")).toBe("0");
     answer.resolve(Response.json({ items: [], limit: 50, offset: 0, total: 0 }));
@@ -308,6 +308,36 @@ test("reopening Finished aborts the pending answer from the previous visit", asy
     expect(reads).toBe(2);
   } finally {
     releaseFirst.resolve();
+    page.restore();
+  }
+});
+
+test("the tab Finished keeps the focus when Enter opens it and when Enter opens another tab from it", async () => {
+  const answer = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      await answer.promise;
+      return Response.json({ items: [], limit: 50, offset: 0, total: 0 });
+    })
+  );
+  const page = renderPage("/projects/CORE/documents");
+  const user = userEvent.setup();
+  try {
+    const finished = await screen.findByRole("tab", { name: "Finished" });
+    act(() => finished.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText(/^Loading/u);
+    expect(screen.queryByRole("tab", { name: "Finished" })).toHaveFocus();
+    await act(async () => answer.resolve());
+    await screen.findByRole("table", { name: "Finished issues" });
+    expect(screen.getByRole("tab", { name: "Finished" })).toHaveFocus();
+    const documents = screen.getByRole("tab", { name: "Documents" });
+    act(() => documents.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/documents");
+    expect(screen.getByRole("tab", { name: "Documents" })).toHaveFocus();
+  } finally {
+    answer.resolve();
     page.restore();
   }
 });
