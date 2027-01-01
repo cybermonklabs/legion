@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, useRef } from "react";
-
-import type { Artifact, IssueDetails } from "../../../api/types";
 import { approvalPillClassName } from "../../../components/Pill";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalChip } from "../../doc/ApprovalChip";

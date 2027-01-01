@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-
 import { apiErrorMessage } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";

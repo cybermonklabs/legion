@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-
-import type { IssueDetails } from "../../../api/types";
 import { CappedGroup } from "../../../components/CappedGroup";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearance } from "../../../theme/shell-classes";

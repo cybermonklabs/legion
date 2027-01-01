@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { MessageRead, MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
@@ -9,7 +9,6 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import type { MessageRead } from "../../api/types";
 import ask404Body from "../issue-threads/fixtures/ask-404.json";
 import comment404Body from "../issue-threads/fixtures/comment-404.json";
 import messagesBareBody from "../issue-threads/fixtures/messages-bare.json";

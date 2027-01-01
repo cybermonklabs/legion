@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, type RefObject, useRef } from "react";
-
 import { apiErrorMessage } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
 import { pressClearance } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";

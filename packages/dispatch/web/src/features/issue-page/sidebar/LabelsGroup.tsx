@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../../api/types";
 import { IssueLabels } from "../../issue/IssueLabels";
 import { PROPERTY_LABELS } from "../property-labels";
 import type { IssueHeaderWrites } from "../useIssueHeaderWrites";

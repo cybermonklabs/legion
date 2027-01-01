@@ -1,7 +1,6 @@
+import type { IssuePriority } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-
-import type { IssuePriority } from "../../api/types";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { outsideAskCard } from "../inbox/ask-card";
 import { takesPageKeys, useKeymap } from "../shell/keymap";

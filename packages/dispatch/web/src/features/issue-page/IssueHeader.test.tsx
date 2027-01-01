@@ -1,4 +1,14 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueCoverage,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UserIssueState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the events the title's and the actions group's cases send: a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -29,16 +39,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueCoverage,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UserIssueState,
-} from "../../api/types";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,

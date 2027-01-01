@@ -1,16 +1,15 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { HandoffSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { HandoffSummary } from "../../api/types";
 import { AuthGate } from "../../app";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { samplePage } from "../conversation-tree/tree-fixtures";

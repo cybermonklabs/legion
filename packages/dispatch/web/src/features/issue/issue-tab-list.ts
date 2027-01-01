@@ -1,6 +1,5 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useMemo } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import type { TabDefinition } from "../../components/Tabs";
 import { useThreadsWaiting } from "../issue-threads/waiting";
 import type { IssueTab } from "../refs/page-routes";
