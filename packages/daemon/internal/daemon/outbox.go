@@ -90,6 +90,7 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
+	launchSettle          launchSettle
 	handoverReadMu        sync.Mutex
 	handoverRead          map[int64]string
 	supervisor            *supervisor
@@ -4010,6 +4011,10 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 }
 
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+	return r.stopElsewhereWhile(ctx, issue, nil)
+}
+
+func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, stands func(context.Context) (bool, error)) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
@@ -4017,7 +4022,11 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 		if tree == issue.Tree {
 			continue
 		}
-		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
+		ending := ctx
+		if stands != nil {
+			ending = supervise.Standing(ctx, stands)
+		}
+		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{Tree: tree})
 		if err != nil {
 			return err
 		}
@@ -4048,11 +4057,16 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	if request.Reason == "" {
 		request.Reason = fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)
 	}
+	why, release := r.settleBeforeMove(ctx, machine)
+	if why != "" {
+		return why, false, nil
+	}
+	defer release()
 	held, err = endClaim(ctx, machine, request)
 	if err != nil {
 		return "", false, err
 	}
-	if !held.RunsNothing() {
+	if !held.RunsNothing() && held.Tree != issue.Tree {
 		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
 	}
 	return "", true, nil
@@ -4074,8 +4088,8 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
-		CutsTurn: payload.CutsTurn, Release: payload.Release})
+	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
+		Release: payload.Release})
 	if err != nil {
 		return err
 	}

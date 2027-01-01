@@ -93,7 +93,21 @@ var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse i
 // the same pod UID.
 var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
 
-var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
+
+var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
+
+// IssueHome is read from one snapshot of the store: Tree is the tree the issue's Sandbox belongs to ("" for none),
+// TreeLive and OwnTreeLive say whether Tree and the tree of the issue's own key are live, TreeWaits says whether
+// Tree's root waits for its slot to open its tree again, and RunsElsewhere names a claim of the issue that may
+// still run outside Tree.
+type IssueHome struct {
+	Tree          string
+	TreeLive      bool
+	OwnTreeLive   bool
+	TreeWaits     bool
+	RunsElsewhere string
+}
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 

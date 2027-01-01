@@ -262,7 +262,7 @@ func TestATreeCleanupOfATreeWithNoSandboxWritesNothing(t *testing.T) {
 	}
 }
 
-func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
+func TestATreeCleanupKeepsTheSandboxOfAnIssueCarriedIntoItsOwnTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -277,29 +277,28 @@ func TestATreeCleanupDeletesACarriedIssuesSandboxToo(t *testing.T) {
 			if !tc.opened {
 				c.store.close(childIssue)
 			}
+			before, pod, disk := c.sandbox(c.child), c.pod(c.child), c.disk(c.child)
+			if before == nil || pod == nil || disk == nil {
+				t.Fatal("the carried child did not start with its Sandbox, pod and disk")
+			}
 			if err := c.r.CleanupTree(c.ctx, testTree); err != nil {
 				t.Fatalf("cleanup: %v", err)
 			}
-			want := []string{"sandboxes " + c.child, "sandboxes " + c.root}
-			slices.Sort(want)
-			if got := c.deletes(); !slices.Equal(got, want) {
-				t.Fatalf("deletes = %v, want %v: the carried child's Sandbox goes with the tree's", got, want)
+			if got, want := c.deletes(), []string{"sandboxes " + c.root}; !slices.Equal(got, want) {
+				t.Fatalf("deletes = %v, want %v: the carried child's Sandbox stays with its pod", got, want)
 			}
-			for _, w := range c.writes() {
-				if w.resource == "sandboxes" && w.verb == "patch" {
-					t.Fatalf("the cleanup patched Sandbox %s (%s), want it deleted rather than handed over", w.name, w.patch)
-				}
+			kept := c.sandbox(c.child)
+			if kept == nil || kept.UID != before.UID || kept.Labels[labelTree] != childIssue || kept.mode() != modeRunning {
+				t.Fatalf("the carried child's Sandbox after the cleanup = %+v, want %s running in tree %s", kept, before.UID, childIssue)
 			}
-			for _, name := range []string{c.child, c.root} {
-				if c.sandbox(name) != nil || c.disk(name) != nil {
-					t.Fatalf("after the cleanup Sandbox %s is %+v and its pod's disk %+v, want both gone", name, c.sandbox(name), c.disk(name))
-				}
+			if p, d := c.pod(c.child), c.disk(c.child); p == nil || p.UID != pod.UID || d == nil || d.UID != disk.UID {
+				t.Fatalf("the carried child's pod %+v and disk %+v after the cleanup, want pod %s and disk %s kept", p, d, pod.UID, disk.UID)
 			}
 		})
 	}
 }
 
-func TestOldTreeCleanupKeepsScopedDiskOnlyWhenACarriedChildHasALiveHome(t *testing.T) {
+func TestOldTreeCleanupKeepsACarriedChildsScopedDiskInItsOwnTree(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		reap func(*cleanupRig) error
@@ -329,15 +328,9 @@ func TestOldTreeCleanupKeepsScopedDiskOnlyWhenACarriedChildHasALiveHome(t *testi
 						t.Fatal("the old tree's own Sandbox and disk were kept")
 					}
 					held, heldDisk := c.sandbox(c.child), c.disk(c.child)
-					if !live {
-						if held != nil || heldDisk != nil {
-							t.Fatal("the pending handover's Sandbox and disk were kept")
-						}
-						return
-					}
-					if held == nil || held.UID != before.UID || held.Labels[labelTree] != testTree ||
+					if held == nil || held.UID != before.UID || held.Labels[labelTree] != childIssue ||
 						heldDisk == nil || heldDisk.UID != disk.UID {
-						t.Fatal("the admitted child's Sandbox or disk changed during the old tree's cleanup")
+						t.Fatal("the carried child's Sandbox or disk changed during the old tree's cleanup, or it was not moved into the child's tree")
 					}
 					spec := childSpec(t)
 					spec.Tree = childIssue

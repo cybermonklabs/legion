@@ -355,6 +355,9 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	fact.Type = "issue.closed"
+	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
+		return err
+	}
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
 		handlers = w.handlers
