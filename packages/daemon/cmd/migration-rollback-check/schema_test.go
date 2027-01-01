@@ -610,12 +610,13 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // with IF NOT EXISTS does nothing, and where a schema comes before public it takes the name that the
 // previous daemon drops with no schema when it finds an invalid leftover of the index. So does the name
 // of an index that one string of the source creates and then drops, since the daemon can stop between
-// the two. The controls pass: a table of a new name, one of a name that the source only drops, one of
-// a name that only a test file of the source creates, and one of a name that only a Go file under
-// testdata creates, which the go tool ignores. So does a file that the go tool ignores and that is not
-// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
-// daemon with no Go source, or with only a test file, fails the check, which then cannot read these
-// names.
+// the two, and that of an index that one string creates on a table in another schema and then moves to
+// public with its table. The controls pass: a table of a new name, one of a name that the source only
+// drops, one of a name that only a test file of the source creates, and one of a name that only a Go
+// file under testdata creates, which the go tool ignores. So does a file that the go tool ignores and
+// that is not Go: one under testdata, or under a directory whose name starts with _ or with a dot. A
+// previous daemon with no Go source, or with only a test file, fails the check, which then cannot read
+// these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -629,12 +630,14 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		"\tdrop:  `drop index concurrently if exists claims_release_stopped`,\n" +
 		"}}\n\n" +
 		"const leftover = `drop index concurrently if exists claims_leftover`\n\n" +
-		"const rebuild = `create index claims_rebuilt on claims (token); drop index claims_rebuilt`\n"
+		"const rebuild = `create index claims_rebuilt on claims (token); drop index claims_rebuilt`\n\n" +
+		"const stage = `create index claims_staged_token on staging.claims_staged (token); alter table staging.claims_staged set schema public`\n"
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
 	const notGo = "this is not Go\n"
 	const architect = "create table claims_architect (id integer);"
 	const stopped = "create table if not exists claims_release_stopped (id integer);"
 	const rebuilt = "create table claims_rebuilt (id integer);"
+	const staged = "create table claims_staged_token (id integer);"
 	for _, tc := range []struct {
 		name, sql string
 		// source is whether the previous release has the Go source.
@@ -647,6 +650,7 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, takesName("claims_architect")}}, "", nil},
 		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, "", nil},
 		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, "", nil},
+		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, takesName("claims_staged_token")}}, "", nil},
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
