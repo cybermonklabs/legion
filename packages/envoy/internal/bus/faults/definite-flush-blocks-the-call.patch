@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -750,7 +750,6 @@
+@@ -805,7 +805,6 @@
  				if f.denial != nil {
  					return none, f.denial
  				}
 -			default:
  			}
- 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx)))
- 		}
+ 			switch {
+ 			case got == nil || publishRefused:

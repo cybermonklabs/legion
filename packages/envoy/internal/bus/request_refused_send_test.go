@@ -491,6 +491,54 @@ func TestAWindowPublishThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t 
 	requireUncertainBesideLoss(t, "a window publish that heard a refusal of its subject and then lost its connection", err, ErrUnavailable)
 }
 
+func TestAWindowPublishThatHeardARefusalTakesTheServersNoResponderAnswerWithoutARepeat(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		failure error
+		repeats bool
+	}{
+		{"the server's no-responder answer", nats.ErrNoResponders, false},
+		{"a wait that ran out, which is no answer", nats.ErrAsyncPublishTimeout, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w, proxy := pinnedThroughProxy(t)
+			item := internalBatchItems()[0]
+			held := proxy.WithholdPublishAck(Stream, 1)
+			defer held.Release()
+			var dials atomic.Int32
+			dialed := func(context.Context) { dials.Add(1) }
+			w.client.definiteDialIn.Store(&dialed)
+			ended := t.Context()
+			waiting, settled := make(chan nats.PubAckFuture, 1), make(chan nats.PubAckFuture, 1)
+			wait := func(future nats.PubAckFuture) nats.PubAckFuture {
+				waiting <- future
+				select {
+				case future = <-settled:
+				case <-ended.Done():
+				}
+				return future
+			}
+			w.acknowledgementWait.Store(&wait)
+			answer := w.PublishAsync(item)
+			future := testwait.Receive(t, "the publish's wait for its acknowledgement to begin", waiting)
+			testwait.Receive(t, "the stream's acknowledgement of the publish to be held", held.Held())
+			hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+			failed := make(chan error, 1)
+			failed <- row.failure
+			settled <- failedAcknowledgement{PubAckFuture: future, failed: failed}
+			err := testwait.Receive(t, "the publish's answer", answer)
+			if repeated := dials.Load() > 0; repeated != row.repeats {
+				t.Fatalf("a window publish that heard a refusal of its subject and then failed with %v opened %d connections of its own for a repeat, want a repeat: %t", row.failure, dials.Load(), row.repeats)
+			}
+			if !row.repeats && (!errors.Is(err, nats.ErrNoResponders) || !errors.Is(err, ErrNotAcknowledged) || errors.Is(err, ErrPublishUncertain)) {
+				t.Fatalf("a window publish that heard a refusal of its subject and then got the server's no-responder answer = %v, want ErrNotAcknowledged beside that answer, which is the publish's own", err)
+			}
+		})
+	}
+}
+
 func TestAWindowRequestThatHeardARefusalStaysUncertainWhenItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	flushHeld := make(chan struct{})
@@ -564,4 +612,48 @@ func TestAForwardThatHeardARefusalBeforeItsFlushWasAnsweredStaysUncertainWhenIts
 	p.hold.Cut()
 	err := testwait.Receive(t, "the forward's start to answer", started)
 	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject while its flush waited and then lost its connection", err, ErrRequestLostWithConnection)
+}
+
+func TestAWindowRequestThatHeardARefusalTakesTheServersNoResponderAnswerWithoutARepeat(t *testing.T) {
+	t.Parallel()
+	w, proxy := pinnedThroughProxy(t)
+	item := internalBatchItems()[0]
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	if _, err := w.conn.Subscribe(item.Topic, func(msg *nats.Msg) {
+		_ = msg.RespondMsg(&nats.Msg{Header: nats.Header{"Status": []string{"503"}}})
+	}); err != nil {
+		t.Fatalf("subscribe %s: %v", item.Topic, err)
+	}
+	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", item.Topic, err)
+	}
+	dials := make(chan struct{}, 8)
+	dialIn := func(context.Context) { dials <- struct{}{} }
+	w.client.definiteDialIn.Store(&dialIn)
+	waiting := make(chan (<-chan *nats.Msg), 1)
+	released := make(chan struct{})
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	begins := func(replies <-chan *nats.Msg) {
+		waiting <- replies
+		<-released
+	}
+	w.requestWaitBegins.Store(&begins)
+	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+	replies := testwait.Receive(t, "the request's wait for its answer to begin", waiting)
+	for giveUp := time.Now().Add(10 * time.Second); len(replies) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(giveUp) {
+			t.Fatal("the 503 answer to the request never reached its inbox")
+		}
+	}
+	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	release()
+	err := testwait.Receive(t, "the request's answer", answer)
+	if !errors.Is(err, ErrNotAcknowledged) || !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("a window request that had a 503 answer and heard a refusal of its subject answered %v, want ErrNotAcknowledged with ErrNoResponders", err)
+	}
+	if len(dials) != 0 {
+		t.Fatalf("a window request that had a 503 answer dialed %d connections to send again, want none", len(dials))
+	}
 }

@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -137,5 +138,28 @@ func TestAReadThatWasSentHoldsTheOthersWhereItEndsInAReconnect(t *testing.T) {
 				t.Errorf("a read after it ended with %v, want %v: the server may still work on the first", err, ErrStoredReadsHeld)
 			}
 		})
+	}
+}
+
+func TestAReadByNumberThatHeardARefusalIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	client, requests := readsInHand(t)
+	dials := make(chan struct{}, 8)
+	dialIn := func(context.Context) { dials <- struct{}{} }
+	client.definiteDialIn.Store(&dialIn)
+	ended := beginReads(testwait.Context(t), client, 1, 1)
+	request := testwait.Receive(t, "the read by number", requests)
+	if number := askedNumber(t, request); number != 1 {
+		t.Fatalf("the read asked for %d, want 1", number)
+	}
+	hearPublishRefusal(client.Connection(), permissionsViolationOf(storedMessageAPI))
+	testwait.Quiet(t, "a second copy of the read by number", requests, 3*time.Second,
+		"a read by number is sent once, since the server can still work on the first copy that the refusal may not be about")
+	err := testwait.Receive(t, "the read's end", ended)
+	if !errors.Is(err, ErrStoredReadUnanswered) || !errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("a read by number that heard a refusal of its subject ended with %v, want ErrStoredReadUnanswered and ErrPublishUncertain", err)
+	}
+	if len(dials) != 0 {
+		t.Fatalf("a read by number that heard a refusal of its subject dialed %d connections for a definite answer, want none", len(dials))
 	}
 }
