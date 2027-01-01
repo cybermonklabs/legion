@@ -88,8 +88,8 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 			t.Errorf("a refusal whose notice was not stored hears %+v", got)
 		}
 	})
-	if got := a.reads(); len(got) != 2 {
-		t.Fatalf("then the holder reads %d copies, want both", len(got))
+	if got := a.reads(); len(got) != 1 || got[0].Copy != copies[1].Copy {
+		t.Fatalf("then the holder reads %d copies, want only the one that it did not refuse", len(got))
 	}
 	for range 2 {
 		if got := a.refuses(copies[0]); got != native.RoleEndResultDone {

@@ -294,7 +294,7 @@ func (s *windowChecksSettlement) begin() {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.tx, s.pid = tx, store.BackendPID(tx)
+	s.tx, s.pid = tx, storetest.ConnOf(tx).PgConn().PID()
 }
 
 func (s *windowChecksSettlement) observe() {
