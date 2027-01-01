@@ -738,7 +738,7 @@ func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID i
 }
 
 func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64, reason string) error {
-	_, err := pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, pool, `
 		update delivery_runs
 		set jobs_unfetchable_at = now(), jobs_unfetchable_reason = $3
 		where repo = $1 and run_id = $2
