@@ -439,11 +439,18 @@ slow link, so Dispatch's count is what keeps a slow upload going. While an uploa
 progress, the page asks Dispatch for that count every 3.75 seconds, and each time the count has
 grown, the 15 seconds start again from the moment the page asked the time before. So an upload is
 not given up while Dispatch receives more of it at least every 7.5 seconds, and one that stops
-reaching Dispatch is given up within 15 seconds of the last of it Dispatch received. Each Dispatch
-process keeps that count for the uploads it receives itself, so where more than one Dispatch
-process serves the page, a slow upload can still be given up and tried again while it is going
-up. An upload through the `dispatch` command is kept going by Dispatch's count the same way, on a
-bound of 20 seconds, and must still finish within the command's 60-second limit on every call.
+reaching Dispatch while the browser still has more of the file to send is given up within 15 seconds
+of the last of it Dispatch received. Once the browser has handed over the whole file, Dispatch has
+at least 15 seconds from the first question it answers after that. Over HTTP/2 the page's question
+waits behind the file, so until that first answer the page waits twice the time that the last part
+needs, for at most its last 1 MiB. It takes the speed from the file itself, or 64 KiB a second for a
+file under 2 MiB. That wait is at least 15 seconds and at most 4 minutes. After a try that was given
+up there, the next try under the same name has a wait at least twice as long as the one before, up to
+the 4 minutes. Each Dispatch process keeps that count for the uploads it receives itself, so where
+more than one Dispatch process serves the page, a slow upload can still be given up and tried again
+while it is going up. An upload through the `dispatch` command is kept going by Dispatch's count the
+same way, on a bound of 20 seconds, and must still finish within the command's 60-second limit on
+every call.
 
 A corner of the screen accounts for the ones still out: **Saving 2 changes…**, and once one has
 gone 30 seconds unconfirmed, **Dispatch has not confirmed 2 changes — still trying**, with **Stop
