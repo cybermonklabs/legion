@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -133,6 +136,89 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfAMergeNotYetPro
 			requireIssueStillOpen(t, f)
 		})
 	}
+}
+
+// TestAnOrdinaryCloseWithTwoDeliveredMergesIsRefusedAtTheMergeThatDecides holds the judgement of a check
+// at two merges, one from each of two tasks. The only pass of the check is on a build that does not
+// contain one merge, and GitHub cannot compare the build with the other merge. The definite answer at
+// the one merge decides the check in either order of the merges: the close is refused with 409
+// ISSUE_CHECKS_NOT_PASSING, not 503 ISSUE_CHECKS_UNREADABLE, and the issue stays open.
+func TestAnOrdinaryCloseWithTwoDeliveredMergesIsRefusedAtTheMergeThatDecides(t *testing.T) {
+	t.Parallel()
+	build := strings.Repeat("e", 40)
+	orders := []struct {
+		name       string
+		unreadLast bool
+	}{{"not_containing_then_unread", true}, {"unread_then_not_containing", false}}
+	for _, tc := range deliveredMergeChecks {
+		for _, order := range orders {
+			t.Run(tc.phase+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				f, merges := deliverTwoMergesUnderCheck(t, tc.verification)
+				unread, notContaining := merges[0], merges[1]
+				if order.unreadLast {
+					unread, notContaining = merges[1], merges[0]
+				}
+				apitest.SeedExec(t, f.Database, "record that the build does not contain one delivered merge", `insert into commit_holds
+					(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, false, now())`, apitest.SettlementRepo, build, notContaining)
+				f.Github.Answer(http.MethodGet, "/repos/"+apitest.SettlementRepo+"/compare/"+build+"..."+unread, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				recordPassAt(t, f, tc.check, build, func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+				})
+				apitest.SeedExec(t, f.Database, "take the issue off both merged heads", `update pull_request_heads set issue_key = null
+					where repo = $1 and number = any($2)`, apitest.SettlementRepo, []int{apitest.SettlementPull, secondDeliveredPull})
+				closed := agentOrdinaryClose(t, f)
+				t.Logf("with no merged head attributed and a pass of %s at %s, outside %s and unread at %s, the agent's write to done answered %d %s",
+					tc.check, build, notContaining, unread, closed.Code, closed.Body)
+				apitest.RequireRefused(t, closed, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING", tc.check)
+				requireIssueStillOpen(t, f)
+			})
+		}
+	}
+}
+
+const secondDeliveredPull = apitest.SettlementPull + 1
+
+// deliverTwoMergesUnderCheck delivers a merge of each of two tasks, input through the fixture's pull
+// request and second through another, under an approved Verification that holds the check. It returns
+// the merges in the order of the plan's tasks, which is the order in which the close judges them.
+func deliverTwoMergesUnderCheck(t *testing.T, verification string) (testserver.TaskSettlementFixture, [2]string) {
+	t.Helper()
+	f := deliverProductionInput(t, "", map[string]any{"id": "second", "role": "implementer", "merges": true})
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, secondDeliveredPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.SeedExec(t, f.Database, "give each task's pull request its own branch and complete its attribution", `
+		update pull_request_heads set head_ref = case when number = $3 then 'input' else 'second' end, attribution_complete = true
+		where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key, apitest.SettlementPull)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, secondDeliveredPull)
+	producer := f.Worker(t, "session-production-second")
+	second := f.Take(t, "second", f.Team)
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "confirm the second task on its own pull request", f.Call(t, http.MethodPut, "/runs/"+second+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+		"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
+		"repository": apitest.SettlementRepo, "pull_request": secondDeliveredPull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, second),
+	}), http.StatusOK)
+	f.ReportFor(t, second, binding, producer, report.Facts{Summary: "Second work published", Commit: apitest.TaskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: secondDeliveredPull}})
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+	close.ApproveVerification(t, verification)
+	merges := [2]string{strings.Repeat("a", 40), strings.Repeat("7", 40)}
+	for i, pull := range []int{apitest.SettlementPull, secondDeliveredPull} {
+		apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merges[i])
+		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+	}
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil || stored.Plan == nil {
+		t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
+	}
+	for i, task := range []string{"default/input", "default/second"} {
+		if slot := stored.Slot(task); slot == nil || stored.ExpectedTaskCloseMerge(slot) != merges[i] {
+			t.Fatalf("setup: the workflow holds the task %s as %+v; want its merge %s", task, slot, merges[i])
+		}
+	}
+	return f, merges
 }
 
 // TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge is the
