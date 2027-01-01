@@ -93,6 +93,36 @@ func faultList() core.RouteRowForTest {
 	}
 }
 
+type faultOpen struct {
+	State string `json:"state" enum:"open"`
+}
+
+type faultAnswered struct {
+	State string `json:"state" enum:"answered"`
+	Text  string `json:"text"`
+}
+
+func faultStates() core.RouteRowForTest {
+	entry := faultEntry(http.MethodPut, "/issues/{key}/made-up-state", nil)
+	entry.Body = core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+		"open": reflect.TypeFor[faultOpen](), "answered": reflect.TypeFor[faultAnswered](),
+	}}
+	return core.RouteRowForTest{
+		Method: http.MethodPut, Pattern: "/made-up-state", Versions: core.OnlyV2ForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: map[string]reflect.Type{
+			"open": reflect.TypeFor[struct {
+				Issue string `json:"issue"`
+				faultOpen
+			}](),
+			"answered": reflect.TypeFor[struct {
+				Issue string `json:"issue"`
+				faultAnswered
+			}](),
+		}},
+		Cases: core.Cases{"state": {Entry: entry, Path: map[string]string{"key": "issue"}}},
+	}
+}
+
 func changeCase(row *core.RouteRowForTest, name string, change func(*core.Case)) {
 	stated := row.Cases[name]
 	change(&stated)
@@ -119,6 +149,12 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 		{name: "the reads as they are", row: faultList},
 		{name: "an entry equal to the row of its old address", row: faultPosts, beside: []core.RouteRowForTest{faultPosts().Cases["vote"].Entry}},
 		{name: "an entry whose old address takes a list in its query", row: faultList, beside: []core.RouteRowForTest{faultList().Cases["all"].Entry}},
+		{name: "an entry whose old address takes a body of several kinds", row: faultStates, beside: []core.RouteRowForTest{faultStates().Cases["state"].Entry}},
+		{name: "an entry whose body has another kind than that of its old address", row: faultStates, beside: func() []core.RouteRowForTest {
+			row := faultStates().Cases["state"].Entry
+			row.Body.Arms["answered"] = reflect.TypeFor[faultOpen]()
+			return []core.RouteRowForTest{row}
+		}(), words: []string{"the entry of state", "differs from it in Body"}},
 		{name: "a dry run without a case", row: faultList, change: func(row *core.RouteRowForTest) {
 			*row = faultPosts()
 			row.By = core.CaseBySentOr("none", "issue")
