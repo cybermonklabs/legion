@@ -223,7 +223,7 @@ func (i DispatchIssue) AncestorReopened() bool {
 	if i.AncestorReopenSeq <= 0 || i.AncestorReopenSeq > i.Seq || !dispatch.ActiveStatus(i.Status) {
 		return false
 	}
-	return i.HandedOver || i.UnderParentOfItsProject()
+	return i.Parent == "" && i.HandedOver
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
