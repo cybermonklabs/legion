@@ -43,7 +43,8 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 		t.Errorf("control, a table added to %s: no refusal", standingTablesPath)
 	}
 	database := openTestStore(t)
-	for _, problem := range tableRefusals(string(stated), string(standing), readCatalogRelations(t, database)) {
+	tables, sources := tablesAndSources(readCatalogRelations(t, database))
+	for _, problem := range tableRefusals(string(stated), string(standing), tables, sources) {
 		t.Error(problem)
 	}
 	if t.Failed() {
@@ -53,7 +54,8 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `create table aaa_second_posts (id bigint)`); err != nil {
 		t.Fatal(err)
 	}
-	problems := tableRefusals(string(stated), string(standing), readCatalogRelations(t, database))
+	tables, sources = tablesAndSources(readCatalogRelations(t, database))
+	problems := tableRefusals(string(stated), string(standing), tables, sources)
 	if len(problems) != 1 || !strings.Contains(problems[0], "aaa_second_posts has no line") {
 		t.Errorf("control, a table with no statement: %q, want it named alone", problems)
 	}
@@ -61,11 +63,11 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 
 func TestOnlyATableWithRowsOfItsOwnHasAStatement(t *testing.T) {
 	t.Parallel()
-	relations := map[string]catalogRelation{
+	tables, sources := tablesAndSources(map[string]catalogRelation{
 		"list":  {Name: "list", View: true},
 		"part":  {Name: "part", PartitionOf: "posts"},
 		"posts": {Name: "posts"},
-	}
+	})
 	const posts = "posts text | the posts"
 	for _, row := range []struct{ name, stated, want string }{
 		{"a view and a partition have none", posts, ""},
@@ -73,7 +75,7 @@ func TestOnlyATableWithRowsOfItsOwnHasAStatement(t *testing.T) {
 		{"a partition has one", "part text | a part\n" + posts, "part has a statement, and it is no table"},
 		{"a table is made from a view", "posts view | the posts | from list", ""},
 	} {
-		got := tableRefusals(row.stated, "posts\n", relations)
+		got := tableRefusals(row.stated, "posts\n", tables, sources)
 		if len(got) != min(1, len(row.want)) || !strings.Contains(strings.Join(got, ""), row.want) {
 			t.Errorf("%s: %q, want %q", row.name, got, row.want)
 		}
@@ -84,15 +86,21 @@ func standingTablesRefusal(standing []byte) string {
 	return statements.StandingRefusal(standingTablesPath, standingTablesSum, standing, tableWords)
 }
 
-func tableRefusals(stated, standing string, relations map[string]catalogRelation) []string {
+func tableRefusals(stated, standing string, tables, sources []string) []string {
 	read, problems := statements.Read(tableStatementsPath, stated)
-	set := statements.Set{Words: tableWords, Stated: read, Standing: statements.Lines(standing), Concepts: statements.Concepts}
-	for name, relation := range relations {
-		if relation.holdsRows() {
-			set.Exist = append(set.Exist, name)
-		} else {
-			set.Sources = append(set.Sources, name)
-		}
+	set := statements.Set{
+		Words: tableWords, Stated: read, Standing: statements.Lines(standing), Concepts: statements.Concepts, Exist: tables, Sources: sources,
 	}
 	return append(problems, set.Refusals()...)
+}
+
+func tablesAndSources(catalog map[string]catalogRelation) (tables, sources []string) {
+	for name, relation := range catalog {
+		if relation.holdsRows() {
+			tables = append(tables, name)
+		} else {
+			sources = append(sources, name)
+		}
+	}
+	return tables, sources
 }

@@ -46,8 +46,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
   For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/access`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
-  A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules: `blockwire:blockwire_test`, `pmdoc:link_kinds_test`, `store:store_table_classes_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
-  A change to `packages/contracts`, where each command of `dispatch` is declared, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
   A change to `packages/envoy/natsgrant` selects `//packages/envoy/infra/core:core_test` and `//packages/envoy/infra/gcp:gcp_test` with its shards 2 to 4.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.
@@ -59,6 +57,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It also fails if a change to the package of one of them drops that test, or if a change selects the census part and the census package does not exist.
   Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
+
+- A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules: `blockwire:blockwire_test`, `pmdoc:link_kinds_test`, `store:store_table_classes_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
+  A change to `packages/contracts`, where each command of `dispatch` is declared, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.

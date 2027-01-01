@@ -32,31 +32,23 @@ type Statement struct {
 	Kind                string
 }
 
-// Words are what a refusal says about one sort of names.
+// Words are what a refusal says about one sort of names. Thing is one of the names: a table, a kind or a command. Says
+// ends "does not say": what a table holds, or which job a command does. Same is what two names with one sentence do:
+// they hold the same thing, or do the same job. Missing follows a name that has no statement, and says where to write
+// one. Until, Replaces and Nearest show how an author writes each part.
 type Words struct {
-	// Thing is one of the names: a table, a kind or a command.
-	Thing string
-	// Says ends "does not say": what a table holds, or which job a command does.
-	Says string
-	// Same is what two names with one sentence do: they hold the same thing, or do the same job.
-	Same string
-	// Missing follows a name that has no statement, and says where to write one.
-	Missing string
-	// Until, Replaces and Nearest show how an author writes each part.
-	Until, Replaces, Nearest string
+	Thing, Says, Same, Missing string
+	Until, Replaces, Nearest   string
 }
 
-// Set is every statement of one sort of names, and the names that need one.
+// Set is every statement of one sort of names, and the names that need one. Exist are the names that there are: each has
+// a statement, and no other name has one. Sources are further names that a view can be made from, which have no
+// statement. Standing are the names that stood before the rule. Concepts are what a statement can give as its concept,
+// and a set without them has no concepts.
 type Set struct {
-	Words    Words
-	Stated   []Statement
-	Standing []string
-	// Exist are the names that there are. Each has a statement, and no other name has one.
-	Exist []string
-	// Sources are further names that a view can be made from, which have no statement.
-	Sources []string
-	// Concepts are what a statement can give as its concept. A set without them has no concepts.
-	Concepts []string
+	Words                              Words
+	Stated                             []Statement
+	Standing, Exist, Sources, Concepts []string
 }
 
 // Refusals are the faults of a set of statements, each naming the thing and what it needs.
