@@ -37,6 +37,17 @@ test("a page that shows the issue draws the value now and the new value", () => 
   expect(here).toHaveTextContent("P1");
 });
 
+test("each change drawn on the page has a dashed outline that says Planned", () => {
+  showPlan(changePlan([planRow(0)]));
+  drawn(<PlannedChanges item="DEMO-15" />);
+  const change = screen
+    .getByTestId("going-planned")
+    .querySelector<HTMLElement>('[data-planned-row="0"]');
+  if (change === null) throw new Error("the change is not drawn at its item");
+  expect(change.className).toContain("border-dashed");
+  expect(change.textContent?.startsWith("Planned")).toBe(true);
+});
+
 test("a drawn change names its number in the plan", () => {
   showPlan(changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]));
   drawn(<PlannedChanges item="DEMO-1" />);
