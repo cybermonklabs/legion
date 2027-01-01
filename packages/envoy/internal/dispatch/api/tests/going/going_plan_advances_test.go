@@ -72,8 +72,7 @@ func requireIssueUnder(t *testing.T, w testserver.CommandWitness, stage, key, ti
 
 func leaveTheGoal(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
-	return agentwire.PlanChange{Tool: "dispatch_issue_update",
-		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue, "title": "Summer timetable", "advances": []string{}})}
+	return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"title": "Summer timetable", "advances": []string{}})
 }
 
 func seedAliceOnEveryProject(t *testing.T, w testserver.CommandWitness, kind string) {
