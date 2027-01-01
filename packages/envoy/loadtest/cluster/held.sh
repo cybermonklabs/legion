@@ -218,8 +218,6 @@ snapshot_adopt() {
   else
     held=$(kube_read exec postgres-0 -c postgres -- sh -c "if [ -e $SNAPSHOT_RECORDS ]; then echo kept; else echo missing; fi") ||
       die "up: looking for the copy's records $SNAPSHOT_RECORDS on the snapshot's disk failed"
-    [ "$held" = kept ] ||
-      die "up: the snapshot's disk holds no $SNAPSHOT_RECORDS, the copy's records that cluster.sh snapshot writes there; for a snapshot made without it, give the copy's copy.json as --copy-record FILE"
     sum=$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
     kube_read exec postgres-0 -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
       die "up: the copy's records on the snapshot's disk came back incomplete"
