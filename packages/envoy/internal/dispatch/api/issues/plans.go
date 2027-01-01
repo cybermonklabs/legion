@@ -367,6 +367,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
+	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
@@ -382,6 +387,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
+			carried: carried,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -535,6 +541,7 @@ type planSelection struct {
 	reasons        map[string]string
 	archives       map[string]workflowstore.TaskArchive
 	pullReads      taskPullReads
+	carried        *workflowstore.TaskWorkflow
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -572,7 +579,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if write.previous.TaskForm() {
-		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {
+		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected, write.carried); err != nil {
 			return nil, nil, err
 		}
 	}

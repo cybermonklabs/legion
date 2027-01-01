@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-	"encoding/json"
 
 	"reflect"
 	"slices"
@@ -14,9 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan) error {
+func readCarriedPlanWorkflow(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan) (*workflowstore.TaskWorkflow, error) {
+	if !previous.TaskForm() {
+		return nil, nil
+	}
+	var carried bool
+	if err := tx.QueryRow(ctx, `select exists (select from workflow_task_carried_heads
+		where issue_key = $1 and not joined_withdrawn and landed_sha is null and (joined_scopes is not null or carry_kept))`,
+		issue).Scan(&carried); err != nil || !carried {
+		return nil, err
+	}
+	return workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+}
+
+func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan, carried *workflowstore.TaskWorkflow) error {
 	sameRun := previous.Generation == selected.Generation && previous.Group == selected.Group
-	if sameRun && samePlanTaskStructure(previous.Tasks, selected.Tasks) {
+	if carried == nil || sameRun && samePlanTaskStructure(previous.Tasks, selected.Tasks) {
 		return nil
 	}
 	sameTasks := func(old, next []workflowstore.PlanTask) bool {
@@ -31,7 +43,7 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 				previous.SeparatelyMerges(a) == selected.SeparatelyMerges(b)
 		})
 	}
-	var changed, joined []string
+	var changed []string
 	for _, old := range previous.Tasks {
 		if !previous.SeparatelyMerges(old) {
 			continue
@@ -47,37 +59,59 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 		}
 		changed = append(changed, key)
 	}
-	if len(changed) == 0 {
-		return nil
+	attesting := func(plan *workflowstore.Plan, id string) []workflowstore.PlanTask {
+		var checks []workflowstore.PlanTask
+		for _, task := range plan.Tasks {
+			if task.Checking() && slices.Contains(task.Attests, id) {
+				checks = append(checks, task)
+			}
+		}
+		return checks
 	}
-	type keptInput struct {
+	contributionChanged := func(key string) bool {
+		old, next := previous.TaskByKey(key), selected.TaskByKey(key)
+		return !sameRun || old == nil || next == nil || !sameTasks([]workflowstore.PlanTask{*old}, []workflowstore.PlanTask{*next}) ||
+			!sameTasks(attesting(previous, old.ID), attesting(selected, next.ID))
+	}
+	type carriedReceipt struct {
 		Receipt string
-		Input   string
+		Run     string
+		Task    string
 	}
 	rows, err := tx.Query(ctx, `
-		select distinct c.receipt_id::text, input.task::text
+		select distinct c.receipt_id::text, r.run_id::text, a.task_key
 		from workflow_task_carried_heads c
 		join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
 		join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
-		join workflow_task_attempt_inputs edge on edge.issue_key = a.issue_key and edge.attempt = a.id
-		join workflow_task_attempts input on input.issue_key = edge.issue_key and input.id = edge.input_attempt
-		where c.issue_key = $1 and c.carry_kept and not c.joined_withdrawn and c.landed_sha is null
-		  and a.task_key = any($2::text[])`, issue, changed)
+		where c.issue_key = $1 and not c.joined_withdrawn and c.landed_sha is null
+		  and (c.joined_scopes is not null or c.carry_kept)`, issue)
 	if err != nil {
 		return err
 	}
-	inputs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[keptInput])
+	receipts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[carriedReceipt])
 	if err != nil {
 		return err
 	}
-	for _, kept := range inputs {
-		var input workflowstore.PlanTask
-		if err := json.Unmarshal([]byte(kept.Input), &input); err != nil {
-			return err
+	var scoped, joined []string
+	for _, row := range receipts {
+		affected := slices.Contains(changed, row.Task)
+		var contributors map[string]*workflowstore.TaskAttempt
+		if source := carried.Attempt(row.Run); source != nil {
+			contributors = carried.MergeContributors(source)
+			for key, input := range contributors {
+				affected = affected || input != source && contributionChanged(key)
+			}
 		}
-		if input.ProducesWork() && !previous.SeparatelyMerges(input) && !slices.Contains(joined, kept.Receipt) {
-			joined = append(joined, kept.Receipt)
+		if !affected {
+			continue
 		}
+		scoped = append(scoped, row.Receipt)
+		if len(contributors) > 1 {
+			joined = append(joined, row.Receipt)
+		}
+	}
+	if len(scoped) == 0 {
+		return nil
 	}
 	_, err = tx.Exec(ctx, `
 		with ended as (
@@ -89,13 +123,11 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			       'state', 'merged', 'protected', true)
 			   order by e.seq desc limit 1) as observed_merge
 			from workflow_task_carried_heads c
-			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
-			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
-			where c.issue_key = $1 and not c.joined_withdrawn
-			  and (c.joined_scopes is not null or c.carry_kept and c.receipt_id = any($4::uuid[])
+			where c.issue_key = $1 and not c.joined_withdrawn and c.landed_sha is null
+			  and (c.joined_scopes is not null and c.receipt_id = any($2::uuid[])
+			    or c.carry_kept and c.receipt_id = any($4::uuid[])
 			    and exists (select from pull_request_heads h
 			      where lower(h.repo) = c.repository and h.number = c.pull_request and h.state = 'open'))
-			  and c.landed_sha is null and a.task_key = any($2::text[])
 		)
 		update workflow_task_carried_heads c
 		set joined_withdrawn = true, carry_kept = false,
@@ -103,6 +135,6 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 		from ended e
 		where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
 		  and (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
-		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, changed, delivery.FinalizedEventType, joined)
+		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, scoped, delivery.FinalizedEventType, joined)
 	return err
 }

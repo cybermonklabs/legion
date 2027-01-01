@@ -484,7 +484,7 @@ const taskPullApprovalHeldAtMerge = `h.state = 'merged' and exists (
 	  as a(verification uuid[], confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
 	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha)
 	  and not exists (select from check_result_retractions retracted
-	    where retracted.result_id = any(a.verification) and retracted.created_at < joined_merge_time_upper_bound(h.merged_at)))`
+	    where retracted.result_id = any(a.verification) and retracted.created_at < h.merged_at))`
 
 // taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
 // reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
@@ -641,9 +641,12 @@ const taskPullOtherObservationsQuery = `
 // HasJoinedApproval reports whether the pull request's joined delivery holds an approval for the
 // receipt: a carried row of the receipt with joined scopes, also one the gate withdrew, or, once
 // the pull request merged, an approval of the receipt that held at the merge (joined_approval_holds_at)
-// and none of whose Verification results was retracted before it, also where the gate or a plan
-// change ended it before Dispatch recorded the merge. Such an approval makes the delivery owed
-// (JoinedDeliveryOwed); it delivers only once the landing of the approval verifies the merge. A nil
+// and none of whose Verification results was retracted before the recorded merge time, also where
+// the gate or a plan change ended it before Dispatch recorded the merge. A retraction in the merge's
+// recorded interval (GitHub records a merge to the second) leaves the approval held: the order is
+// not known, and landing refuses an approval with a result retracted before the interval's end, so
+// the delivery stays owed. Such an approval makes the delivery owed (JoinedDeliveryOwed); it
+// delivers only once the landing of the approval verifies the merge's tree and Verification. A nil
 // pull request holds none.
 func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
 	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
