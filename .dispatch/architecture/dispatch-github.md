@@ -6,6 +6,7 @@ depends_on:
   contracts: build
   dispatch-api: build
   dispatch-auth: build
+  dispatch-duty: build
   dispatch-issues: build
   dispatch-lib: build
   dispatch-model: build

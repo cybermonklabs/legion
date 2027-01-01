@@ -181,8 +181,8 @@ var runtimeControls = map[string]runtimeControl{
 					if err != nil {
 						return nil, err
 					}
-					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
-						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: core.CiApp{id: 15368, slug: "github-actions"}}, false, words)
+					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false, words)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)

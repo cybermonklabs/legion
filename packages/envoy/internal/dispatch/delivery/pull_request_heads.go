@@ -67,6 +67,7 @@ type PullRequestHead struct {
 	windowClaimKey           string
 	windowClaimRead          bool
 	windowClaimInRepo        bool
+	eventOnly                bool
 	windowAttributionPending bool
 	commitKeys               *headCommitKeys
 	readInputs               *string
@@ -120,15 +121,16 @@ func (c *headAttributionCheck) judge(ctx context.Context, db store.Queryer, repo
 }
 
 type keptRead struct {
-	digest string
-	named  bool
-	heldID int64
+	digest         string
+	named          bool
+	heldID, pullID int64
 }
 
-const keptHeadRead = `
+var keptHeadRead = `
 	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
 		and checked_at is not null and attribution_rule = $5 and attribution_complete
+		and not ` + anotherPullRequest("pull_request_id", "$8::bigint") + `
 		and (read_inputs_digest = $6
 			or (read_inputs_digest is null and attribution_source = 'commit_message' and not $7::boolean))
 	order by repo limit 1 for no key update`
@@ -148,7 +150,7 @@ func readKeptHead(ctx context.Context, tx pgx.Tx, repo string, number int, head,
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		found = true
 		return row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
-	}, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named); err != nil {
+	}, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named, kept.pullID); err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
 	}
 	if !found {
@@ -452,7 +454,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			if err := duty.CheckFence(ctx, tx); err != nil {
 				return err
 			}
-			if claimed, err = claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+			if claimed, err = claimEffect(ctx, tx, head.deliveryEffect()); err != nil || !claimed {
 				return err
 			}
 			written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
@@ -497,6 +499,14 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
+	if head.eventOnly {
+		if claimed, err := effectClaimed(ctx, tx, effectPullRequestHead); err != nil || claimed {
+			if err != nil {
+				return headWritten{}, err
+			}
+			return headWritten{}, nil
+		}
+	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, err
 	}
@@ -883,6 +893,7 @@ func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.Rollbac
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
 
 type headComparisons struct {
+	recreated                                  string
 	headColumn, stateColumn, merged, otherPull string
 	headRules
 }
@@ -909,6 +920,13 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, late
 	}
 	readConflict := headReadConflict(isRead, writeMerged, headDiffers, stateDiffers)
 	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
+	mergeSHA := "case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end"
+	mergedAt := "coalesce(excluded.merged_at, stored.merged_at)"
+	if compare.recreated != "" {
+		guard = headWriteApplies + " and (" + compare.recreated + " or " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged) + ")"
+		mergeSHA = "case when " + compare.recreated + " or " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end"
+		mergedAt = "case when " + compare.recreated + " then excluded.merged_at else " + mergedAt + " end"
+	}
 	state := "excluded.state"
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
 	facts = "case when " + readConflict + " then stored.facts_at else excluded.checked_at end"
@@ -947,8 +965,8 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, late
 		"coalesce(excluded.event_at, stored.event_at)",
 		checked,
 		headRef,
-		"case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end",
-		"coalesce(excluded.merged_at, stored.merged_at)",
+		mergeSHA,
+		mergedAt,
 		rule,
 		complete,
 		readVia,
@@ -988,7 +1006,8 @@ const upsertHeadLaterMark = `stored.unread_marks > $26::bigint`
 
 var upsertHeadRules, upsertHeadGuard, upsertHeadFacts = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "excluded.read_via is not null",
 	"$17::boolean", "stored.head_before_sha", upsertHeadLaterMark, upsertHeadEnvelopeIdentityDue, headComparisons{
-		headColumn: "head_sha", stateColumn: "state", merged: "'merged'", otherPull: upsertHeadOtherPull, headRules: upsertHeadRule,
+		headColumn: "head_sha", stateColumn: "state", merged: "'merged'", otherPull: upsertHeadOtherPull,
+		recreated: upsertHeadRecreatedRepo, headRules: upsertHeadRule,
 	})
 
 var upsertHeadRule = headRules{credited: "$14::integer", uncredited: "$27::integer", hasIssue: issueNamed}
@@ -996,6 +1015,10 @@ var upsertHeadRule = headRules{credited: "$14::integer", uncredited: "$27::integ
 var upsertHeadReplaced = headCopyOfReplaced("$17::boolean", "stored.head_before_sha", "head_sha")
 
 var upsertHeadOtherPull = `(not ` + upsertHeadReplaced + ` and ` + anotherPullRequest("stored.pull_request_id", "$21::bigint") + `)`
+
+const upsertHeadRecreatedRepo = `($17::boolean and $20::bigint > 0 and $21::bigint > 0
+	and stored.pull_repository_id > 0 and stored.pull_repository_id <> $20::bigint
+	and stored.pull_request_id > 0 and stored.pull_request_id <> $21::bigint)`
 
 var upsertHeadKeepsBase = `(` + upsertHeadReplaced + ` or ` + headEventBaseConflict("$17::boolean") + `
 	or excluded.base_sha_head is null
@@ -1039,7 +1062,7 @@ const unparkLinkedRead = `
 	)
 	select pg_notify('` + MergeWindowRefreshChannel + `', '') from made_due`
 
-const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and ($6 <> 'merged' or $15 <> ''))`
+const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and ($28::boolean or $6 <> 'merged' or $15 <> ''))`
 
 const upsertHeadSameIdentity = `(stored.pull_repository_id > 0 and stored.pull_request_id > 0
 	and $21::bigint = stored.pull_request_id
@@ -1093,7 +1116,13 @@ var upsertHeadQuery = `
 			then excluded.verified_repository_head_sha else stored.verified_repository_head_sha end,
 		verified_repository_event_at = case when excluded.verified_head_repository is not null
 			then excluded.verified_repository_event_at else stored.verified_repository_event_at end,
-		pull_request_author = coalesce(stored.pull_request_author, excluded.pull_request_author),
+		pull_request_author = case when ` + upsertHeadRecreatedRepo + ` then excluded.pull_request_author
+			else coalesce(stored.pull_request_author, excluded.pull_request_author) end,
+		commit_keys_head = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_head end,
+		commit_keys_base = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_base end,
+		commit_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys end,
+		commit_trailer_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_trailer_keys end,
+		commit_keys_version = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_version end,
 		base_sha = case when ` + upsertHeadKeepsBase + ` then stored.base_sha else excluded.base_sha end,
 		base_sha_head = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_head else excluded.base_sha_head end,
 		base_sha_ref = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_ref else excluded.base_sha_ref end,
@@ -1123,7 +1152,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, head.VerifiedHeadRepository, head.PullRequestAuthor, baseSHA,
-		head.HeldRepositoryID, head.unreadMarks, uncredited,
+		head.HeldRepositoryID, head.unreadMarks, uncredited, head.eventOnly,
 	).Scan(&applied, &marked, &issue)
 	if err != nil {
 		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
@@ -2455,7 +2484,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 	}
 	if read.kept != nil {
-		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named, heldID: facts.ids.heldID()}
+		kept := keptRead{digest: attributed.inputsDigest, named: attributed.named, heldID: facts.ids.heldID(), pullID: facts.ids.pullID}
 		holds, err := read.kept(kept)
 		if err != nil {
 			return headAttributionResult{source: string(sourceNone)}, err
@@ -2464,6 +2493,11 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			attributed.kept, attributed.keptForID, attributed.creditableByID = &kept, false, false
 			return attributed, nil
 		}
+	}
+	if client == nil {
+		attributed.refuseCommitRead()
+		attributed.commitReadUnanswered = true
+		return attributed, nil
 	}
 	owner, repo, err := refs.SplitGitHubRepo(pullRepo)
 	if err != nil {
@@ -2568,12 +2602,13 @@ const storeCommitKeys = `
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
-func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string) (*commitKeys, error) {
+func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, pullID int64) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
+			and not `+anotherPullRequest("pull_request_id", "$6::bigint")+`
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, pullID).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -3263,13 +3298,21 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 	return false
 }
 
+func (h PullRequestHead) deliveryEffect() string {
+	if h.eventOnly {
+		return effectPullRequestEvent
+	}
+	return effectPullRequestHead
+}
+
 func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
-	if written, err := effectClaimed(ctx, w.pool, effectPullRequestHead); err != nil {
+	headEvent := PullRequestHead{eventOnly: w.github == nil}
+	if written, err := effectClaimed(ctx, w.pool, headEvent.deliveryEffect()); err != nil {
 		return nil, fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err)
 	} else if written {
 		return nil, nil
@@ -3314,9 +3357,11 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		}
 	default:
 		commits := headCommitRead{
-			at:     at,
-			stored: func() (*commitKeys, error) { return storedCommitKeys(ctx, w.pool, repoFull, number, head, base) },
-			bound:  w.boundCommitRead,
+			at: at,
+			stored: func() (*commitKeys, error) {
+				return storedCommitKeys(ctx, w.pool, repoFull, number, head, base, facts.ids.pullID)
+			},
+			bound: w.boundCommitRead,
 		}
 		if stated {
 			commits.kept = func(kept keptRead) (bool, error) {
@@ -3337,7 +3382,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		}
 	}
 	var checkedAt *time.Time
-	if attributed.complete && stated && attributed.kept == nil {
+	if attributed.complete && stated && attributed.kept == nil && !attributed.commitReadUnanswered {
 		now := time.Now()
 		checkedAt = &now
 	}
@@ -3365,6 +3410,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
+		eventOnly:      headEvent.eventOnly,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
