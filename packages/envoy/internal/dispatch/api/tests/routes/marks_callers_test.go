@@ -165,6 +165,8 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 		root := w.strings(t, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Which way?', 'session:' || $1::text) returning id::text`, name)[0]
 		apitest.SeedExec(t, w.database, "reply as the agent", `insert into messages (author, body, in_reply_to, target)
 			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'Left.', $2, 'session:' || $1::text)`, name, root)
+		apitest.SeedExec(t, w.database, "the conversation's nodes", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:alice', target] from messages where target = 'session:' || $1::text`, name)
 		return name
 	}
 
@@ -191,13 +193,13 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 				return callerSend{method: http.MethodPut, target: "/api/v1/asks/" + asks[event] + "/agreement",
 					raw: []byte(`{"answer_event_id":` + event + `,"agreed":true}`), contentType: "application/json"}
 			}, is: mark("answer", map[string]any{"agreed": true})},
-		{name: "mark every agent thread read", old: "POST /api/v1/me/inbox/read", alices: true, swept: true, target: conversation,
+		{name: "mark every agent thread read", old: "POST /api/v1/me/inbox/read", gone: "ses_marked_gone", alices: true, swept: true, target: conversation,
 			was: set("/api/v1/me/inbox/read", "read_through", "kind"), is: filter("", "read_through", agents)},
-		{name: "mark one type read", old: "POST /api/v1/me/inbox/read-by-type", alices: true, swept: true, target: conversation,
+		{name: "mark one type read", old: "POST /api/v1/me/inbox/read-by-type", gone: "ses_marked_gone", alices: true, swept: true, target: conversation,
 			was: set("/api/v1/me/inbox/read-by-type", "read_through", "type"), is: filter("?type=agent", "read_through", nil)},
-		{name: "put every agent thread away", old: "POST /api/v1/me/inbox/dismiss", alices: true, swept: true, target: conversation,
+		{name: "put every agent thread away", old: "POST /api/v1/me/inbox/dismiss", gone: "ses_marked_gone", alices: true, swept: true, target: conversation,
 			was: set("/api/v1/me/inbox/dismiss", "dismiss_through", "kind"), is: filter("", "dismissed_through", agents)},
-		{name: "put one type away", old: "POST /api/v1/me/inbox/dismiss-by-type", alices: true, swept: true, target: conversation,
+		{name: "put one type away", old: "POST /api/v1/me/inbox/dismiss-by-type", gone: "ses_marked_gone", alices: true, swept: true, target: conversation,
 			was: set("/api/v1/me/inbox/dismiss-by-type", "dismiss_through", "type"), is: filter("?type=agent", "dismissed_through", nil)},
 		{name: "list the issue marks", old: "GET /api/v1/me/state", target: none, was: get("/api/v1/me/state"), is: get("/api/v2/me/marks?kind=issue")},
 		{name: "list the agent marks", old: "GET /api/v1/me/agents/state", target: none, was: get("/api/v1/me/agents/state"), is: get("/api/v2/me/marks?kind=agent")},

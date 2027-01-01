@@ -169,9 +169,9 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 }
 
 // TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList holds the owner of a question, once of an issue and once of
-// a project's document. A change of the answer waits for that owner, and behind it a list that agrees with the answer and pins
-// an issue. The change is written first, so the list is refused and writes neither mark. The same list on the answer that the
-// question then holds writes both.
+// a project's document. Alice's change of her answer waits for that owner, and behind it a list of bob's that agrees with the
+// answer and pins an issue. The change is written first, so the list is refused and writes neither mark. The same list on the
+// answer that the question then holds writes both.
 func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun})
@@ -194,9 +194,9 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 			}
 			requireStored := func(when string, want int64) {
 				t.Helper()
-				if stored := apitest.CountRows(t, database, `select (select count(*) from answer_agreements where login = 'alice' and ask_id = $1::uuid)
-					+ (select count(*) from user_issue_state where login = 'alice' and issue_key = $2 and pinned)`, ask.ID, place.pinned); stored != want {
-					t.Errorf("%s alice has %d of the two marks, want %d", when, stored, want)
+				if stored := apitest.CountRows(t, database, `select (select count(*) from answer_agreements where login = 'bob' and ask_id = $1::uuid)
+					+ (select count(*) from user_issue_state where login = 'bob' and issue_key = $2 and pinned)`, ask.ID, place.pinned); stored != want {
+					t.Errorf("%s bob has %d of the two marks, want %d", when, stored, want)
 				}
 			}
 
@@ -205,7 +205,7 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 				t.Fatalf("hold the question's owner: %v", err)
 			}
 			changed := apitest.ServeRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{"state": "answered", "text": "Monday.",
-				"expected_edited_at": ask.EditedAt, "expected_answer_at": ask.Answer.At.UTC().Format(time.RFC3339Nano)}, "bob")
+				"expected_edited_at": ask.EditedAt, "expected_answer_at": ask.Answer.At.UTC().Format(time.RFC3339Nano)}, "alice")
 			apitest.AwaitWaitersBehind(t, hold.Tx, 1, "the change of the answer to wait for the question's owner", "the question's owner", func() {
 				select {
 				case early := <-changed:
@@ -213,9 +213,9 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 				default:
 				}
 			})
-			answered := serveMarksWrite(t, handler, "alice", list(apitest.AnswerEventIDsOf(t, database, ask.ID)[0]))
-			if early := awaitMarksWrite(t, hold.Tx, "alice", answered); early != nil {
-				t.Fatalf("alice's list was answered %d %s before the question's owner was free", early.Code, early.Body.String())
+			answered := serveMarksWrite(t, handler, "bob", list(apitest.AnswerEventIDsOf(t, database, ask.ID)[0]))
+			if early := awaitMarksWrite(t, hold.Tx, "bob", answered); early != nil {
+				t.Fatalf("bob's list was answered %d %s before the question's owner was free", early.Code, early.Body.String())
 			}
 			hold.Release()
 			apitest.RequireTaken(t, "the change of the answer", apitest.AwaitResponse(t, changed), http.StatusOK)
@@ -223,7 +223,7 @@ func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing
 			apitest.ExpectRefusal(t, "the list behind the change", apitest.AwaitResponse(t, answered), http.StatusConflict, "ANSWER_NOT_CURRENT", strconv.FormatInt(events[0], 10))
 			requireStored("after the refused list", 0)
 
-			taken := apitest.PatchMarksV2(t, handler, "alice", map[string]any{"items": list(events[1])})
+			taken := apitest.PatchMarksV2(t, handler, "bob", map[string]any{"items": list(events[1])})
 			apitest.RequireTaken(t, "the list on the answer that the question holds", taken, http.StatusOK)
 			if updated := apitest.MarksUpdatedV2(t, taken); updated != 2 {
 				t.Errorf("the list on the answer that the question holds changed %d marks, want 2", updated)
