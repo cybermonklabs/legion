@@ -117,11 +117,11 @@ type owedRead struct {
 }
 
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
-	first, young := now, now < r.LastEventAt+rerunAskFor.Milliseconds()
+	first := now
 	switch {
-	case r.rerun && young:
+	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
 		first = r.LastEventAt + z.debounce.Milliseconds()
-	case r.waiting || r.owesFacts || r.owesMembership && (young || !r.rerunsAlone):
+	case r.waiting || r.owesMembership || r.owesFacts:
 	default:
 		delete(z.reads, key)
 		return

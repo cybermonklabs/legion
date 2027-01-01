@@ -55,7 +55,7 @@ func TestEachAskForAReadCostsGitHubAFixedNumberOfRequests(t *testing.T) {
 			h.rerunListed(short)
 			h.rerunDelivered(rerunFirst())
 			h.rerunDelivered(short)
-		}, reads(6, "actions/runs/{id}/jobs")},
+		}, reads(9, "actions/runs/{id}/jobs")},
 		{"a re-run whose own end is missing", func(h *harness) {
 			again := rerunAllJobs("success").withoutEnd()
 			h.rerunListed(again)

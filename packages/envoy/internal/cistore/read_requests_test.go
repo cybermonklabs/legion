@@ -189,32 +189,30 @@ func TestALostRunListAsksForAReadOnlyWhereTheCommitIsHeld(t *testing.T) {
 	}
 }
 
-func TestTheSixHourLimitEndsOnlyTheAsksForAShortRerun(t *testing.T) {
+func TestACommitShortOfARerunsRunsIsAskedForWhileItIsHeldAndNoStopStands(t *testing.T) {
 	t.Parallel()
 	for i, tc := range []struct {
 		name          string
-		unmarked      bool
-		another       bool
+		edit          func(*State)
 		within, after int
 	}{
-		{"a short rerun", false, false, 5, 0},
-		{"a short rerun on a record that no webhook marked", true, false, 5, 0},
-		{"a short rerun beside a suite without its run count", false, true, 5, 4},
+		{"on a record that a webhook marked", func(*State) {}, 5, 4},
+		{"on a record that no webhook marked", func(st *State) { st.Webhook, st.WebhookAt = false, 0 }, 5, 4},
+		{"its record is full", func(st *State) { st.Overflowed = true }, 0, 0},
+		{"its verification stopped for good", func(st *State) { st.VerifyStopped, st.VerifyStops = st.Hash(), 1 }, 0, 0},
+		{"its verification stopped until a retry", func(st *State) {
+			st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = st.Hash(), 1, st.LastEventAt+rerunAskFor.Milliseconds()
+		}, 0, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, h := newMissedRig(t), missedHead(650+i)
 			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 			r.record(actionsRun(h, "test", 100, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z"))
-			if tc.another {
-				r.record(actionsRun(h, "docs", 300, "502", "2026-11-19T15:30:00Z", "2026-11-19T15:32:00Z"), completedSuite(h, "502", 0, "2026-11-19T15:33:00Z"))
-			}
 			r.attempt(h, "501", 2, "2026-11-19T15:40:00Z")
 			r.job(h, 200, 2)
 			r.record(actionsRun(h, "test", 200, "501", "2026-11-19T15:41:00Z", "2026-11-19T15:45:00Z"), completedSuite(h, "501", 2, "2026-11-19T15:46:00Z"))
 			r.attemptEnds(h, "501", 2, "2026-11-19T15:46:00Z")
-			if tc.unmarked {
-				r.put(h, func(st *State) { st.Webhook, st.WebhookAt = false, 0 })
-			}
+			r.put(h, tc.edit)
 			within := readsAskedUntil(t, r, h, 6*time.Hour)
 			after := readsAskedUntil(t, r, h, 24*time.Hour)
 			if within != tc.within || after != tc.after || r.pub.count() != 0 {

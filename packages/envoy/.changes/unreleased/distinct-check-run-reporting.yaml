@@ -31,8 +31,7 @@ body: |-
   until its end or the completion of its check suite is recorded, or until a run or a commit
   status of the head has failed or a run was cancelled. A held head asks through the held-head backoff for that count, for
   a suite's end and for a run that the suite counts, also where no webhook wrote its
-  record. Where only reruns lack runs, it stops asking six hours after its last event.
-  The reconciler's listing now records that count. A record keeps the
+  record. The reconciler's listing now records that count. A record keeps the
   name-level hash of its verified settlement beside its new run-level one, which
   adds no deployment order of its own.
   A check run that the record holds under two names counts under the last one. Where

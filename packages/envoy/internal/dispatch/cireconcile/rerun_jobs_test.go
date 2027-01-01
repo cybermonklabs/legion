@@ -562,7 +562,7 @@ func TestARerunIsHeldWhileItsJobsAreNotAllKnown(t *testing.T) {
 	})
 }
 
-func TestARerunWhoseListStaysShortIsAskedForSixHoursAtMost(t *testing.T) {
+func TestARerunWhoseListStaysShortIsAskedForUntilItSettles(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 		short := rerunFailedJobs("success").but("build", func(j *rerunJob) { j.unlisted = true })
@@ -574,9 +574,11 @@ func TestARerunWhoseListStaysShortIsAskedForSixHoursAtMost(t *testing.T) {
 			t.Fatalf("a list that stays short was read %d times in 6 hours, want 4 to 7", listed)
 		}
 		h.wantRerunHeld(settlements, 24*time.Hour)
-		if more := h.github.countPath(rerunJobsPath); more != listed {
-			t.Fatalf("a list that stays short was read %d more times after 6 hours, want none", more-listed)
+		if more := h.github.countPath(rerunJobsPath) - listed; more < 2 || more > 5 {
+			t.Fatalf("a list that stays short was read %d more times in the next 24 hours, want 2 to 5", more)
 		}
+		h.rerunListed(rerunFailedJobs("success"))
+		h.wantRerunSettled(settlements, 7*time.Hour, 2, 0, 2)
 	})
 }
 
@@ -719,7 +721,7 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 	}
 }
 
-func TestAJobListThatFailsForGoodIsReadForSixHoursAtMost(t *testing.T) {
+func TestAJobListThatFailsForADayIsReadThreeTimesAtEachAskUntilItAnswers(t *testing.T) {
 	t.Parallel()
 	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 		h.github.answerStatus(rerunJobsPath, http.StatusBadGateway)
@@ -738,9 +740,11 @@ func TestAJobListThatFailsForGoodIsReadForSixHoursAtMost(t *testing.T) {
 			t.Fatalf("a list that keeps failing was read %d times in 6 hours, want %d times at each of 4 to 7 asks", listed, rerunJobsTries)
 		}
 		h.wantRerunHeld(settlements, 24*time.Hour)
-		if more := h.github.countPath(rerunJobsPath); more != listed {
-			t.Fatalf("a list that keeps failing was read %d more times after 6 hours, want none", more-listed)
+		if more := h.github.countPath(rerunJobsPath) - listed; more < 2*rerunJobsTries || more > 5*rerunJobsTries {
+			t.Fatalf("a list that keeps failing was read %d more times in the next 24 hours, want %d times at each of 2 to 5 asks", more, rerunJobsTries)
 		}
+		h.github.answerStatus(rerunJobsPath, 0)
+		h.wantRerunSettled(settlements, 7*time.Hour, 2, 0, 2)
 	})
 }
 
@@ -852,17 +856,20 @@ func TestARerunNobodyWaitsForIsNotReadFromGitHub(t *testing.T) {
 	}
 }
 
-func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
+func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		age   time.Duration
-		rerun rerunAttempt
-		asks  bool
+		name    string
+		age     time.Duration
+		rerun   rerunAttempt
+		leave   func(h *harness)
+		settles bool
 	}{
-		{"ended 5 hours ago", 5 * time.Hour, rerunFailedJobs("success"), true},
-		{"ended 7 hours ago", 7 * time.Hour, rerunFailedJobs("success"), false},
-		{"ended 7 hours ago, the message of its workflow's end lost", 7 * time.Hour, rerunFailedJobs("success").withoutEnd(), true},
+		{"ended 5 hours ago, open and newest", 5 * time.Hour, rerunFailedJobs("success"), func(*harness) {}, true},
+		{"ended 7 hours ago, open and newest", 7 * time.Hour, rerunFailedJobs("success"), func(*harness) {}, true},
+		{"ended 7 hours ago, the message of its workflow's end lost", 7 * time.Hour, rerunFailedJobs("success").withoutEnd(), func(*harness) {}, true},
+		{"ended 7 hours ago, its pull request closed", 7 * time.Hour, rerunFailedJobs("success"), func(h *harness) { h.seedHead(gitHubRepository, 7, headSHA, "closed", time.Now()) }, false},
+		{"ended 7 hours ago, a push replaced it", 7 * time.Hour, rerunFailedJobs("success"), func(h *harness) { h.seedHead(gitHubRepository, 7, head(84).sha, "open", time.Now().Add(time.Hour)) }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -870,15 +877,28 @@ func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
 				h.stopLoop()
 				h.rerunListed(rerunFailedJobs("success"))
 				h.rerunDelivered(row.rerun)
+				row.leave(h)
 				h.ciClock.Advance(row.age)
+				before := h.github.countPath(checkRunsPath)
 				h.startListener()
-				if row.asks {
+				if row.settles {
 					h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
 					return
 				}
+				for end := h.ciClock.Now().Add(rerunSettlesIn); len(h.readRequests()) == 0; {
+					if h.ciClock.Now().After(end) {
+						t.Fatalf("the listener that started asked no read in %s, want one", rerunSettlesIn)
+					}
+					if !h.driveLoop(h.ciClock.Now().Add(listenerDebounce + listenerTick)) {
+						h.ciClock.Advance(listenerTick)
+					}
+				}
 				h.wantRerunHeld(settlements, 24*time.Hour)
-				if listed := h.github.countPath(rerunJobsPath); listed != 0 {
-					t.Fatalf("GitHub was asked for the jobs of an old re-run %d times, want none", listed)
+				if listed, runs := h.github.countPath(rerunJobsPath), h.github.countPath(checkRunsPath)-before; listed != 0 || runs != 0 {
+					t.Fatalf("GitHub was asked for %d job lists and %d check-run lists, want none", listed, runs)
+				}
+				if asked := h.readRequests(); len(asked) != 0 {
+					t.Fatalf("%d read requests are left, want none", len(asked))
 				}
 			})
 		})
@@ -887,27 +907,43 @@ func TestAListenerThatStartsAsksForNoRerunThatEndedLongAgo(t *testing.T) {
 
 func TestAReadThatLearnsTheRunOfAnOldRerunListsItsJobsToo(t *testing.T) {
 	t.Parallel()
-	for _, verify := range []bool{true, false} {
-		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
-			t.Parallel()
-			h := newHarnessBeforeTheListener(t, verdictAppID)
-			h.verify = verify
-			h.startListener()
-			h.pass()
-			h.listHead()
-			settlements := h.subscribe()
-			h.stopLoop()
-			again := rerunAllJobs("success").withoutRun().but("test", func(j *rerunJob) { j.noteLost = true })
-			h.rerunListed(again, rerunFirst())
-			h.rerunDelivered(rerunFirst().withoutRun())
-			h.rerunDelivered(again)
-			h.ciClock.Advance(7 * time.Hour)
-			h.startListener()
-			h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
-			if listed := h.github.countPath(rerunJobsPath); listed != 1 {
-				t.Fatalf("GitHub was asked for the re-run's jobs %d times, want once", listed)
-			}
-		})
+	for _, row := range []struct {
+		name string
+		late bool
+	}{
+		{"one job's attempt lost", false},
+		{"one job's attempt lost, another's told after the suite's end", true},
+	} {
+		for _, verify := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, verification %t", row.name, verify), func(t *testing.T) {
+				t.Parallel()
+				h := newHarnessBeforeTheListener(t, verdictAppID)
+				h.verify = verify
+				h.startListener()
+				h.pass()
+				h.listHead()
+				settlements := h.subscribe()
+				h.stopLoop()
+				lost := func(j *rerunJob) { j.noteLost = true }
+				again := rerunAllJobs("success").withoutRun().but("test", lost)
+				told := again
+				if row.late {
+					told = again.but("build", lost)
+				}
+				h.rerunListed(again, rerunFirst())
+				h.rerunDelivered(rerunFirst().withoutRun())
+				h.rerunDelivered(told)
+				if row.late {
+					h.jobDelivered(rerunOf(again), again.jobs[slices.IndexFunc(again.jobs, func(j rerunJob) bool { return j.name == "build" })])
+				}
+				h.ciClock.Advance(7 * time.Hour)
+				h.startListener()
+				h.wantRerunSettled(settlements, rerunSettlesIn, 2, 0, 2)
+				if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+					t.Fatalf("GitHub was asked for the re-run's jobs %d times, want once", listed)
+				}
+			})
+		}
 	}
 }
 

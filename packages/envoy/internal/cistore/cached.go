@@ -27,7 +27,6 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
-	rerunsAlone      bool
 	refused          bool
 	owesMembership   bool
 	owesFacts        bool
@@ -75,7 +74,6 @@ func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cached
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		rerunsAlone:      len(shortReruns(gaps)) == len(gaps),
 		refused:          refused,
 		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
 		owesFacts:        refused && !st.Overflowed && (!st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
