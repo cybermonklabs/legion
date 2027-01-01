@@ -27,20 +27,25 @@ failed notification deliveries.
 Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
-              the merge is on main; a file main and the staging both changed, or a file both removed
-              while each added others (two renames), reads UNKNOWN
-  planted     the member whose staged head's tree adds fail-on-test-branch left with its reason in one
-              comment, on its Dispatch issue or its pull request, and the others ran again at their heads
-              and merged after the jobs of their run at its staging commit passed
+              the merge is on main; a file main and the staging both changed, a file both removed while
+              each added others (two renames), and a path that is a file on one side and a directory on
+              the other read UNKNOWN
+  planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
+              in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
+              and merged after their run at its staging commit passed; a comment on the pull request
+              reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
               the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
-              with a WARN line and an alert of a policy that matches it, opened for the line, whose
-              notification did not fail, and the others merged from the same staging after it left
-  restart     the bot restarted (a start, then the merge bot's profile served for the repository by the
-              same pod) during a landing, no member had a merge call after it merged, no member merged
-              twice, and each remaining member then merged once, at its tested head
+              with a WARN line for which Cloud Monitoring opened an alert of the production policy from
+              the line's pod, and the others merged from the same staging after it left
+  restart     the bot restarted during a landing: each process that ran the merge window when the
+              landing began stopped, and a process that started after it started the merge bot for the
+              repository; no member had a merge call after it merged, no member merged twice, and each
+              member that remained then merged once, at its tested head
+A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
+staging in the window that Dispatch's staging routes do not list.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
 t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
@@ -257,7 +262,9 @@ func readRehearsalKey(ctx context.Context, c *apiClient, g *googleClient, r *reh
 	case rehearsalPoliciesKey:
 		return g.alertPolicies(ctx)
 	case rehearsalAlertsKey:
-		return g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageWait))
+		asked := time.Now().UTC()
+		answer, err := g.alerts(ctx, r.Since.Add(-(landingWaitLimit + landingWaitSlack)), r.Until.Add(pageWait))
+		return alertsReadAt(answer, err, asked)
 	case rehearsalDeliveriesKey:
 		return g.logEntries(ctx, rehearsalDeliveriesFilter(r.Log.Project, r.Since.Add(-(landingWaitLimit+landingWaitSlack)), r.Until.Add(deliveryLogWait)))
 	}
@@ -418,32 +425,63 @@ func readDispatchComments(ctx context.Context, c *apiClient, issue string) (json
 	return json.Marshal(map[string]any{"items": items, "total": total, "limit": 200, "offset": 0})
 }
 
-// The bot's log lines the steps read: the start of a Dispatch process and the line of the merge
-// bot's profile served for a repository, which a start logs when it has completed, the two lines
-// that page, and a member's departure from its landing.
+// The bot's log lines the steps read: the start of a Dispatch process, the start of its merge
+// window with the merge bot (which a start logs once the bot's writer is open), the end of each of
+// the merge window's passes, which the landing runs in, and a process's shutdown; the two lines that
+// page; and a member's departure from its landing.
 const (
-	rehearsalStarting      = "dispatch: starting"
-	rehearsalProfileServed = "dispatch: merge bot profile served"
-	rehearsalStandstill    = "dispatch: merge bot: landing stands still"
-	rehearsalUntested      = "dispatch: merge bot: a merge gave an untested tree"
-	rehearsalLeaves        = "dispatch: merge bot: a member leaves its landing"
+	rehearsalStarting     = "dispatch: starting"
+	rehearsalWindowOn     = "dispatch: merge window on"
+	rehearsalShuttingDown = "dispatch: shutting down"
+	rehearsalStandstill   = "dispatch: merge bot: landing stands still"
+	rehearsalUntested     = "dispatch: merge bot: a merge gave an untested tree"
+	rehearsalLeaves       = "dispatch: merge bot: a member leaves its landing"
 )
+
+// rehearsalWindowLease is the lease of the merge window's passes, and rehearsalPassLines are the
+// lines that end each pass a process tries: each of the merge window's passes logs one of them.
+const rehearsalWindowLease = "merge-window"
+
+var rehearsalPassLines = []string{
+	"dispatch duty: leased pass ran",
+	"dispatch duty: leased pass skipped",
+	"dispatch duty: leased pass cut short by shutdown; its period is left unserved",
+	"dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved",
+}
 
 // deliveryLogWait is how long after the window the read of Cloud Monitoring's failed deliveries
 // reaches: a notification that fails is logged after its alert opens, and its retries later.
 const deliveryLogWait = time.Hour
 
 // rehearsalLogFilter selects the bot's lines in the window from its Dispatch container, in its JSON
-// form and in slog's text form.
+// form and in slog's text form: the pass lines only of the merge window's lease.
 func rehearsalLogFilter(source rehearsalLogSource, since, until time.Time) string {
 	var messages []string
-	for _, message := range []string{rehearsalStarting, rehearsalProfileServed, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
+	for _, message := range []string{rehearsalStarting, rehearsalWindowOn, rehearsalShuttingDown, rehearsalStandstill, rehearsalUntested, rehearsalLeaves} {
 		messages = append(messages, fmt.Sprintf("jsonPayload.message=%q", message), fmt.Sprintf("textPayload:%q", `msg="`+message+`"`))
+	}
+	for _, message := range rehearsalPassLines {
+		messages = append(messages, fmt.Sprintf("(jsonPayload.message=%q AND jsonPayload.lease=%q)", message, rehearsalWindowLease),
+			fmt.Sprintf("(textPayload:%q AND textPayload:%q)", `msg="`+message+`"`, "lease="+rehearsalWindowLease))
 	}
 	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.cluster_name=%q AND `+
 		`resource.labels.namespace_name=%q AND resource.labels.container_name=%q AND timestamp>=%q AND timestamp<=%q AND (%s)`,
 		source.Project, source.Cluster, source.Namespace, source.Container, since.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano),
 		strings.Join(messages, " OR "))
+}
+
+// alertsReadAt adds to the alerts read the time the check asked for them: an alert may still open
+// for a line until pageWait after it, so an absence counts only in a read asked after that.
+func alertsReadAt(answer json.RawMessage, err error, asked time.Time) (json.RawMessage, error) {
+	if err != nil {
+		return nil, err
+	}
+	var alerts map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &alerts); err != nil || alerts == nil {
+		return nil, fmt.Errorf("%s: the answer is no JSON object", rehearsalAlertsKey)
+	}
+	alerts["read_at"], _ = json.Marshal(asked)
+	return json.Marshal(alerts)
 }
 
 // googleClient reads Cloud Logging and Cloud Monitoring with a token from tokenCommand.
@@ -508,11 +546,15 @@ func (g *googleClient) call(ctx context.Context, name, method, target string, bo
 
 // googlePages walks a Google list: each page's list key and nextPageToken. An empty page may still
 // name a next page, as Cloud Logging's does while it searches a long range; a page may omit the
-// list key for no rows, and a list key that holds null is no list.
+// list key for no rows, and a list key that holds null is no list. Cloud Monitoring's pages name
+// totalSize, which its API documents as an estimate that may change from page to page: a list whose
+// pages hold fewer rows than a page estimated may be partial, and an absence read from it would be
+// no evidence, so it is refused. More rows than the estimate is a whole list by its page tokens.
 func googlePages(name, key string, page func(token string) ([]byte, error)) (json.RawMessage, error) {
 	rows := []json.RawMessage{}
 	seen := map[string]bool{}
 	token := ""
+	estimate := 0
 	for n := 1; ; n++ {
 		b, err := page(token)
 		if err != nil {
@@ -529,6 +571,13 @@ func googlePages(name, key string, page func(token string) ([]byte, error)) (jso
 			}
 			rows = append(rows, more...)
 		}
+		if raw, named := answer["totalSize"]; named {
+			var size int
+			if err := json.Unmarshal(raw, &size); err != nil || size < 0 {
+				return nil, fmt.Errorf("%s: totalSize is %s, not a count of rows", name, raw)
+			}
+			estimate = max(estimate, size)
+		}
 		var next string
 		if raw, named := answer["nextPageToken"]; named {
 			if err := json.Unmarshal(raw, &next); err != nil {
@@ -536,6 +585,9 @@ func googlePages(name, key string, page func(token string) ([]byte, error)) (jso
 			}
 		}
 		if next == "" {
+			if len(rows) < estimate {
+				return nil, fmt.Errorf("%s: a page estimates %d rows, and the pages hold %d, so the list may be partial", name, estimate, len(rows))
+			}
 			return json.Marshal(map[string][]json.RawMessage{key: rows})
 		}
 		if seen[next] {

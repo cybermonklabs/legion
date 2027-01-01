@@ -9,7 +9,12 @@ tree from the files it holds, with their modes, so a tree matches exactly where 
 
 good.json holds no record of a run's attempts: that record is t-second-run's, and no bot code
 writes it yet. The check reads that part UNKNOWN, and so does each fact only the fault proxy's log
-holds.
+holds, and whether the page reached Slack past the channel's Pub/Sub topic, which only the alert
+sink's log holds.
+
+The bot restarts as Dispatch's rolling update of its two pods: each old pod runs the merge window's
+passes (the landing runs in one) until it shuts down, and each new pod starts and logs "dispatch:
+merge window on" for the repository. The alerts answer holds the time the check read the alerts.
 """
 
 import hashlib
@@ -27,7 +32,6 @@ STANDSTILL = "dispatch: merge bot: landing stands still"
 UNTESTED = "dispatch: merge bot: a merge gave an untested tree"
 LEAVES = "dispatch: merge bot: a member leaves its landing"
 STARTING = "dispatch: starting"
-PROFILE = "dispatch: merge bot profile served"
 WINDOW_ON = "dispatch: merge window on"
 SHUTDOWN = "dispatch: shutting down"
 LEASE_RAN = "dispatch duty: leased pass ran"
@@ -150,14 +154,15 @@ def render(**v):
     # The comments on each pull request (GitHub's issue comments), and each pull request's events.
     pull_comments = {}
     pull_events = {}
-    # The files of each staged head: the check reads the planted file from the head's commit.
+    # The files of a staged head that the case records: the check reads the planted file from the
+    # staging's chain, so only a case that shows a head's files records them.
     head_files = {}
     since = v.get("since", SINCE)
     until = v.get("until", UNTIL)
     refusal = REFUSAL
     # The bot's restart, a rolling one: the old pods run the merge window's passes until each shuts
-    # down, and the new pods start, serve the merge bot's profile and start the merge window for the
-    # repository. A container that restarts keeps its pod.
+    # down, and the new pods start and start the merge window for the repository. A container that
+    # restarts keeps its pod.
     shift = 120 if v.get("restart_after_staging_ended") else 0
 
     def rt(hms):
@@ -195,9 +200,6 @@ def render(**v):
         for n, h in members:
             files = apply(files, member_files(n))
             parent = w.commit("%s chain %d" % (name, n), files, parent, "merge bot staging: %s (#%d)\n" % (h, n))
-            # The pull request's head holds its change on the first main; an older head of #201
-            # holds only its change file.
-            head_files.setdefault(h, apply(w.files[main0], change(n) if h == head(201, "-old") else member_files(n)))
         s = {
             "id": sid, "group_id": uid("group " + group), "half_of": uid(half_of) if half_of else None,
             "base_sha": base, "sha": parent, "tree": tree(files), "started_at": at(started),
@@ -335,12 +337,9 @@ def render(**v):
             line(start, "INFO", STARTING, processor="unknown", pod=pod,
                  container="dispatch-migrate" if v.get("restart_other_container") and i == 0 else "envoy-dispatch")
             if not v.get("restart_start_not_completed"):
-                served = seconds_after("10:08:26", 2 * i) if v.get("restart_served_after_merges") else seconds_after(start, 20)
-                other = v.get("restart_profile_other_repo")
-                line(served, "INFO", PROFILE, repository="cybermonklabs/other-repository" if other else REPO, profile="merge-bot-land", pod=pod)
-                if not v.get("restart_bot_not_started"):
-                    on = "cybermonklabs/other-repository" if other or v.get("restart_window_on_other_repo") else REPO
-                    line(seconds_after(served, 1), "INFO", WINDOW_ON, repositories=[on], merge_bot_modes={on: "land"}, pod=pod)
+                on_at = seconds_after("10:08:27", 2 * i) if v.get("restart_served_after_merges") else seconds_after(start, 21)
+                on = "cybermonklabs/other-repository" if v.get("restart_window_on_other_repo") else REPO
+                line(on_at, "INFO", WINDOW_ON, repositories=[on], merge_bot_modes={on: "land"}, pod=pod)
             lease(seconds_after(start, 50), pod)
             lease("11:50:00", pod)
     before = tip[0]
@@ -470,7 +469,7 @@ def render(**v):
     run(9201, s2a["sha"], attempts)
     if v.get("planted_inherited"):
         # #202's head is stacked on #201's, so it holds the planted file too: its staging commit adds nothing.
-        head_files[head(202)] = apply(head_files[head(202)], {PLANTED: [FILE, blob(PLANTED)]})
+        head_files[head(202)] = apply(w.files[main0], dict(member_files(201), **member_files(202)))
     first_test = "success" if v.get("second_run_first_passed") else "failure"
     jobs[(9201, 1)] = [job(92011, "test", 1, first_test, "10:40:30", "10:43:50"), job(92012, "lint", 1, "success", "10:40:30", "10:41:30")]
     if v.get("second_run_job_names_repeat"):
@@ -736,7 +735,7 @@ def render(**v):
             put("github commit " + c, error="GitHub GET /repos/%s/git/commits/%s: HTTP 502" % (REPO, c))
         else:
             put("github commit " + c, body)
-    # Each staged head, and each staging's base, with its tree.
+    # A staged head the case shows, and each staging's base, with its tree.
     for h, files in head_files.items():
         put("github commit " + h, {"sha": h, "tree": {"sha": tree(files)}, "parents": [{"sha": main0}], "message": "a change of the rehearsal"})
         put("github tree " + tree(files), tree_answer(files))
@@ -963,9 +962,7 @@ CASES = {
     "restart-other-head": ({"restart_other_head": True}, "After the restart, #103 merges at a head other than its tested head."),
     "restart-other-container": ({"restart_other_container": True}, "The first new pod's dispatch: starting line is from another container than the bot's."),
     "restart-start-not-completed": ({"restart_start_not_completed": True}, "The new pods log dispatch: starting and no line that the merge bot started."),
-    "restart-profile-other-repo": ({"restart_profile_other_repo": True}, "The new pods serve the merge bot's profile and start the merge window only for another repository."),
-    "restart-window-on-other-repo": ({"restart_window_on_other_repo": True}, "The new pods serve the merge bot's profile for the repository, and start the merge window only for another repository."),
-    "restart-bot-not-started": ({"restart_bot_not_started": True}, "The new pods serve the merge bot's profile for the repository and log no line that the merge window started."),
+    "restart-window-on-other-repo": ({"restart_window_on_other_repo": True}, "The new pods start and start the merge window only for another repository."),
     "restart-served-after-merges": ({"restart_served_after_merges": True}, "The new pods start the merge bot for the repository only after group 1's members merged."),
     "restart-replica-ran-on": ({"restart_replica_ran_on": True}, "One old pod shuts down and the other runs the merge window's passes on through the landing: the bot did not restart."),
     "restart-old-pod-silent": ({"restart_old_pod_silent": True}, "One old pod logs no line after the landing began and no line that it stopped: whether the bot restarted is unknown."),

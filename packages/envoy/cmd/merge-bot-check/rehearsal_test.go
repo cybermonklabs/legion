@@ -147,9 +147,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
 		{"restart-other-container", 1, []string{"FAIL: restart:", "lacks a restart"}},
 		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
-		{"restart-profile-other-repo", 1, []string{"FAIL: restart:", "lacks a restart", "merge window on"}},
 		{"restart-window-on-other-repo", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
-		{"restart-bot-not-started", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
 		{"restart-replica-ran-on", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "dispatch-2"}},
 		{"restart-old-pod-silent", 3, []string{"UNKNOWN: restart:", "dispatch-2", "no line that it stopped"}},
 		{"restart-served-after-merges", 1, []string{"FAIL: restart:", "lacks a restart during a landing"}},
@@ -401,18 +399,20 @@ func standInKey(t *testing.T, record rehearsalRecord, req *http.Request) string 
 
 var recordedStatus = regexp.MustCompile(`HTTP (\d{3})`)
 
-// standInBody is the body GitHub or Dispatch serves for a recorded answer: a list read as the
-// list's pages, whole in one page.
+// standInBody is the body GitHub, Dispatch or Cloud Monitoring serves for a recorded answer: a list
+// read as the list's pages, whole in one page, and the alerts as alerts.list serves them, with
+// their total size and without the time the check read them at.
 func standInBody(t *testing.T, key string, answer json.RawMessage) []byte {
 	t.Helper()
-	if strings.HasSuffix(key, " files") {
-		var files struct {
-			Files json.RawMessage `json:"files"`
+	if key == rehearsalAlertsKey {
+		var alerts struct {
+			Alerts []json.RawMessage `json:"alerts"`
 		}
-		if err := json.Unmarshal(answer, &files); err != nil || len(files.Files) == 0 {
-			t.Fatalf("%s holds no files: %s", key, answer)
+		if err := json.Unmarshal(answer, &alerts); err != nil || alerts.Alerts == nil {
+			t.Fatalf("%s holds no alerts: %s", key, answer)
 		}
-		answer = files.Files
+		body, _ := json.Marshal(map[string]any{"alerts": alerts.Alerts, "totalSize": len(alerts.Alerts)})
+		return body
 	}
 	var pages listPages
 	if !strings.HasPrefix(key, "github ") || json.Unmarshal(answer, &pages) != nil || pages.Source == "" || pages.Rows == nil {
@@ -496,6 +496,11 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 					t.Errorf("the live run read %q, which case %s does not hold: %s", key, tc.name, read.Error)
 					continue
 				}
+				if key == rehearsalAlertsKey {
+					// The live run adds the time it asked for the alerts.
+					read.Answer = withoutReadAt(t, read.Answer, true)
+					wantRead.Answer = withoutReadAt(t, wantRead.Answer, false)
+				}
 				if read.Error != wantRead.Error || !sameJSON(t, read.Answer, wantRead.Answer) {
 					t.Errorf("the live run recorded %q as %s %s, and the case holds %s %s", key, read.Answer, read.Error, wantRead.Answer, wantRead.Error)
 				}
@@ -513,6 +518,23 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutReadAt removes read_at from a recorded alerts answer; where the answer must hold it, a
+// time that is not in the future must be there.
+func withoutReadAt(t *testing.T, answer json.RawMessage, must bool) json.RawMessage {
+	t.Helper()
+	var alerts map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &alerts); err != nil {
+		t.Fatalf("the alerts answer is no JSON object: %s", answer)
+	}
+	var at time.Time
+	if err := json.Unmarshal(alerts["read_at"], &at); must && (err != nil || at.IsZero() || at.After(time.Now())) {
+		t.Errorf("the live run's alerts answer holds read_at %s, not the time it read them at", alerts["read_at"])
+	}
+	delete(alerts, "read_at")
+	out, _ := json.Marshal(alerts)
+	return out
 }
 
 // A record of one repository, replayed with --repo naming another, is no record of that repository:
@@ -641,7 +663,8 @@ func TestRehearsalLogFilterNamesTheSourceAndExactBounds(t *testing.T) {
 }
 
 // A Google list whose list key is null is no list: it reads as an error, where an empty list reads
-// as no rows.
+// as no rows. A list whose pages hold fewer rows than Cloud Monitoring's estimate of its size may be
+// partial, and reads as an error; one that holds as many or more is whole.
 func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
 	t.Parallel()
 	page := func(body string) func(string) ([]byte, error) {
@@ -653,12 +676,14 @@ func TestRehearsalGooglePagesRefusesANullList(t *testing.T) {
 	if got, err := googlePages("list", "entries", page(`{"entries":[]}`)); err != nil || string(got) != `{"entries":[]}` {
 		t.Errorf("an empty list reads %s, %v", got, err)
 	}
-	// Cloud Monitoring's lists name their whole size: a list whose pages hold fewer rows is partial.
 	if _, err := googlePages("list", "alerts", page(`{"alerts":[],"totalSize":3}`)); err == nil {
-		t.Error("a list of 3 rows whose pages hold none reads with no error")
+		t.Error("a list estimated at 3 rows whose pages hold none reads with no error")
 	}
 	if got, err := googlePages("list", "alerts", page(`{"alerts":[{"name":"a"}],"totalSize":1}`)); err != nil || string(got) != `{"alerts":[{"name":"a"}]}` {
 		t.Errorf("a whole list of 1 row reads %s, %v", got, err)
+	}
+	if got, err := googlePages("list", "alerts", page(`{"alerts":[{"name":"a"},{"name":"b"}],"totalSize":1}`)); err != nil || string(got) != `{"alerts":[{"name":"a"},{"name":"b"}]}` {
+		t.Errorf("a list of 2 rows estimated at 1 reads %s, %v", got, err)
 	}
 }
 
