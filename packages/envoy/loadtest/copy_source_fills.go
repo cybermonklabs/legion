@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,20 +15,199 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const copyStepVectorFill = "vector fill start"
+const (
+	copyStepVectorFill     = "vector fill start"
+	copyStepKeyFill        = "key fill start"
+	copyStepFillChecks     = "checks set aside for the fill"
+	copyStepScrubServer    = "scrub server"
+	copyStepSourceSessions = "source sessions"
+	copyStepFillLaterKeys  = "key fill of later steps"
+)
+
+// fillScrubbed ends the source's two long fills after the scrub, so that a dump of the scrubbed copy carries the
+// vectors and the stored keys, and no copy restored from it writes them again.
+func (mp *copyMultiplier) fillScrubbed(ctx context.Context, logger *log.Logger, opts copyOptions) error {
+	left, err := mp.fillsLeft(ctx)
+	if err != nil || len(left) == 0 {
+		return err
+	}
+	// The fills write to tables whose statistics the scrub's end renewed, so the run renews them again.
+	if _, err := mp.db.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where copy_id = $1 and step = $2`, mp.progress.copyID, copyStepScrubStatistics); err != nil {
+		return fmt.Errorf("forget the statistics from before the source's fills: %w", err)
+	}
+	if err := mp.setFillChecksAside(ctx); err != nil {
+		return err
+	}
+	if err := mp.fillVectors(ctx, logger); err != nil {
+		return fmt.Errorf("fill the source's meaning vectors: %w", err)
+	}
+	if mp.rec.carriesKeys() {
+		filled, err := mp.progress.done(ctx, copyStepFillKeys, "", 0)
+		if err != nil {
+			return err
+		}
+		if !filled {
+			if err := mp.setFillIndexesAside(ctx, opts); err != nil {
+				return err
+			}
+		}
+		if _, err := mp.runStep(ctx, copyStepKeyFill, "", 0, func(pgx.Tx) error { return nil }); err != nil {
+			return fmt.Errorf("begin the fill of the stored keys: %w", err)
+		}
+		if err := mp.writeStoredKeys(ctx, logger, copyStepFillKeys); err != nil {
+			return err
+		}
+		if err := mp.putFillIndexesBack(ctx, logger, opts); err != nil {
+			return err
+		}
+	}
+	return mp.putFillChecksBack(ctx)
+}
+
+// setFillChecksAside drops each check that a stored row may break, since Postgres tests such a row again when the
+// fill updates it. The record of how to add them back stands exactly as long as they are away, in a dump too.
+func (mp *copyMultiplier) setFillChecksAside(ctx context.Context) error {
+	if _, err := mp.runRecordedStep(ctx, copyStepFillChecks, "", 0, func(tx pgx.Tx) ([]byte, error) {
+		var removals, definitions []string
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(removal order by removal), '{}'), coalesce(array_agg(definition order by definition), '{}')
+			from (`+copyConstraintsAside+` and contype = 'c') c`).Scan(&removals, &definitions); err != nil {
+			return nil, err
+		}
+		if err := runStatements(ctx, tx, removals); err != nil {
+			return nil, err
+		}
+		return json.Marshal(definitions)
+	}); err != nil {
+		return fmt.Errorf("set aside the checks that a stored row may break: %w", err)
+	}
+	return nil
+}
+
+func (mp *copyMultiplier) putFillChecksBack(ctx context.Context) error {
+	if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error {
+		var definitions []string
+		err := tx.QueryRow(ctx, `delete from public.loadtest_copy_progress where copy_id = $1 and step = $2 returning record`, mp.progress.copyID, copyStepFillChecks).Scan(&definitions)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return runStatements(ctx, tx, definitions)
+	}); err != nil {
+		return fmt.Errorf("add back the checks that the fill set aside: %w", err)
+	}
+	return nil
+}
+
+// fillsLeft names what -fill-source has not ended on the source.
+func (mp *copyMultiplier) fillsLeft(ctx context.Context) ([]string, error) {
+	var left []string
+	aside, err := mp.progress.done(ctx, copyStepFillChecks, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	if aside {
+		left = append(left, "the checks that the fill set aside")
+	}
+	if aside, err = mp.progress.done(ctx, copyStepFillIndexes, "", 0); err != nil {
+		return nil, err
+	}
+	if aside {
+		left = append(left, "the indexes that the fill set aside")
+	}
+	done, err := mp.db.MeaningVectorsFillDone(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !done {
+		left = append(left, "the fill of meaning_vectors")
+	}
+	if !mp.rec.carriesKeys() {
+		return left, nil
+	}
+	if done, err = mp.progress.done(ctx, copyStepFillKeys, "", 0); err != nil || done {
+		return left, err
+	}
+	var ended int
+	var steps []string
+	if err := mp.db.Pool.QueryRow(ctx, `select count(*) filter (where done_at is not null), coalesce(array_agg(table_name order by table_name) filter (where done_at is null), '{}')
+		from public.key_fills`).Scan(&ended, &steps); err != nil {
+		return nil, fmt.Errorf("read which steps of the key fill have ended: %w", err)
+	}
+	keys := "the fill of the stored keys"
+	if ended > 0 || len(steps) > 0 {
+		keys += fmt.Sprintf(" (%d steps have ended; begun and not ended: %s)", ended, cmp.Or(strings.Join(steps, ", "), "none"))
+	}
+	return append(left, keys), nil
+}
+
+// copyServerSQL names the server and the database in it. A copy of the disk keeps both names, and a database
+// restored from a dump has another.
+const copyServerSQL = `select jsonb_build_object('system', system_identifier::text, 'database', (select oid::bigint from pg_database where datname = current_database())) from pg_control_system()`
+
+// recordScrubServer keeps where the scrub ended, for refuseUnfilledRestore. A dump carries the record with it.
+func (p copyProgress) recordScrubServer(ctx context.Context) error {
+	if _, err := p.pool.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record) values ($1, $2, '', 0, (`+copyServerSQL+`)) on conflict do nothing`,
+		p.copyID, copyStepScrubServer); err != nil {
+		return fmt.Errorf("record the server of the scrub: %w", err)
+	}
+	return nil
+}
+
+// refuseUnfilledRestore refuses to multiply a restore of a scrubbed copy's dump that lacks a fill of the
+// source: every copy of that dump would do the fill again. The database that the scrub ended on, and a copy of
+// its disk, do the fill here once.
+func (mp *copyMultiplier) refuseUnfilledRestore(ctx context.Context) error {
+	mapped, err := mp.progress.done(ctx, copyStepMaps, "", 0)
+	if err != nil || mapped {
+		return err
+	}
+	var moved bool
+	if err := mp.db.Pool.QueryRow(ctx, `select exists (select from public.loadtest_copy_progress where copy_id = $1 and step = $2 and record <> (`+copyServerSQL+`))`,
+		mp.progress.copyID, copyStepScrubServer).Scan(&moved); err != nil {
+		return fmt.Errorf("read whether the scrub ended on this database: %w", err)
+	}
+	if !moved {
+		return nil
+	}
+	left, err := mp.fillsLeft(ctx)
+	if err != nil || len(left) == 0 {
+		return err
+	}
+	return fmt.Errorf("copy %q was restored from the dump of a scrubbed copy, and its source lacks %s: each copy of that dump would do this again. "+
+		"Restore a dump that was taken after -scrub-only -fill-source had ended, or run the copy with -scrub-only -fill-source here first", mp.progress.copyID, strings.Join(left, " and "))
+}
 
 // fillSource does, on the source's rows alone, the work that a server would do on every replica's: the fill of
 // meaning_vectors and the builds of the indexes that a migration declares and leaves to a server. Each replica then
 // takes its vectors over with its rows. The multiply builds again only the indexes that it found, so one that it
 // drops is built here too. A copy that has its maps has listed the vectors that its replicas take, so a fill after
-// that would write some replicas' vectors twice.
-func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger) error {
+// that would write some replicas' vectors twice. What fillScrubbed began ends here too: its record of each
+// step of the stored keys stands in the schema that the maps drop, and the multiply records the checks and the
+// indexes that it finds.
+func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger, opts copyOptions) error {
 	mapped, err := mp.progress.done(ctx, copyStepMaps, "", 0)
 	if err != nil || mapped {
 		return err
 	}
 	if err := mp.fillVectors(ctx, logger); err != nil {
 		return fmt.Errorf("fill the source's meaning vectors: %w", err)
+	}
+	begun, err := mp.progress.done(ctx, copyStepKeyFill, "", 0)
+	if err != nil {
+		return err
+	}
+	if begun {
+		if err := mp.writeStoredKeys(ctx, logger, copyStepFillKeys); err != nil {
+			return err
+		}
+	}
+	if err := mp.putFillIndexesBack(ctx, logger, opts); err != nil {
+		return err
+	}
+	if err := mp.putFillChecksBack(ctx); err != nil {
+		return err
 	}
 	owed, err := mp.db.OwedIndexes(ctx)
 	if err != nil || len(owed) == 0 {

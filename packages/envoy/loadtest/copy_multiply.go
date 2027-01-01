@@ -550,44 +550,20 @@ $f$;
 create function loadtest_copy.idsa(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.ids(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
-create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
-	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
-$f$;
-create function loadtest_copy.xs(t text) returns text language sql immutable strict as $f$
-	select array_to_string(array(select repeat('x', octet_length(l)) from unnest(string_to_array(t, E'\n')) with ordinality u(l, n) order by n), E'\n')
-$f$;
-create function loadtest_copy.xtitle(t text) returns text language sql immutable strict as $f$
-	select coalesce((select m[1] || loadtest_copy.xs(m[2]) || m[3]
-		from regexp_match(t, '^(.*?session \S+ \()(.*)(\) (does not advertise |sent a delivery mode that cannot be read unambiguously).*)$') m), t)
-$f$;
-create function loadtest_copy.delivery(kind text, p jsonb) returns jsonb language sql immutable strict as $f$
-	select case when kind in ` + copyDeliveryEventTypes + ` and jsonb_typeof(p) = 'object'
-		then p || jsonb_strip_nulls(jsonb_build_object('title', loadtest_copy.xs(p ->> 'title'), 'error', loadtest_copy.xtitle(p ->> 'error')))
-		else p end
-$f$;
-create function loadtest_copy.origin(o jsonb) returns jsonb language sql immutable as $f$
-	select coalesce(jsonb_object_agg(k.key, case when jsonb_typeof(k.value) = 'string'
-		then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
-		else k.value end), '{}'::jsonb)
-	from jsonb_each(o) k
-$f$;
-create function loadtest_copy.origins(p jsonb) returns jsonb language plpgsql immutable as $f$
+-- ids takes no key that follows a letter or a digit, and an escape of JSON text, such as \n, ends in one. So a
+-- character that JSON text never holds stands after each escape while ids reads it.
+create function loadtest_copy.idsjt(j text, rr integer) returns text language plpgsql stable as $f$
 begin
-	case jsonb_typeof(p)
-	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, case
-			when k.key = 'origin' and jsonb_typeof(k.value) = 'object' and jsonb_typeof(p -> 'kind') = 'string' then loadtest_copy.origin(k.value)
-			when k.key = 'token_name' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
-			else loadtest_copy.origins(k.value) end), '{}'::jsonb) from jsonb_each(p) k);
-	when 'array' then
-		return (select coalesce(jsonb_agg(loadtest_copy.origins(a.value) order by a.o), '[]'::jsonb)
-			from jsonb_array_elements(p) with ordinality a(value, o));
-	else
-		return p;
-	end case;
+	if j ~ '\\(u[0-9a-f]{4}|[bfnrt])[A-Z][A-Z0-9]{1,9}[-/]' then
+		return replace(loadtest_copy.ids(regexp_replace(j, '\\(u[0-9a-f]{4}|.)', '\\\1' || chr(1), 'g'), rr), chr(1), '');
+	end if;
+	return loadtest_copy.ids(j, rr);
 end
 $f$;
-` + copyTimeFunctionsSQL
+create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
+	select loadtest_copy.idsjt($1::text, $2)::jsonb
+$f$;
+` + copyMaskFunctionsSQL + copyTimeFunctionsSQL
 
 func copyEventPayloadFunctionsSQL() string {
 	return `
@@ -682,6 +658,11 @@ $f$;
 create function loadtest_copy.targeta(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.target(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
+-- A fact's value can be JSON as text. An answer is a person's plain text, whatever it looks like.
+create function loadtest_copy.factvalue(kind text, v text, r integer) returns text language sql stable as $f$
+	select case when $1 <> ` + store.QuoteLiteral(graphstore.TupleAnswer) + ` and $2 ~ '^[[{]' and pg_input_is_valid($2, 'json')
+		then loadtest_copy.idsjt($2, $3) else loadtest_copy.ids($2, $3) end
+$f$;
 create function loadtest_copy.node(text, text, integer) returns text language sql stable as $f$
 	select case when $1 = ` + sessionKind + ` then loadtest_copy.ses($2, $3)
 		when $1 = ` + store.QuoteLiteral(graphstore.KindPage) + ` and starts_with($2, ` + sessionPage + `)
@@ -759,7 +740,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	logger := newLogger("copy")
-	if err := mp.fillSource(ctx, logger); err != nil {
+	if err := mp.fillSource(ctx, logger, opts); err != nil {
 		return err
 	}
 
@@ -784,14 +765,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			}
 		}
 	}
-	titleCheck, err := startCopyTitleCheck(ctx, database.Pool, progress, rec, logger)
-	if err != nil {
-		return err
-	}
 	if err := mp.shiftTimes(ctx, logger); err != nil {
-		return err
-	}
-	if err := titleCheck.run(ctx, database.Pool, opts.TitleCheckAccept); err != nil {
 		return err
 	}
 	if err := mp.finishSeed(ctx); err != nil {
@@ -818,6 +792,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			if err := mp.reserveNumbers(ctx, tables); err != nil {
 				return err
 			}
+		}
+		if err := mp.listOwnReviewPins(ctx); err != nil {
+			return err
 		}
 		if err := mp.cutReplicas(ctx, opts, tables); err != nil {
 			return err
@@ -904,7 +881,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return err
 		}
 	}
-	if err := mp.vacuumLarge(ctx, logger); err != nil {
+	if err := mp.vacuumLarge(ctx, logger, cmp.Or(opts.VacuumFrom, copyWriteShardBytes)); err != nil {
 		return err
 	}
 	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
@@ -915,7 +892,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return err
 		}
 	}
-	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
+	logger.Printf("the schema %s is gone, which the title check left out of its count", copyScratchSchema)
 	return nil
 }
 
@@ -998,6 +975,7 @@ func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table strin
 	if err != nil || done {
 		return false, err
 	}
+	began := time.Now()
 	tx, err := mp.db.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -1013,7 +991,19 @@ func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table strin
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
+	newLogger("copy").Print(stepEnded(step, table, replica, time.Since(began)))
 	return true, nil
+}
+
+func stepEnded(step, table string, replica int, took time.Duration) string {
+	line := "step " + step
+	if table != "" {
+		line += " of " + table
+	}
+	if replica > 0 {
+		line += fmt.Sprintf(", replica %d,", replica)
+	}
+	return line + fmt.Sprintf(" ended in %.3f s", took.Seconds())
 }
 
 const copyIssueHash = `encode(sha256(convert_to(%s, 'UTF8')), 'hex')`
@@ -1304,7 +1294,7 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context, logger *log.Logger) er
 		began := time.Now()
 		shifted, err := mp.shiftTable(ctx, table)
 		if err != nil {
-			return err
+			return fmt.Errorf("shift the times of %s: %w", table, err)
 		}
 		if took := time.Since(began); shifted && took >= time.Second {
 			logger.Printf("%s: %s in %s", copyStepShift, table, took.Round(time.Millisecond))
@@ -1325,85 +1315,72 @@ func (mp *copyMultiplier) largestFirst(ctx context.Context) ([]string, error) {
 }
 
 func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, error) {
-	shift := mp.rec.TimeShiftSeconds
-	rule, ok := copyRules[table]
-	if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
+	if !copyKeepsRows(table) {
 		return false, nil
 	}
-	bound := ""
-	if shift >= 1 || shift <= -1 {
-		bound = "$1"
-	}
-	var sets, origins, held []string
-	for _, c := range mp.meta[table].Columns {
-		col := quoteIdent(c.Name)
-		switch out, origin, timed := copyShifted(table, c, col, bound); {
-		case timed && c.TimeTZ && rule.OwnTimes:
-			sets = append(sets, col+" = "+mp.rec.ownTimeSQL(col, out))
-		case timed:
-			sets = append(sets, col+" = "+out)
-		case origin != "":
-			origins = append(origins, col+" = "+out)
-			held = append(held, origin)
-		}
-	}
-	if len(sets) == 0 && len(origins) == 0 {
+	sets, args := mp.timeSets(table, copyRules[table].OwnTimes)
+	if len(sets) == 0 {
 		return false, nil
-	}
-	args := []any{shift}
-	if rule.OwnTimes {
-		args = append(args, mp.rec.ownTimeArgs()...)
 	}
 	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
-		if table == "delivery_session_groups" {
-			if err := writeCopyGroupWords(ctx, tx); err != nil {
-				return err
-			}
+		if len(args) == 0 {
+			return nil
 		}
-		switch {
-		case len(sets) == 0:
-			return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
-		case bound != "":
-			return shiftTableTimes(ctx, tx, table, append(sets, origins...), "", args...)
-		case len(origins) > 0:
-			return shiftTableTimes(ctx, tx, table, origins, "")
-		}
-		return nil
+		return updateWithoutTriggers(ctx, tx, table, sets, "", args...)
 	})
 }
 
-func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
+// timeSets gives what moves the times of a table's rows, where own says that a server on the copy can have
+// written some of them (ownTimeSQL). There are no arguments where the shift is under a second and moves none.
+func (mp *copyMultiplier) timeSets(table string, own bool) (sets []string, args []any) {
+	shift, bound := mp.rec.TimeShiftSeconds, ""
+	if shift >= 1 || shift <= -1 {
+		bound = "$1"
+	}
+	for _, c := range mp.meta[table].Columns {
+		col := quoteIdent(c.Name)
+		out, timed := copyShifted(table, c, col, bound)
+		if !timed {
+			continue
+		}
+		if c.TimeTZ && own {
+			out = mp.rec.ownTimeSQL(col, out)
+		}
+		sets = append(sets, col+" = "+out)
+	}
+	if bound == "" {
+		return sets, nil
+	}
+	args = []any{shift}
+	if own {
+		args = append(args, mp.rec.ownTimeArgs()...)
+	}
+	return sets, args
+}
+
+// copyKeepsRows says whether the copy holds the source's rows of a table.
+func copyKeepsRows(table string) bool {
+	rule, ok := copyRules[table]
+	return ok && rule.Table != copyRuleOmit && rule.Table != copyRuleOwed && table != "schema_migrations"
+}
+
+func copyShifted(table string, c copyColumn, expr, shift string) (out string, timed bool) {
 	if shift != "" {
-		unshifted, _, _ := copyShifted(table, c, expr, "")
-		if moved, ok := copyTimesMoved(table, c, unshifted, shift); ok {
-			return moved, "", true
+		if moved, ok := copyTimesMoved(table, c, expr, shift); ok {
+			return moved, true
 		}
 	}
 	switch {
 	case c.Generated:
 	case c.TimeTZ && shift == "":
-		return expr, "", true
+		return expr, true
 	case table == "priority_members" && c.Name == "newest_event_hour":
 		return `case when last_seq > 0 and last_event_at_seq = last_seq
-			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
+			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, true
 	case c.TimeTZ:
-		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-	case table == "events" && c.Name == "payload":
-		out, origin = copyOriginRewrite(expr, c.UDT)
-		kind := quoteIdent("type")
-		return "loadtest_copy.delivery(" + kind + ", " + out + ")", "(" + origin + ") or " + kind + " in " + copyDeliveryEventTypes, false
-	case (c.UDT == "json" || c.UDT == "jsonb") && copyOriginColumn(table, c.Name):
-		out, origin = copyOriginRewrite(expr, c.UDT)
-		return out, origin, false
-	case copyOriginTexts[table][c.Name] != "":
-		return copyOriginTexts[table][c.Name] + "(" + expr + ")", expr + " is not null", false
-	case table == "delivery_session_groups" && c.Name == "name":
-		return "(select w.word from loadtest_group_words w where w.id = delivery_session_groups.id)", expr + " is not null", false
-	case c.Name == "to_id" && copyRules[table].ValueTuplesOf != "":
-		out, origin = copyValueOriginRewrite(expr)
-		return out, origin, false
+		return "(" + expr + ") + make_interval(secs => " + shift + ")", true
 	}
-	return expr, "", false
+	return expr, false
 }
 
 func copyShiftLiteral(shift float64) string {
@@ -1413,7 +1390,9 @@ func copyShiftLiteral(shift float64) string {
 	return ""
 }
 
-func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, where string, args ...any) error {
+// updateWithoutTriggers updates a table's rows with its triggers off, and turns them on again in the same
+// transaction.
+func updateWithoutTriggers(ctx context.Context, tx pgx.Tx, table string, sets []string, where string, args ...any) error {
 	type userTrigger struct {
 		Name, Enabled string
 	}
@@ -1432,7 +1411,7 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 	}
 	if len(triggers) == 0 {
 		if _, err := tx.Exec(ctx, update, args...); err != nil {
-			return fmt.Errorf("shift times of %s: %w", table, err)
+			return fmt.Errorf("update %s: %w", table, err)
 		}
 		return nil
 	}
@@ -1464,11 +1443,11 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 			}
 			switch {
 			case i < len(triggers):
-				firstErr = fmt.Errorf("disable trigger %s of %s for the shift: %w", triggers[i].Name, table, err)
+				firstErr = fmt.Errorf("disable trigger %s of %s: %w", triggers[i].Name, table, err)
 			case i == len(triggers):
-				firstErr = fmt.Errorf("shift times of %s: %w", table, err)
+				firstErr = fmt.Errorf("update %s: %w", table, err)
 			default:
-				firstErr = fmt.Errorf("enable trigger %s of %s after the shift: %w", triggers[i-len(triggers)-1].Name, table, err)
+				firstErr = fmt.Errorf("enable trigger %s of %s: %w", triggers[i-len(triggers)-1].Name, table, err)
 			}
 		}
 	}
@@ -1535,15 +1514,18 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "loadtest_copy.sesj(loadtest_copy.idsj(t.attributes, $1), $1)", true
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
-			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.factvalue(t.kind, t.to_id, $1) end`, true
 	case copyReportAnswers[table] && c.Name == "request_key":
 		return "t.request_key || '-r' || $1::integer", true
 	case copyReportAnswers[table] && c.Name == "key_owner":
 		return copyAnswerOwnerSQL, true
 	case table == "graph_nodes" && c.Name == "id":
 		return "loadtest_copy.node(t.kind, t.id, $1)", true
-	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
-		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
+	case table == "graph_tuples" && c.Name == "from_id":
+		return "loadtest_copy.node(t.from_kind, t.from_id, $1)", true
+	case table == "graph_tuples" && c.Name == "to_id":
+		return `case when t.to_kind = 'value' then loadtest_copy.factvalue(t.kind, t.to_id, $1)
+			else loadtest_copy.node(t.to_kind, t.to_id, $1) end`, true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(copyEmptyOf(table)) {
@@ -1660,7 +1642,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			continue
 		}
 		if len(meta.PK) == 0 && expr != "null" {
-			expr, _, _ = copyShifted(meta.Name, c, expr, shift)
+			// A snapshot taken before its table was masked still holds the sessions' words.
+			masked, _ := copyMasked(meta.Name, c, expr)
+			expr, _ = copyShifted(meta.Name, c, masked, shift)
 		}
 		for i, rc := range remapped {
 			if rc.Name == c.Name {
