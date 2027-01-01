@@ -105,11 +105,15 @@ func Read(ctx context.Context, store *codegraphbases.Store, buckets codegraphbas
 	return found[0], true, nil
 }
 
-// Record creates the run's target record in each bucket of the pair, in the lexical order of
-// the regions, and returns the record that holds. A create refused because a record exists
-// means another attempt recorded first: Record reads that record, returns it, and writes it,
-// not its own, to the later buckets. It returns an error when no bucket created or returned a
-// record, or when two buckets hold different commits or branches.
+// Record creates the run's target record in the two buckets of the pair and returns the record
+// that holds. The bucket of the pair's first region, in lexical order, decides the run: Record
+// creates the record there first, and a create refused because a record exists means another
+// attempt recorded first, so Record reads that record and holds it. Only then does Record create
+// the held record in the other bucket, so that bucket holds no record or the same one, and a
+// later attempt's Record writes a record it lacks. Record returns an error and no commit when the
+// first bucket neither creates nor returns a record, when a read-back after a refused create
+// fails or finds no record that decodes, and when the other bucket holds another commit or
+// branch. When the other bucket refuses the create for another reason, the held record stands.
 func Record(ctx context.Context, store *codegraphbases.Store, buckets codegraphbases.BucketPair, repo, engineHash string, target Target) (Target, error) {
 	name, err := ObjectName(repo, target.RepositoryID, engineHash, target.Run)
 	if err != nil {
@@ -118,47 +122,41 @@ func Record(ctx context.Context, store *codegraphbases.Store, buckets codegraphb
 	if !commitPattern.MatchString(target.Commit) || target.DefaultBranch == "" {
 		return Target{}, errors.New("a run target needs a full commit and a default branch")
 	}
-	var held *Target
-	var errs []error
-	for _, region := range buckets.Regions() {
-		bucket := buckets[region]
-		if bucket == "" {
-			continue
-		}
-		want := target
-		if held != nil {
-			want = *held
-		}
-		err := create(ctx, store, bucket, name, want)
-		if err == nil {
-			if held == nil {
-				held = &want
-			}
-			continue
-		}
-		if !preconditionFailed(err) {
-			errs = append(errs, fmt.Errorf("%s: %w", region, err))
-			continue
-		}
-		recorded, found, err := readRecord(ctx, store, bucket, name, target.RepositoryID, target.Run)
-		if err == nil && !found {
-			err = errors.New("the create found a record that the read did not find")
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", region, err))
-			continue
-		}
-		if held == nil {
-			held = &recorded
-		} else if !sameTarget(*held, recorded) {
-			return Target{}, fmt.Errorf("%w: run %s records commit %s on branch %q in %s, and another bucket holds commit %s on branch %q",
-				codegraphbases.ErrObjectIntegrity, target.Run, recorded.Commit, recorded.DefaultBranch, region, held.Commit, held.DefaultBranch)
-		}
+	regions := buckets.Regions()
+	if len(regions) != 2 || buckets[regions[0]] == "" || buckets[regions[1]] == "" || buckets[regions[0]] == buckets[regions[1]] {
+		return Target{}, errors.New("a run target record needs two distinct buckets")
 	}
-	if held == nil {
-		return Target{}, errors.Join(append([]error{errors.New("no bucket recorded the run target")}, errs...)...)
+	held, _, err := claim(ctx, store, buckets[regions[0]], name, target)
+	if err != nil {
+		return Target{}, fmt.Errorf("%s: %w", regions[0], err)
 	}
-	return *held, nil
+	recorded, lost, err := claim(ctx, store, buckets[regions[1]], name, held)
+	switch {
+	case lost && err != nil:
+		return Target{}, fmt.Errorf("%s: %w", regions[1], err)
+	case lost && !sameTarget(held, recorded):
+		return Target{}, fmt.Errorf("%w: run %s records commit %s on branch %q in %s and commit %s on branch %q in %s",
+			codegraphbases.ErrObjectIntegrity, target.Run, held.Commit, held.DefaultBranch, regions[0], recorded.Commit, recorded.DefaultBranch, regions[1])
+	}
+	return held, nil
+}
+
+func claim(ctx context.Context, store *codegraphbases.Store, bucket, name string, want Target) (Target, bool, error) {
+	err := create(ctx, store, bucket, name, want)
+	if err == nil {
+		return want, false, nil
+	}
+	if !preconditionFailed(err) {
+		return Target{}, false, err
+	}
+	recorded, found, err := readRecord(ctx, store, bucket, name, want.RepositoryID, want.Run)
+	if err == nil && !found {
+		err = errors.New("the create found a record that the read did not find")
+	}
+	if err != nil {
+		return Target{}, true, err
+	}
+	return recorded, true, nil
 }
 
 func sameTarget(a, b Target) bool {
