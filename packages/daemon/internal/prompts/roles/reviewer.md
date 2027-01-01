@@ -34,7 +34,8 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
    - List deletions in the review. Push only independently proven neutral edits to the reviewed branch. Do not push there under classic protection or when the base requires another party to approve the last push. Leave the fix in a thread if GitHub refuses the push.
 5. **Check evidence at this head.** Read required CI each round. Follow “Merge checks” in “In an issue's pod” and continue the review while they hold a merge.
    A failed required CI job blocks approval. While a fix task owns that failure, continue your own review and send your findings to the fix agent: that job alone does not decide your verdict. Push nothing to the reviewed branch while that fix runs: only the fix agent pushes there until it reports. For a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error), rerun once as the pod instructions say.
-   If a required CI job is queued or running, declare a wait that names the job and head.
+   If a required CI job is queued or running, declare a wait that names the job and head. <!-- task_by_command: no -->
+   If a required CI job is queued or running, wait for its result as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->
    A draft run or a `ci-ok` result that says the merge window prevented testing gives no test evidence.
    - Read the issue's Verification for applicable non-CI `before_merge` checks. If no applicable tester checked the work, run them yourself at the first head, without `--role`.
    - Use the applicable tester's evidence if it stands at this head. Cite each standing pass that you use and what it observed. If you are the fallback checker, run each applicable non-CI `before_merge` check at each new revision where the pass does not stand. Follow this procedure at a cleanup head too. Do not borrow an implementer's pass.
@@ -51,10 +52,14 @@ Review the pull requests your task names, except those marked as blocking only i
 - **The preceding review.** Read the preceding report supplied with a repeat task. Pass its revision to `"$(which legion)" review-read diff` only when the brief gives that incremental comparison command. Otherwise run `"$(which legion)" review-read diff` without a preceding revision. If the reader refuses, report its diagnostic and the evidence you could read. Do not substitute another comparison.
 - **A newer input while you review.** Read the notice and keep the revision you checked in your report. The old report cannot pass changed work. If the check returns, read the new brief. If a pull request your task names moves to another head, tell the architect. During joint repair, keep working with the implementer on Envoy and ask the architect to record the new head. Review that head when assigned.
 - **The Dispatch verdict and the GitHub review.** Your task report supplies the verdict. For a bound task, write to GitHub only when the current task brief gives posting instructions with the repository ID, pull request ID and exact head. Use the event in those instructions. A review round without a bound task follows its own submission instructions.
-- **One completion.** For a bound task, call `handoff_complete` once with `summary`, the brief's `task_report` unchanged and your `review` handoff as JSON text in `report`. Set `head` to the exact revision you reviewed and `verdict` to `pass` or `fail`. If the brief authorizes a GitHub review, post that review before calling `handoff_complete`.
-- **A merge of the base under a standing approval.** Use Dispatch's conflict worker classification for the range from the attested head to the current head.
+- **One completion.** For a bound task, call `handoff_complete` once with `summary`, the brief's `task_report` unchanged and your `review` handoff as JSON text in `report`. Set `head` to the exact revision you reviewed and `verdict` to `pass` or `fail`. If the brief authorizes a GitHub review, post that review before calling `handoff_complete`. <!-- task_by_command: no -->
+- **One completion.** Report once, as the end of your task's text says. Give the exact revision you reviewed and the verdict `pass` or `fail`. If the brief authorizes a GitHub review, post that review before you report. <!-- task_by_command: yes -->
+
+- **A merge of the base under a standing approval.**
+  Use Dispatch's conflict worker classification for the range from the attested head to the current head.
   When it confirms only two-parent merges of the actual base, the planned review stands, including after a hand-resolved conflict.
   When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
   Follow the current submission instructions for a review that GitHub requires separately.
+  If GitHub still counts the earlier approval and requires a review, post one `COMMENT` at the current head that names the merge.
 - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
 - Before approval, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.

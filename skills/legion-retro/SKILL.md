@@ -29,7 +29,9 @@ The retro is a task with no phase.
    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
    - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
 2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
+
 3. **Account for review threads and unfinished runs.**
+
    - If the plan assigns no reviewer for this work, read its unresolved review threads.
      Include the URL of each thread that needs a fix in the defect report in step 6.
      After you have a recorded defect ID, reply `Reported as defect <id>: <one line>` in the thread and resolve it.
@@ -42,7 +44,9 @@ The retro is a task with no phase.
    - Search Dispatch with two or three query words. Use `dispatch search --help` for the arguments. Search the repository's docs and the skills and prompts the lesson would change. Drop lessons those sources already hold.
    - Cite a file and symbol or quote the relevant text. Name the commit you read. Do not cite a line number.
 5. **Cross-check the lessons.** Give `task(agent="fresh-reader")` the issue, pull request body, diff and your lessons. Ask it which are wrong or true only here, and which reusable lesson you missed. Use `wait` to read its answer and the goal check's answer if you started one. Drop each point it shows to be wrong or true only here.
-6. **Report each defect.** Use the findings table to decide what needs a defect report.
+
+6. **Report each defect.**
+   Use the findings table to decide what needs a defect report.
    Use the route below for those reports.
 
    - After close, publish the finding to the tree's root architect role topic named in the retro brief.
