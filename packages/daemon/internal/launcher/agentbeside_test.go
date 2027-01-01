@@ -190,7 +190,7 @@ func TestBesideGivesBackBeforeASuspend(t *testing.T) {
 				[ -z "$AGENT_ACP_RESUMED" ] || { echo "$AGENT_ACP_RESUMED" >>"$1/resumed"; exec sleep 600; }
 				echo >>"$1/starts"
 				` + tc.script, "beside", seen}}
-			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
 				process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
 				if err != nil {
 					return err
