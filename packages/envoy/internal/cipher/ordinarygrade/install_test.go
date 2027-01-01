@@ -273,7 +273,8 @@ func TestInstallSharedLaunchOperationIsItsBranchCreation(t *testing.T) {
 
 // The other modes neither read the caller's run nor compare the branch creation's account: a
 // dedicated launch and a migration are admitted with a broker that configures no shared launcher
-// and from an activity that names no account.
+// and from an activity that names no account. One that names a creation run is refused before any
+// read.
 func TestInstallOtherModesIgnoreTheSharedLauncher(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []InstallMode{InstallDedicatedLaunch, InstallPodMigration, InstallOwnerMigration} {
@@ -287,6 +288,13 @@ func TestInstallOtherModesIgnoreTheSharedLauncher(t *testing.T) {
 			}
 			if calls := strings.Join(s.calls, ","); calls != "event,caller,claim" {
 				t.Fatalf("%s evidence sequence = %s, want event,caller,claim", mode, calls)
+			}
+		})
+		t.Run(string(mode)+" with a creation run", func(t *testing.T) {
+			engine, s, actor, req := installTestFixture(mode)
+			req.CreationRunID, req.CreationRunAttempt = 26, 1
+			if got, err := engine.Admit(t.Context(), actor, req); !errors.Is(err, ErrInstallUnverified) || len(s.calls) != 0 {
+				t.Fatalf("%s naming a creation run = %+v, %v, calls %v; want ErrInstallUnverified before any read", mode, got, err, s.calls)
 			}
 		})
 	}
@@ -414,6 +422,7 @@ func TestInstallClaimValidBindsModeToEventType(t *testing.T) {
 		{InstallPodMigration, "push", 0, true},
 		{InstallPodMigration, "branch_creation", 0, false},
 		{InstallPodMigration, "push", installTestLauncher, false},
+		{InstallPodMigration, "push", -1, false},
 		{InstallOwnerMigration, "push", 0, true},
 		{InstallOwnerMigration, "", 0, false},
 	} {
@@ -449,21 +458,22 @@ func TestDecodeInstallRequestClosesJSONShape(t *testing.T) {
 	}
 	body := string(data)
 	for name, invalid := range map[string]string{
-		"duplicate field":       `{"run_uuid":"11111111111111111111111111111111",` + body[1:],
-		"capitalized field":     strings.Replace(body, `"run_uuid"`, `"RUN_UUID"`, 1),
-		"client generation":     `{"generation":123,` + body[1:],
-		"client clearance":      `{"clearance":{},` + body[1:],
-		"client actor":          `{"actor":{},` + body[1:],
-		"wrong mode field":      `{"maker_run_id":null,` + body[1:],
-		"non-canonical key":     strings.Replace(body, `"operation-1"`, `"../operation-1"`, 1),
-		"no operation":          strings.Replace(body, `,"operation_id":"operation-1"`, "", 1),
-		"duplicate push id":     strings.Replace(body, `"push":{`, `"push":{"event_id":999,`, 1),
-		"trailing value":        body + ` {}`,
-		"numeric ID as string":  strings.Replace(body, `"repository_id":21`, `"repository_id":"21"`, 1),
-		"timestamp without UTC": strings.Replace(body, req.Push.Timestamp, strings.TrimSuffix(req.Push.Timestamp, "Z")+"+00:00", 1),
-		"invalid branch":        strings.Replace(body, "refs/heads/main", "refs/heads/branch..other", 1),
-		"oversized body":        fmt.Sprintf("%s%s", strings.Repeat(" ", 20_000), body),
-		"migration with a run":  `{"creation_run_id":26,"creation_run_attempt":1,` + body[1:],
+		"duplicate field":           `{"run_uuid":"11111111111111111111111111111111",` + body[1:],
+		"capitalized field":         strings.Replace(body, `"run_uuid"`, `"RUN_UUID"`, 1),
+		"client generation":         `{"generation":123,` + body[1:],
+		"client clearance":          `{"clearance":{},` + body[1:],
+		"client actor":              `{"actor":{},` + body[1:],
+		"wrong mode field":          `{"maker_run_id":null,` + body[1:],
+		"non-canonical key":         strings.Replace(body, `"operation-1"`, `"../operation-1"`, 1),
+		"no operation":              strings.Replace(body, `,"operation_id":"operation-1"`, "", 1),
+		"duplicate push id":         strings.Replace(body, `"push":{`, `"push":{"event_id":999,`, 1),
+		"trailing value":            body + ` {}`,
+		"numeric ID as string":      strings.Replace(body, `"repository_id":21`, `"repository_id":"21"`, 1),
+		"timestamp without UTC":     strings.Replace(body, req.Push.Timestamp, strings.TrimSuffix(req.Push.Timestamp, "Z")+"+00:00", 1),
+		"invalid branch":            strings.Replace(body, "refs/heads/main", "refs/heads/branch..other", 1),
+		"oversized body":            fmt.Sprintf("%s%s", strings.Repeat(" ", 20_000), body),
+		"migration with a run":      `{"creation_run_id":26,"creation_run_attempt":1,` + body[1:],
+		"migration with a zero run": `{"creation_run_id":0,"creation_run_attempt":0,` + body[1:],
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := DecodeInstallRequest(strings.NewReader(invalid)); !errors.Is(err, ErrInvalidInstallRequest) {
