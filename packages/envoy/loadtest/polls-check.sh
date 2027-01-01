@@ -11,7 +11,7 @@
 # 1, naming the count, when one is short of the seed's: the block asks on the seeded block specs,
 # the standing copied_from tuples on the seeded copy documents, the reply chains by depth, the asks
 # and the messages. Then it reads each seeded answers window through
-# GET /api/v1/agents/<session>/answers?max_chars=8000 (its total, its items, its size and the
+# GET /api/v2/agents/<session>/answers?max_chars=8000&limit=200 (its total, its items, its size and the
 # max_chars truncation) and one in ten of the empty sessions, which must answer none. Its last line,
 # `polls-check: ok: ...`, goes to STEP_DIR/polls-check.txt when STEP_DIR is a directory.
 set -euo pipefail
@@ -138,7 +138,7 @@ min_full_body=0
 
 while IFS=$'\t' read -r sid want_items want_bytes; do
   body=$(curl -fsS --max-time 10 -H @"$hdr" \
-    "http://127.0.0.1:${dispatch_port}/api/v1/agents/${sid}/answers?max_chars=8000") ||
+    "http://127.0.0.1:${dispatch_port}/api/v2/agents/${sid}/answers?max_chars=8000&limit=200") ||
     die "GET answers for full session $sid failed"
   bytes=${#body}
   read -r total items_len returned_chars < <(
@@ -169,7 +169,7 @@ checked_empty=0
 min_empty_body=0
 while IFS= read -r sid; do
   body=$(curl -fsS --max-time 10 -H @"$hdr" \
-    "http://127.0.0.1:${dispatch_port}/api/v1/agents/${sid}/answers?max_chars=8000") ||
+    "http://127.0.0.1:${dispatch_port}/api/v2/agents/${sid}/answers?max_chars=8000&limit=200") ||
     die "GET answers for empty session $sid failed"
   bytes=${#body}
   read -r total items_len < <(jq -er '[.total, (.items | length)] | @tsv' <<<"$body") ||

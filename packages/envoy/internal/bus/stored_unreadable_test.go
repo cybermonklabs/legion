@@ -1079,8 +1079,8 @@ func TestAReadByItsSequenceRefusesAnotherSequencesMessage(t *testing.T) {
 		seqs = append(seqs, ack.Sequence)
 	}
 	stored, err := client.StoredMessageAt(ctx, subject, seqs[0])
-	if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || stored.Sequence != 0 {
-		t.Fatalf("the read at %d answered with the message at %d = %+v, %v; want an error that says neither absent nor unreadable", seqs[0], seqs[1], stored, err)
+	if !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || stored.Sequence != 0 {
+		t.Fatalf("the read at %d answered with the message at %d = %+v, %v; want ErrOtherAnswer, which says neither absent nor unreadable", seqs[0], seqs[1], stored, err)
 	}
 }
 
