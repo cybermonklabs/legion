@@ -132,7 +132,6 @@ func (c *Client) checkRunAnnotations(ctx context.Context, token, owner, repo str
 
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
-	Status                                                string
 }
 
 type checkRunOutput struct {
@@ -141,8 +140,8 @@ type checkRunOutput struct {
 }
 
 type checkRunCreation struct {
-	CompletedAt string         `json:"completed_at,omitempty"`
-	Conclusion  *string        `json:"conclusion,omitempty"`
+	CompletedAt string         `json:"completed_at"`
+	Conclusion  string         `json:"conclusion"`
 	ExternalID  string         `json:"external_id"`
 	HeadSHA     string         `json:"head_sha"`
 	Name        string         `json:"name"`
@@ -165,23 +164,14 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
-	status := run.Status
-	if status == "" {
-		status = "completed"
-	}
-	if status != "completed" && status != "in_progress" {
-		return 0, fmt.Errorf("unsupported check-run status %q", status)
-	}
 	payload := checkRunCreation{
-		ExternalID: run.ExternalID,
-		HeadSHA:    run.HeadSHA,
-		Name:       run.Name,
-		Output:     checkRunOutput{Title: run.Title, Summary: run.Summary},
-		Status:     status,
-	}
-	if status == "completed" {
-		payload.CompletedAt = c.now().UTC().Format(time.RFC3339)
-		payload.Conclusion = &run.Conclusion
+		CompletedAt: c.now().UTC().Format(time.RFC3339),
+		Conclusion:  run.Conclusion,
+		ExternalID:  run.ExternalID,
+		HeadSHA:     run.HeadSHA,
+		Name:        run.Name,
+		Output:      checkRunOutput{Title: run.Title, Summary: run.Summary},
+		Status:      "completed",
 	}
 	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/check-runs", http.StatusCreated, payload)
 	if err != nil {

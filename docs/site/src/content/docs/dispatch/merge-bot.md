@@ -129,7 +129,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
   session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
-  leaves a pull request's label alone until its peer-read deadline has passed. A pass
+  leaves a pull request's label alone until its peer-read deadline has passed: 15 minutes from the
+  first pass that waits for the peer's read, or from the time a read the peer owes became owed,
+  whichever is sooner, so the label changes in the same pass as the check. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
   start with no broker, or whose broker refuses that profile or serves it with a token that does
   not read each gated repository, refuses startup; one whose broker does not answer waits, as the
@@ -211,8 +213,14 @@ If GitHub definitively refuses readiness, the window still posts a verdict but d
 the pull request to the group's admission list.
 A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
 merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
-request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
-nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+request outside its stack at any rank, unless it is a draft. A member last read as a draft whose
+state is not read now (its last state read failed, or a read it owes is past
+`mergewindow.GitHubReadBound`) may be no draft, so a pull request that it conflicts with is Not
+judged, at any rank, and the bot reads that member's state as a fact not read, not as a draft: at
+a staging's conclusion the member leaves `not_ready` with the fact `fact_not_read: state`, not
+`draft`, and a landing with it waits for the state as for any fact not read. A place in
+GitHub's merge queue holds nobody by itself. The check's summary names other conflicts with pull
+requests of higher rank as
 information only, after the pull request's line, as far as the conflict worker has answered and
 the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
 holds no information. An unread issue result or design gate leaves the verdicts it could change
@@ -695,7 +703,9 @@ A known hold, base conflict, or other readiness failure ends the entire staging 
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
-A member the window holds, or that its tree made a draft again, leaves the same way.
+A member the window holds, or that its tree made a draft again, leaves the same way. A member last
+read as a draft whose state is not read now leaves the same way too, with the fact
+`fact_not_read: state`, not `draft`.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
@@ -766,6 +776,10 @@ its first persisted completion observation. Completed jobs alone do not start th
 A GitHub-tested push whose run is still unbound stalls **40 minutes** after its send: 30 minutes
 past the 10-minute start grace, so the grace and both waits for a listed check end first, and the
 run has no result and the commit is tested again before that deadline.
+A staging tested on the build service has no limit while every pass of its tester fails, such as
+where the bot has no build tester or the manager gives no answer: it stays in flight, and the bot
+tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
+`github`.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
@@ -1131,6 +1145,12 @@ The newest read with entries is the repository's current queue.
 Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read.
+Writing a new proposal prunes older proposals only from UTC days wholly before the same cutoff.
+An old proposal stays if it can still answer a retained shadow lookup or if a staging or its
+pending reports need it. Dispatch keeps the first readiness time, source
+proposal, delivery rank and earlier unread evidence for each pull request until it has been closed or
+merged for more than 30 days. A pull request reopened after that evidence expires has incomplete
+first-readiness history.
 `pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
 the ordinary mergeability fields remain for rollback.
 
@@ -1212,6 +1232,16 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
   see every project reads no test name there: no record proves which pull requests a run tested.
+  Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
+  cutoff.
+- `GET /api/internal/merge-bot/first-readiness`, for `merge-bot-check` alone, reads retained
+  first-readiness evidence in `repo` for 1 to 100 comma-separated pull request `numbers`; both keys
+  are required. The answer is `{items, total, next}`: one item for each requested pull request with
+  a record, and `next` is always null. Ranks follow the same visibility as the day routes.
+- `GET /api/internal/merge-bot/state`, for `merge-bot-check` alone, reads what the merge bot held
+  in `repo` at `at`, an RFC 3339 time (both keys required): the first group's pass time, the
+  proposal at that time and the stagings in progress. A time before the cutoff returns HTTP 410
+  `MERGE_BOT_DAY_NOT_KEPT`.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details

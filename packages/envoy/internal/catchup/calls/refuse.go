@@ -49,7 +49,7 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if c.request.MailboxID != own.Mailboxes.Name {
 		return "", &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
 	}
-	at, reads, err := c.mailbox(ctx, own.State)
+	at, reads, err := c.mailboxOf(ctx, c.store, own.State, c.request.Session)
 	if err != nil {
 		return "", err
 	}
@@ -109,13 +109,13 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	return native.SessionRefuseStatusRefused, nil
 }
 
-func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.State, reads bool, err error) {
+func (c *Calls) mailboxOf(ctx context.Context, store *stores.Store, own lists.State, session string) (at lists.State, reads bool, err error) {
 	at, reads = own, readsItsOwn(own)
-	if c.request.Session != c.caller.Session {
-		if !slices.Contains(own.Record.Unfinished, c.request.Session) {
+	if session != own.Session {
+		if !slices.Contains(own.Record.Unfinished, session) {
 			return own, false, nil
 		}
-		found, err := c.readReplaced(ctx, c.store, own, c.request.Session)
+		found, err := c.readReplaced(ctx, store, own, session)
 		if err != nil {
 			return own, false, err
 		}
@@ -125,7 +125,7 @@ func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.Sta
 		at, reads = found.At.State, found.Here
 	}
 	if reads && at.RecordAt.Value.Data != nil && at.Record.MailboxID != at.Mailboxes.Name {
-		at, err = c.settings.Keeper.Cut(ctx, c.store, at, nil)
+		at, err = c.settings.Keeper.Cut(ctx, store, at, nil)
 	}
 	return at, reads, err
 }

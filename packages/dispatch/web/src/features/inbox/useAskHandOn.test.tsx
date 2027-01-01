@@ -25,7 +25,7 @@ import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 

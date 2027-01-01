@@ -30,7 +30,8 @@ func (on TestHooks) state() *testHooks {
 }
 
 type faultDeps struct {
-	RoomFaults roombus.FaultSettings
+	RoomFaults        roombus.FaultSettings
+	NoCompactionQueue bool
 }
 
 func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
@@ -45,6 +46,12 @@ func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
 		panic(err)
 	}
 	return faults
+}
+
+func (deps faultDeps) shutCompactions(queue *compactionQueue) {
+	if deps.NoCompactionQueue {
+		queue.shutDown()
+	}
 }
 
 func (s *Service) parkCompactions(pg *PgVersioned) {
@@ -163,12 +170,14 @@ type serviceSeams struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingRecovery            func(room string)
 	awaitingLoads               func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	beforePeerApply             func(room string)
+	beforeBehindCopy            func(room string)
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
 }
@@ -326,6 +335,8 @@ func (h *serviceSeams) runAfterRetireLeft(room string) { runHook(h.afterRetireLe
 
 func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRetirement, room) }
 
+func (h *serviceSeams) runAwaitingRecovery(room string) { runHook(h.awaitingRecovery, room) }
+
 func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
 
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
@@ -333,6 +344,8 @@ func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 }
 
 func (h *serviceSeams) runBeforePeerApply(room string) { runHook(h.beforePeerApply, room) }
+
+func (h *serviceSeams) runBeforeBehindCopy(room string) { runHook(h.beforeBehindCopy, room) }
 
 func (h *serviceSeams) runBeforeRowsBehindRead(room string) { runHook(h.beforeRowsBehindRead, room) }
 

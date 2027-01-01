@@ -33,7 +33,7 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 	invoked := testserver.HoldGone(t, rig, "a lens triggered by "+trigger.Address, testserver.LensTarget(trigger), func() *httptest.ResponseRecorder {
 		return rig.PostLens(map[string]any{"on": rig.Spec, "kind": "botec", "triggered_by": trigger.Address}, "alice")
 	})
-	apitest.RequireRefusedNaming(t, "a lens triggered by "+trigger.Address+" as it is taken gone", invoked, http.StatusNotFound, "NOT_FOUND", trigger.Address)
+	apitest.RequireRefused(t, invoked, http.StatusNotFound, "NOT_FOUND", trigger.Address)
 	requireNothingAt(graphstore.TupleTriggeredBy, graphstore.KindLens, trigger.ID)
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleTriggeredBy); after != lenses {
 		t.Errorf("the store holds %d lenses after the refused invocation, and held %d before", after, lenses)
@@ -46,7 +46,7 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 			"kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerAppendForTest, "to": earlier.Address,
 		}, "alice")
 	})
-	apitest.RequireRefusedNaming(t, "a triggered_by at "+earlier.Address+" as it is taken gone", pointed, http.StatusNotFound, "NOT_FOUND", earlier.Address)
+	apitest.RequireRefused(t, pointed, http.StatusNotFound, "NOT_FOUND", earlier.Address)
 	requireNothingAt(graphstore.TupleTriggeredBy, graphstore.KindLens, earlier.ID)
 
 	written := rig.Post("/constraints", map[string]any{"standard": "Every read answers in a second", "reference": "the service's own target"}, "alice")
@@ -60,6 +60,6 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint.Address,
 		}, "alice")
 	})
-	apitest.RequireRefusedNaming(t, "a constrained_by at "+constraint.Address+" as it is taken gone", constrained, http.StatusNotFound, "NOT_FOUND", constraint.Address)
+	apitest.RequireRefused(t, constrained, http.StatusNotFound, "NOT_FOUND", constraint.Address)
 	requireNothingAt(graphstore.TupleConstrainedBy, graphstore.KindConstraint, constraint.ID)
 }

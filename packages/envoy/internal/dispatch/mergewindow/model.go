@@ -129,8 +129,9 @@ type StackPlace struct {
 //
 // ReadinessBeforePush is whether GitHubReadiness may count although its Base is behind the head of
 // the default branch, the pull request's base: a push there takes no answer of GitHub's away, and the
-// last one counts until a newer read replaces it. It is false for a member of a staging that passed
-// and lands: what is about to land counts only at the head it lands on.
+// last one counts until a newer read replaces it. The same holds for an answer at an older commit of
+// the default branch than the read saw (GitHubReadiness.BaseBehindRead). It is false for a member
+// of a staging that passed and lands: what is about to land counts only at the head it lands on.
 //
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
 // set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
