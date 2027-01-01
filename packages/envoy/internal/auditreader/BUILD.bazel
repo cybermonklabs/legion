@@ -27,6 +27,7 @@ go_test(
     name = "auditreader_test",
     size = "small",
     srcs = [
+        "audit_subject_test.go",
         "close_loss_test.go",
         "drop_history_test.go",
         "fifth_place_test.go",

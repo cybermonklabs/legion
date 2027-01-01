@@ -169,7 +169,7 @@ func (h hub) read(t *testing.T, replica string, timing Timing, servers []string,
 	})
 }
 
-func (h hub) start(t *testing.T, replica string, timing Timing, servers []string, token func(path string) error) *running {
+func (h hub) start(t *testing.T, replica string, timing Timing, servers []string, token func(path string) error, extra ...string) *running {
 	t.Helper()
 	r := &running{token: filepath.Join(t.TempDir(), "token")}
 	require.NoError(t, os.WriteFile(r.token, []byte("not read"), 0o600))
@@ -179,10 +179,10 @@ func (h hub) start(t *testing.T, replica string, timing Timing, servers []string
 	ctx, cancel := context.WithCancel(t.Context())
 	exited := make(chan int, 1)
 	go func() {
-		exited <- command.Run(ctx, []string{
+		exited <- command.Run(ctx, append([]string{
 			"--servers", strings.Join(servers, ","), "--service-token-file", r.token, "--replica", replica, "--listen", "127.0.0.1:0",
 			"--maker", maker, "--maker", drillMaker,
-		})
+		}, extra...))
 	}()
 	r.stop = sync.OnceFunc(func() {
 		cancel()

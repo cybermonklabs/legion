@@ -5,6 +5,7 @@
 package auditreader
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ func Deployed() Timing {
 type Config struct {
 	Servers []string
 	Token   natscred.TokenReader
+	Subject string
 	Replica string
 	Makers  Makers
 	Out     io.Writer
@@ -337,7 +339,7 @@ func (r *Reader) acceptDial(ctx context.Context, made dialled) {
 	r.pending = made.link
 	r.pending.checked = r.now()
 	var err error
-	r.pending.sub, err = r.pending.conn.ChanSubscribe(natsgrant.AuditSubject, r.pending.events)
+	r.pending.sub, err = r.pending.conn.ChanSubscribe(cmp.Or(r.config.Subject, natsgrant.AuditSubject), r.pending.events)
 	if err != nil {
 		r.adopt(dialled{link: r.pending, err: err})
 		return
