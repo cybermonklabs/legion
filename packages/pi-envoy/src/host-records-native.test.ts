@@ -1527,6 +1527,56 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
+  test.each([
+    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+    {
+      who: "a person with a skill",
+      mail: () => personMail({ body: "/skill:summary" }),
+      words: "/skill:summary",
+    },
+  ].flatMap((kind) => [
+    { ...kind, comes: "in the same turn", isBusy: true },
+    { ...kind, comes: "after that turn", isBusy: false },
+  ]))(
+    "a message of $who that waits in a busy turn as the path moves to the relay, and comes again there $comes, shows once",
+    async ({ who, mail, words, isBusy }) =>
+      await inRow(async () => {
+        const envoy = new StandInEnvoy("native");
+        const label = `back-to-the-relay-${who.replaceAll(" ", "-")}-${isBusy}`;
+        const { host } = await start(label, envoy);
+        const raw = mail();
+        host.dispatch.stores(raw);
+        await host.startTurn();
+        void envoy.library.give("m-1", raw).catch(() => undefined);
+        await until(
+          "Oh My Pi to queue the message",
+          rowProbe(() => host.queuedCards() === 1 || host.queued(RECORDED_MESSAGE))
+        );
+        await envoy.moveToRelay();
+        await until(
+          "the registration at the listener",
+          rowProbe(() => host.registrations.length > 0)
+        );
+        if (!isBusy) {
+          await host.endTurn();
+          await settle();
+        }
+        const inbox = host.relay(1, raw);
+        await settle();
+        if (isBusy) await host.endTurn();
+        await settlement(host, inbox);
+        await host.beat();
+        await settle();
+        const typed = host.typed.filter(({ text }) => text.includes(words));
+        expect({
+          settled: host.settled(inbox),
+          showings: host.shown(words).length + typed.length,
+          replies: host.dispatch.replies.map(({ body }) => body),
+        }).toEqual({ settled: ["done"], showings: 1, replies: [] });
+      })()
+  );
+
   test(
     "the list moves whole, a message that was handled does not come back, and a new one shows",
     inRow(async () => {
