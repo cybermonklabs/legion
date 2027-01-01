@@ -10,18 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,41 +133,30 @@ func (c *clockSteps) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (c *clockSteps) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// Each place that asks about a write's credential keeps the time before its question. Here every
-// question takes a while, and the credential ends right after the answer that a row names. The write
-// goes on until that answer is too old, asks again and stores nothing. The same write under a
-// credential that lives is stored. A stop has two transactions under one key, so the answer before
-// the first one's commit is the one that the second is judged by.
+// Each place whose answer a later step of the same write is judged by keeps the time before its
+// question. Here every question takes a while, and the credential ends right after the answer that a
+// row names. The write goes on until that answer is too old, asks once more and stores nothing. The
+// same write under a credential that lives is stored. No row takes the question at a commit: once
+// that commit has stored the write, nothing asks again.
 //
 // Controls: a place that takes the time once it has its answer lets that row's write be stored.
 func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.T) {
 	t.Parallel()
 	const token, text = "a-token-that-ends-after-an-answer", "Sent while its credential is asked about."
 	const takes, stale = 800 * time.Millisecond, 2 * time.Second
-	comments := `select count(*) from comments where body = '` + text + `'`
-	withdrawals := `select count(*) from message_deliveries where withdrawn_at is not null`
 	for _, row := range []struct {
 		name    string
 		signIn  bool
-		stop    bool
 		answers int
 		steps   []clockStep
-		stored  string
-		status  int
 		code    string
 	}{
 		{name: "the admission of a sign-in", signIn: true, answers: 1,
-			steps:  []clockStep{{"insert into request_keys", takes}},
-			stored: comments, status: http.StatusCreated, code: "NO_IDENTITY"},
+			steps: []clockStep{{"insert into request_keys", takes}}, code: "NO_IDENTITY"},
 		{name: "the admission of a broker token", answers: 1,
-			steps:  []clockStep{{"insert into comments", takes}},
-			stored: comments, status: http.StatusCreated, code: "BROKER_TOKEN_NOT_ACTIVE"},
+			steps: []clockStep{{"insert into comments", takes}}, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "the question before a broker token's first transaction", answers: 2,
-			steps:  []clockStep{{"insert into request_keys", stale}, {"insert into comments", takes}},
-			stored: comments, status: http.StatusCreated, code: "BROKER_TOKEN_NOT_ACTIVE"},
-		{name: "the question before a broker token's commit", stop: true, answers: 2,
-			steps:  []clockStep{{"update request_keys set recovery = coalesce", stale}, {"select clock_timestamp()", takes}},
-			stored: withdrawals, status: http.StatusOK, code: "BROKER_TOKEN_NOT_ACTIVE"},
+			steps: []clockStep{{"insert into request_keys", stale}, {"insert into comments", takes}}, code: "BROKER_TOKEN_NOT_ACTIVE"},
 	} {
 		for _, ends := range []bool{true, false} {
 			name := row.name + ", which lives"
@@ -180,7 +166,7 @@ func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(time.Now())
-				steps, stream := &clockSteps{clock: fake}, agentstream.NewMemory()
+				steps := &clockSteps{clock: fake}
 				asked, end := 0, func() {}
 				asking := func() {
 					fake.Advance(takes)
@@ -188,28 +174,14 @@ func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.
 						end()
 					}
 				}
-				rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: steps, AgentStream: stream}, func(options *ciphertoken.Options) {
+				rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: steps}, func(options *ciphertoken.Options) {
 					options.Now, options.HTTP = fake.Now, &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 						asking()
 						return http.DefaultTransport.RoundTrip(r)
 					})}
 				})
 				issue := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "A slow question").Issue
-				path, body := "/api/v2/issues/"+issue+"/comments", any(map[string]any{"body": text})
-				if row.stop {
-					message := uuid.NewString()
-					apitest.SeedExec(t, rig.Database, "a message that waits for the session", `
-						with sent as (
-							insert into messages (id, issue_key, author, body, target)
-							values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'Wait for this.', 'session:' || $4::text)
-							returning id
-						)
-						insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-						select id, 1, 'steer', $4::text, 'queued' from sent
-					`, message, issue, apitest.BrokerTestPerson, apitest.InterruptTestSession)
-					apitest.SetStopped(t, stream, apitest.InterruptTestSession, message)
-					path, body = "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}
-				}
+				path, body := "/api/v2/issues/"+issue+"/comments", map[string]any{"body": text}
 				caller := testserver.NewBrokerCaller(t)
 				if row.signIn {
 					signIn := &endableSignIn{Identity: api.ServerDepsForTest(rig.Served).Identity, asking: asking}
@@ -227,10 +199,6 @@ func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.
 						request = apitest.NewDispatchRequest(t, http.MethodPost, path, body, apitest.BrokerTestPerson)
 					}
 					request.Header.Set(contracts.IdempotencyKeyHeader, "a-write-with-a-slow-question")
-					if row.stop {
-						request.Header.Set(contracts.DispatchInvocationIDHeader, "a-slow-question")
-						request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-					}
 					return request
 				}
 				steps.begin(row.steps)
@@ -238,15 +206,18 @@ func TestEachPlaceThatAsksAboutAWritesCredentialKeepsTheTimeBeforeIt(t *testing.
 				if left := steps.unreached(); len(left) != 0 {
 					t.Errorf("the write ended before the statements %v", left)
 				}
+				if asked != row.answers+1 {
+					t.Errorf("the write asked about its credential %d times, want %d", asked, row.answers+1)
+				}
 				want := int64(1)
 				if ends {
 					want = 0
 					requireAnsweredAsANewRequest(t, late, rig.Serve(write()), http.StatusUnauthorized, row.code)
-				} else if late.Code != row.status {
-					t.Errorf("the write was answered %d %s, want %d", late.Code, late.Body, row.status)
+				} else if late.Code != http.StatusCreated {
+					t.Errorf("the write was answered %d %s, want 201", late.Code, late.Body)
 				}
-				if stored := apitest.CountRows(t, rig.Database, row.stored); stored != want {
-					t.Errorf("%d writes are stored, want %d", stored, want)
+				if stored := apitest.CountRows(t, rig.Database, `select count(*) from comments where body = $1`, text); stored != want {
+					t.Errorf("%d comments are stored, want %d", stored, want)
 				}
 			})
 		}
