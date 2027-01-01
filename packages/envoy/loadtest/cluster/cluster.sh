@@ -1309,10 +1309,10 @@
 #       deadline. The stream stops when it returns, and loadgen prewarm-rate -log <that
 #       file> -out prewarm-rate.json (prewarm-rate-<step>.json after the measured step) reads the
 #       log whatever its end (its exit 1, no pass ended, is recorded in shape.json's
-#       prewarm_rate_exit, not fatal); job-files ships graphs-warm.json and
-#       both prewarm files with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
+#       prewarm_rate_exit, not fatal); job-files ships graphs-warm.json, the prewarm log and, where
+#       it was written, the rate's file with the step's files. Exit 0 goes on. Exit 1 (gave up: the log stalled)
 #       makes the step void for a cold graph, not failed, and exit 3 (the measured step's deadline
-#       reached) makes the run late, not void: either way job-files ships those three files, no
+#       reached) makes the run late, not void: either way job-files ships those files, no
 #       replay of that step or any later one runs, and the run ends with exit 0 (but a run late
 #       from its own steps, below), its record, down
 #       and the clone's delete; for a late run without --start-by shape.json records late true, the step, the
