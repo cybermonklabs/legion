@@ -84,7 +84,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"PUT /api/v2/comments/{id}/state":                       answer410,
 	"GET /api/v1/issues/{key}/decisions":                    answerListed,
 	"GET /api/v2/issues/{key}/decisions":                    answerListed,
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":   answer410,
 	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": answer410,
 	"GET /api/v1/me/documents/{id}/read":                    answer410,
 	"PUT /api/v1/me/documents/{id}/read":                    answer410,

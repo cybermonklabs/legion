@@ -95,10 +95,10 @@ func TestTheKeepOfADocumentsDecisionNamesItsDocument(t *testing.T) {
 	}
 	requireKeepers("bob keeps it too", map[string]string{second: "bob"})
 
-	if oldest := keep("/api/v2/issues/"+issue.Key+"/decisions/"+block+"/state", "alice"); oldest.ArtifactID != first {
-		t.Fatalf("the keep that names the issue answers %+v, want the oldest document %s", oldest, first)
+	if other := keep("/api/v2/artifacts/"+first+"/decisions/"+block+"/state", "alice"); other.ArtifactID != first {
+		t.Fatalf("the keep of the first document's decision answers %+v, want its document %s", other, first)
 	}
-	requireKeepers("alice keeps the issue's decision", map[string]string{first: "alice", second: "bob"})
+	requireKeepers("alice keeps the first document's decision", map[string]string{first: "alice", second: "bob"})
 }
 
 func TestTheKeepOfADocumentsDecisionRefusesAsTheOldKeepDoes(t *testing.T) {
@@ -152,13 +152,13 @@ func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "TWICE", "# Spec\n\nThe store holds the corpus.\n")
 	sums := map[string]string{}
 	blocks := testserver.UploadIssueDocument(t, handler, issue.Key, "choices.md",
-		":::decision{#d1}\nUse one transport.\n:::\n\n:::decision{#d2}\nUse two transports.\n:::\n\n:::decision{#d3}\nUse three transports.\n:::\n").ID
+		":::decision{#d1}\nUse one transport.\n:::\n\n:::decision{#d2}\nUse two transports.\n:::\n").ID
 	for _, read := range testserver.ReadIssueDecisions(t, handler, issue.Key).Decisions {
 		sums[read.BlockID] = read.TextSHA256
 	}
-	titles := []string{"## The census runs first", "## The census runs twice", "## The census runs last"}
+	titles := []string{"## The census runs first", "## The census runs last"}
 	headings := apitest.SeedDecisionsDocument(t, database, service, issue.Key,
-		"# Decisions\n\n"+titles[0]+"\n\nIt reads the corpus.\n\n"+titles[1]+"\n\nIt reads the views.\n\n"+titles[2]+"\n\nIt reads the log.\n")
+		"# Decisions\n\n"+titles[0]+"\n\nIt reads the corpus.\n\n"+titles[1]+"\n\nIt reads the log.\n")
 	ids := testserver.BlockIDsByText(t, handler, headings)
 	for _, title := range titles {
 		section, found, err := service.DecisionHeading(t.Context(), database.Pool, headings, ids[title])
@@ -178,9 +178,6 @@ func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
 	inDocument := func(document, block string) (string, string) {
 		return http.MethodPut, "/api/v2/artifacts/" + document + "/decisions/" + block + "/state"
 	}
-	inIssue := func(_, block string) (string, string) {
-		return http.MethodPut, "/api/v2/issues/" + issue.Key + "/decisions/" + block + "/state"
-	}
 	old := func(document, block string) (string, string) {
 		return http.MethodPost, "/api/v1/artifacts/" + document + "/blocks/" + block + "/keep"
 	}
@@ -190,11 +187,9 @@ func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
 		events                int
 	}{
 		{"a block, by its document", blocks, "d1", inDocument, 1},
-		{"a block, by its issue", blocks, "d2", inIssue, 1},
-		{"a block, by the old keep", blocks, "d3", old, 2},
+		{"a block, by the old keep", blocks, "d2", old, 2},
 		{"a heading, by its document", headings, ids[titles[0]], inDocument, 1},
-		{"a heading, by its issue", headings, ids[titles[1]], inIssue, 1},
-		{"a heading, by the old keep", headings, ids[titles[2]], old, 2},
+		{"a heading, by the old keep", headings, ids[titles[1]], old, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			method, path := row.route(row.document, row.block)

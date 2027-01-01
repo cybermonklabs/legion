@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `PUT /api/v2/issues/{key}/decisions/{block_id}/state` is removed, and a call of it answers `404 NO_ROUTE`. `PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` keeps a decision, and names the document that holds it.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-10464

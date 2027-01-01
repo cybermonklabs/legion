@@ -620,24 +620,6 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, coverage)
 }
 
-func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
-		return
-	}
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	key, blockID := r.PathValue("key"), r.PathValue("block_id")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	s.KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
-		return s.issueDecisionOf(r.Context(), actor, key, blockID)
-	})
-}
-
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
 	encoded, err := json.Marshal(answer)
 	if err != nil {

@@ -408,9 +408,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
 	"GET /api/v2/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
 	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": byID("v2", "/decisions/{block_id}/state", fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, func(f *deletedFixture, s deletedSubject) string {
-		return "/api/v2/issues/" + f.issue + "/decisions/" + s.decision + "/state"
-	}, fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
 	"GET /api/v1/me/documents/{id}/read": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/me/documents/" + s.artifact.ID + "/read"
 	}, nil),
@@ -1166,7 +1163,7 @@ func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	ref := "dispatch://" + issue.Key + "/artifact/" + choices.Slug
 	decision, reading := refs.BlockAddress(document.RefKey, deletedDecisionBlock), refs.BlockAddress(document.RefKey, deletedReadingBlock)
 	address := refs.BlockRef(ref, deletedDecisionBlock)
-	keep := "/api/v2/issues/" + issue.Key + "/decisions/" + deletedDecisionBlock + "/state"
+	keep := "/api/v2/artifacts/" + choices.ID + "/decisions/" + deletedDecisionBlock + "/state"
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, document, ref, func() {
 		apitest.RequireDeletedAnswer(t, "PUT "+keep+" for the deleted "+choices.Name,
 			apitest.DispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": walkDigest}, "alice"))
@@ -1209,53 +1206,4 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
-}
-
-func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, handler, "DELK")
-	issue := apitest.CreateSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
-	upload := func(name, words string) model.Artifact {
-		t.Helper()
-		uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
-			"name": name, "actor": apitest.SessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
-		})
-		apitest.RequireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)
-		return apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
-	}
-	older := upload("a.md", "We keep one database.")
-	newer := upload("b.md", "We keep two databases.")
-	testserver.AwaitSettled(t, database, older.ID, newer.ID)
-	apitest.MarkDeleted(t, database, older.ID, 1)
-
-	newerRef := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+newer.Slug, "d1")
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("GET the decisions: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	var live *displaymodel.Decision
-	items := apitest.DecodeBody[struct {
-		Items []displaymodel.Decision `json:"items"`
-	}](t, listed).Items
-	for index := range items {
-		if items[index].Ref == newerRef {
-			live = &items[index]
-		}
-	}
-	if live == nil {
-		t.Fatalf("the Decisions read lists no decision at %s: %s", newerRef, listed.Body.String())
-	}
-	keep := "/api/v2/issues/" + issue.Key + "/decisions/d1/state"
-	kept := apitest.DispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice")
-	if kept.Code != http.StatusOK {
-		t.Fatalf("PUT %s with b.md's sum while a.md is deleted: status=%d body=%s, want 200", keep, kept.Code, kept.Body.String())
-	}
-	if got := apitest.DecodeBody[model.DecisionKeep](t, kept); got.ArtifactID != newer.ID || got.BlockID != "d1" {
-		t.Fatalf("the Keep = %#v, want d1 of b.md (%s)", got, newer.ID)
-	}
-
-	apitest.MarkDeleted(t, database, newer.ID, 1)
-	apitest.RequireDeletedAnswer(t, "PUT "+keep+" once both documents are deleted",
-		apitest.DispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice"))
 }

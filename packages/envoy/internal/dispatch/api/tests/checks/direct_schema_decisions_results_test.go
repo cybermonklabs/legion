@@ -56,8 +56,6 @@ func TestDecisionKeepKindsCommitNothingAfterTwoSchemaMoves(t *testing.T) {
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", "heading"},
 		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", "node"},
 		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", "heading"},
-		{"PUT /api/v2/issues/{key}/decisions/{block_id}/state", "node"},
-		{"PUT /api/v2/issues/{key}/decisions/{block_id}/state", "heading"},
 	} {
 		kind := row.kind
 		t.Run(row.route+"/"+kind, func(t *testing.T) {
@@ -88,7 +86,7 @@ func TestDecisionKeepKindsCommitNothingAfterTwoSchemaMoves(t *testing.T) {
 			}
 			before := apitest.LastEventID(t, database)
 			apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
-			method, path, _ := strings.Cut(strings.NewReplacer("{id}", document, "{key}", issue.Key, "{block_id}", block).Replace(row.route), " ")
+			method, path, _ := strings.Cut(strings.NewReplacer("{id}", document, "{block_id}", block).Replace(row.route), " ")
 			response := apitest.DispatchRequest(t, handler, method, path, map[string]any{"state": "kept", "text_sha256": digest}, "alice")
 			if response.Code != http.StatusServiceUnavailable {
 				t.Fatalf("%s Keep=%d %s, want 503", kind, response.Code, response.Body.String())

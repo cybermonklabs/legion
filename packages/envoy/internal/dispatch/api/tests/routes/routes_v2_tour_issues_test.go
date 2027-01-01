@@ -220,10 +220,10 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 	alice, bob := testserver.TourPerson("alice"), testserver.TourPerson("bob")
 
 	t.Run("a keep", func(t *testing.T) {
-		route := tour.RequireMounted(t, http.MethodPut, "/issues/{key}/decisions/{block_id}/state")
+		route := tour.RequireMounted(t, http.MethodPut, "/artifacts/{id}/decisions/{block_id}/state")
 		issue := tour.Issue(t)
-		block, sum := tour.Decision(t, issue)
-		keep := testserver.TourRequest{Path: map[string]string{"key": issue.Key, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}}
+		document, block, sum := tour.DocumentDecision(t, issue)
+		keep := testserver.TourRequest{Path: map[string]string{"id": document, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}}
 		keep.As = alice
 		if kept := tour.Send(t, route, keep, ""); kept.Code != http.StatusOK {
 			t.Fatalf("alice's keep: %d %s", kept.Code, kept.Body.String())
