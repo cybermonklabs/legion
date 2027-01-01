@@ -228,7 +228,7 @@ RELATED_TESTS = {
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
-    'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
+    'packages/envoy/infra/gcp': {'gcp_test'},
     CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
     SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},

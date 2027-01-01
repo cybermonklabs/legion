@@ -853,6 +853,42 @@ exit "$(cat "$call/exit")"
       })
       return answered.result
     }
+    const startBeside = async (transcript: Rollout) => {
+      const before = registrations.length
+      const codex = Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'exec 3<&0; "$@" <&3 & wait "$!"',
+          "codex-beside",
+          process.execPath,
+          channelEntry,
+          "--host",
+          "codex",
+        ],
+        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
+      )
+      stops.push(async () => {
+        await codex.stdin.end()
+        await codex.exited
+      })
+      const said = collected(codex.stdout)
+      const own = codexPid
+      codexPid = codex.pid
+      try {
+        await record(transcript)
+      } finally {
+        codexPid = own
+      }
+      await waitUntil("the second Codex to register", () =>
+        registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
+      )
+      return (name: string, args: Readonly<Record<string, unknown>>) =>
+        waitUntil(`a result of ${name} in the second Codex`, async () => {
+          const { result } = await callOnce(codex, said, name, args)
+          return result ?? undefined
+        })
+    }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
       const listed = (): number =>
@@ -1333,6 +1369,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       prompt,
       askServer,
       callTool,
+      startBeside,
       startWaiting,
       sends,
       dropConnections: () => hub.dropClients(),

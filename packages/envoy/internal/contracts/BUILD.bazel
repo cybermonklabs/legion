@@ -22,6 +22,7 @@ go_library(
         "dispatch_issue_event.go",
         "dispatch_issue_status.go",
         "dispatch_reference.go",
+        "dispatch_source_projects.go",
         "dispatch_status_comment.go",
         "dispatch_stop_event.go",
         "generated.go",

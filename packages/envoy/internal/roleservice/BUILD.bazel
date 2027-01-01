@@ -75,6 +75,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":roleservice"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",

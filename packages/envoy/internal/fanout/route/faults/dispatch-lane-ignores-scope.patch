@@ -6,7 +6,7 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
  			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
  		}
 +		if form, ok := contracts.PerSessionFormOf(m.Subject); ok && form.Kind == contracts.PerSessionFormDispatch {
-+			answer, text = Whole, nil
++			answer, shown = Whole, Shown{}
 +		}
  		switch answer {
  		case NotNow:

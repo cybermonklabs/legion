@@ -95,6 +95,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",
