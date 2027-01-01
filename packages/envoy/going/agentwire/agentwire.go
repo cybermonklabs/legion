@@ -109,11 +109,18 @@ type PlanRow struct {
 	Row  int `json:"row"`
 }
 
+// RowTries is how many times in all an approved change is sent. The server counts each try before
+// it sends the change and keeps the failure of the last as the change's outcome.
+const RowTries = 3
+
+// PlanRun is an approved change a run carries out. Tries is how many times the server already
+// sent it.
 type PlanRun struct {
 	PlanRow
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
 	Step      int             `json:"step,omitempty"`
+	Tries     int             `json:"tries,omitempty"`
 }
 
 type PersonStep struct {
@@ -129,8 +136,6 @@ const (
 	StateWaiting = "waiting"
 	StateStopped = "stopped"
 	StateFailed  = "failed"
-	// StateUnfinished gives a run back to the queue with its work not done, as a crash does.
-	StateUnfinished = "unfinished"
 )
 
 const (
@@ -292,7 +297,6 @@ type ClaimedRun struct {
 	Page         *RunPage                      `json:"page,omitempty"`
 	Earlier      []EarlierTurn                 `json:"earlier,omitempty"`
 	LineAnswers  map[string]agentloop.Decision `json:"line_answers,omitempty"`
-	LastClaim    bool                          `json:"last_claim,omitempty"`
 	RowsWait     bool                          `json:"rows_wait,omitempty"`
 	Carry        *PlanProposal                 `json:"carry,omitempty"`
 }
@@ -452,11 +456,8 @@ type CallRequest struct {
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
 	Line       string           `json:"line,omitempty"`
-	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`
-	Untried    bool             `json:"untried,omitempty"`
-	WithinMS   int64            `json:"within_ms,omitempty"`
 	Projects   []string         `json:"projects,omitempty"`
 }
 

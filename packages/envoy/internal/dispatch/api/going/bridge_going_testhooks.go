@@ -223,9 +223,9 @@ const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
-const GoingRowUntriedWordsForTest = goingRowUntriedWords
-
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+const GoingAnswerLostWordsForTest = goingAnswerLostWords
 
 var GoingRowWordsForTest = goingRowWords
 

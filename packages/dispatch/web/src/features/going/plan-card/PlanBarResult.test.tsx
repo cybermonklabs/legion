@@ -324,6 +324,50 @@ test("a screen reader hears each change that fails as it lands, and again in the
   }
 });
 
+test("a change that Dispatch tries again says which of its three tries it is on while the run works", async () => {
+  const bar = openBar();
+  const rows = [planRow(0), planRow(1, { issue: "DEMO-16", item: "DEMO-16" })];
+  const again = "Dispatch could not make this change yet and tries again";
+  const landing = (states: readonly Partial<PlanRow>[], shape: Partial<ChangeRun> = {}) =>
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        rows.map((row, at) => ({ ...row, state: "approved" as const, ...states[at] })),
+        { state: shape.state === "done" ? "done" : "approved" }
+      ),
+      ...shape,
+    });
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
+    changePlan(
+      rows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  try {
+    await planSeen(bar, changePlan(rows));
+    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
+    await flush();
+    landing([{ tries: 1 }]);
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(planRowElement(0).textContent).not.toContain(again);
+    landing([{ tries: 2 }]);
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(planRowElement(0).textContent).toContain(`${again} (try 2 of 3)`);
+    expect(planRowElement(1).textContent).not.toContain(again);
+    landing([{ tries: 3 }]);
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(planRowElement(0).textContent).toContain(`${again} (try 3 of 3)`);
+    landing([{ reason: "The issue is busy", state: "failed", tries: 3 }, { state: "done", tries: 1 }], {
+      state: "done",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planRowElement(0).textContent).toContain("The issue is busy");
+    expect(planRowElement(0).textContent).not.toContain(again);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a run that fails after approval says why under what it made", async () => {
   const bar = openBar();
   try {

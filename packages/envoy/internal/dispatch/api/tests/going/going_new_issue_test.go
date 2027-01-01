@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -564,7 +563,9 @@ func TestARouteThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
 		return false
 	})
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter,
-		func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) { agent.RowTime = time.Nanosecond })
+		func(agent *goingagent.Agent, _ *apiMoveGoing.AgentListener) {
+			agent.Clock = testserver.PausesUpTo(agent.Clock, 0)
+		})
 
 	path := w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
 	if run := w.Ends(t, path); run.State != "done" {

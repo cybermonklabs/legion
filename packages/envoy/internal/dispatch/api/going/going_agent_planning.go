@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -265,12 +267,18 @@ func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
 	return nil
 }
 
+// tryOf counts a try of an approved row's change before it is sent. The try that reaches
+// agentwire.RowTries is final: its failure is kept as the row's outcome. A count the stale lease
+// refuses leaves the call to the refusal of its own checks.
 func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) goingTry {
-	if !request.Last {
+	if request.Row == nil {
 		return goingTry{}
 	}
-	ends, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, request.Run)
-	if err != nil || !ends {
+	var tries int
+	if err := a.markGoingCall(ctx, request, request.Row.Plan, request.Row.Row, func(ctx context.Context, tx pgx.Tx, run string, plan, row int) (err error) {
+		tries, err = goingplan.CountTry(ctx, tx, run, plan, row)
+		return err
+	}); err != nil || tries < agentwire.RowTries {
 		return goingTry{}
 	}
 	try := goingTry{final: true}
@@ -374,13 +382,6 @@ func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, refusal
 	}
 	return kept, nil
-}
-
-func (a *AgentListener) keepUntried(ctx context.Context, request agentwire.CallRequest, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	if !try.final || request.Row == nil {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "only a run's last try leaves an approved change untried")
-	}
-	return a.keepFailedAs(ctx, request, apicode.AgentLastTryTime, goingRowUntriedWords, GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingRowUntriedWords))
 }
 
 func pauseFor(ctx context.Context, wait time.Duration) error {

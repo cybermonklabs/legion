@@ -455,14 +455,11 @@ func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		refused       int
-		rowTime       time.Duration
-		writes, kills int
+		name            string
+		refused, writes int
 	}{
-		{"within the time of one change", 1, time.Hour, 2, 0},
-		{"after the run went back to the queue", 1, lastTryAtOnce, 2, 1},
-		{"on its last claim, after two returns to the queue", 2, lastTryAtOnce, 3, 2},
+		{"on its second try", 1, 2},
+		{"on its third try", 2, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -472,7 +469,7 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 			logs := &logtest.Buffer{}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "",
 				func(agent *goingagent.Agent, _ *going.AgentListener) {
-					agent.RowTime, agent.Log = tc.rowTime, slog.New(slog.NewTextHandler(logs, nil))
+					agent.Clock, agent.Log = testserver.PausesUpTo(agent.Clock, 0), slog.New(slog.NewTextHandler(logs, nil))
 				})
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			w.Approve(t, path)
@@ -482,8 +479,8 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 				strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries, &kills); err != nil {
 				t.Fatal(err)
 			}
-			if tries != tc.writes || kills != tc.kills {
-				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and %d", tries, kills, tc.writes, tc.kills)
+			if tries != tc.writes || kills != 0 {
+				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and none", tries, kills, tc.writes)
 			}
 			if refused := logs.Lines("dispatch: end a command-bar run"); refused != "" {
 				t.Fatalf("the server refused an end of the agent's turn: %s", refused)
@@ -492,13 +489,13 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	}
 }
 
-func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T) {
+func TestCommandBarWaitsFiveSecondsThenTwentyBeforeTheTriesOfAWrite(t *testing.T) {
 	t.Parallel()
 	served := clocktest.New(time.Now())
 	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	path := w.ApproveClose(t, issue)
-	pauses := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	pauses := []time.Duration{5 * time.Second, 20 * time.Second}
 	refuseFirst(t, w, "insert on going_plan_landings", len(pauses))
 	written := w.PlannerCarriesOutAside(t, time.Hour)
 	for i, pause := range pauses {
@@ -509,19 +506,44 @@ func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T)
 	w.RequireClosedOnce(t, path, issue)
 }
 
-func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
+// A change refused on each of its three tries fails with the words of the last, and the run
+// carries out the change after it. A claim after a crash goes on from the tries the server stored.
+func TestCommandBarFailsAChangeOnItsThirdTryAndGoesOn(t *testing.T) {
 	t.Parallel()
-	served := clocktest.New(time.Now())
-	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.Open(t), Clock: served})
-	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
-	path := w.ApproveClose(t, issue)
-	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	refuseFirst(t, w, "insert on going_plan_landings", 2)
-	written := w.PlannerCarriesOutAside(t, time.Minute)
-	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
-	served.Advance(time.Minute)
-	testwait.Receive(t, "the planner to make its final try once the write's minute is over", written)
-	w.RequireClosedOnce(t, path, issue)
+	for _, tc := range []struct {
+		name           string
+		stored, refuse int
+	}{
+		{"three tries in one claim", 0, 3},
+		{"the third try on a claim after two", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work")}
+			path := w.ApproveAll(t, "close both", keys...)
+			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+			apitest.SeedExec(t, w.Db, "count the tries of an earlier claim", `update going_plan_rows set tries = $2 where run_id = $1::uuid and row = 0`, run, tc.stored)
+			refuseFirst(t, w, "insert on going_plan_landings", tc.refuse)
+			w.PlannerCarriesOut(t, 0)
+			plan := w.ReadPlan(t, path)
+			if row := plan.Rows[0]; row.State != "failed" || row.Reason != going.GoingRowUnwrittenWordsForTest {
+				t.Errorf("the first change is %s %q, want failed %q", row.State, row.Reason, going.GoingRowUnwrittenWordsForTest)
+			}
+			if row := plan.Rows[1]; row.State != "done" {
+				t.Errorf("the second change is %s %q, want done", row.State, row.Reason)
+			}
+			var tries []int
+			var kills int
+			if err := w.Db.Pool.QueryRow(t.Context(), `select array_agg(r.tries order by r.row), g.kills from going_plan_rows r join going_runs g on g.id = r.run_id
+				where r.run_id = $1::uuid group by g.kills`, run).Scan(&tries, &kills); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(tries, []int{3, 1}) || kills != 0 {
+				t.Errorf("the changes were tried %v times and the run went back to the queue %d times, want [3 1] and never", tries, kills)
+			}
+		})
+	}
 }
 
 func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {

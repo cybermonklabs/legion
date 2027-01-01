@@ -86,7 +86,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 		if err := goingplan.CheckVisibility(ctx, reader.Lookups, row); err != nil {
 			return nil, err
 		}
-		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments})
+		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments, Tries: row.Tries})
 	}
 	return a.unroutedFiledRows(ctx, run, plan, rows)
 }

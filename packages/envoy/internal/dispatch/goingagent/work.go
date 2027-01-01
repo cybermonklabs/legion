@@ -20,27 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-var (
-	errWaits         = errors.New("the plan waits for its person again")
-	errRowsUnwritten = errors.New("the approved changes are not all written")
-)
+var errWaits = errors.New("the plan waits for its person again")
 
-type rowUnwritten struct {
-	change  int
-	refusal *agentwire.Error
-}
-
-func (e rowUnwritten) Error() string {
-	return fmt.Sprintf("%v: change %d: %v", errRowsUnwritten, e.change, e.refusal)
-}
-
-func (e rowUnwritten) Unwrap() []error { return []error{errRowsUnwritten, e.refusal} }
-
-// RefusalLogFields names the approved change that waits.
-func (e rowUnwritten) RefusalLogFields() []any { return []any{"change", e.change} }
+// rowPauses are the pauses before the second and the third try of an approved change.
+var rowPauses = [agentwire.RowTries - 1]time.Duration{5 * time.Second, 20 * time.Second}
 
 const (
 	codeModelCallTime      = "MODEL_CALL_TIME"
@@ -120,11 +105,7 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 		err = refused
 	}
 	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
-	switch {
-	case errors.Is(err, errRowsUnwritten):
-		a.log().Warn("dispatch: approved command-bar changes wait to be written", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
-		end.State = agentwire.StateUnfinished
-	case err != nil:
+	if err != nil {
 		end.State, end.Reason = ending(err)
 		a.log().Warn("dispatch: a command-bar change did not finish",
 			append([]any{"run", run.ID, "state", end.State, "reason", end.Reason}, apirefusal.LogFields(err)...)...)
@@ -222,21 +203,15 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
-	var ends time.Time
-	if w.run.LastClaim {
-		ends = w.a.now().Add(w.a.lastClaimTime())
-	}
 	first := w.step + 1
-	for i, row := range w.run.Rows {
+	for _, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
-		refusal := w.write(ctx, request, ends, len(w.run.Rows)-i)
+		refusal := w.write(ctx, request, row.Tries)
 		switch {
 		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errWaits
-		case passing(refusal):
-			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
 		default:
 			return "", refusal
 		}
@@ -247,54 +222,19 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends time.Time, left int) *agentwire.Error {
-	started := w.a.now()
-	defer w.took(&w.tool, started)
-	if !ends.IsZero() && !w.a.now().Before(ends) {
-		request.Last, request.Untried = true, true
-		keeping, stop := context.WithTimeout(ctx, storeTime)
-		defer stop()
-		_, refusal := w.call(keeping, request)
-		return refusal
-	}
-	tries, final := ctx, ctx
-	if !ends.IsZero() {
-		share := ends.Sub(w.a.now()) / time.Duration(left)
-		var stopTries, stopFinal context.CancelFunc
-		tries, stopTries = w.a.clock().WithTimeout(ctx, share/2)
-		defer stopTries()
-		final, stopFinal = w.a.clock().WithTimeout(ctx, share)
-		defer stopFinal()
-	}
-	backoff := retry.Backoff{Base: retryPause, Cap: longestPause}
-	for attempt := 1; ; attempt++ {
-		calling := tries
-		if request.Last {
-			calling = final
-		}
-		request.WithinMS = 0
-		if end, bounded := calling.Deadline(); bounded {
-			request.WithinMS = max(end.Sub(w.a.now()).Milliseconds(), 1)
-		}
-		if request.Last && request.WithinMS > 0 {
-			var stop context.CancelFunc
-			calling, stop = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond+storeTime)
-			defer stop()
-		}
-		_, refusal := w.call(calling, request)
-		if refusal == nil || !passing(refusal) || request.Last {
+// write sends an approved change that the server already sent tried times until it is answered, at
+// most agentwire.RowTries times in all. The server keeps the failure of the last try as the change's
+// outcome and answers it; a later send names the reason of the last refusal that gave one.
+func (w *Work) write(ctx context.Context, request agentwire.CallRequest, tried int) *agentwire.Error {
+	defer w.took(&w.tool, w.a.now())
+	for try := tried + 1; ; try++ {
+		_, refusal := w.call(ctx, request)
+		if refusal == nil || !passing(refusal) || try >= agentwire.RowTries || w.a.clock().Sleep(ctx, rowPauses[try-1]) != nil {
 			return refusal
 		}
 		if refusal.Reason != "" {
 			named := *refusal
 			request.Named = &named
-		}
-		switch {
-		case w.a.now().Sub(started) < w.a.rowTime() && w.a.clock().Sleep(tries, backoff.Ceiling(attempt)) == nil:
-		case !w.run.LastClaim || errors.Is(ctx.Err(), context.Canceled):
-			return refusal
-		default:
-			request.Last = true
 		}
 	}
 }

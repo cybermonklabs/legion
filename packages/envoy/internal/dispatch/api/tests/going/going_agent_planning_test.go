@@ -237,11 +237,6 @@ func TestTheStopsOfARunAgreeThatTheThirdEndsIt(t *testing.T) {
 		name string
 		make func(*testing.T, testserver.CommandWitness, *going.AgentListener, agentwire.ClaimedRun)
 	}{
-		{"its turn given back unfinished", func(t *testing.T, _ testserver.CommandWitness, listener *going.AgentListener, run agentwire.ClaimedRun) {
-			if _, refusal := going.AgentListenerEndForTest(listener, t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateUnfinished}); refusal != nil {
-				t.Fatalf("give the turn back: %v", refusal)
-			}
-		}},
 		{"a claim after its lease ran out", func(t *testing.T, w testserver.CommandWitness, listener *going.AgentListener, run agentwire.ClaimedRun) {
 			w.ExpireLease(t, run.ID)
 			claiming, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -275,18 +270,13 @@ func TestTheStopsOfARunAgreeThatTheThirdEndsIt(t *testing.T) {
 				w := testserver.NewCommandWitness(t)
 				listener, run := w.PlannerLease(t, w.Alice, "what changed this week")
 				apitest.SeedExec(t, w.Db, "count the run's stops", `update going_runs set kills = $2 where id = $1::uuid`, run.ID, kills)
-				ends, err := goingrun.ReleaseUnfinishedEnds(t.Context(), w.Db.Pool, run.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
 				stop.make(t, w, listener, run)
 				var state string
 				if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run.ID).Scan(&state); err != nil {
 					t.Fatal(err)
 				}
-				if ended := goingrun.Ended(state); ended != ends || ends != (kills == 2) {
-					t.Fatalf("after %d stops, %s leaves the run %s, and giving it back says it ends the run: %t; want the run ended on the third stop alone",
-						kills, stop.name, state, ends)
+				if ended := goingrun.Ended(state); ended != (kills == 2) {
+					t.Fatalf("after %d stops, %s leaves the run %s; want the run ended on the third stop alone", kills, stop.name, state)
 				}
 			})
 		}

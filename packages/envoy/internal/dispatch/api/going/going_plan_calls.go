@@ -507,7 +507,8 @@ func (a *AgentListener) carryOutCall(
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept:
-		landing.Answer = goingCallAnswer(http.StatusOK, nil)
+		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusOK, ContentType: "application/json", Body: body}
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing)
@@ -615,6 +616,8 @@ func goingCallAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer 
 }
 
 var goingUndoTooLargeWords = fmt.Sprintf("Dispatch made this change but cannot undo it: its answer was longer than the %d MiB Dispatch reads, so Dispatch did not get the way to put it back.", agentwire.CallBodyLimit>>20)
+
+const goingAnswerLostWords = "Dispatch made this change but lost its answer, so it cannot name what the change made or undo it."
 
 const goingUndoUnreadWords = "Dispatch made this change but cannot undo it: Dispatch could not read from its answer the way to put it back."
 

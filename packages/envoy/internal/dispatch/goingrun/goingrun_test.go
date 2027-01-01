@@ -516,28 +516,6 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 	}
 }
 
-func TestARunWhoseChangesCannotBeWrittenIsTriedThreeTimes(t *testing.T) {
-	t.Parallel()
-	ctx, pool := t.Context(), storetest.Open(t).Pool
-	run := createTestRun(t, pool, "alice")
-	for try := 1; try <= 3; try++ {
-		claimed := claimTestRun(t, pool, "planner", run.ID)
-		if err := ReleaseUnfinished(ctx, pool, run.ID, uuid.NewString()); !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("give back a run with another's lease: %v", err)
-		}
-		if err := ReleaseUnfinished(ctx, pool, run.ID, claimed.LeaseToken); err != nil {
-			t.Fatal(err)
-		}
-		var state, reason string
-		if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&state, &reason); err != nil {
-			t.Fatal(err)
-		}
-		if want := map[bool]string{true: "queued", false: "failed"}[try < 3]; state != want || (try == 3) != strings.HasPrefix(reason, "CALL_FAILED") {
-			t.Fatalf("after try %d the run is %s %q, want %s", try, state, reason, want)
-		}
-	}
-}
-
 func TestAParkedPlanCountsWhatItsTurnSpent(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool

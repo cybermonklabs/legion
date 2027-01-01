@@ -28,24 +28,14 @@ import (
 const (
 	// RunSlots is the number of runs one server's agent works on at once.
 	RunSlots = 4
-	// RowTime is the longest a change of an approved plan is tried again before its run is given
-	// back to the queue.
-	RowTime = time.Minute
-	// LastClaimTime is how long the approved changes of a run's last claim are carried out: each
-	// change left gets an even share of it, and its final call ends within that share. A change
-	// that the last claim reaches after that time is not tried, and the server keeps it as failed
-	// for that reason.
-	LastClaimTime = 3 * time.Minute
 
-	claimPause   = time.Second
-	endTime      = 10 * time.Second
-	storeTime    = 10 * time.Second
-	retryPause   = 500 * time.Millisecond
-	longestPause = 5 * time.Second
-	tries        = 3
-	stuckGrace   = 30 * time.Second
-	stuckLimit   = 3
-	claimMemory  = 70
+	claimPause  = time.Second
+	endTime     = 10 * time.Second
+	retryPause  = 500 * time.Millisecond
+	tries       = 3
+	stuckGrace  = 30 * time.Second
+	stuckLimit  = 3
+	claimMemory = 70
 
 	onlyReply    = "I can only make changes for now. Say what to change."
 	refusedReply = "I could not turn that into a change. Say it in other words, with the issue's key."
@@ -76,17 +66,15 @@ type Proser interface {
 
 // Agent works on the runs one server hands it.
 type Agent struct {
-	Wire          Wire
-	Writer        Writer
-	Proser        Proser
-	Catalogue     *goingapi.Catalogue
-	Log           *slog.Logger
-	Clock         clock.Clock
-	Instance      string
-	Slots         int
-	RowTime       time.Duration
-	LastClaimTime time.Duration
-	MemoryLimit   uint64
+	Wire        Wire
+	Writer      Writer
+	Proser      Proser
+	Catalogue   *goingapi.Catalogue
+	Log         *slog.Logger
+	Clock       clock.Clock
+	Instance    string
+	Slots       int
+	MemoryLimit uint64
 
 	mu      sync.Mutex
 	held    map[attempt]*held
@@ -128,20 +116,6 @@ func (a *Agent) slots() int {
 		return a.Slots
 	}
 	return RunSlots
-}
-
-func (a *Agent) rowTime() time.Duration {
-	if a.RowTime > 0 {
-		return a.RowTime
-	}
-	return RowTime
-}
-
-func (a *Agent) lastClaimTime() time.Duration {
-	if a.LastClaimTime > 0 {
-		return a.LastClaimTime
-	}
-	return LastClaimTime
 }
 
 // Run says hello, keeps one renewal waiting, and works on the runs the server gives it until ctx

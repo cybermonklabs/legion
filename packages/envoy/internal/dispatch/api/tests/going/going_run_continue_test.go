@@ -179,7 +179,7 @@ func TestAContinueCarriesNoWordsOfADocumentItsPersonLost(t *testing.T) {
 			claim := func(t *testing.T) {
 				t.Helper()
 				agent, listener := testserver.AgentOf(w.Server, ctx)
-				agent.Instance, agent.RowTime = apitest.PlannerWitness, time.Hour
+				agent.Instance = apitest.PlannerWitness
 				claimed, refusal := going.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 				if refusal == nil && claimed.Run != nil {
 					agent.Work(ctx, *claimed.Run)

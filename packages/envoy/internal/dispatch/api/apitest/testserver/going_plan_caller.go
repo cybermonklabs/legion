@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -44,18 +46,19 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaims(t *testing.T, pause time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
 	t.Helper()
-	agent, _, run := w.PlannerClaimsOn(t, rowTime)
+	agent, _, run := w.PlannerClaimsOn(t, pause)
 	return agent, run
 }
 
 // PlannerClaimsOn claims the approved run as PlannerClaims does, and also gives the listener the
-// agent reaches the server by.
-func (w CommandWitness) PlannerClaimsOn(t *testing.T, rowTime time.Duration) (*goingagent.Agent, *going.AgentListener, agentwire.ClaimedRun) {
+// agent reaches the server by. Each pause of the agent between two tries of a change lasts pause
+// at most.
+func (w CommandWitness) PlannerClaimsOn(t *testing.T, pause time.Duration) (*goingagent.Agent, *going.AgentListener, agentwire.ClaimedRun) {
 	t.Helper()
 	agent, listener := AgentOf(w.Server, t.Context())
-	agent.Instance, agent.RowTime = apitest.PlannerWitness, rowTime
+	agent.Instance, agent.Clock = apitest.PlannerWitness, PausesUpTo(agent.Clock, pause)
 	claim, refusal := going.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
@@ -63,21 +66,39 @@ func (w CommandWitness) PlannerClaimsOn(t *testing.T, rowTime time.Duration) (*g
 	return agent, listener, *claim.Run
 }
 
-func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {
+func (w CommandWitness) PlannerCarriesOut(t *testing.T, pause time.Duration) {
 	t.Helper()
-	agent, run := w.PlannerClaims(t, rowTime)
+	agent, run := w.PlannerClaims(t, pause)
 	agent.Work(t.Context(), run)
 }
 
-func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
+func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, pause time.Duration) <-chan struct{} {
 	t.Helper()
-	agent, run := w.PlannerClaims(t, rowTime)
+	agent, run := w.PlannerClaims(t, pause)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		agent.Work(t.Context(), run)
 	}()
 	return done
+}
+
+// PausesUpTo is c, or the real clock where c is nil, whose pauses last pause at most, so that the
+// agent makes the tries of a refused change with no long wait.
+func PausesUpTo(c clock.Clock, pause time.Duration) clock.Clock {
+	if c == nil {
+		c = clock.Real()
+	}
+	return pausesUpTo{Clock: c, pause: pause}
+}
+
+type pausesUpTo struct {
+	clock.Clock
+	pause time.Duration
+}
+
+func (c pausesUpTo) Sleep(ctx context.Context, d time.Duration) error {
+	return c.Clock.Sleep(ctx, min(d, c.pause))
 }
 
 func (w CommandWitness) RequireStillApproved(t *testing.T, path string, before []apitest.CommandIssue, refusal string) {
