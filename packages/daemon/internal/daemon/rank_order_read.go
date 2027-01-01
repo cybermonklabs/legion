@@ -109,6 +109,6 @@ func (w *workflowRuntime) readOrderForMovedBlockers(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.orders.readBefore(ctx, moved...)
+	_ = moved
 	return nil
 }
