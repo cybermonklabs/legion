@@ -480,8 +480,11 @@ const taskPullUnownedJoin = `proof.own and exists (
 	        and observed.pull_request_id = terminal.pull_request_id and observed.issue_key is not null))`
 
 const taskPullApprovalHeldAtMerge = `h.state = 'merged' and exists (
-	select from jsonb_to_recordset(c.joined_approvals) a(confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
-	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha))`
+	select from jsonb_to_recordset(c.joined_approvals)
+	  as a(verification uuid[], confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
+	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha)
+	  and not exists (select from check_result_retractions retracted
+	    where retracted.result_id = any(a.verification) and retracted.created_at < joined_merge_time_upper_bound(h.merged_at)))`
 
 // taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
 // reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
@@ -636,9 +639,12 @@ const taskPullOtherObservationsQuery = `
 	order by h.repo, h.number`
 
 // HasJoinedApproval reports whether the pull request's joined delivery holds an approval for the
-// receipt: a carried row of the receipt with joined scopes, or, once the pull request merged, an
-// approval of the receipt that held at the merge (joined_approval_holds_at), also where a retraction
-// or a plan change ended it before Dispatch recorded the merge. A nil pull request holds none.
+// receipt: a carried row of the receipt with joined scopes, also one the gate withdrew, or, once
+// the pull request merged, an approval of the receipt that held at the merge (joined_approval_holds_at)
+// and none of whose Verification results was retracted before it, also where the gate or a plan
+// change ended it before Dispatch recorded the merge. Such an approval makes the delivery owed
+// (JoinedDeliveryOwed); it delivers only once the landing of the approval verifies the merge. A nil
+// pull request holds none.
 func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
 	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
 }
