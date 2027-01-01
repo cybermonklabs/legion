@@ -44,6 +44,7 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
+import { lateEndings } from "../../__tests__/late-endings";
 import {
   rows as listRows,
   optionNames,
@@ -180,7 +181,6 @@ import {
 } from "./inbox-page-fixture";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
-import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
 
 pressEachControlAtItsOwnPlace();
@@ -3290,12 +3290,12 @@ test.each(["answers", "dismissed"] as const)(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
       if (input?.state === "dismissed" && failed === "dismissed" && refuse) {
-        throw new ApiError(403, { code: "TEST_REFUSED" });
+        throw new ApiError(503, { code: "TEST_DOWN" });
       }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
-      if (failed === "answers" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (failed === "answers" && refuse) throw new ApiError(503, { code: "TEST_DOWN" });
       return answersPage([]);
     });
     const read = failed === "answers" ? listMyAnswers : listMyReplies;
@@ -3681,9 +3681,14 @@ test("Done's Project list says more rows are still to read beside the projects i
   }
 });
 
-test.each(["no row", "an answered row"] as const)(
-  "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",
-  async (shown) => {
+test.each([
+  ["refused", "no row", 403, false],
+  ["refused", "an answered row", 403, false],
+  ["failed", "no row", 503, true],
+  ["failed", "an answered row", 503, true],
+] as const)(
+  "a %s Done read of the dismissed threads with %s says so once, on its own line, and only a failed one offers Retry",
+  async (_, shown, status, offersRetry) => {
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
     const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
@@ -3694,7 +3699,7 @@ test.each(["no row", "an answered row"] as const)(
       total: 0,
     });
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state === "dismissed") throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (input?.state === "dismissed") throw new ApiError(status, { code: "TEST_REFUSED" });
       return threadsAnswer([]);
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
@@ -3712,7 +3717,7 @@ test.each(["no row", "an answered row"] as const)(
       expect({
         replies: alertsSaying("Could not load your replies.").length,
         retry: within(line).queryByRole("button", { name: "Retry" }) !== null,
-      }).toEqual({ replies: 0, retry: true });
+      }).toEqual({ replies: 0, retry: offersRetry });
     } finally {
       unmount();
       listMyAnswers.mockRestore();
@@ -6134,36 +6139,44 @@ test("beside the column, a live read that takes the last row away with nothing o
   }
 });
 
-test("Inbox shows an alert when Mark all read is stopped", async () => {
-  const reads = listThreads(1);
-  const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
-  answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount } = renderInbox("/?group=none");
-  try {
-    const user = userEvent.setup();
-    const bar = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
-      if (found === null) throw new Error("expected the list's control row");
-      return found;
-    });
-    await user.click(await within(bar).findByRole("button", { name: "More" }));
-    const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
-    expect(markAll).toHaveTextContent(/^Mark all read$/);
-    expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
-    jest.useFakeTimers();
-    await userOnFakeClock().click(markAll);
-    await stopTheLateWrite(queryClient);
+test.each(lateEndings)(
+  "a Mark all read %s says that the marks may have been saved",
+  async (_ending, { end, stopped }) => {
+    const reads = listThreads(1);
+    const opened = spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {}));
+    const marks = answerInboxReads().mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
+    );
+    const { queryClient, unmount } = renderInbox("/?group=none");
+    try {
+      const user = userEvent.setup();
+      const bar = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-control="control-row"]');
+        if (found === null) throw new Error("expected the list's control row");
+        return found;
+      });
+      await user.click(await within(bar).findByRole("button", { name: "More" }));
+      const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
+      expect(markAll).toHaveTextContent(/^Mark all read$/);
+      expect(markAll.querySelector('svg[data-icon="check"]')).not.toBeNull();
+      jest.useFakeTimers();
+      await userOnFakeClock().click(markAll);
+      await end(queryClient, marks);
 
-    expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
-  } finally {
-    realClock();
-    unmount();
-    reads();
-    opened.mockRestore();
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the read mark", "saved", {
+          anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      reads();
+      opened.mockRestore();
+    }
   }
-});
+);
 
 test.each([...OWN_SEND_SIZES])(
   "a Reply from its card in the drawer with %s listed, its thread dismissed elsewhere, leaves the focus on the body as its row goes",

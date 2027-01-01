@@ -75,10 +75,23 @@
                     "fieldPath": "metadata.uid"
                   }
                 }
+              },
+              {
+                "name": "LEGION_LAUNCHER_PROBE_ADDRESS",
+                "value": ":8170"
               }
             ],
             "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",
             "name": "roles",
+            "readinessProbe": {
+              "failureThreshold": 30,
+              "httpGet": {
+                "path": "/readyz",
+                "port": 8170
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 10
+            },
             "resources": {
               "limits": {
                 "cpu": "2",

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/denials.go
 +++ b/packages/envoy/internal/bus/denials.go
-@@ -578,6 +578,9 @@
+@@ -606,6 +606,9 @@
  	}
  	answer, verdict := definiteCall(ctx, owner, repeat)
  	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
@@ -9,4 +9,4 @@
 +		}
  		return none, false, nil
  	}
- 	if errors.Is(verdict, nats.ErrNoResponders) {
+ 	if noResponder(verdict) {

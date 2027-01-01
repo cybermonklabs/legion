@@ -530,11 +530,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerReply {
 	t.Helper()
-	at := slices.IndexFunc(capturedCallers, func(kind capturedCaller) bool { return kind.id == "daemon" })
+	at := slices.IndexFunc(capturedCallers(), func(kind capturedCaller) bool { return kind.id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
-	v.kind = capturedCallers[at]
+	v.kind = capturedCallers()[at]
 	built := v.fresh(t)
 	return v.Send(t, built.send, built.target)
 }
