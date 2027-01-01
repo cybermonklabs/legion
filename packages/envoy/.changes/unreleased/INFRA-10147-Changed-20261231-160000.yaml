@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `baseline cut` repeats each `REVOKE` on a named table, column or function that a covered file makes from `PUBLIC` or a role of Dispatch, so an empty database on a server whose default rights open new objects gets the rights that the files give. It writes the column grants of one table, right and role as one statement, which makes the first migration of an empty database shorter.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10147

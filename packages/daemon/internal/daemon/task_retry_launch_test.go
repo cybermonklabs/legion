@@ -1116,6 +1116,52 @@ func TestAFreshSessionRetryOfATaskWorkerWhoseProcessEndedStartsItsNextLaunchInAN
 	}
 }
 
+func (r *taskRetryRig) failWithItsProcessLiving() supervise.Claim {
+	r.t.Helper()
+	live := r.claim(r.token).Locator
+	if live == nil {
+		r.t.Fatalf("the premise does not stand: %s has no process to keep living. %s", r.token, r.say("before the failure"))
+	}
+	r.d.stop()
+	if _, err := r.pool.Exec(r.ctx, `update claims set state = 'failed', failure = 'the runtime refused its launch',
+		failure_cause = 'launch_refused', failed_at = now() where token = $1`, string(r.token)); err != nil {
+		r.t.Fatalf("fail %s while the daemon is down and its process lives: %v", r.token, err)
+	}
+	rebindHeldPorts(r.t, &r.cfg)
+	r.boot()
+	failed := r.awaitState(r.token, supervise.StateFailed, "the boot reads the worker failed while its process lives")
+	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return r.launches() != r.spawned }); brought ||
+		failed.Locator == nil || failed.Locator.Incarnation != live.Incarnation || !failed.ProcessEndedAt().IsZero() ||
+		len(taskRetryStopsOf(r, live.Incarnation)) != 0 {
+		r.t.Fatalf("the premise does not stand: the boot brought the failed worker back, stopped its process, or reads its locator %+v "+
+			"with its process end at %s. %s; want it failed, keeping the locator of its living process %s with no recorded end",
+			failed.Locator, failed.ProcessEndedAt(), r.say("after the boot"), live.Incarnation)
+	}
+	return failed
+}
+
+func TestAFreshSessionRetryOfAFailedTaskWorkerWhoseProcessLivesIsRefusedAndKeepsItsSession(t *testing.T) {
+	t.Parallel()
+	r := newTaskRetryRig(t)
+	failed := r.failWithItsProcessLiving()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/retry", map[string]any{"freshSession": true}, true)
+	if status != http.StatusConflict || !strings.Contains(string(body), "has a process now") {
+		t.Fatalf("the operator's retry in a new session of %s, whose process lives, = %d; body %s. %s; want 409 naming the process it has now",
+			r.token, status, body, r.say("after the retry"))
+	}
+	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
+		return r.launches() != r.spawned || r.latest().Launch != r.took.Launch
+	}); brought {
+		t.Fatalf("the refused retry in a new session of %s started a process or a next launch. %s; want neither", r.token, r.say("after the refusal"))
+	}
+	c := r.claim(r.token)
+	if c.State != supervise.StateFailed || c.Session != failed.Session || c.Locator == nil || c.Locator.Incarnation != failed.Locator.Incarnation ||
+		r.first().EndedAt != nil || len(taskRetryStopsOf(r, failed.Locator.Incarnation)) != 0 {
+		t.Fatalf("the refused retry in a new session changed %s. %s; want it failed in its session %s, keeping its living process %s "+
+			"and launch %d open", r.token, r.say("after the refusal"), failed.Session, failed.Locator.Incarnation, r.took.Launch)
+	}
+}
+
 func TestARetriedTaskWorkerThatAsksForItsTaskByCommandIsNotToldItHasNone(t *testing.T) {
 	t.Parallel()
 	r := newTaskRetryRig(t)
