@@ -2600,7 +2600,7 @@ func (q *taskIssueQueue) finishedListedStatusReplay(issue string, listed int64) 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	state, found := q.statusReplays[issue]
-	return state, found && state.completed != 0 && state.completed <= listed
+	return state, found && state.completed != 0 && state.completed == listed
 }
 
 func (q *taskIssueQueue) rememberUnspentReplayStop(issue string, event int64, generation uint64) {
