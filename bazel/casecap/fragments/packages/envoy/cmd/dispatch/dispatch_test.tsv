@@ -50,7 +50,6 @@
 ["TestAReinstallRefreshesThisProcesssRegistryRow"]	120
 ["TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass"]	120
 ["TestAReusedEmailUnderAnotherSubjectEndsTheOldPrincipal"]	120
-["TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes"]	120
 ["TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds"]	120
 ["TestAServerListensBeforeItsRecountEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
@@ -81,7 +80,6 @@
 ["TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain"]	120
 ["TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot"]	120
 ["TestATestModelNamedWithAnEffortAsksForIt"]	120
-["TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema"]	120
 ["TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal"]	120
 ["TestAWholeModelGroupParses"]	120
 ["TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey"]	120
@@ -321,7 +319,6 @@
 ["TestStageOneSettlementPreservesOrdinaryRepositoryScope"]	120
 ["TestStoredOrderSubcommandExitCodes"]	120
 ["TestStreamPresenceFollowsEachRead"]	120
-["TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120
 ["TestTheBackfillFilesSubcommandPassesItsFlagsOn"]	120
 ["TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds"]	120
 ["TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm"]	120
@@ -357,9 +354,6 @@
 ["TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge"]	120
 ["TestTheOwnerFallbackGrantsAnOwnerAtBoot"]	120
 ["TestTheParentStatusRepairValidatesTheProjectList"]	120
-["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120
-["TestThePlanTaskBumpInstallsFromTheStore"]	120
-["TestThePlanTaskSizeCreatableMoveInstallsFromTheStore"]	120
 ["TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass"]	120
 ["TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce"]	120
 ["TestTheRateReadingSleepsOnItsClockUntilTheNextPass"]	120
