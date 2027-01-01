@@ -554,6 +554,7 @@ The table here is every store that the build declares (`streamset.Declared`) and
 
 - The operator's login reads the stores of its own account only.
   So before a store is called missing, the command reads the hub's configuration, and one that declares accounts, or that cannot be read, is UNKNOWN.
+  At the containment step of the hub's accounts, `hold set` ends with exit 2 before it stops a writer, since the operator's login has no route there to the stores that wait for accounts.
 
 `hold release` refuses (exit 1) while a store is missing, and names each one.
 No flag skips this.
