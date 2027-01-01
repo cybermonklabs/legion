@@ -162,7 +162,9 @@ func TestARootArchitectHeldAtItsLimitIsLaunchedAgainOnceTheHourPasses(t *testing
 // it died in stayed up for launchFailureWindow. With a limit of three, a worker that dies a minute after each ready is
 // relaunched twice, and its third death ends the claim as its launch failures ran out. A run that stayed up starts the
 // count over at its death, before that death's relaunch is weighed against the limit, and only once: each process that
-// then dies before it reaches ready counts, so a run that stayed up cannot pay for relaunches without end.
+// then dies before it reaches ready counts, so a run that stayed up cannot pay for relaunches without end. This is the
+// join's copy: a worker whose launch failures ran out ends exhausted (INFRA-3570), and a root architect at the limit
+// waits in the launch hold instead of ending.
 func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t *testing.T) {
 	t.Parallel()
 	type death struct {
@@ -170,11 +172,13 @@ func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t 
 		up    time.Duration
 	}
 	quick, long, early := death{ready: true, up: time.Minute}, death{ready: true, up: 61 * time.Minute}, death{}
+	// endsAt is the death that ends the claim, failed or exhausted, and heldAt the death after which its relaunch
+	// waits in the launch hold; 0 is none.
 	for _, tc := range []struct {
-		name   string
-		claim  Claim
-		deaths []death
-		endsAt int
+		name           string
+		claim          Claim
+		deaths         []death
+		endsAt, heldAt int
 	}{
 		{name: "a worker that dies a minute after each ready", claim: queuedClaim(), deaths: []death{quick, quick, quick, quick, quick, quick}, endsAt: 3},
 		{name: "control: a worker whose each run stays up past the window", claim: queuedClaim(), deaths: []death{long, long, long, long, long, long}},
@@ -183,7 +187,7 @@ func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t 
 		{name: "a worker's deaths before ready after a run that stayed up count", claim: queuedClaim(), deaths: []death{long, early, early, early, early, early},
 			endsAt: 3},
 		{name: "a root architect's deaths before ready after a run that stayed up count", claim: rootClaim(),
-			deaths: []death{long, early, early, early, early, early}, endsAt: 3},
+			deaths: []death{long, early, early, early, early, early}, heldAt: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -195,7 +199,7 @@ func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t 
 			}
 			h.start(tc.claim)
 			h.reach(StateReady)
-			endedAt := 0
+			endedAt, heldAt := 0, 0
 			for i, d := range tc.deaths {
 				if got := h.claim(); i > 0 && (got.State != StateLaunching || got.Locator == nil) {
 					t.Fatalf("after death %d the claim is %s over %+v with failure %q and budgets %+v, want it relaunched or failed; a launching claim "+
@@ -206,15 +210,19 @@ func TestAClaimsDeathsAfterReadyCountTowardItsLaunchLimitUnlessItsRunStayedUp(t 
 				}
 				h.clock.setNow(h.clock.Now().Add(d.up))
 				h.dies()
-				if h.claim().State == StateFailed {
+				if state := h.claim().State; state == StateFailed || state == StateExhausted {
 					endedAt = i + 1
+					break
+				}
+				if wake := h.m.View().WakeWaiting; wake != nil && wake.Kind == WakeLaunchHeld {
+					heldAt = i + 1
 					break
 				}
 			}
 			got := h.claim()
-			if endedAt != tc.endsAt {
-				t.Fatalf("the claim ended at death %d of %d (0: it did not end), want %d; it is %s with failure %q and budgets %+v",
-					endedAt, len(tc.deaths), tc.endsAt, got.State, got.Failure, got.Budgets)
+			if endedAt != tc.endsAt || heldAt != tc.heldAt {
+				t.Fatalf("the claim ended at death %d and was held at death %d of %d (0: none), want %d and %d; it is %s with failure %q and budgets %+v",
+					endedAt, heldAt, len(tc.deaths), tc.endsAt, tc.heldAt, got.State, got.Failure, got.Budgets)
 			}
 			if tc.endsAt > 0 && !strings.HasPrefix(got.Failure, "launch failures ran out") {
 				t.Fatalf("the claim ended with failure %q, want its launch failures ran out", got.Failure)
