@@ -447,8 +447,8 @@ func seedSpec(t *testing.T, q querier, project, issueKey, spec string) string {
 	t.Helper()
 	var artifactID string
 	if err := q.QueryRow(context.Background(), `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values (md5($1)::uuid, $1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
 		returning id::text
 	`, issueKey, project).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the primary document of %s: %v", issueKey, err)
