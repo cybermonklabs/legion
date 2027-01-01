@@ -46,6 +46,7 @@ go_test(
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "staged_day_test.go",
         "stop_live_test.go",
         "stop_test.go",
     ],
@@ -84,6 +85,7 @@ go_test(
         "play_live_test.go",
         "record_test.go",
         "result_test.go",
+        "staged_day_test.go",
         "stop_live_test.go",
     ],
     data = ["//bazel/tools:nats_server_2_15_4"],
@@ -176,7 +178,11 @@ control_run_inventory_test(
 go_test(
     name = "pace_test",
     size = "small",
-    srcs = ["pace_test.go"],
+    srcs = [
+        "made_day_test.go",
+        "pace_test.go",
+        "staged_day_test.go",
+    ],
     args = ["-test.v"],
     data = [":hub_nats_server"],
     deadline = 60,
@@ -185,24 +191,20 @@ go_test(
         "PACE_NATS_SERVER": "$(rlocationpath :hub_nats_server)",
         "PACE_REPLICA_IMAGE": built_image_tag("//packages/envoy/internal/fanout/fanouttest/pace:replica_image_built_load"),
     },
-    env_inherit = [
-        "GITHUB_SHA",
-        "RT_INPUTS",
-    ],
     images = [":replica_image_built_load"],
-    tags = [
-        "external",
-        "manual",
-        "requires-docker",
-    ],
+    tags = ["requires-docker"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testimage",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_klauspost_compress//zstd",
         "@com_github_moby_moby_api//types/container",
         "@com_github_moby_moby_client//:client",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 
