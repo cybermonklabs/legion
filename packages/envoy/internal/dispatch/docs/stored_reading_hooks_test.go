@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -257,6 +258,177 @@ func TestTheNextEditOfAClosedDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestTheNextEditOfAClosedDocumentWithAFootnoteOrOfOneTableReadsBackWhatItChanges(t *testing.T) {
+	var table strings.Builder
+	table.WriteString("| Name | State |\n| --- | --- |\n")
+	for row := range 60 {
+		fmt.Fprintf(&table, "| Row %d | open |\n", row)
+	}
+	for _, test := range []struct{ name, markdown, find string }{
+		{name: "a paragraph beside a footnote", markdown: "It happens.[^note]\n\n" + numberedLines(60) + "Plain words.\n\n[^note]: Each line is a note.\n", find: "Plain words."},
+		{name: "the paragraph that holds the footnote", markdown: "It happens.[^note]\n\n" + numberedLines(60) + "[^note]: Each line is a note.\n", find: "It happens."},
+		{name: "a row of the one table", markdown: table.String(), find: "Row 30"},
+	} {
+		document := newClosedDocument(t, test.markdown)
+		document.requireWholeReading(t, test.name)
+		read := countWholeReads(t)
+		document.replace(t, test.find, "Other words")
+		if len(*read) != 0 {
+			t.Errorf("%s: the edit read whole texts of %v bytes back, want none", test.name, *read)
+		}
+		document.requireWholeReading(t, test.name)
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestTheVersionOfAPersonsTypingStoresItsReading(t *testing.T) {
+	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(20)+"Last.\n")
+	document := closedDocument{service: service, id: artifactID}
+	types := func(text string) {
+		t.Helper()
+		peer.sync()
+		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[3].Children[0].Text = text
+			return tree
+		})
+		settleCurrentGeneration(t, service, artifactID)
+		if version := latestVersionMarkdown(t, service, artifactID); !strings.Contains(version, text) {
+			t.Fatalf("the version after the typing of %q holds %q", text, version)
+		}
+	}
+	types("https://a.example/typed")
+	if stored, held := document.reading(t); held {
+		t.Errorf("a text that reads back otherwise has the stored reading %+v, want none", stored)
+	}
+	types("A browser wrote this.")
+	document.requireWholeReading(t, "after the typing")
+	read := countWholeReads(t)
+	loaded, err := loadEdit(context.Background(), service, artifactID)
+	if err != nil {
+		t.Fatalf("read the open document before the lock: %v", err)
+	}
+	if outcome, _, err := applyLoadedEdit(service, loaded, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, changed."}}, nil, func() {}); err != nil || !outcome.Changed {
+		t.Fatalf("the edit of the open document answered %+v, %v", outcome, err)
+	}
+	if len(*read) != 0 {
+		t.Errorf("the edit of the open document read whole texts of %v bytes back, want none", *read)
+	}
+	types("A browser wrote this too.")
+	closeDocumentRoom(t, service, artifactID)
+	*read = nil
+	document.replace(t, "Last.", "Last, changed.")
+	if len(*read) != 0 {
+		t.Errorf("the edit of the closed document read whole texts of %v bytes back, want none", *read)
+	}
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestASettlementStoresTheReadingThatAWriteLeftOut(t *testing.T) {
+	question := func(state string) string {
+		return ":::ask{#q1 urgency=\"low\" multiple=\"false\"" + state + "}\nWhich?\n\n- One: first\n- Two: second\n:::\n"
+	}
+	versioned := func(t *testing.T, document closedDocument, write func(ctx context.Context) error) {
+		t.Helper()
+		if err := joinedWrite(document.service, func(ctx context.Context) error {
+			if err := write(ctx); err != nil {
+				return err
+			}
+			_, err := document.service.SnapshotVersion(ctx, document.id, closedDocumentWriter)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		write func(t *testing.T, document closedDocument)
+	}{
+		{name: "a browser's word", write: func(t *testing.T, document closedDocument) {
+			document.browserChanges(t, func(tree *pmdoc.Node) { tree.Children[1].Children[0].Text = "A browser wrote this." })
+		}},
+		{name: "an accepted suggestion", write: func(t *testing.T, document closedDocument) {
+			if _, err := joinedMarkQuote(document.service, document.id, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: closedDocumentWriter}, "Kept.", nil); err != nil {
+				t.Fatal(err)
+			}
+			versioned(t, document, func(ctx context.Context) error {
+				return document.service.AcceptSuggestion(ctx, document.id, "", "s1", "Kept, as suggested.", closedDocumentWriter)
+			})
+		}},
+		{name: "a reworded question", write: func(t *testing.T, document closedDocument) {
+			versioned(t, document, func(ctx context.Context) error {
+				_, err := document.service.SetAskBlockText(ctx, document.id, "q1", AskBlockEdit{Question: new("Which one?")}, closedDocumentWriter, nil)
+				return err
+			})
+		}},
+		{name: "an upload that names mostly what the server keeps out of the text", write: func(t *testing.T, document closedDocument) {
+			document.uploadOver(t, "Kept.\n\n"+question(" state=\"open\" answer=\""+strings.Repeat("An answer. ", 100)+"\""))
+		}},
+		{name: "a mark whose comment never came", write: func(t *testing.T, document closedDocument) {
+			if _, err := joinedMarkQuote(document.service, document.id, MarkSpec{Kind: MarkComment, ID: uploadCommentID(0), By: closedDocumentWriter}, "Kept.", nil); err != nil {
+				t.Fatal(err)
+			}
+			document.service.unrecordedMarkTTL = time.Nanosecond
+			settleCurrentGeneration(t, document.service, document.id)
+			settleCurrentGeneration(t, document.service, document.id)
+			if marks := pmdoc.ListMarks(persistedProofTree(t, document.service.store, document.id)); len(marks) != 0 {
+				t.Fatalf("the document still has the marks %+v", marks)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document := newClosedDocument(t, "Middle.\n\nKept.\n\n"+question("")+"\n"+numberedLines(20))
+			test.write(t, document)
+			if stored, held := document.reading(t); held {
+				t.Fatalf("the write stored the reading %+v of its text, so nothing is tested", stored)
+			}
+			waitForSettlementOwed(t, document.service, document.id)
+			settleCurrentGeneration(t, document.service, document.id)
+			closeDocumentRoom(t, document.service, document.id)
+			document.requireWholeReading(t, "after the settlement")
+			read := countWholeReads(t)
+			document.replace(t, "Kept", "Still kept")
+			if len(*read) != 0 {
+				t.Errorf("the edit after the settlement read whole texts of %v bytes back, want none", *read)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets the one counter of read-backs of the process (pmdoc.CountReadBacksForTest).
+func TestTheReadingOfASettledVersionLeavesANewerOne(t *testing.T) {
+	for _, test := range []struct{ name, newer string }{
+		{name: "of a later update", newer: `doc_update_version = doc_update_version + 1000`},
+		{name: "of a later history", newer: `history_generation = history_generation + 1, doc_update_version = 1`},
+	} {
+		service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(20)+"Last.\n")
+		document := closedDocument{service: service, id: artifactID}
+		document.exec(t, `insert into document_version_totals values ($1, 1, 0, 'sum', 'digest', 1, 1, 1, 1)`)
+		peer.sync()
+		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+			tree.Children[3].Children[0].Text = "A browser wrote this."
+			return tree
+		})
+		reads := 0
+		stop := pmdoc.CountReadBacksForTest(func(int) {
+			reads++
+			document.exec(t, `update document_version_totals set `+test.newer+` where artifact_id = $1`)
+		})
+		settleCurrentGeneration(t, service, artifactID)
+		stop()
+		if reads != 1 {
+			t.Errorf("the settlement read the whole text %d times, want once, with a newer reading stored meanwhile", reads)
+		}
+		var digest string
+		if err := service.store.Pool.QueryRow(context.Background(), `select schema_digest from document_version_totals where artifact_id = $1`, artifactID).Scan(&digest); err != nil {
+			t.Fatal(err)
+		}
+		if digest != "digest" {
+			t.Errorf("the settlement replaced the reading %s by its own", test.name)
+		}
+	}
+}
+
 func bothWays(t *testing.T, drive func(t *testing.T, forgets bool) []closedAnswer) {
 	t.Helper()
 	held, forgotten := drive(t, false), drive(t, true)
@@ -486,7 +658,7 @@ func TestAStoredReadingOfSomethingElseIsNotUsed(t *testing.T) {
 
 func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeText(t *testing.T) {
 	t.Parallel()
-	const parts, mostlyStripped = 8, "typed-blocks-of-every-type.md"
+	const parts = 8
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("corpus: %v (%d documents)", err, len(paths))
@@ -495,7 +667,7 @@ func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeText(t *testing.T) {
 	for part := range parts {
 		t.Run(fmt.Sprintf("part %d", part), func(t *testing.T) {
 			t.Parallel()
-			compared := 0
+			compared, left := 0, 0
 			for index := part; index < len(paths); index += parts {
 				name := filepath.Base(paths[index])
 				markdown, err := os.ReadFile(paths[index])
@@ -518,12 +690,19 @@ func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeText(t *testing.T) {
 					switch {
 					case held && !known:
 						t.Errorf("%s, %s: the document has the stored reading %+v, want none", name, write, got)
-					case known && (held || name != mostlyStripped || write != "upload"):
+					case known:
 						document.requireWholeReading(t, name+", "+write)
 						compared++
 					}
 				}
-				compare("upload")
+				if _, held := document.reading(t); held {
+					compare("upload")
+				} else if _, known := document.wholeReading(t); known {
+					settleCurrentGeneration(t, service, document.id)
+					closeDocumentRoom(t, service, document.id)
+					compare("the settlement after an upload")
+					left++
+				}
 				for _, op := range []model.EditOp{{Op: "insert", After: "end", Markdown: "Appended."}, {Op: "replace", Find: "Appended.", With: "Changed."}} {
 					if _, err := document.edit(t, op); err != nil {
 						break
@@ -533,6 +712,9 @@ func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeText(t *testing.T) {
 			}
 			if least := len(paths) / parts; compared < least {
 				t.Errorf("compared the readings of %d writes, want at least %d", compared, least)
+			}
+			if left*10 > compared {
+				t.Errorf("%d uploads left their reading to the settlement, too many of the %d writes compared", left, compared)
 			}
 		})
 	}
