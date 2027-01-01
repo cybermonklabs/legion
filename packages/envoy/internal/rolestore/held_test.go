@@ -1,6 +1,7 @@
 package rolestore_test
 
 import (
+	"bytes"
 	"log/slog"
 	"maps"
 	"os"
@@ -67,28 +68,60 @@ func emptiedIsWhole(t *testing.T, r *rig) {
 }
 
 func newestIsNotFound(t *testing.T, r *rig) {
-	const other, every = "$KV." + bus.RoleLeasesBucket + ".ACME.architect", "$KV." + bus.RoleLeasesBucket + ".>"
-	r.empty(t, leasesStream)
-	r.put(t, bus.RoleLeasesBucket, role, storetest.Record("held"))
-	r.put(t, bus.RoleLeasesBucket, "ACME.architect", storetest.Record("held"))
-	if err := r.js.PurgeStream(leasesStream, &nats.StreamPurgeRequest{Subject: other}); err != nil {
-		t.Fatal(err)
+	const newest, late = "ACME.architect", "ACME.planner"
+	const every, own = "$KV." + bus.RoleLeasesBucket + ".>", "$KV." + bus.RoleLeasesBucket + "." + newest
+	held := storetest.Record("held")
+	for _, scene := range []struct {
+		name                 string
+		stand                []string
+		unread, silent, late bool
+		want                 map[string][]byte
+	}{
+		{name: "and reads each by itself", stand: []string{role, newest}, want: map[string][]byte{role: held, newest: held}},
+		{name: "nor by itself", stand: []string{role, newest}, unread: true, want: map[string][]byte{role: held, newest: nil}},
+		{name: "nor by itself, and the watch does not bring it", stand: []string{newest}, unread: true, silent: true, want: map[string][]byte{newest: nil}},
+		{name: "and another is written then", stand: []string{role, newest}, late: true, want: map[string][]byte{role: held, newest: held, late: held}},
+	} {
+		t.Run(scene.name, func(t *testing.T) {
+			r.empty(t, leasesStream)
+			for _, key := range scene.stand {
+				r.put(t, bus.RoleLeasesBucket, key, held)
+			}
+			at := r.last(t, leasesStream)
+			r.put(t, bus.RoleLeasesBucket, "ACME.tester", held)
+			if err := r.js.PurgeStream(leasesStream, &nats.StreamPurgeRequest{Subject: "$KV." + bus.RoleLeasesBucket + ".ACME.tester"}); err != nil {
+				t.Fatal(err)
+			}
+			relay := bustest.StartUnreadableKeys
+			if scene.silent {
+				relay = bustest.StartUnreadableCopies
+			}
+			reads := relay(t, r.cluster.Servers[0].URL(), bus.RoleLeasesBucket)
+			if scene.unread {
+				reads.Damage(own, at)
+				reads.Fail(bustest.LastRead, own, -1)
+			}
+			reads.Fail(bustest.LastRead, every, -1)
+			stores := r.open(t, r.client(t, reads.URL()))
+			if scene.late {
+				r.put(t, bus.RoleLeasesBucket, late, held)
+			}
+			if all, err := stores.Held.All(testwait.Context(t)); err == nil && !maps.EqualFunc(all, scene.want, bytes.Equal) {
+				t.Errorf("the copy is whole with %q, want %q or an error", all, scene.want)
+			}
+			if !slices.ContainsFunc(reads.Reads(), func(read bustest.StoredRead) bool { return read.Kind == bustest.LastRead && read.Subject == every }) {
+				t.Error("nobody asked for the newest lease")
+			}
+			if scene.silent {
+				return
+			}
+			if err := isHeld(testwait.Context(t), stores, role); err != nil {
+				t.Errorf("the lease that the leader finds: %v", err)
+			}
+			reads.Heal()
+			awaitCopy(t, stores, slices.Sorted(maps.Keys(scene.want))...)
+		})
 	}
-	unread := bustest.StartUnreadableKeys(t, r.cluster.Servers[0].URL(), bus.RoleLeasesBucket)
-	newest := func(read bustest.StoredRead) bool { return read.Kind == bustest.LastRead && read.Subject == every }
-	unread.FailWhere(newest)
-	stores := r.open(t, r.client(t, unread.URL()))
-	if all, err := stores.Held.All(testwait.Context(t)); err == nil {
-		t.Errorf("the copy is whole with %d leases, want an error", len(all))
-	}
-	if !slices.ContainsFunc(unread.Reads(), newest) {
-		t.Error("nobody asked for the newest lease")
-	}
-	if err := isHeld(testwait.Context(t), stores, role); err != nil {
-		t.Errorf("the lease that the leader finds: %v", err)
-	}
-	unread.Heal()
-	awaitCopy(t, stores, role)
 }
 
 func blockDoesNotOpen(t *testing.T, r *rig) {
