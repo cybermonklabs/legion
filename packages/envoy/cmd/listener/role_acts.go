@@ -151,10 +151,13 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		narrowFormerHolder(ctx, d, logger, claim.role, claim.session, granted.former)
 	}
 	if err != nil {
-		hidden := hideClaimant(logger, "listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; its answer names no session",
-			claim.role, claim.session, "write the topic of role "+claim.role+" on the claimant's interest record", err)
-		writeStoreError(ctx, w, d.roleRuleOf(r).FailedAtRow(hidden, claim.role), http.StatusServiceUnavailable)
-		return true
+		logger.Warn("listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; the claim is answered as it stands",
+			slog.String("role", claim.role), slog.String("session_id", claim.session), slog.String("error", err.Error()))
+		row, held := d.registry.Cached(claim.session)
+		if !held {
+			row = store.Interest{SessionID: claim.session, MachineID: landed.registration.MachineID}
+		}
+		landed.item = row
 	}
 	d.answerLandedClaim(ctx, w, r, logger, landed)
 	return true

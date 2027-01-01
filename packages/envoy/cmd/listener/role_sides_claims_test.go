@@ -432,38 +432,89 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 	}
 }
 
+// newLaneRig has the interest row of sidesHolder follow the notices of the controller of PRIV, which is private. So each
+// write of the row reads who holds the controller's role. From moves on, the next call finds that the listener serves
+// that role, and hears that the role moves once it reads who holds it.
+func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
+	t.Helper()
+	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
+	controller, _ = bus.ControllerNoticeRole(lane)
+	rig = newSidesRig(t, onListener(sidesSmall, controller), onService())
+	rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.makePrivate(t, "PRIV")
+	row, held := rig.deps.registry.Cached(sidesHolder)
+	if !held {
+		t.Fatal("UNKNOWN: the listener holds no interest row of the session that it has just registered")
+	}
+	row.Topics = append(slices.Clone(row.Topics), lane)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rows.Put(sidesHolder, value); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the listener to hold the row with the notice lane", func() bool {
+		row, _ := rig.deps.registry.Cached(sidesHolder)
+		return slices.Contains(row.Topics, lane)
+	})
+	var asked atomic.Int32
+	return rig, controller, func() {
+		asked.Store(0)
+		rig.deps.registry.GuardRoles(func(role string) error {
+			if role == controller && asked.Add(1) > 1 {
+				return rig.deps.sides.away(role, roleMoves)
+			}
+			return rig.deps.sides.serves(role)
+		}, rig.deps.sides.namesHolder)
+	}
+}
+
+func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string, moves func()) {
+	t.Helper()
+	for _, caller := range []struct {
+		projects []string
+		named    bool
+	}{{[]string{"INFRA", "PRIV"}, true}, {[]string{"INFRA"}, false}} {
+		moves()
+		answer := r.claimRole(t, r.signedIn(t, sidesHolder, caller.projects...), path, fields)
+		requireStatus(t, answer, http.StatusServiceUnavailable, fmt.Sprintf("%s with a sign-in for %v", act, caller.projects))
+		if got := strings.Contains(answer.Body.String(), controller); got != caller.named {
+			t.Errorf("%s with a sign-in for %v answered %s, want the role %s named: %t", act, caller.projects, answer.Body, controller, caller.named)
+		}
+	}
+}
+
 func TestAClaimThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
 	t.Parallel()
-	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
-	controller, _ := bus.ControllerNoticeRole(lane)
-	rig := newSidesRig(t, onListener(sidesSmall, controller), onService())
-	both := rig.register(t, sidesHolder, "epoch-1", "INFRA", "PRIV")
-	rig.takes(t, both, sidesHolder, controller)
-	rig.registersFor(t, both, sidesHolder, lane)
-	if !rig.follows(t, sidesHolder, lane) {
-		t.Fatal("UNKNOWN: the holder of the controller's role does not follow its notice lane, whose holder a claim reads")
+	rig, controller, moves := newLaneRig(t)
+	rig.namesOnlyToWhoMayKnow(t, "the claim", "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSmall}, controller, moves)
+}
+
+func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	rig, controller, moves := newLaneRig(t)
+	rig.namesOnlyToWhoMayKnow(t, "the registration", subscribeRoute, map[string]any{
+		"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+	}, controller, moves)
+}
+
+func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {
+	t.Parallel()
+	rig, _, moves := newLaneRig(t)
+	moves()
+	epoch := rig.takes(t, rig.signedIn(t, sidesHolder, "INFRA"), sidesHolder, sidesRole)
+	if lease := rig.lease(t, sidesRole); epoch == 0 || lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+		t.Errorf("the claim is answered with epoch %d and the lease is %+v (holder %+v), want %s with that epoch", epoch, lease, lease.Holder, sidesHolder)
 	}
-	rig.makePrivate(t, "PRIV")
-	var asked atomic.Int32
-	rig.deps.registry.GuardRoles(func(role string) error {
-		if role == controller && asked.Add(1) > 1 {
-			return rig.deps.sides.away(role, roleMoves)
-		}
-		return rig.deps.sides.serves(role)
-	}, rig.deps.sides.namesHolder)
-	claims := func(who, token string, named bool) {
-		t.Helper()
-		for _, role := range []string{sidesSmall, sidesRole} {
-			asked.Store(0)
-			answer := rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": role})
-			requireStatus(t, answer, http.StatusServiceUnavailable, "the claim of "+role+" by "+who)
-			if got := strings.Contains(answer.Body.String(), controller); got != named {
-				t.Errorf("the claim of %s by %s answered %s, want the role %s named: %t", role, who, answer.Body, controller, named)
-			}
-		}
+	if row, _ := rig.deps.registry.Cached(sidesHolder); slices.Contains(row.Topics, contracts.RoleTopicPrefix+sidesRole) {
+		t.Errorf("UNKNOWN: the row follows %v, so its write did not fail", row.Topics)
 	}
-	claims("a caller who may know of PRIV", both, true)
-	claims("a caller who may not", rig.signedIn(t, sidesHolder, "INFRA"), false)
 }
 
 func TestTheFormerHolderOfARoleOfTheServiceNamesItNoMore(t *testing.T) {

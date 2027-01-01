@@ -3867,7 +3867,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if errors.Is(err, store.ErrInterestPlanConflict) {
 				cause = refusal.InterestPlanConflict
 			}
-			refusals.writeStoreError(ctx, w, r, cause, err, http.StatusServiceUnavailable)
+			refusals.writeStoreError(ctx, w, r, cause, hold.roleRule().FailedAtRow(err), http.StatusServiceUnavailable)
 		}
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",

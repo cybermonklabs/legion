@@ -14,8 +14,10 @@ body: |-
   A message that a listener passes on to the role service names its sender's title and its roles of both sides, as
   one that the listener delivers itself does. Before, it named the sender's session id alone. A listener that took the
   hub for one without a role service serves no role any more once it reads the record of one of the two groups, until
-  it has read the other, which it then does at once. And the answer to an unsubscribe or to a claim does not name the
-  role of a private project's controller that the caller may not know of.
+  it has read the other, which it then does at once. The answer to an unsubscribe, a claim or a registration does not
+  name the role of a private project's controller that the caller may not know of. And a claim that landed at the role
+  service is answered as held, also where the session's interest record was not written. Before, the answer said that
+  nothing was changed.
 time: 2026-12-31T23:30:00Z
 custom:
   Issue: INFRA-9913
