@@ -17,6 +17,9 @@ func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, 
 	if tests == nil {
 		tests = []string{}
 	}
+	if len(tests) > 1 {
+		tests = tests[:1]
+	}
 	base := c.BaseRuns
 	if base == nil {
 		base = []mergebot.BaseRun{}
