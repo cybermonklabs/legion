@@ -92,7 +92,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
 func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+	return &core.IdRoute{Opaque: true, Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type markStaleV2 struct {
