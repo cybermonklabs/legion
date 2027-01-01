@@ -85,18 +85,35 @@ func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 			t.Cleanup(func() { cancel(); ended() })
 			body := withSuiteCreated(
 				runSeed{id: run, suite: suite, app: actionsAppID, sha: sha, status: "completed", conclusion: "success", at: at}.delivery("completed"), suite, at)
+			// oldListener stores what the listener of the build before this id stores
+			// (webhook/ci_copy.go there): a receipt_first receipt that names a lower bound of the copy's
+			// sequence, the copy under its old id, and a receipt that names the sequence the broker
+			// acknowledged. Receipts carry no Nats-Msg-Id.
 			oldListener := func() {
 				t.Helper()
 				item := ciEnvelope(contracts.GithubCheckRun, delivery, body)
-				input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery, EventID: item.EventID, TraceID: item.TraceID}
+				input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery}
 				if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
 					t.Fatal(err)
 				}
-				receipt, err := contracts.GitHubCIReceiptForCopy(input, r.publishWithID(item, oldID), r.copyEpoch())
-				if err != nil {
-					t.Fatal(err)
+				receipt := func(name string, build func(contracts.GithubEnvelopeInput, uint64, int64) (contracts.Envelope, error), sequence uint64) {
+					t.Helper()
+					input.EventID, input.TraceID = "event-"+name+"-"+delivery, "trace-"+name+"-"+delivery
+					made, err := build(input, sequence, r.copyEpoch())
+					if err != nil {
+						t.Fatal(err)
+					}
+					dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, made)
+					data, err := json.Marshal(dispatchReceipt)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := r.js.Publish(dispatchReceipt.Topic, data); err != nil {
+						t.Fatalf("store the old listener's %s receipt: %v", name, err)
+					}
 				}
-				r.publishReceipt(contracts.GitHubCIReceiptForDispatch(item, receipt))
+				receipt("first", contracts.GitHubCIReceiptFirstForCopy, r.lastSequence(cievidence.CopiesStream)+1)
+				receipt("accepted", contracts.GitHubCIAcceptedCopy, r.publishWithID(item, oldID))
 			}
 			if oldFirst {
 				oldListener()

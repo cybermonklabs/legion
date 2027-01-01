@@ -553,7 +553,13 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 			if oversize {
 				body = oversizeCopy(body, "action", int(rig.client.Conn.MaxPayload()))
 			}
-			delivery := uuid.NewString()
+			// The delivery is fixed so that each broker ID is a literal under the rig's secret "s", made
+			// outside this code with Python's hmac module (openssl dgst -sha256 -hmac gives the same
+			// digests). The reference and the receipt keep their private store key, a colon and their
+			// subject; the copy takes the 22-character HMAC of its subject keyed by its store key.
+			const delivery = "66666666-6666-4666-8666-666666666666"
+			const copyKey = "ci-webhook.d1d50ca4dd92f47edfd37db013a070c2b7651117d9d5e16121542b8019c987e8"
+			const receiptKey = "ci-webhook.f9f4226ebdce1a0c0377fdf06509d94f66abde32c0ed94a3bed068606313bbeb"
 			for range 2 {
 				if rec := rig.postFrom(t, "workflow_job", delivery, body, "", ""); rec.Code != http.StatusOK {
 					t.Fatalf("publish without per-message TTL: HTTP %d: %s", rec.Code, rec.Body.String())
@@ -582,16 +588,22 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				t.Fatalf("notification stream holds %v; want one receipt then one body-free reference", receipts)
 			}
 			raw, receipt, reference := copies[0], receipts[0], receipts[1]
-			for _, msg := range []*nats.RawStreamMsg{raw, reference, receipt} {
-				if got := msg.Header.Get("Nats-TTL"); got != "" {
-					t.Errorf("%s has Nats-TTL %q", msg.Subject, got)
+			for _, row := range []struct {
+				msg        *nats.RawStreamMsg
+				dedupe, id string
+			}{
+				{raw, "github-ci." + delivery, "8E_akhMBlvq7I-eQgEkzqA"},
+				{reference, "github-ci." + delivery, copyKey + ":" + referenceSubject},
+				{receipt, "ci-receipt." + delivery, receiptKey + ":" + receiptSubject},
+			} {
+				if got := row.msg.Header.Get("Nats-TTL"); got != "" {
+					t.Errorf("%s has Nats-TTL %q", row.msg.Subject, got)
 				}
-				form := ciNotificationIDForm(msg.Subject)
-				if msg == raw {
-					form = ciCopyIDForm
+				if got := envelopeOf(t, row.msg).DedupeKey; got != row.dedupe {
+					t.Errorf("%s deduplication key = %q; want %q", row.msg.Subject, got, row.dedupe)
 				}
-				if got := msg.Header.Get(nats.MsgIdHdr); !form.MatchString(got) {
-					t.Errorf("%s broker ID = %q; want one of the form %s", msg.Subject, got, form)
+				if got := row.msg.Header.Get(nats.MsgIdHdr); got != row.id {
+					t.Errorf("%s broker ID = %q; want %q, scoped to the private webhook key and record", row.msg.Subject, got, row.id)
 				}
 			}
 			if payload := envelopeOf(t, raw).Payload; !oversize {
@@ -624,12 +636,6 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 
 // ciCopyIDForm is the form of a copy's Nats-Msg-Id on ENVOY_CI_COPIES: 22 base64url characters.
 var ciCopyIDForm = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
-
-// ciNotificationIDForm is the form of a CI reference's or receipt's Nats-Msg-Id on subject in
-// ENVOY_NOTIFICATIONS: ci-webhook., 64 lowercase hex digits, a colon and the subject.
-func ciNotificationIDForm(subject string) *regexp.Regexp {
-	return regexp.MustCompile(`^ci-webhook\.[0-9a-f]{64}:` + regexp.QuoteMeta(subject) + `$`)
-}
 
 // The copy is stored on ENVOY_CI_COPIES under a Nats-Msg-Id of 22 characters, which the stream
 // keeps for its duplicate window: the first 128 bits of an HMAC-SHA256 over the copy's subject,
