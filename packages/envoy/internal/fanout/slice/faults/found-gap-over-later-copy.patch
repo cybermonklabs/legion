@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -27,7 +27,7 @@
+ 	if gap {
+ 		source, gapAt = r.Gap.LastLostLogSeq, r.At
+ 	}
+-	if !sameStay(row, r) || source <= row.LogSeq || gap && row.LogTime > gapAt {
++	if !sameStay(row, r) || source <= row.LogSeq {
+ 		return false
+ 	}
+ 	row.Gap = row.Gap || gap
