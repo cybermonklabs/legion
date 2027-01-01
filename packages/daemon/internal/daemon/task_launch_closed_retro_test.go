@@ -356,7 +356,9 @@ func (p *pacedLaunchRig) theClosesStops() []record.OutboxRow {
 	return stops
 }
 
-func (p *pacedLaunchRig) stopsOf(worker claim.Token) (stops []string) {
+// workerOrPodStops lists the ops of the close's supervise rows that stop worker, and the kind of each of its rows
+// that names no claim, as an issue_suspend of the issue's pod does.
+func (p *pacedLaunchRig) workerOrPodStops(worker claim.Token) (stops []string) {
 	p.t.Helper()
 	for _, row := range p.theClosesStops() {
 		payload, err := record.DecodeOutboxPayload(row)
@@ -651,7 +653,7 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 					Placement: &report.Placement{}, Session: "ses-retro"}}
 			})
 			p.takeTheClose(tc.kind)
-			if stops := p.stopsOf(launch.Claim); len(stops) != 0 {
+			if stops := p.workerOrPodStops(launch.Claim); len(stops) != 0 {
 				t.Fatalf("the close queued %v for the running retro or its pod, want no stop of either", stops)
 			}
 			if worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim); err != nil || !found || worker.Session != "ses-retro" || len(p.rt.CallsOf("Spawn")) != 1 {
