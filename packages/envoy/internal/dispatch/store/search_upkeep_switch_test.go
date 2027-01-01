@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,12 +88,17 @@ var olderTriggerWrites = map[string]struct{ writes, statement string }{
 // Each trigger stands alone among the kept ones, so another one's write cannot hide its own.
 func TestEachKeptTriggerWritesUntilTheSwitchAndNothingAfterIt(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	store := openMigratedTestStore(t, upkeepSwitchFunctionsVersion)
 	seedSwitchProject(t, store)
 	switchExec(t, store.Pool, switchFixture)
+	t.Logf("kept-trigger-phase setup_ns=%d", time.Since(started).Nanoseconds())
 	for _, trigger := range keptTriggers() {
 		for _, switched := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, switched=%t", trigger.name, switched), func(t *testing.T) {
+				started := time.Now()
+				var open, activation, disable time.Duration
+				var disables int
 				older, ok := olderTriggerWrites[trigger.name]
 				if !ok {
 					t.Fatalf("olderTriggerWrites has no write that fires %s on %s", trigger.name, trigger.table)
@@ -103,14 +109,23 @@ func TestEachKeptTriggerWritesUntilTheSwitchAndNothingAfterIt(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer tx.Rollback(ctx)
+				defer func() {
+					t.Logf("kept-trigger-phase open_ns=%d activation_ns=%d disable_ns=%d disables=%d checks_ns=%d",
+						open.Nanoseconds(), activation.Nanoseconds(), disable.Nanoseconds(), disables,
+						(time.Since(started) - open - activation - disable).Nanoseconds())
+				}()
+				open = time.Since(started)
 				if switched {
 					switchExec(t, tx, activateUpkeep)
 				}
+				activation = time.Since(started) - open
 				for _, other := range keptTriggers() {
 					if other.name != trigger.name {
 						switchExec(t, tx, "alter table "+other.table+" disable trigger "+other.name)
+						disables++
 					}
 				}
+				disable = time.Since(started) - open - activation
 				rows := func() string {
 					t.Helper()
 					var text string
