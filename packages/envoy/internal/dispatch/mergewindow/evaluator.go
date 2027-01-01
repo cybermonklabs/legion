@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -266,8 +267,9 @@ func sooner(a, b time.Time) time.Time {
 }
 
 type passCost struct {
-	heads, questions, answered, failed  int
-	created, patched, deferred, refused int
+	heads, questions, answered, failed      int
+	baseQuestions, baseAnswered, baseFailed int
+	created, patched, deferred, refused     int
 
 	kept, withheld, waiting int
 
@@ -344,7 +346,8 @@ type member struct {
 func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
+		"unanswered", cost.failed, "base_questions", cost.baseQuestions, "base_answered", cost.baseAnswered,
+		"base_unanswered", cost.baseFailed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "waiting_for_facts", cost.waiting, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
@@ -601,6 +604,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
+	s, baseAnswers, baseAsked := e.askBase(workerCtx, m.repo, fetch, askBy, newWindow(s), &m.cost)
+	m.snapshot = s
 	w := newWindow(s)
 	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
@@ -614,6 +619,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
+	maps.Copy(answers, baseAnswers)
+	asked = asked && baseAsked
 	evaluation := w.evaluate(answers)
 	decisionAt := e.clock().Now()
 	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)

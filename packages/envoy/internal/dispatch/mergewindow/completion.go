@@ -401,7 +401,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				base := v.bases[p.BaseRef]
 				r := GitHubAdmission(*p, base, v.s.Producer, v.s.Admission)
 				if awaitsAnswer(r) {
-					r = GitHubAdmission(p.withBestAnswers(r), base, v.s.Producer, v.s.Admission)
+					r = GitHubAdmission(p.withBestAnswers(), base, v.s.Producer, v.s.Admission)
 				}
 				v.readiness[i] = r
 			}
