@@ -420,12 +420,31 @@ def compare_main(runner, base, work, labels, pending):
                               'hide a test that the pull request changed, so the label cannot pass')
 
 
-def drop_output_base(bazel, checkout):
+def output_base(testlogs):
+    """Return the Bazel output base that holds testlogs, OUTPUT_BASE/execroot/WORKSPACE/bazel-out/CONFIG/testlogs."""
+    parts = Path(testlogs).parts
+    if len(parts) < 8 or parts[0] != '/' or parts[-5] != 'execroot' or parts[-3] != 'bazel-out':
+        raise ValueError(f'not a Bazel testlogs path: {testlogs}')
+    return Path(testlogs).parents[4]
+
+
+def drop_output_base(output, checkout):
     """Delete the squash's Bazel output base, so the main replay, which builds in a new one, has its disk."""
-    code = subprocess.run([str(bazel), 'clean', '--expunge'], cwd=checkout, stdout=sys.stderr, timeout=1800).returncode
-    if code:
-        print(f'Bazel could not delete the squash output base (exit {code}); the main replay builds beside it',
-              file=sys.stderr)
+    try:
+        code = subprocess.run([str(output / 'bazel'), 'clean', '--expunge'], cwd=checkout, stdout=sys.stderr,
+                              timeout=1800).returncode
+        failure = code and f'exit {code}'
+    except (OSError, subprocess.SubprocessError) as error:
+        failure = str(error)
+    if not failure:
+        return
+    print(f'Bazel could not delete the squash output base ({failure}); deleting its directory', file=sys.stderr)
+    try:
+        base = output_base((output / 'testlogs-path').read_text().strip())
+        subprocess.run(['chmod', '-R', 'u+w', str(base)], stdout=sys.stderr, timeout=1800)
+        shutil.rmtree(base)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Cannot delete the squash output base ({error}); the main replay builds beside it', file=sys.stderr)
 
 
 def examine(record, work):
@@ -480,7 +499,7 @@ def examine(record, work):
             except INVALID_EVIDENCE as error:
                 row.update(reason=f'cannot read the squash test verdict: {error}')
         if pending:
-            drop_output_base(output / 'bazel', checkout)
+            drop_output_base(output, checkout)
     finally:
         git('worktree', 'remove', '--force', str(checkout))
 

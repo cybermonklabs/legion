@@ -35,16 +35,18 @@ variant = os.environ['FIXTURE']
 tagged_go = variant not in ('wrong-class', 'untagged-junit', 'untagged-regression', 'untagged-renumbered')
 calls = Path(os.environ['RUNNER_TEMP'], 'bazel-calls')
 with calls.open('a') as log:
-    log.write(json.dumps(['runner', mode, os.getcwd()]) + chr(10))
+    log.write(json.dumps(['runner', mode, os.getcwd(), (output.parent / 'squash/base').exists()]) + chr(10))
 fake_bazel = output / 'bazel'
 fake_bazel.write_text(chr(10).join([
     '#!/usr/bin/env python3',
-    'import json, os, sys',
+    'import json, os, shutil, sys',
     f'with open({str(calls)!r}, "a") as log:',
     '    log.write(json.dumps(["bazel", os.getcwd(), *sys.argv[1:]]) + chr(10))',
-    'sys.exit(os.environ["FIXTURE"] == "expunge-fails")',
+    'if os.environ["FIXTURE"] == "expunge-fails":',
+    '    sys.exit(1)',
+    f'shutil.rmtree({str(output / "base")!r})',
 ]) + chr(10))
-fake_bazel.chmod(0o755)
+fake_bazel.chmod(0o644 if variant == 'expunge-cannot-start' else 0o755)
 if replay:
     assert head == base, (head, base)
     if variant not in ('isolation-failure', 'unrelated-replay-label', 'dealt-rows'):
@@ -65,9 +67,13 @@ if variant == 'empty':
 if variant == 'missing' and not replay:
     sys.exit(0)
 
-xml = output / 'testlogs/pkg' / label.split(':')[1] / 'test.xml'
-(output / 'testlogs-path').write_text(str(output / 'testlogs'))
+logs = output / 'base/execroot/_main/bazel-out/k8-fastbuild/testlogs'
+xml = logs / 'pkg' / label.split(':')[1] / 'test.xml'
+(output / 'testlogs-path').write_text(str(logs))
 xml.parent.mkdir(parents=True)
+if variant == 'expunge-fails' and not replay:
+    (output / 'base/external/module/files').mkdir(parents=True)
+    (output / 'base/external/module').chmod(0o555)
 started = str(time.time_ns() // 1_000_000)
 outputs = xml.parent / 'test.outputs'
 if variant in ('listed-inherited', 'listed-moved-subtest', 'empty-list'):
@@ -226,7 +232,7 @@ if variant == 'dealt-rows' and (not replay or '//pkg:go_test_shard_1' in args):
     selected = ''.join(f'{name}\\n' for name in (args if replay else [dealt, label]))
     (output / 'labels').write_text(selected)
     (output / 'go-labels').write_text(selected)
-    dealt_xml = output / 'testlogs/pkg/go_test_shard_1/test.xml'
+    dealt_xml = logs / 'pkg/go_test_shard_1/test.xml'
     dealt_xml.parent.mkdir(parents=True)
     dealt_root = ET.Element('testsuites')
     dealt_suite = ET.SubElement(dealt_root, 'testsuite', name='go_test', tests='1', errors='0',
@@ -506,13 +512,16 @@ class TrainMediumPRTest(unittest.TestCase):
         return [json.loads(line) for line in calls.read_text().splitlines()]
 
     def test_the_squash_output_base_is_removed_before_the_main_replay(self):
-        for variant in ('regression', 'expunge-fails'):
+        for variant in ('regression', 'expunge-fails', 'expunge-cannot-start'):
             with self.subTest(variant=variant):
-                record, expunge, replay = self.bazel_calls(variant, 'BLOCK', 1)
+                calls = self.bazel_calls(variant, 'BLOCK', 1)
+                record, replay = calls[0], calls[-1]
                 self.assertEqual(record[:2], ['runner', '--record'])
-                self.assertEqual(expunge, ['bazel', record[2], 'clean', '--expunge'])
+                expunge = [] if variant == 'expunge-cannot-start' else [['bazel', record[2], 'clean', '--expunge']]
+                self.assertEqual(calls[1:-1], expunge)
                 self.assertEqual(replay[:2], ['runner', '--replay'])
                 self.assertNotEqual(replay[2], record[2])
+                self.assertFalse(replay[3], 'the squash output base is still on disk at the main replay')
 
     def test_a_squash_that_needs_no_replay_keeps_its_output_base(self):
         self.assertEqual([call[:2] for call in self.bazel_calls('passed-label', 'PASS', 0)], [['runner', '--record']])
