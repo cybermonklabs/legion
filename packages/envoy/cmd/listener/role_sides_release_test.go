@@ -7,17 +7,21 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func (r *sidesRig) release(t *testing.T, token, session, process string, roles ...string) *httptest.ResponseRecorder {
+func (r *sidesRig) release(t *testing.T, token, session, process string, named ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	topics := make([]string, len(roles))
-	for i, role := range roles {
+	topics := make([]string, len(named))
+	for i, role := range named {
 		topics[i] = contracts.RoleTopicPrefix + role
 	}
 	return r.claimRole(t, token, "/v1/interests/unsubscribe", map[string]any{"session_id": session, "topics": topics, "client_instance_id": process})
@@ -73,6 +77,52 @@ func TestAReleaseOfRolesOfBothSidesChangesNothingWhereOneOfThemHearsTryAgain(t *
 			requireStatus(t, release(), http.StatusOK, "the release once the service is there")
 			rig.requireHeld(t, "after the release", false, false)
 		})
+	}
+}
+
+func TestAReleaseGivesNoRoleOfTheServiceBackWhereAnotherOneHearsTryAgain(t *testing.T) {
+	t.Parallel()
+	moves := func(small, rest roles.Group) func(t *testing.T, rig *sidesRig) {
+		return func(t *testing.T, rig *sidesRig) { rig.serve(t, small, rest) }
+	}
+	for name, away := range map[string]func(t *testing.T, rig *sidesRig){
+		"the group of the one moves":   moves(movingFrom(roles.GroupService, sidesSmall), onService()),
+		"the group of the other moves": moves(onService(sidesSmall), movingFrom(roles.GroupService)),
+		"the second question to the service is lost": func(t *testing.T, rig *sidesRig) {
+			closed, err := natsgo.Connect(rig.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed.Close()
+			var asked atomic.Int32
+			service := rig.deps.sides.service
+			conn := service.conn
+			service.conn = func() *natsgo.Conn {
+				if asked.Add(1) == 2 {
+					return closed
+				}
+				return conn()
+			}
+		},
+	} {
+		for _, named := range [][]string{{sidesSmall, sidesRole}, {sidesRole, sidesSmall}, nil} {
+			t.Run(name+", names "+strings.Join(named, " and "), func(t *testing.T) {
+				t.Parallel()
+				rig := newSidesRig(t, onService(sidesSmall), onService())
+				token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+				epochs := map[string]uint64{}
+				for _, role := range []string{sidesSmall, sidesRole} {
+					epochs[role] = rig.takes(t, token, sidesHolder, role)
+				}
+				away(t, rig)
+				requireTryAgain(t, rig.release(t, token, sidesHolder, "epoch-1", named...), "the release", listenerwire.CodeBusUnanswered, "", "")
+				for role, epoch := range epochs {
+					if lease := rig.lease(t, role); lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
+						t.Errorf("after the refused release the lease of %s is %+v (holder %+v), want %s with epoch %d", role, lease, lease.Holder, sidesHolder, epoch)
+					}
+				}
+			})
+		}
 	}
 }
 
