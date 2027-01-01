@@ -809,11 +809,12 @@ func statementKind(stmt *pgquery.Node) string {
 // schema and creates a name that the previous release has in public, existing (previousNames and
 // runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
 // PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
-// statement in any other form that gives a relation or type in public a name that the previous daemon
-// gives at run time, atRunTime, refuses with a finding too (givesRunTimeName), where temporary holds
-// the temporary tables that the migration has created before it. A statement that creates or renames a
-// schema, or lets a role search or create in one, refuses with no finding in classifyMigrationAfter
-// (schemaChange).
+// statement in any form that gives a relation or type in public a name that the previous daemon gives
+// at run time, atRunTime, refuses with a finding too (givesRunTimeName), with that reason after any
+// other of the schema, such as that of a CREATE with no schema of one of existing, where temporary
+// holds the temporary tables that the migration has created before it. A statement that creates or
+// renames a schema, or lets a role search or create in one, refuses with no finding in
+// classifyMigrationAfter (schemaChange).
 func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[string]bool) (migration, error) {
 	var result migration
 	var err error
@@ -838,8 +839,12 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[st
 	default:
 		shadow = fmt.Errorf("creates %s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", object)
 	}
-	if shadow == nil {
-		shadow = givesRunTimeName(node, atRunTime, temporary)
+	switch runTime := givesRunTimeName(node, atRunTime, temporary); {
+	case runTime == nil:
+	case shadow == nil:
+		shadow = runTime
+	default:
+		shadow = fmt.Errorf("%w; %w", shadow, runTime)
 	}
 	switch {
 	case shadow == nil:
