@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,10 +149,9 @@ type RouteRow struct {
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
-	Replay                 KeyedReplay
+	Recovery               RecoveryRoute
 	Reread                 keyedReread
 	Resumes                bool
-	RefuseKey              func(*Server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool
 	CacheControl           string
@@ -164,6 +162,10 @@ type RouteRow struct {
 	Freshness              routing.Freshness
 	Deadline               time.Duration
 	GoingExempt            string
+
+	By     CaseChoice
+	Cases  Cases
+	DryRun Cases
 }
 
 func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
@@ -178,13 +180,17 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow      `dispatch:"private"`
-	Version       ApiVersion
-	Successor     Successor
-	TestHook      TestHookMark
+	RouteRow  `dispatch:"private"`
+	Version   ApiVersion
+	Successor Successor
+	TestHook  TestHookMark
+	Entries   []CaseEntry `json:"-" dispatch:"private"`
+
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
+	Called        RowAddress `json:"-" dispatch:"private"`
+	SwitchReads   string     `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

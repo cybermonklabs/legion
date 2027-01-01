@@ -121,7 +121,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
 		},
 		meaningSlotsSetting: func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "7")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")
@@ -151,13 +151,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")
-		},
-		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{
-				"DISPATCH_MERGE_WINDOW_REPOS":          "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":     "http://merge-window.example:8780",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval",
-			}), "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID", "123456")
 		},
 		"DISPATCH_APP_ID": func(t *testing.T) {
 			load := func(value string) (*auth.AppConfig, error) {

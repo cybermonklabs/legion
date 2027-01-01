@@ -308,15 +308,14 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"request for changes. When the named document is in scope and the call judges it, spec_form contains " +
 		"root, texts, terms and unread. The texts object counts the checked texts by kind. The terms field " +
 		"counts terms in the root's list. Each unread entry contains document, artifact_id, issue, version " +
-		"and line. A refusal shows the unread lines after its findings.\n\n" +
+		"and line. A repeat under an Idempotency-Key leaves spec_form out for a caller who may not read every " +
+		"project. A refusal shows the unread lines after its findings.\n\n" +
 		"When reopening an issue or repairing withdrawals, Dispatch checks the versions the restored request " +
 		"would name. If they break the form, it leaves the request resolved and records the findings as its " +
 		"reason. A carried approval checks the carried version and the named versions of the other documents " +
 		"in the open request, just as Approve does. If any covered text breaks the form, Dispatch does not " +
 		"carry approval or answer the request. The person's own Approve returns the refusal. The " +
-		"backfill-block-ids and backfill-anchor-blocks commands use the same form gate as the server for " +
-		"carried approvals. They read DISPATCH_SPEC_ROOTS and the server origins from DISPATCH_SERVER_URL, " +
-		"DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS. The form gate does not judge an approval " +
+		"form gate does not judge an approval " +
 		"outside a root. Moving the issue under a root does not revoke an existing approval. Use GET " +
 		"/api/v1/artifacts/{id}/spec-form to read the findings and the root's list of terms without changing " +
 		"the document.",

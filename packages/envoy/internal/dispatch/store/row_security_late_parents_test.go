@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -23,6 +25,11 @@ var judgedEdges = []judgedEdge{
 		children: []string{"comment_list_marks", "comment_watermarks"},
 		parents:  []string{"artifacts", "issues"},
 		why:      "the comment that the row belongs to names the same document or issue by a foreign key",
+	},
+	{
+		children: []string{"comments"},
+		parents:  []string{"comments"},
+		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
 	},
 	{
 		children: []string{"event_write_ids"},

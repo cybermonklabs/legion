@@ -218,7 +218,7 @@ async function readHead(view: Locator, card: Locator): Promise<HeadReading> {
     const body = [...frame.querySelectorAll<HTMLElement>("*")]
       .filter(
         (part) =>
-          part.childElementCount === 0 &&
+          (part.childElementCount === 0 || part.matches("[data-inbox-approval-state]")) &&
           ((part.textContent ?? "").trim() !== "" || part.matches("textarea, input, button")) &&
           !heads.some((head) => head.contains(part)) &&
           part.checkVisibility() &&
@@ -1647,7 +1647,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
       for (const [width, beside, control] of [
         [1024, "Dismiss", "[data-inbox-dismiss]"],
         [1280, "Dismiss", "[data-inbox-dismiss]"],
-        [1536, "Pin", "[data-card-pin]"],
+        [1456, "Pin", "[data-card-pin]"],
       ] as const) {
         await page.setViewportSize({ height: 900, width });
         const at = `${width} px with a ${pointer}, beside ${beside}`;

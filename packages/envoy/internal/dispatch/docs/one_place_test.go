@@ -279,48 +279,28 @@ func TestAPlaceOnOtherWordsIsNotTheCommentsWhileItsBlockHoldsTheQuote(t *testing
 	}
 }
 
-func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testing.T) {
+func TestTheSettlementBeforeAnIssueClosesFindsTheCommentsPlaceBeforeItRepairsTheIDs(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		settle func(context.Context, *Service) error
-	}{
-		{"the settlement before an issue closes", func(ctx context.Context, service *Service) error {
-			return service.SettleIssueDocuments(ctx, "DOC-1")
-		}},
-		{"the backfill of block ids", func(ctx context.Context, service *Service) error {
-			reports, err := service.BackfillBlockIDs(ctx)
-			for _, report := range reports {
-				if err == nil {
-					err = report.Err
-				}
-			}
-			return err
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			service := newOnePlaceService(t)
-			named := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			named.peerEdits(t, copyBlock(1, 0, freshBlockID), copyBlock(3, 5, sameBlockID))
-			doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
-			namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
-			doubtfulWant := onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}
-			for _, d := range []*onePlaceDocument{named, doubtful} {
-				waitForLandedAppends(t, service, d.artifactID)
-			}
-			if err := row.settle(context.Background(), service); err != nil {
-				t.Fatalf("%s: %v", row.name, err)
-			}
-			named.require(t, namedWant)
-			doubtful.require(t, doubtfulWant)
-			for _, d := range []*onePlaceDocument{named, doubtful} {
-				d.settle(t)
-			}
-			named.require(t, namedWant)
-			doubtful.require(t, doubtfulWant)
-		})
+	service := newOnePlaceService(t)
+	named := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+	named.peerEdits(t, copyBlock(1, 0, freshBlockID), copyBlock(3, 5, sameBlockID))
+	doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+	doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
+	namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
+	doubtfulWant := onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}
+	for _, d := range []*onePlaceDocument{named, doubtful} {
+		waitForLandedAppends(t, service, d.artifactID)
 	}
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
+	named.require(t, namedWant)
+	doubtful.require(t, doubtfulWant)
+	for _, d := range []*onePlaceDocument{named, doubtful} {
+		d.settle(t)
+	}
+	named.require(t, namedWant)
+	doubtful.require(t, doubtfulWant)
 }
 
 func TestAPhraseThatLostTheMarkOfAWordIsStillOnePlace(t *testing.T) {

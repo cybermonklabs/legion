@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -35,12 +36,8 @@ import (
 // and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
-// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
-// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
-// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
-// After of a StartTries. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption that Dial honours too. Dial's name and environment are its parameters, so
+// WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -432,6 +429,7 @@ type Client struct {
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
 	readDenials                []publishViolation
+	notificationInboxes        map[notificationInboxKey]context.CancelCauseFunc
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -1099,6 +1097,8 @@ func (c *Client) ConnectedConn() *nats.Conn {
 type connectionReport struct {
 	up         bool
 	maxPayload int64
+	renewals   uint64
+	renewalCut time.Time
 }
 
 func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
@@ -1127,6 +1127,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 		c.connReports = make(map[*nats.Conn]connectionReport)
 	}
 	report := c.connReports[nc]
+	renewals := natscred.Renewals(nc).Began
+	switch {
+	case connected:
+		report.renewals, report.renewalCut = renewals, time.Time{}
+	case report.up && renewals != report.renewals:
+		report.renewalCut = c.ownClock().Now()
+	}
 	report.up = connected
 	c.connReports[nc] = report
 	if c.installedConn != nc {
@@ -1504,7 +1511,6 @@ func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscr
 func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := c.slotLocked(transport, subject)
 	c.awaitBindLocked(subscription)
@@ -1858,12 +1864,12 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if c.observer != nil {
 		c.observer.refused(nc, refusal.subject, err.Error())
 	}
-	for _, hook := range c.markRefused(nc, refusal) {
+	for _, hook := range c.markRefused(nc, refusal, err) {
 		hook()
 	}
 }
 
-func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (hooks []func()) {
+func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err error) (hooks []func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
@@ -1871,6 +1877,9 @@ func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (ho
 	}
 	for _, held := range c.queueSubscriptions {
 		held.refused(refusal)
+	}
+	if cancel := c.notificationInboxes[notificationInboxKey{conn: nc, inbox: refusal.subject}]; cancel != nil && refusal.queue == "" {
+		cancel(err)
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()

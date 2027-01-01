@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const notDeclared = "dispatch: refusal code not declared by its route"
@@ -21,7 +22,7 @@ func TestAnUndeclaredCodeIsLoggedAndAnsweredUnchanged(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
 	ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
 	got := serve(func(w http.ResponseWriter, _ *http.Request) {
-		apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.IssueNotFound, "m")
+		apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, apicode.IssueNotFound, "m")
 	})
 	requireAnswer(t, got, http.StatusNotFound, plainBody(apicode.IssueNotFound.Name(), "m"))
 	logged := records.Records()

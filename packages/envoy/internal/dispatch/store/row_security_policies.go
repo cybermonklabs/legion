@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,32 +15,12 @@ import (
 // RowSecurityPolicyName is the policy that judges the rows of a request.
 const RowSecurityPolicyName = "dispatch_row_security"
 
-// RowSecurityPolicy describes one RLS policy installed for a relation using source SQL expressions.
-type RowSecurityPolicy struct {
-	Name       string
-	Command    string
-	Permissive bool
-	Roles      []string
-	Using      string
-	WithCheck  string
-}
-
-const (
-	notARequest = "not (select public.dispatch_request_role())"
-	// dispatch_request_role is false for OpenRole, since the functions that ask it hide nothing from that role. So the
-	// policies of a table that is closed to requests name OpenRole as well.
-	neitherRequestRole = "not (select public.dispatch_request_role() or current_user = '" + OpenRole + "')"
-)
+const notARequest = "not (select public.dispatch_request_role())"
 
 // openRolePolicy stands on each table that requests use. PostgreSQL drops a condition that is always true before it
 // plans, so OpenRole keeps every index that the tables' owner has, as long as no restrictive policy reaches it.
 var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
 	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
-
-// closedToRequestsPolicy keeps the rows of a closed table for every other login. Without it row security hides them from a
-// dump too, which then ends without an error and without the rows.
-var closedToRequestsPolicy = RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
-	Roles: []string{"public"}, Using: neitherRequestRole}
 
 // rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
 func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
@@ -68,27 +50,6 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
 	}
 	return policies, nil
-}
-
-// createSQL renders the policy for one relation, whose name is already quoted.
-func (p RowSecurityPolicy) createSQL(relation string) string {
-	sql := "create policy " + p.Name + " on " + relation
-	if !p.Permissive {
-		sql += " as restrictive"
-	}
-	if p.Command != "ALL" {
-		sql += " for " + p.Command
-	}
-	if !slices.Equal(p.Roles, []string{"public"}) {
-		sql += " to " + strings.Join(p.Roles, ", ")
-	}
-	if p.Using != "" {
-		sql += " using (" + p.Using + ")"
-	}
-	if p.WithCheck != "" {
-		sql += " with check (" + p.WithCheck + ")"
-	}
-	return sql + ";\n"
 }
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
@@ -129,7 +90,10 @@ var contentPolicies = tableStage{
 
 // closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
-var closedAfterContentPolicies = []string{"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"}
+var closedAfterContentPolicies = []string{
+	"podview_metric_cache", "push_deliveries", "push_subscriptions", "route_roster_session_projects", "session_moves",
+	"session_projects", "session_reached_projects",
+}
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
 // those that a later migration closed.

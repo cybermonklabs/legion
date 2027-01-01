@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -315,6 +317,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.dispatch_projects_unseen(text[],text[])", "s"},
 		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
@@ -332,6 +335,9 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
 		{"public.dispatch_session_recorded(text)", "s"},
+		{"public.dispatch_conversation_first(text,uuid)", "s"},
+		{"public.dispatch_session_of_another(text,text)", "s"},
+		{"public.dispatch_session_hidden(text,jsonb)", "u"},
 		{"public.dispatch_session_visible(text)", "u"},
 		{"public.dispatch_session_content_visible(text)", "u"},
 		{"public.session_clause_visible(text,jsonb,boolean)", "u"},

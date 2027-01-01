@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_STREAM_INTERRUPT_ANSWER_MS } from "@legion/contracts";
+import { AGENT_STREAM_INTERRUPT_ANSWER_MS, type Envelope } from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -16,7 +16,7 @@ import {
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
@@ -32,7 +32,7 @@ import {
 } from "./records-native";
 import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
-import type { CiWithoutText, SessionItem, SessionNews } from "./session-mail";
+import type { SessionItem, SessionNews } from "./session-mail";
 import type {
   HandledBefore,
   SessionMailHarness,
@@ -261,6 +261,16 @@ const DURABLE: readonly Row[] = [
     },
     reads: [
       "alerts is followed. It does not bring messages outside this session's projects (another public project, teams, meetings, a Slack channel).",
+    ],
+  },
+  {
+    what: "a followed topic that no stored message can match",
+    seeds: [follows("alerts")],
+    saves: {
+      list: { ...list("alerts"), leavesOut: [{ topic: "alerts", what: ["not_stored"] }] },
+    },
+    reads: [
+      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. Agents publish under notifications.team.<name>, which a session gets only if it works for a full member.",
     ],
   },
   {
@@ -519,6 +529,31 @@ describe("what the agent reads on native", () => {
       expect(await give(`m-${ciWithoutText.reason}`, { ciWithoutText })).toBe("handled");
     expect(world.read).toEqual(["the event's text", ...events.map(ciEventWords)]);
     for (const { rendered } of world.shown) expect(rendered.content).not.toContain("the reference");
+  });
+
+  test("a CI event without its text shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
+    const event = (envelope: Partial<Envelope>, item: Parameters<typeof message>[2] = {}) => {
+      const { source_session: _, ...own } = message("ci").envelope;
+      return message("ci", "", { envelope: { ...own, ...envelope }, ...item });
+    };
+    const reference = event(
+      { source: "envoy" },
+      { ciWithoutText: ciEvent({ kind: "check_run", action: "completed", id: 4711 }, "ended") }
+    );
+    const withText = event({ event_id: "the-event", source: "github" });
+    const clean = new World();
+    const process = await clean.start();
+    const first = clean.writes + 1;
+    await process.handle(reference);
+    for (let at = first; at <= clean.writes; at += 1)
+      for (const when of ["before", "after"] as const)
+        for (const next of [withText, reference]) {
+          const world = new World();
+          world.kill = { at, when };
+          await (await world.start()).handle(reference);
+          await (await world.start()).handle(next);
+          expect({ at, when, read: world.read }).toEqual({ at, when, read: [expect.anything()] });
+        }
   });
 
   test("a role's gap names the role, and its content nowhere", async () => {
@@ -2098,6 +2133,25 @@ describe("the order before the agent", () => {
       expect(world.read).toEqual([[...lines, "hello"].join("\n")]);
     }
   );
+
+  test("a card that was queued at a kill says that it may be a repeat, and one that was taken back does not", async () => {
+    const world = new World();
+    world.savesHandOver = true;
+    world.isBusy = true;
+    const process = await world.start();
+    const takenBack = process.give(message("m-1", "hello"));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "project-gone", project: "project-a" });
+    await world.settle();
+    expect(process.answerTo(takenBack)).toBe("not-now");
+    process.give(message("m-1", "hello"));
+    await world.settle();
+    expect(world.shown.map(({ lines }) => lines)).toEqual([[], []]);
+    const next = await world.start();
+    world.isBusy = false;
+    await next.handle(message("m-1", "hello"));
+    expect(world.read).toEqual([`${MAY_BE_A_REPEAT}\nhello`]);
+  });
 
   test("a message that another session handled is a card, and one that it may have handled says so", async () => {
     const world = new World();
@@ -5711,6 +5765,19 @@ describe("what a start gives back", () => {
         expect([await process.handle(seen), world.read]).toEqual(["handled-before", []]);
       }
     );
+
+    test("a message that the old session refused for good is refused here too", async () => {
+      const before = new World();
+      before.isNeverShown = true;
+      const old = await before.start();
+      const refused = old.giveRole(ROLE, copy);
+      await before.settle();
+      expect(old.answerTo(refused)).toBe("never");
+      const { world, process } = await moveFrom(before);
+      const again = process.giveRole(ROLE, copy);
+      await world.settle();
+      expect([process.answerTo(again), world.read]).toEqual(["never", []]);
+    });
 
     test("a message from after the move is no repeat where the clock is an hour fast", async () => {
       const before = new World();
