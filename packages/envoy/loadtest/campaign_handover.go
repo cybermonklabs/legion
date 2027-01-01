@@ -285,9 +285,13 @@ func (c *campaign) handOverText() string {
 	return b.String() + "\n"
 }
 
+func (k kubeCampaignCluster) Log(ctx context.Context, name string) (string, error) {
+	return k.kubectl(ctx, "logs", "job/"+name)
+}
+
 // FetchLog reads a Job's files from its pod's own log, for a process that cannot read Cloud Logging.
 func (k kubeCampaignCluster) FetchLog(ctx context.Context, name, dir string) error {
-	log, err := k.kubectl(ctx, "logs", "job/"+name)
+	log, err := k.Log(ctx, name)
 	if err != nil {
 		return err
 	}
