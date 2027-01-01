@@ -60,29 +60,32 @@ type roleFailureRecorded struct {
 	Failure   model.IssueRoleFailedEventPayload `json:"failure"`
 }
 
-// roleFailureRefusal names what is wrong with a failure the daemon sent, or "" for one Dispatch
-// takes.
-func roleFailureRefusal(key string, input roleFailureInput) string {
+// roleFailureRefusal refuses a failure the daemon sent that Dispatch does not take, and names the member
+// that is wrong. It is nil for one Dispatch takes.
+func roleFailureRefusal(key string, input roleFailureInput) *apicode.Refused {
+	refuse := func(member, format string, args ...any) *apicode.Refused {
+		return core.InputErrorf(member, apicode.InvalidBody, format+". Nothing was recorded.", args...)
+	}
 	switch {
 	case !slices.Contains(model.RoleFailureKinds, input.Kind):
-		return fmt.Sprintf("kind %q is no kind of an agent failure: send %s", input.Kind, strings.Join(model.RoleFailureKinds, " or "))
+		return refuse("kind", "kind %q is no kind of an agent failure: send %s", input.Kind, strings.Join(model.RoleFailureKinds, " or "))
 	case !legionclaim.IsRole(input.Role):
-		return fmt.Sprintf("role %q is no role of an issue: a role is a name of %s other than controller", input.Role, legionclaim.RolePattern)
+		return refuse("role", "role %q is no role of an issue: a role is a name of %s other than controller", input.Role, legionclaim.RolePattern)
 	case input.Task != "" && !roleFailureTask.MatchString(input.Task):
-		return fmt.Sprintf("task %q is no task: a task is %s", input.Task, contracts.StepTaskRule)
+		return refuse("task", "task %q is no task: a task is %s", input.Task, contracts.StepTaskRule)
 	case input.Session != "" && (!text.IsSessionID(input.Session) || len(input.Session) > maxRoleHolderSessionBytes):
-		return fmt.Sprintf("session %q is no session id: a session id is at most %d bytes, and it holds no whitespace, no control character and none of / ? # < > \" ' ` [ ] |",
+		return refuse("session", "session %q is no session id: a session id is at most %d bytes, and it holds no whitespace, no control character and none of / ? # < > \" ' ` [ ] |",
 			input.Session, maxRoleHolderSessionBytes)
 	case !roleFailureCause.MatchString(input.Cause):
-		return fmt.Sprintf("cause %q is no cause: a cause is one word of %s, such as launch_refused or died", input.Cause, roleFailureCausePattern)
+		return refuse("cause", "cause %q is no cause: a cause is one word of %s, such as launch_refused or died", input.Cause, roleFailureCausePattern)
 	case utf8.RuneCountInString(input.Detail) > roleFailureDetailMax:
-		return fmt.Sprintf("detail holds %d characters, over the %d an agent failure keeps", utf8.RuneCountInString(input.Detail), roleFailureDetailMax)
+		return refuse("detail", "detail holds %d characters, over the %d an agent failure keeps", utf8.RuneCountInString(input.Detail), roleFailureDetailMax)
 	case input.Launch < 1:
-		return fmt.Sprintf("launch %d is no launch: a launch is the daemon's number of it, a whole number from 1", input.Launch)
+		return refuse("launch", "launch %d is no launch: a launch is the daemon's number of it, a whole number from 1", input.Launch)
 	case input.At.IsZero():
-		return fmt.Sprintf("at is required: the time the daemon saw the failure on %s, as an RFC 3339 time", key)
+		return refuse("at", "at is required: the time the daemon saw the failure on %s, as an RFC 3339 time", key)
 	}
-	return ""
+	return nil
 }
 
 // storedRoleFailure reads the issue.role_failed event of issue that holds the failure of role and
@@ -124,8 +127,8 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if refusal := roleFailureRefusal(key, input); refusal != "" {
-		core.WriteError(w, r, apicode.InvalidBody, refusal+". Nothing was recorded.")
+	if refusal := roleFailureRefusal(key, input); refusal != nil {
+		s.WriteHandlerError(w, r, refusal)
 		return
 	}
 	var issue string
