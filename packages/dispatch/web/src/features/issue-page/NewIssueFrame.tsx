@@ -11,6 +11,7 @@ import { useIssuePageDrawn } from "./issue-page-drawn";
 import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
 import { TabsHoldHistoryProvider } from "./tabs-hold-history";
+import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 export default function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNode {
   useIssuePageDrawn();
@@ -23,9 +24,11 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
   if (issue === undefined || over === null || beside === null) return null;
   return (
     <TabsHoldHistoryProvider value>
-      {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-      {createPortal(<DrawerDock onDock={setDock} />, beside)}
-      <DetailsSlot issue={issue} route={route} />
+      <IssueWritesProvider issue={issue}>
+        {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
+        {createPortal(<DrawerDock onDock={setDock} />, beside)}
+        <DetailsSlot issue={issue} route={route} />
+      </IssueWritesProvider>
     </TabsHoldHistoryProvider>
   );
 }

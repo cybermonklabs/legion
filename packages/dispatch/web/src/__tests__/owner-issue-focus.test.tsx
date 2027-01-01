@@ -21,6 +21,7 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/NewIssueFrame";
 import "../features/margin/Margin";
+import type { IssuePageChoice } from "../features/issue-page/stored-choice";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { userPreferenceStorageKey } from "../features/shell/userPreference";
 
@@ -81,13 +82,13 @@ const conversation: MessageRead[] = [
 interface Held {
   readonly comments: readonly Comment[];
   readonly commentRead: Promise<void>;
-  readonly page: (typeof PAGES)[number]["page"];
+  readonly page: IssuePageChoice;
 }
 
-const PAGES = [
+const PAGES: { named: string; page: IssuePageChoice }[] = [
   { named: "today's page", page: "tabs" },
   { named: "the new page", page: "outline" },
-] as const;
+];
 
 async function onShell(at: string, body: () => Promise<void>, held: Held) {
   const originalURL = location.href;

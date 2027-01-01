@@ -51,14 +51,18 @@ async function treeWords(page: Page): Promise<string> {
   return treeTab(page).innerText();
 }
 
-async function tabNames(page: Page): Promise<{ lines: number; names: string[] }> {
+async function tabRow(page: Page): Promise<{ beyond: number; lines: number; names: string[] }> {
   return page
     .getByTestId("issue-tabs")
-    .getByRole("tab")
-    .evaluateAll((tabs) => ({
-      lines: new Set(tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))).size,
-      names: tabs.map((tab) => (tab.textContent ?? "").replace(/\s*\d+$/, "").trim()),
-    }));
+    .getByRole("tablist")
+    .evaluate((list) => {
+      const tabs = [...list.querySelectorAll('[role="tab"]')];
+      return {
+        beyond: list.scrollWidth - list.clientWidth,
+        lines: new Set(tabs.map((tab) => Math.round(tab.getBoundingClientRect().top))).size,
+        names: tabs.map((tab) => (tab.textContent ?? "").replace(/\s*\d+$/, "").trim()),
+      };
+    });
 }
 
 async function topOf(target: Locator): Promise<number> {
@@ -74,7 +78,7 @@ for (const width of [1440, 800, 390]) {
 
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const plainWords = await treeWords(page);
-    const plainTabs = await tabNames(page);
+    expect((await tabRow(page)).names).toEqual(TABS);
     await expect(issuePage(page)).toHaveCount(0);
     await expect(page.locator("[data-identity-block]")).toHaveCount(0);
 
@@ -86,9 +90,10 @@ for (const width of [1440, 800, 390]) {
       "The one issue page"
     );
     expect(await treeWords(page)).toBe(plainWords);
-    const tabs = await tabNames(page);
-    expect(tabs).toEqual({ lines: 1, names: TABS });
-    expect(tabs).toEqual(plainTabs);
+    const tabs = await tabRow(page);
+    expect(tabs.names).toEqual(TABS);
+    if (width < 768) expect(tabs.lines, "a phone's tabs stand on one line").toBe(1);
+    else expect(tabs.beyond, "from 768 px no tab stands beyond the row").toBe(0);
     await expect(page.getByTestId("issue-presets")).toHaveCount(0);
 
     const middle = row(page, LINES / 2);
@@ -209,7 +214,7 @@ test("at the trial address a document draws its plain text, its older version an
 });
 
 for (const font of [20, 32]) {
-  test(`with a root font of ${font} px at 1280 px the tabs of the trial address stand on one line, the page scrolls no way but down, and the selected tab is in sight`, async ({
+  test(`with a root font of ${font} px at 1280 px no tab of the trial address stands beyond its row, the page scrolls no way but down, and the selected tab is in sight`, async ({
     page,
   }) => {
     await createProject({ key: "ONE", name: "One issue page" });
@@ -225,7 +230,7 @@ for (const font of [20, 32]) {
     const selected = page.getByTestId("issue-tabs").getByRole("tab", { selected: true });
     await expect(selected).toHaveText("Collaborators");
     await expect(selected).toBeInViewport({ ratio: 1 });
-    expect((await tabNames(page)).lines).toBe(1);
+    expect((await tabRow(page)).beyond).toBe(0);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth
