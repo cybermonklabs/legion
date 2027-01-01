@@ -1503,6 +1503,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `EarlierTurns`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
 
+- The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
+  `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
+  So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
+  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`; their other columns and `going_events` are written for a server of the release before.
+  Only three parts of the server read those: the graph's backfill, its census, and the write of a part where a server of the release before left the answer without a node (`graphstore.WriteRun`).
+  An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
+  A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
+  `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
+
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
   None of them grants `EXECUTE` to `PUBLIC`.
