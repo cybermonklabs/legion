@@ -1254,7 +1254,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             self.end(&unit, end.clone())?;
             if !was_good || !matches!(end, End::Kept(_)) {
                 let restored = self.engine.restored(&unit.unit);
-                ended.push(WithoutRun { unit: unit.unit.clone(), end, restored, took });
+                let record = self.engine.used(&unit.unit);
+                ended.push(WithoutRun { unit: unit.unit.clone(), end, restored, took, record });
             }
         }
         self.engine.let_go(&done.iter().map(String::as_str).collect::<Vec<_>>())?;

@@ -473,17 +473,22 @@ fn the_plug_in_hears_of_each_unit_that_ends_without_a_run_before_the_next_one_st
     fs::remove_file(scratch.path("back.txt")).unwrap();
     let ends = scratch.drive(&mut plugin);
 
-    let mut heard: Vec<(usize, String, End, Vec<String>)> = plugin
+    type Heard = (usize, String, End, Vec<String>, Option<Vec<String>>);
+    let mut heard: Vec<Heard> = plugin
         .without_run
         .take()
         .into_iter()
-        .map(|(started, WithoutRun { unit, end, restored, .. })| (started, unit, end, restored))
+        .map(|(started, WithoutRun { unit, end, restored, record, .. })| {
+            // What the result that it has names as its outputs.
+            let outputs = record.map(|record| record.outputs.keys().cloned().collect());
+            (started, unit, end, restored, outputs)
+        })
         .collect();
     heard.sort_by(|one, other| one.1.cmp(&other.1));
-    let ended = |started: usize, unit: &str, restored: &[&str]| {
-        let restored = restored.iter().map(|name| (*name).to_owned()).collect();
-        (started, unit.to_owned(), ends[unit].clone(), restored)
+    let ended = |started: usize, unit: &str, restored: &[&str], outputs: &[&str]| {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        (started, unit.to_owned(), ends[unit].clone(), names(restored), Some(names(outputs)))
     };
     assert_eq!((&ends["back"], &ends["kept"], &ends["last"]), (&RESTORED, &KEPT, &KEPT));
-    assert_eq!(heard, [ended(0, "back", &["text"]), ended(0, "kept", &[]), ended(1, "last", &[])]);
+    assert_eq!(heard, [ended(0, "back", &["text"], &["text"]), ended(0, "kept", &[], &[]), ended(1, "last", &[], &[])]);
 }

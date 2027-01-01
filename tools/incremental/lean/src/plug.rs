@@ -22,6 +22,7 @@ use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::ability::{Ability, Sign};
+use incremental::drive::End;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
@@ -737,16 +738,17 @@ impl Lake {
         }
     }
 
-    /// After the result of `unit` came back from the store, with the outputs `restored`: what says another result goes, as at the
-    /// end of a run ([`crate::compile::came_back`], [`there::takes`], [`native::run`]). For a step, the file where its note came
-    /// back, and the note where its file came back.
-    fn came_back(&self, unit: &str, restored: &[String]) -> Result<()> {
-        let project = &self.shared.project;
+    /// After the result of a unit came back from the store: what says another result goes, as at the end of a run
+    /// ([`crate::compile::came_back`], [`there::takes`], [`native::run`]). For a step, the file where its note came back, and the
+    /// note where its file came back. Where the engine names no record of the result, it has every output, and nothing is away.
+    fn came_back(&self, ended: &incremental::plugin::WithoutRun) -> Result<()> {
+        let (project, restored) = (&self.shared.project, &ended.restored);
         let is_back = |name: &str| restored.iter().any(|one| one == name);
-        match self.shared.work(unit) {
+        let has = |part: &str| ended.record.as_ref().is_none_or(|record| record.outputs.contains_key(part));
+        match self.shared.work(&ended.unit) {
             Some(Work::Module(node)) => {
                 match self.shared.graph.nodes[node].module.map(|module| &project.modules[module]) {
-                    Some(module) => crate::compile::came_back(project.lib(module), module, restored),
+                    Some(module) => crate::compile::came_back(project.lib(module), module, restored, has),
                     None => Ok(()),
                 }
             }
@@ -996,11 +998,27 @@ impl Plugin for Lake {
     }
 
     fn ended_without_run(&mut self, units: Vec<incremental::plugin::WithoutRun>) -> Result<()> {
+        crate::hold::at("ended without a run");
+        // On a build service, a note beside a result that has none is of another result: a build that was killed left it. A
+        // compile or a step there would take the file that it names for the one here (`Service::digests`, `there::given`), so it
+        // goes now, and nothing that reads it starts before the engine told this. A result with a note gets no look here.
+        if self.shared.project.is_elsewhere {
+            for unit in &units {
+                let is_placed = matches!(unit.end, End::Kept(_) | End::Restored(_));
+                if is_placed
+                    && unit.record.as_ref().is_some_and(|record| !record.outputs.contains_key(THERE))
+                    && let Some(note) = self.there_file(&unit.unit)
+                {
+                    crate::compile::gone(&note)?;
+                }
+            }
+        }
+        crate::hold::at("notes are looked at");
         let back: Vec<_> = units.iter().filter(|unit| !unit.restored.is_empty()).collect();
         // What came back is in its place now, and what says another result goes after it, as at the end of a run. A build that
         // puts nothing back does nothing here.
         for unit in &back {
-            self.came_back(&unit.unit, &unit.restored)?;
+            self.came_back(unit)?;
         }
         // What the engine put back holds as it is now, for the compiles that import it ([`crate::compile::Entries::put_back`]).
         let (project, graph) = (&self.shared.project, &self.shared.graph);

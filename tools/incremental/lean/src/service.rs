@@ -46,6 +46,11 @@ const IMPORTED: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig",
 /// The parts that this program reads: what it used, and what an importer can use of it.
 const READ: [&str; 3] = ["qcontrib", "qkeys", "reads"];
 
+/// The parts of a module that can stay on the build service: each that a compile there makes ([`Names::parts`]) but those that
+/// this program reads ([`READ`]) and the times, which no build reads. A result with a note ([`compile::THERE`]) left there each of
+/// them that is not its output ([`compile::came_back`]).
+pub(crate) const CAN_STAY: [&str; 7] = ["olean", "ilean", "olean.server", "olean.private", "ir.sig", "ir", "c"];
+
 /// How many files one question for lost ones has (`Lake.heldBatchBound`), and how many such questions are out at once.
 const HELD: usize = 256;
 const ASKS: usize = 32;
@@ -359,7 +364,10 @@ impl Service {
     fn by_file<'r>(&self, ready: &'r Ready, without: &HashSet<&str>) -> Result<(String, HashMap<String, &'r str>)> {
         let (mut text, mut away) = (String::new(), HashMap::new());
         for (module, import) in ready.modules_there().filter(|(module, _)| !without.contains(module)) {
-            for ((name, file), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
+            // They are read once more, so they are looked at once more ([`Ready::inputs_there`]).
+            let digests = self.digests(ready.project, import)?;
+            ready.looks_again(import);
+            for ((name, file), digest) in import.files.iter().zip(digests) {
                 let _ = write!(text, "{name}\t{digest}");
                 if !locked(&self.has).contains(&digest) {
                     if Self::is_here(ready.project, file, &digest) {
@@ -621,6 +629,10 @@ impl Compiler for Service {
         // How long the parts of a compile took is another text each time, and no build reads it.
         let kept = parts.iter().filter(|(part, _)| *part != "qtimes").cloned();
         let (come, stay): (Vec<_>, Vec<_>) = kept.partition(|(part, _)| comes(part));
+        debug_assert!(
+            stay.iter().all(|(part, _)| CAN_STAY.contains(part)),
+            "a part stays there that `came_back` leaves here"
+        );
         let mut is_new = false;
         loop {
             let began = ready.begins()?;
