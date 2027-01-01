@@ -11,7 +11,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { accessSensitiveReads } from "../../api/event-refresh";
-import { whoAmIQuery } from "../../api/queries";
+import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Comment,
@@ -24,6 +24,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
+import type { MarginAsksRead } from "./useAnsweredAsks";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -415,7 +416,15 @@ const pinnedAsk: IssueAskRow = {
 function openPinnedTab(
   pins: readonly string[],
   events: readonly DispatchEvent[] | (() => Promise<DispatchEvent[]>),
-  { newPage = false }: { readonly newPage?: boolean } = {}
+  {
+    asksRead,
+    listAsks,
+    newPage = false,
+  }: {
+    readonly asksRead?: MarginAsksRead;
+    readonly listAsks?: typeof api.listIssueAsks;
+    readonly newPage?: boolean;
+  } = {}
 ) {
   let failing = false;
   let readAgain = false;
@@ -455,7 +464,7 @@ function openPinnedTab(
       },
     }),
     spyOn(api, "listIssueAsks").mockImplementation(
-      answering(() => [{ ...pinnedAsk, question: said(pinnedAsk.question) }], false)
+      listAsks ?? answering(() => [{ ...pinnedAsk, question: said(pinnedAsk.question) }], false)
     ),
     spyOn(api, "listComments").mockImplementation(answering(() => [commentRead()])),
     spyOn(api, "getComment").mockImplementation(
@@ -485,7 +494,7 @@ function openPinnedTab(
       NO_PLACEMENTS,
       NO_PLACEMENTS,
       undefined,
-      { newPage }
+      { asksRead, newPage }
     );
     return (
       <PinnedTab
@@ -774,6 +783,74 @@ test.each([
     }
   }
 );
+
+test("after the connection is lost in the tabbed layout, a pinned ask that every ask read again leaves out draws none of the words the open asks held before", async () => {
+  const openAsk: IssueAskRow = { ...pinnedAsk, answer: null, state: "open" };
+  const openAgain = Promise.withResolvers<void>();
+  let gap = false;
+  const tab = openPinnedTab([`ask:${PINNED_ASK}`], [], {
+    asksRead: { everyAskAtOnce: false, issueRead: true },
+    listAsks: async (_key, state) => {
+      if (!gap) return [openAsk];
+      if (state === "open") await openAgain.promise;
+      return [];
+    },
+  });
+  try {
+    await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining(PINNED_WORDS.ask)]));
+
+    gap = true;
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    await act(() =>
+      tab.client.refetchQueries({ exact: true, queryKey: issueAsksQuery("CORE-1").queryKey })
+    );
+    expect(tab.client.getQueryData(issueAsksQuery("CORE-1").queryKey)).toHaveLength(0);
+    await afterFrameAndTasks();
+    expect(tab.cards()).toEqual([""]);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading pinned items…");
+
+    await act(async () => openAgain.resolve());
+    await waitFor(() => expect(tab.cards()).toEqual([]));
+    expect(screen.queryByRole("status")).toBeNull();
+  } finally {
+    openAgain.resolve();
+    setSystemTime();
+    tab.restore();
+  }
+});
+
+test("after the connection is lost, the read of the pinned messages keeps none of the words it read before, not only hides them, until it is read again", async () => {
+  const tab = openPinnedTab([`message:${PINNED_MESSAGE}`], []);
+  const held = () =>
+    tab.client
+      .getQueryCache()
+      .findAll({
+        exact: true,
+        queryKey: ["issue-messages", "CORE-1", "margin-pinned", [PINNED_MESSAGE]],
+      })
+      .map((read) => JSON.stringify(read.state.data) ?? "nothing");
+  try {
+    await waitFor(() =>
+      expect(tab.cards()).toEqual([expect.stringContaining(PINNED_WORDS.message)])
+    );
+    expect(held()).toEqual([expect.stringContaining(PINNED_WORDS.message)]);
+
+    tab.reads.hold();
+    readAgainLater();
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    await waitFor(() => expect(tab.reads.waiting()).toBe(1));
+    expect(held()).toEqual(["nothing"]);
+    expect(tab.cards()).toEqual([""]);
+
+    await act(async () => tab.reads.release());
+    await waitFor(() => expect(held()).toEqual([expect.stringContaining("Read again.")]));
+  } finally {
+    tab.reads.release();
+    setSystemTime();
+    tab.restore();
+  }
+});
 
 test("a refresh that is not a gap keeps the pinned words with no line that they load, and the gap after it draws none of them until each is read again", async () => {
   const tab = openPinnedTab(

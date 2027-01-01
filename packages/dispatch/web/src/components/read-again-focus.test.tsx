@@ -41,6 +41,11 @@ function Part({
                 <button type="button">Open {row}</button>
               </li>
             ))}
+        {again ? null : (
+          <li>
+            <button type="button">More</button>
+          </li>
+        )}
       </ul>
       <button type="button">Elsewhere</button>
       <output>{drawn}</output>
@@ -214,6 +219,21 @@ describe.each<Kind>(["rows", "part"])("%s", (kind) => {
       view.rerender(<Part again={false} drawn={0} heading={1} kind={kind} />);
       await settle();
       expect(focused()).toBe("body");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a control of the part in no row that goes while the rows are read again gives the holder the focus, and nothing back after the read", async () => {
+    const view = render(<Part again={false} drawn={0} kind={kind} />);
+    try {
+      act(() => button("More").focus());
+      view.rerender(<Part again drawn={0} kind={kind} />);
+      await settle();
+      expect(focused()).toBe("Rows");
+      view.rerender(<Part again={false} drawn={0} kind={kind} />);
+      await settle();
+      expect(focused()).toBe("Rows");
     } finally {
       view.unmount();
     }

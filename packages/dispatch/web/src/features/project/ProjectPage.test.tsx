@@ -2351,15 +2351,21 @@ test("after the connection is lost, an open Finished page keeps the project, say
   }
 });
 
-function heldFinishedPage() {
+function heldFinishedPage(
+  earlier: readonly (string | null)[] = ["Export invoices"],
+  later: string | null = "Export invoices again"
+) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
+  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
+      const answer = earlier[reads];
       reads++;
-      if (reads === 1) return finishedAnswer("Export invoices");
+      if (answer === null) return failed();
+      if (answer !== undefined) return finishedAnswer(answer);
       await again.promise;
-      return finishedAnswer("Export invoices again");
+      return later === null ? failed() : finishedAnswer(later);
     })
   );
   const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
@@ -2432,6 +2438,83 @@ test("after the connection is lost, an open Finished page gives its heading the 
     finished.restore();
   }
 });
+
+const RETRY_CASES = [
+  { press: (user: UserEvent, retry: HTMLElement) => user.click(retry), way: "a click" },
+  {
+    press: async (user: UserEvent, retry: HTMLElement) => {
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+    },
+    way: "Enter",
+  },
+].flatMap((retry) => [
+  { ...retry, answer: "Export invoices again", outcome: "answers" },
+  { ...retry, answer: null, outcome: "fails" },
+]);
+
+async function retryAnswered(answer: string | null): Promise<void> {
+  if (answer === null) await screen.findByRole("button", { name: "Retry" });
+  else await screen.findByRole("link", { name: `CORE-2 ${answer}` });
+}
+
+test.each(RETRY_CASES)(
+  "a Finished page whose first read failed gives its heading the focus once $way on Retry reads it again, and the focus stays there after the read $outcome",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage([null], answer);
+    try {
+      await press(user, await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+      const heading = screen.getByRole("heading", { name: "Core" });
+      expect(heading).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      expect(heading).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test("after the connection is lost, a Finished read that fails keeps the heading and its focus, and says so in the Finished tab", async () => {
+  const finished = heldFinishedPage(["Export invoices", null]);
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+    await finished.gap();
+    await screen.findByRole("button", { name: "Retry" });
+    const tab = screen.getByRole("tabpanel", { name: "Finished" });
+    expect(within(tab).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+  } finally {
+    finished.restore();
+  }
+});
+
+test.each(RETRY_CASES)(
+  "after the connection is lost and a Finished read fails, $way on its Retry gives the heading the focus while the issues load again, and the focus stays there after the read $outcome",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage(["Export invoices", null], answer);
+    try {
+      const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      act(() => link.focus());
+      await finished.gap();
+      await press(user, await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry" })).toBeNull());
+      const heading = screen.getByRole("heading", { name: "Core" });
+      expect(heading).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      expect(heading).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
 
 test("after the connection is lost, an open Finished page that the reader may no longer read says that the page is not found", async () => {
   let reads = 0;
