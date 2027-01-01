@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -131,7 +132,8 @@ type roleKey struct {
 }
 
 type roleSides struct {
-	service *roleService
+	service  *roleService
+	sessions *session.SessionRegistry
 
 	read   func(ctx context.Context, key string) (rolestore.GroupRead, error)
 	others func(ctx context.Context) (bool, error)

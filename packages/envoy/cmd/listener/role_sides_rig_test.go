@@ -176,7 +176,7 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sides.clk = clk
+	sides.clk, sides.sessions = clk, r.deps.sessions
 	inner := readKey(sides.read)
 	r.readKeys.Store(&inner)
 	sides.read = func(ctx context.Context, key string) (rolestore.GroupRead, error) {
