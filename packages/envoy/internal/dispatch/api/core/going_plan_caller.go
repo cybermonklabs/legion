@@ -420,13 +420,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	for _, l := range landings {
-		if l.Plan == landing.Plan && l.Row == landing.Row {
-			if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
-				return none, refusal
-			}
-			return l.Answer, nil
+	if l, found := goingplan.LandingOf(landings, landing.Plan, landing.Row); found {
+		if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
+			return none, refusal
 		}
+		return l.Answer, nil
 	}
 	if answer.Status == http.StatusConflict && code == apicode.IssueChanged {
 		reader, err := a.S.GoingPlanReader(ctx, pool, caller.Actor)
@@ -609,10 +607,8 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	if err != nil {
 		return none, err
 	}
-	for _, l := range landed {
-		if l.Plan == landing.Plan && l.Row == landing.Row {
-			return l.Answer, nil
-		}
+	if l, found := goingplan.LandingOf(landed, landing.Plan, landing.Row); found {
+		return l.Answer, nil
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return none, refusal
@@ -643,10 +639,8 @@ func (a *AgentListener) keepEndedRunLanding(ctx context.Context, tx pgx.Tx, req 
 	if err != nil {
 		return none, err
 	}
-	for _, l := range landed {
-		if l.Plan == landing.Plan && l.Row == landing.Row {
-			return l.Answer, nil
-		}
+	if l, found := goingplan.LandingOf(landed, landing.Plan, landing.Row); found {
+		return l.Answer, nil
 	}
 	if state != "done" && state != "unknown" {
 		approved, err := goingplan.RowApproved(ctx, tx, req.Run, landing.Plan, landing.Row)

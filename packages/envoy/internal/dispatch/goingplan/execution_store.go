@@ -76,6 +76,16 @@ func Landings(ctx context.Context, q planQueryer, run string) ([]Landing, error)
 	})
 }
 
+// LandingOf gives the landing of one row of one plan among a run's landings, and whether it landed.
+func LandingOf(landings []Landing, plan, row int) (Landing, bool) {
+	for _, l := range landings {
+		if l.Plan == plan && l.Row == row {
+			return l, true
+		}
+	}
+	return Landing{}, false
+}
+
 // KeepLanding and the canonical route's write commit together, with the row
 // event that tells the run's reader what became of the change. The event holds
 // no reason: a refusal can name an issue that a reader of the run cannot see,
