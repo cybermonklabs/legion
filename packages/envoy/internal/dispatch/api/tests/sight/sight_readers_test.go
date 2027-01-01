@@ -125,6 +125,7 @@ type sightWalk struct {
 	outsider, restricted sightCaller
 	agent, noList, token sightCaller
 	shared, unseeing     sightCaller
+	inside               []sightCaller
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
