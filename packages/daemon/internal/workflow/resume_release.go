@@ -124,8 +124,14 @@ func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners
 			if err != nil {
 				return err
 			}
-			if _, err := e.startQueuedOwner(ctx, tx, owner, entry); err != nil {
+			behind, err := e.startQueuedOwner(ctx, tx, owner, entry)
+			if err != nil {
 				return err
+			}
+			if behind {
+				e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped that owns its issue's phase and stands behind its entry, with that entry's work",
+					"issue", issue.Key, "role", owner.role, "phase", owner.scope.at(), "entry", entry.Entry.Entry, "claim", c.Token)
+				continue
 			}
 			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped that owns its issue's phase, with that phase's resume task",
 				"issue", issue.Key, "role", owner.role, "phase", owner.scope.at(), "claim", c.Token)
