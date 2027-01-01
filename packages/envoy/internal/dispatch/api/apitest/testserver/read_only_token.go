@@ -117,9 +117,7 @@ func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
 var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
 	reads := map[string]core.ReadEntryForTest{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		for _, stated := range append(row.EntriesOfCases(), row) {
-			reads[stated.Method+" "+stated.Pattern] = stated.Read
-		}
+		reads[row.Method+" "+row.Pattern] = row.Read
 	}
 	return reads
 })

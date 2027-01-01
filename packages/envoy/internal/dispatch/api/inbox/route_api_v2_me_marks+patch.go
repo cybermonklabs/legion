@@ -5,13 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/me/marks", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Method: http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +
@@ -33,13 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"written. The filter form names no session, so with kind agent it marks the agent replies of each " +
 			"session whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
 		Handler:  (&Server{Server: s}).patchMarksV2,
-		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: marksPatchV2Input{}},
+		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: markUpdatesV2{},
-			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markStaleV2{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope: routing.ScopeSession,
+		Scope: core.ScopeSessionForAPI,
 		Refusals: append(markWriteRefusals(),
 			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
 			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),

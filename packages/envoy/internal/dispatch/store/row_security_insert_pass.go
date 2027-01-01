@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -50,6 +48,10 @@ func beforeInsertPass(classes RowSecurityList) RowSecurityList {
 		}
 	}
 	return classes
+}
+
+func (t RowSecurityTable) passesAtInsert(changed RowSecurityParent) bool {
+	return changed.Late || !t.NarrowInsert
 }
 
 // insertTriggerSQL is the trigger by which an insert of a NarrowInsert table passes its keys on, and empty where no edge

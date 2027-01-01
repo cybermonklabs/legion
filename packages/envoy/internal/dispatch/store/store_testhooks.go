@@ -15,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type storeHooks struct {
@@ -225,15 +223,15 @@ func (h *dbSamplerHooks) afterLoad() {
 	}
 }
 
-var undeclaredRuleObserver func(ctx context.Context, route string, rule ownerrule.Rule)
+var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
 
 // ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
 // test binary sets it before its tests run.
-func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule ownerrule.Rule)) {
+func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
 	undeclaredRuleObserver = observe
 }
 
-func afterUndeclaredRule(ctx context.Context, route string, rule ownerrule.Rule) {
+func afterUndeclaredRule(ctx context.Context, route string, rule OwnerRule) {
 	if undeclaredRuleObserver != nil {
 		undeclaredRuleObserver(ctx, route, rule)
 	}

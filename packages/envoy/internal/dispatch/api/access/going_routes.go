@@ -3,7 +3,7 @@ package access
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type textModelSetting struct {
@@ -11,5 +11,5 @@ type textModelSetting struct {
 }
 
 func (s *Server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
-	routing.WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.Deps.Answerer != nil})
+	core.WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.Deps.Answerer != nil})
 }

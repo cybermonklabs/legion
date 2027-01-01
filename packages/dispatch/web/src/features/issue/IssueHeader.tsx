@@ -63,7 +63,7 @@ import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { doubtedNote, writeFailure } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
@@ -345,12 +345,11 @@ export function IssueHeader({
   );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
-    doubtedNote(
-      updateIssue.error,
-      "the new parent",
-      "saved",
-      "Saving it again sends it as a new write."
-    ) ?? apiErrorMessage(updateIssue.error, "Could not save parent.");
+    updateIssue.error instanceof SendStoppedError
+      ? stoppedWriteNote("the new parent", "saved", {
+          anew: "Saving it again sends it as a new write.",
+        })
+      : apiErrorMessage(updateIssue.error, "Could not save parent.");
   const titleRefusal =
     updateIssue.isError &&
     updateIssue.variables?.title !== undefined &&
@@ -807,12 +806,11 @@ export function IssueHeader({
         ) : (
           <QueryError
             message={
-              doubtedNote(
-                updateIssue.error,
-                "this change to the issue",
-                "saved",
-                "Retry sends what the field holds now as a new write."
-              ) ?? "Could not update this issue."
+              updateIssue.error instanceof SendStoppedError
+                ? stoppedWriteNote("this change to the issue", "saved", {
+                    anew: "Retry sends what the field holds now as a new write.",
+                  })
+                : "Could not update this issue."
             }
             onRetry={drafts.retry}
             retrying={updateIssue.isPending}

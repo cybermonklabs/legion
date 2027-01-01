@@ -65,7 +65,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
-        "//packages/envoy/internal/dispatch/api/checks",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",

@@ -13,6 +13,9 @@ import (
 
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -27,6 +30,46 @@ var (
 		return (&Server{Server: s}).judgeArchitectureSync(arg0, arg1, arg2, arg3)
 	})
 )
+
+func (s *Server) JudgeResultRetraction(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
+	body := step.Decoded.Body.(RetractResultStateInput)
+	writer, err := issuekit.IssueWriterOf(ctx, q, caller, body.Actor)
+	if err != nil {
+		return nil, err
+	}
+	reasonSent := step.MemberSent("reason")
+	body.Reason = RetractionReason(body.Reason)
+	if reasonSent {
+		if err := RetractionReasonRefusal(body.Reason); err != nil {
+			return nil, err
+		}
+	}
+	id := step.Path.PathValue("id")
+	result, err := ReadRetractedResult(ctx, q, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := RefuseRetractionOfUncoveredCheck(ctx, q, caller.Project, result.CheckIssueKey); err != nil {
+		return nil, err
+	}
+	if err := (&Server{Server: s.Server}).RefuseRetractionBy(ctx, q, writer.Actor, caller.Credential.Holds(model.ScopePerson), result); err != nil {
+		return nil, err
+	}
+	setter := false
+	unchanged := RetractionUnchangedBy(body, writer.Actor)
+	_, err = RepeatsStandingRetraction(ctx, q, id, func(standing model.CheckResultRetracted) bool {
+		if !reasonSent {
+			setter = apiform.IdentityOf(standing.Actor) == apiform.IdentityOf(writer.Actor)
+			return false
+		}
+		return unchanged(standing)
+	})
+	if err != nil && setter {
+		return core.RuleAtCallOf(apicode.ResultRetracted,
+			"the caller retracted this result, and only the reason the call names says whether it repeats that retraction"), nil
+	}
+	return nil, err
+}
 
 func (s *Server) judgeResultRecord(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	input := step.Decoded.Body.(checkkit.CheckResultInput)

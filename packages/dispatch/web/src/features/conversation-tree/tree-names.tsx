@@ -50,13 +50,6 @@ export function TreeTitlesProvider({
   return <TreeTitles.Provider value={titles}>{children}</TreeTitles.Provider>;
 }
 
-function namedBy(actor: Actor, titles: ReadonlyMap<string, string>): Actor {
-  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
-  return known === undefined
-    ? actor
-    : { ...actor, origin: { ...actor.origin, session_title: known } };
-}
-
 export function NodeActor({
   actor,
   className,
@@ -64,6 +57,9 @@ export function NodeActor({
   readonly actor: Actor;
   readonly className?: string;
 }): ReactNode {
-  const named = namedBy(actor, useContext(TreeTitles));
+  const titles = useContext(TreeTitles);
+  const known = titleOf(actor) === undefined ? titles.get(actor.id) : undefined;
+  const named: Actor =
+    known === undefined ? actor : { ...actor, origin: { ...actor.origin, session_title: known } };
   return <AgentName actor={named} className={className} kind="static" />;
 }

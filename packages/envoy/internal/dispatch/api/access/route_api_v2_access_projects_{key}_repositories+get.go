@@ -6,13 +6,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: routing.Caller{Kind: routing.CallerProjectRepositoryReader}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: core.CallerRule{Kind: core.CallerProjectRepositoryReaderForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +
@@ -30,9 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", core.ParentDepthCap) +
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",
 		Handler:  (&Server{Server: s}).getProjectRepositories,
-		Resource: "repositories", Kind: routing.KindReport,
+		Resource: "repositories", Kind: core.KindReportForAPI,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectRepositories{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, projectRepositoryReaderRefusal, core.ProjectMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

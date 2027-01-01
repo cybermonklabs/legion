@@ -102,7 +102,6 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var loaded []migration
 	var targets []columnChange
 	var indexes []indexCheck
-	var added []string
 	var problems []error
 	var accepted strings.Builder
 	var lasting string
@@ -131,7 +130,6 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
-		added = append(added, addedColumns(string(sql))...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
@@ -148,7 +146,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes)
 	}
 	for _, index := range indexes {
 		if index.Method != "btree" {

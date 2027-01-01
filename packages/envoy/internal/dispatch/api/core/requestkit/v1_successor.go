@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func withSuccessorValues(r *http.Request, headers http.Header) http.Header {
@@ -49,7 +48,7 @@ func newSuccessorLink(route core.ApiRoute) *core.SuccessorLink {
 	if next.Method == "" {
 		return &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel}
 	}
-	carried := routing.PatternWildcards(route.Pattern)
+	carried := core.PatternWildcards(route.Pattern)
 	link := &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
 	if next.None != "" {
 		link.None = "</api/v2" + next.None + ">" + core.SuccessorRel

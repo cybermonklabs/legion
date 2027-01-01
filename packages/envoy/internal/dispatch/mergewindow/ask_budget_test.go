@@ -20,8 +20,8 @@ import (
 
 func budgetWindow() mergewindow.Snapshot {
 	return window(append(queuedPulls(numbers1To(32)...),
-		pull(51, issueAt("ACME", 60), layerOf(5, "main"), failedChecks),
-		pull(52, issueAt("ACME", 61), layerOf(5, "b51"), failedChecks),
+		pull(51, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
+		pull(52, issueAt("ACME", 61), layerOf(5, "b51"), changesRequested),
 		pull(53, issueAt("ACME", 1), layerOf(5, "b52")),
 		pull(60, issueAt("ACME", 2)))...)
 }
@@ -29,7 +29,8 @@ func budgetWindow() mergewindow.Snapshot {
 func warmBudget(t *testing.T, e *mergewindow.Evaluator, s mergewindow.Snapshot) {
 	t.Helper()
 	for p := range 2 {
-		at := windowAt(fmt.Sprintf("warm %d", p), s.PullRequests...)
+		at := s
+		at.BaseSHA = fmt.Sprintf("warm %d", p)
 		whole := answer(at)
 		order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
 		held := mergewindow.Answers{}
@@ -69,15 +70,6 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 	t.Parallel()
 	s := budgetWindow()
 	many := manyWindow()
-	t.Run("no GitHub observation leaves a budgeted subject not judged", func(t *testing.T) {
-		s := windowAt("next", budgetWindow().PullRequests...)
-		for i := range s.PullRequests {
-			if s.PullRequests[i].Number == 60 {
-				s.PullRequests[i].GitHubReadiness = nil
-			}
-		}
-		requireKind(t, evaluate(s).Heads, 60, mergewindow.NotJudged, "Not judged: #60 waits for its GitHub facts at its current head and base")
-	})
 	for _, c := range []struct {
 		name         string
 		token        string
@@ -107,7 +99,7 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 			} else {
 				warmBudget(t, e, s)
 			}
-			at = windowAt("stop", at.PullRequests...)
+			at.BaseSHA = "stop"
 			whole := answer(at)
 			order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
 			requests := (len(order) + 63) / 64
@@ -163,7 +155,8 @@ func TestTheBudgetFollowsWhyAPassStopped(t *testing.T) {
 			if c.snap != nil {
 				return
 			}
-			next := windowAt("next", s.PullRequests...)
+			next := s
+			next.BaseSHA = "next"
 			first := mergewindow.QuestionsOf(s, 60)
 			if budget >= 96 {
 				first = mergewindow.QuestionsOf(s, 53)
@@ -250,7 +243,7 @@ func TestAParentDeadlineKeepsTheBudgetHoweverLateItsRequestsReturn(t *testing.T)
 			if c.many {
 				at = manyWindow()
 			}
-			at = windowAt("stop", at.PullRequests...)
+			at.BaseSHA = "stop"
 			order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
 			requests := (len(order) + 63) / 64
 			first := map[conflicts.Question]bool{}

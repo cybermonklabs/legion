@@ -40,7 +40,7 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { keptChangeNote } from "./change-anchor";
@@ -508,12 +508,13 @@ function DecisionActs({
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {doubtedNote(
-            keep.error,
-            `${stopped.keep.before}${name}${stopped.keep.after}`,
-            stopped.keep_done,
-            stopped.keep_anew
-          ) ?? keep.error.message}
+          {keep.error instanceof SendStoppedError
+            ? stoppedWriteNote(
+                `${stopped.keep.before}${name}${stopped.keep.after}`,
+                stopped.keep_done,
+                { anew: stopped.keep_anew }
+              )
+            : keep.error.message}
         </p>
       )}
       {}
@@ -654,8 +655,12 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
-            change.error.message}
+          {change.error instanceof SendStoppedError
+            ? stoppedWriteNote(stopped.change, stopped.change_done, {
+                anew: stopped.change_anew,
+                stopped: change.error,
+              })
+            : change.error.message}
         </p>
       )}
       <div className={`flex flex-wrap gap-2 ${pressClearance}`}>

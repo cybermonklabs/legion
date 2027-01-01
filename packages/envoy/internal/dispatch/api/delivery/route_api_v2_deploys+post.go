@@ -7,13 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Method: http.MethodPost, Pattern: "/deploys", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -64,13 +63,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"build. Before the deployment admits receipts, a post carrying apply_receipt is 409 " +
 			"DEPLOY_RECEIPTS_NOT_ADMITTED.",
 		Handler:  (&Server{Server: s}).createDeployV2,
-		Resource: "deploys", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: DeployInput{}},
+		Resource: "deploys", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: DeployInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: model.Deploy{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Deploy{}}},
+			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: model.Deploy{}}},
 		},
-		Scope:        routing.ScopeDeployment,
+		Scope:        core.ScopeDeploymentForAPI,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,

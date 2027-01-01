@@ -6,7 +6,6 @@ import {
   encodeHeartbeatAnswer,
   encodeSessionListAnswer,
   encodeSessionMailAnswer,
-  encodeSessionReadOneAnswer,
   encodeSessionReceiptAnswer,
   encodeSessionRefuseAnswer,
   type HeartbeatMail,
@@ -55,8 +54,6 @@ function answer(verb: SessionRequest["verb"], request_id: string): string {
       });
     case "refuse":
       return encodeSessionRefuseAnswer({ request_id, result: { status: "refused" } });
-    case "read":
-      return encodeSessionReadOneAnswer({ request_id, result: { status: "ended" } });
   }
 }
 

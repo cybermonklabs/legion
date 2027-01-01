@@ -5,13 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, AdminsReach: true,
+		Method: http.MethodPut, Pattern: "/projects/{key}/access", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, AdminsReach: true,
 		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
 			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
 			"names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. " +
@@ -25,12 +24,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to private that is not cancelled yet. Answers the project's access as the write left it.",
 		Handler:     (&Server{Server: s}).putProjectAccess,
 		GoingExempt: GoingWriteProjectAccess,
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: projectAccessInput{}},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: projectAccessInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:       routing.ScopeProject,
-		ProjectOf:   routing.ProjectPathProject,
-		Resource:    "access", Kind: routing.KindSingleton,
+		Scope:       core.ScopeProjectForAPI,
+		ProjectOf:   core.ProjectPathProjectForAPI,
+		Resource:    "access", Kind: core.KindSingletonForAPI,
 		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
-		RefusalForm: routing.RefusalProblem,
+		RefusalForm: core.RefusalProblem,
 	}
 })

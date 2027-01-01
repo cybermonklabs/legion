@@ -10,11 +10,12 @@ import { act, type RenderResult, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+
 import { realClock, settle } from "../../__tests__/fake-clock";
-import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -172,40 +173,36 @@ test("a status pick is kept in the write store when the page that made it goes",
   }
 });
 
-test.each(lateEndings)(
-  "a parent save %s says it may have been saved, not that it failed",
-  async (_ending, { end, stopped }) => {
-    const client = new QueryClient({
-      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+test("a parent save the reader stopped says it may have been saved, not that it failed", async () => {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new NetworkError(`/api/v1/issues/${issue.key}`, new TypeError("Failed to fetch"))
+  );
+  jest.useFakeTimers();
+  const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
+  try {
+    act(() => {
+      hook.result.current.drafts.writeParent("CORE-9");
+      hook.result.current.drafts.requestParentSubmit();
     });
-    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client }, children);
-    const patchIssue = answerIssuePatches().mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${issue.key}`, new TypeError("Failed to fetch"))
+    await stopTheLateWrite(client);
+    expect(hook.result.current.parentSaveFailed).toBe(true);
+    expect(hook.result.current.parentError).toBe(
+      stoppedWriteNote("the new parent", "saved", {
+        anew: "Saving it again sends it as a new write.",
+      })
     );
-    jest.useFakeTimers();
-    const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
-    try {
-      act(() => {
-        hook.result.current.drafts.writeParent("CORE-9");
-        hook.result.current.drafts.requestParentSubmit();
-      });
-      await end(client, patchIssue);
-      expect(hook.result.current.parentSaveFailed).toBe(true);
-      expect(hook.result.current.parentError).toBe(
-        stoppedWriteNote("the new parent", "saved", {
-          anew: "Saving it again sends it as a new write.",
-          stopped,
-        })
-      );
-    } finally {
-      realClock();
-      hook.unmount();
-      patchIssue.mockRestore();
-    }
+  } finally {
+    realClock();
+    hook.unmount();
+    patchIssue.mockRestore();
   }
-);
+});
 
 test("issueUpdateLabel names each field by the page's word", () => {
   expect(issueUpdateLabel("CORE-1", { parent: "CORE-9" })).toBe("Parent of CORE-1 saved");

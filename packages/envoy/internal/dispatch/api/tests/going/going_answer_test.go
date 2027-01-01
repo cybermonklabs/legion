@@ -625,9 +625,7 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 			if strings.HasPrefix(c.answer, dispatchtext.ByteOrderMark) && !strings.HasPrefix(got, dispatchtext.ByteOrderMark) {
 				t.Errorf("lost the byte order mark: %q", got)
 			}
-			unmarked, _ := dispatchtext.WithoutLeadingMark(got)
-			frontMatter, _ := dispatchtext.FrontMatterEnd(unmarked)
-			if c.rules > 0 && (strings.Count(got, "---") != c.rules || frontMatter != 0) {
+			if c.rules > 0 && (strings.Count(got, "---") != c.rules || dispatchtext.FrontMatterEnd(got) != 0) {
 				t.Errorf("want %d thematic breaks and no front matter: %q", c.rules, got)
 			}
 		})

@@ -18,10 +18,9 @@ import {
   sessionMailboxSubject,
   sessionServiceSubject,
 } from "@legion/contracts/envoy-native";
-import type { SessionAnswer } from "../../../src/native/session";
+import type { SessionAnswer, SessionRequest } from "../../../src/native/session";
 import { rightsAt, SESSION } from "../session-judge/context";
-import type { SessionRequest } from "../session-judge/types";
-import type { Clock, Delivery, Frame } from "../session-mail/types";
+import type { Clock, Delivery, Frame, Verb } from "../session-mail/types";
 
 const presenceOf = (program: string): EnvoyPresence => ({
   protocol: 1,
@@ -88,7 +87,7 @@ function bodyOf(program: string, { verb, request }: SessionRequest, request_id: 
 }
 
 export function answerOf(
-  verb: SessionRequest["verb"],
+  verb: Exclude<Verb, "heartbeat">,
   body: Uint8Array
 ): SessionAnswer | undefined {
   try {

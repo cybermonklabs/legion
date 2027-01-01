@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -551,7 +552,11 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				r.client.HTTP = &http.Client{Transport: roundtrip.Handler(r.broker)}
+				r.client.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					r.broker.ServeHTTP(rec, req)
+					return rec.Result(), nil
+				})}
 				entered := make(chan struct{})
 				var allow chan struct{}
 				if tc.stopAfterWrite {

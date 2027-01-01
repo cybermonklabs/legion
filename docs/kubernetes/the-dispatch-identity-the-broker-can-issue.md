@@ -266,7 +266,6 @@ A `named` token whose entry names one project writes every project's objects tha
 The one exception is a private project that the token does not name, or that the person it acts for does not see.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
 A Legion daemon's own token, which holds `legion-status` and no other scope, reads and writes in the private project it names whether or not its entry's person sees that project.
-A route that refuses a restricted member refuses the daemon whose entry names that member too.
 On a route classed as a project's write, Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/usecases/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named`, `public` or `deploys`: a job's token and a deploy entry's token write under their session, for their service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
@@ -277,9 +276,9 @@ Dispatch serves a result entry's token on caller-introspection routes and on the
 Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
 Dispatch serves a deploy entry's token on `POST /api/v2/deploys`, `GET /api/v1/whoami`, `GET /api/v2/me` and caller-introspection routes.
-Caller-introspection routes declare `CallerIntrospection`, currently `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
-OpenAPI describes the public API contract; the invocation read answers the steps that the caller's own named invocation stored.
-Neither grants another write.
+Caller-introspection routes declare `CallerIntrospection`, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+The capability check tells the caller what its credential may do; OpenAPI describes the public API contract; the invocation read answers the steps that the caller's own named invocation stored.
+None of them grants another write.
 On the deploy endpoint, the verified workflow service and session must own the requested repository and program in `DISPATCH_DEPLOY_RECORDER_ROWS`.
 Set it to whitespace-separated `SERVICE=SESSION=REPO=PROGRAM` entries, with exactly one owner per repository and program.
 An unset list grants no deploy-only writes.

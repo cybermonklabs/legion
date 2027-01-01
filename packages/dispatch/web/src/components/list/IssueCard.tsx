@@ -1,5 +1,4 @@
 import { useSortable } from "@dnd-kit/sortable";
-import { Count } from "@legion/design/ui";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
@@ -11,6 +10,7 @@ import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, linkHoverText, linkText, listFocusRing } from "../../theme/shell-classes";
+import { AttentionBadge } from "../Badge";
 import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
@@ -100,7 +100,7 @@ export function IssueCard({
         />
         {issue.open_asks === 0 ? null : (
           <span title={`${issue.open_asks} open asks`}>
-            <Count attention value={issue.open_asks} />
+            <AttentionBadge count={issue.open_asks} />
           </span>
         )}
       </div>

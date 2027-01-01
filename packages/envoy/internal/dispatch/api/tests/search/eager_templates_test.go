@@ -32,7 +32,7 @@ var (
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
-		"TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph",
+		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
 		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	walkTwinHiddenUsers = []string{
@@ -41,7 +41,7 @@ var (
 		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultAfterADelete",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
-		"TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph",
+		"TestHiddenVectorsChangeNoPastMeaningResultOfAnApproximateWalk",
 		"TestHiddenVectorsMadeReadableAppearInEachMeaningResult",
 	}
 	filteredBaseUsers = []string{

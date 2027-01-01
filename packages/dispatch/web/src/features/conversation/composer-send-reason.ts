@@ -1,7 +1,7 @@
 import { ApiError } from "../../api/client";
-import { ownWords } from "../../lib/own-words";
 import { postDeletion } from "../refs/post-marks";
-import { endedWithoutVerdict } from "../writes/keyed-write";
+import { ownWords } from "../threads/quote-reply";
+import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
 import {
   COMPOSER_WORDS,
@@ -151,7 +151,7 @@ export function composerDiscardLabel(
     refusedKind ||
     elsewhere !== undefined ||
     deletedReply !== undefined ||
-    endedWithoutVerdict(refusal) ||
+    refusal instanceof SendStoppedError ||
     inline;
   return showDiscard ? (label ?? DISCARD_DRAFT_LABEL) : undefined;
 }

@@ -129,37 +129,31 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {
-		for _, stated := range slices.Concat([]core.RouteRow{row.Row}, row.Row.EntriesOfCases()) {
-			if stated.Kind == core.KindComputationForAPI {
-				computations[stated.Method+" "+stated.Pattern] = true
-			}
+		if row.Row.Kind == core.KindComputationForAPI {
+			computations[row.Row.Method+" "+row.Row.Pattern] = true
 		}
 		for _, route := range requestkit.MountRow(row.Row) {
-			route.SetRef(row.Ref)
+			route.Ref = row.Ref
 			routes = append(routes, route)
 		}
 	}
-	for route := range core.AnsweringRoutes(routes) {
-		route.StoresNothing = route.Kind == core.KindComputationForAPI ||
+	for index, route := range routes {
+		routes[index].StoresNothing = route.Kind == core.KindComputationForAPI ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if route.Sight == core.SightProjectSettingsForAPI {
-			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
+			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == core.AsOfAnswersForAPI {
-			route.Description += core.AsOfDescription(route.Read, route.AbsentFields)
+			routes[index].Description += core.AsOfDescription(route.Read, route.AbsentFields)
 		}
 		if requestkit.CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
-			route.Description += apiaccess.ControllerRuleText
+			routes[index].Description += apiaccess.ControllerRuleText
 		}
 	}
-	for index := range routes {
-		routes[index].Description += pastTimesOfCases(routes[index])
-	}
-	judged := core.RoutesAndEntries(routes)
-	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
+	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)

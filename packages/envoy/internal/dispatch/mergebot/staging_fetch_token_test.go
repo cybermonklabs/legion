@@ -72,7 +72,7 @@ exec %s "$@"
 	r.b.Modes = mergebot.Modes{req.Repo: mergebot.ModeStage}
 	r.b.Builder = worker()
 	r.g.noRuns = true
-	r.step(t)
+	mergebot.StagingStepForTest(t.Context(), r.b, req.Repo)
 	staging, _, found, err := r.s.InFlightStaging(t.Context(), req.Repo)
 	if err != nil || !found || staging.SHA != control.SHA {
 		t.Fatalf("initial authenticated build: found=%t, SHA=%q, want %q, err=%v; %s", found, staging.SHA, control.SHA, err, r.logs.String())

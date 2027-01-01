@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -57,11 +56,8 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed []strin
 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
 		ReachesNoProject:       namesNone || len(others) > 0,
 		ReachesPrivateProjects: namesNone,
-		NotStored:              !slices.ContainsFunc(storedSubjects, func(stored string) bool { return bus.SubjectsOverlap(topic, stored) }),
 	}
 }
-
-var storedSubjects = bus.StreamCapturableSubjects()
 
 func accessTo(others []string, private visible.PrivateList) string {
 	switch {

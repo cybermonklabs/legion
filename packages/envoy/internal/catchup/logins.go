@@ -53,8 +53,6 @@ type login struct {
 	endRefused atomic.Uint64
 	askedEnd   singleflight.Group
 	refusedEnd chan error
-
-	refusedHandOn atomic.Uint64
 }
 
 type logins struct {
@@ -238,11 +236,6 @@ func (s *Service) dial(name, user string, servers []string, inbox string) (*logi
 			case l.refusedEnd <- err:
 			default:
 			}
-			return
-		}
-		if refusesHandOn(err) {
-			l.refusedHandOn.Store(l.connection())
-			s.sayAtTimes("hand_on", "the NATS server refuses catch-up the questions for old mail between its replicas", "error", natsconn.ConnectionError(err))
 			return
 		}
 		verb := refusedCall(err)

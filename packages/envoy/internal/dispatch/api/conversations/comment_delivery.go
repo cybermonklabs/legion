@@ -45,10 +45,8 @@ type ResolvedMention struct {
 
 	title            string
 	attemptSessionID string
-	holderEpoch      uint64
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
-	nobodyHolds      bool
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
 	// Without it an attempt keeps the first session it named.
 	namesExactly bool
@@ -65,8 +63,7 @@ func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery stri
 func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID, holderEpoch: found.holderEpoch,
-		unheldRole: found.unheldRole, nobodyHolds: found.nobodyHolds,
+		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -221,7 +218,7 @@ func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMe
 		return target, false
 	}
 	return ResolvedMention{
-		Target: target.Target, Delivery: target.Delivery, nobodyHolds: target.nobodyHolds,
+		Target: target.Target, Delivery: target.Delivery,
 		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
 	}, true
 }
@@ -450,7 +447,7 @@ func commentDeliveryReceipt(
 
 const (
 	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
-	possiblySentSupersededText = "superseded by a later attempt of this mention; it " + rolesend.PossiblyDeliveredWords
+	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
 )
 
 func mentionSupersededText(untried bool) string {

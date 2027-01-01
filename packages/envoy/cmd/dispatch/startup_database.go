@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -139,16 +140,21 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	mergeWindow := boot.MergeWindowRepos
+	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
-		mergeWindow = nil
+		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
 	}
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
 		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
 		startup.exitBoot()
 	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
-		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
+	if err != nil {
+		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
+		startup.exitBoot()
+	}
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	releaseEnv := releasePassEnv{
 		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
@@ -198,6 +204,8 @@ func (startup *startupState) openDatabase() {
 	}
 	startup.database = database
 	startup.mergeWindow = mergeWindow
+	startup.approvalCheck = approvalCheck
+	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.release = release

@@ -51,7 +51,6 @@ const (
 	SessionTopicGapNoProject       = "no_project"
 	SessionTopicGapCiEvents        = "ci_events"
 	SessionTopicGapDirectMail      = "direct_mail"
-	SessionTopicGapNotStored       = "not_stored"
 )
 
 // What became of a replaced session. Generated from SESSION_REPLACED_STATUSES.

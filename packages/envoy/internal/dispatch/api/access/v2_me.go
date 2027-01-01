@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,7 +19,7 @@ var (
 
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
-func v2TokenIDs() *routing.IDRoute { return &routing.IDRoute{Reason: "a personal agent token id"} }
+func v2TokenIDs() *core.IdRoute { return &core.IdRoute{Reason: "a personal agent token id"} }
 
 type MeV2 struct {
 	Kind           string   `json:"kind" enum:"user,agent"`
@@ -53,7 +51,7 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 	me.MemberKind = MemberKindOf(viewer, resolved)
 	me.Admin = s.AdminReaches(r, viewer, "")
 	me.Origins = s.Deps.WhoamiOrigins
-	routing.WriteJSON(w, http.StatusOK, me)
+	core.WriteJSON(w, http.StatusOK, me)
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
@@ -92,7 +90,7 @@ func (s *Server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
 }
 
 func (s *Server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +136,7 @@ func noRevocableAgentTokenV2(id string) error {
 
 type tokenRevoke struct {
 	id, by string
-	rule   ownerrule.Rule
+	rule   store.OwnerRule
 	reach  agentTokenReach
 }
 
@@ -159,7 +157,7 @@ func (s *Server) tokenRevokeV2(w http.ResponseWriter, r *http.Request) (tokenRev
 	return tokenRevoke{id: id, by: actor.ID, rule: rule, reach: reach}, true
 }
 
-func (s *Server) tokenRevokeRule(r *http.Request) (ownerrule.Rule, agentTokenReach, error) {
+func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenReach, error) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
 		return "", agentTokenReach{}, err

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,7 +39,7 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, answer.Plan)
+	core.WriteJSON(w, http.StatusOK, answer.Plan)
 }
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {

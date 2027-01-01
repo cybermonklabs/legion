@@ -1,16 +1,16 @@
 package apicode
 
 var (
-	CommentMissing = shared("comment missing", CommentNotFound)
-	MessageMissing = shared("message missing", MessageNotFound)
+	CommentMissing = Condition{"comment missing"}
+	MessageMissing = Condition{"message missing"}
 )
 
 var (
-	BroadcastMissing = shared("broadcast missing", BroadcastNotFound)
+	BroadcastMissing = Condition{"broadcast missing"}
 )
 
 var (
-	DeliveryMissing = shared("delivery missing", DeliveryNotFound)
+	DeliveryMissing = Condition{"delivery missing"}
 )
 
 var (
@@ -110,6 +110,12 @@ var (
 	// SuggestionDecided is an accept, a reject or a resolve of a suggestion another caller already
 	// accepted or rejected.
 	SuggestionDecided = Condition{"suggestion already decided"}
+)
+
+var (
+	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
+	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
+	CommentBodyMoved = Condition{"comment body moved"}
 )
 
 var (

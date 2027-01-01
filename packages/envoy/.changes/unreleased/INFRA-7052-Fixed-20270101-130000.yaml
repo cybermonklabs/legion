@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When a session claims a role, one lost answer to the listener's list of the role's keep-time lanes no longer holds the role's kept messages for 60 seconds.
-  A lost answer to its list of the role's takeover records no longer holds them for up to 10 minutes.
-  The listener asked for each list once. It now asks again after a second, as it does for its other reads of the stream.
-time: 2027-01-01T13:00:00Z
-custom:
-  Issue: INFRA-7052

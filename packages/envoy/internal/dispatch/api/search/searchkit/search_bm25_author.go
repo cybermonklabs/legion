@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,7 +21,7 @@ var searchAuthorCountScan, searchAuthorCountReset = func() (set, reset []string)
 		set = append(set, "set local "+setting.name+" to default")
 		reset = append(reset, "set local "+setting.name+" = "+setting.value)
 	}
-	return append(set, searchCountWorkMem, core.SearchCustomPlans), reset
+	return append(set, searchCountWorkMem, SearchCustomPlans), reset
 }()
 
 func (p SearchParameters) countsAuthorFirst() bool {

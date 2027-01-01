@@ -22,8 +22,7 @@ const (
 // Found is what a question for one number has shown. Below is a number below the first one of the store, and Absent one
 // of which the leader says again and again that nothing stands there, since a leader that has just taken over can lack
 // for a moment a number that the servers have. Neither proves that a copy is lost. Nowhere does: one question has heard
-// from all three servers that they lack the copy. Unread is the same proof of one that is damaged: no server has it to
-// read. One and Late have both only from Old.
+// from all three servers that they lack the copy. Only Old.Entry returns it.
 type Found string
 
 const (
@@ -37,8 +36,7 @@ const (
 )
 
 // One reads a single entry of the session's mailbox. The entry is set for Here alone. Old has the entries that are old,
-// and without it each of these is NoAnswer. It is asked too for one that the leader lacks or cannot read. Where it has no
-// answer, the first of them is Absent and the second NoAnswer, since another server can have that one whole.
+// and without it each of these is NoAnswer.
 func (w *Walker) One(ctx context.Context, page *stores.MailboxPage, session string, seq uint64) (copies.Entry, Found) {
 	return w.one(ctx, leader{at: page.Identity(), read: page.Read}, session, seq)
 }
@@ -57,18 +55,11 @@ func (w *Walker) late(ctx context.Context, from leader, session string, seq uint
 }
 
 func (w *Walker) one(ctx context.Context, from leader, session string, seq uint64) (copies.Entry, Found) {
-	if from.old(seq) && seq >= from.at.Info.State.FirstSeq {
-		return w.fromOld(ctx, from.at, session, seq)
-	}
-	read := w.get(ctx, from, session, seq)
-	if read.found != Absent && read.found != Unread {
+	if !from.old(seq) || seq < from.at.Info.State.FirstSeq {
+		read := w.get(ctx, from, session, seq)
 		return read.entry, read.found
 	}
-	entry, found := w.fromOld(ctx, from.at, session, seq)
-	if found == NoAnswer && read.found == Absent {
-		found = Absent
-	}
-	return entry, found
+	return w.fromOld(ctx, from.at, session, seq)
 }
 
 func (w *Walker) fromOld(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found) {
@@ -78,7 +69,7 @@ func (w *Walker) fromOld(ctx context.Context, mailbox stores.Identity, session s
 	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
 	defer cancel()
 	entry, found, err := w.Old.Entry(ctx, mailbox, session, seq)
-	if w.unanswered(err) {
+	if err != nil {
 		return copies.Entry{}, NoAnswer
 	}
 	if found == Here {
@@ -107,7 +98,7 @@ func (w *Walker) get(ctx context.Context, from leader, session string, seq uint6
 	}
 	for try := 1; ctx.Err() == nil; try++ {
 		value, err := w.once(ctx, from, seq)
-		if err == nil || errors.Is(err, bus.ErrBrokenHeader) {
+		if err == nil {
 			read := readAs(session, value)
 			if read.found == Here {
 				w.took(read.entry)

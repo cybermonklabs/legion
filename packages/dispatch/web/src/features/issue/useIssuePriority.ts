@@ -4,7 +4,7 @@ import { issuePriority, type PriorityView } from "./issue-priority";
 import { type IssueFieldWrite, useIssueFieldWrite } from "./useIssueFieldWrite";
 
 export interface IssuePriorityWrite
-  extends Omit<IssueFieldWrite<IssuePriority | null>, "code" | "shown" | "stopped"> {
+  extends Omit<IssueFieldWrite<IssuePriority | null>, "code" | "shown"> {
   readonly shown: PriorityView;
 }
 
@@ -26,6 +26,7 @@ export function useIssuePriority(issueKey: string, host: PriorityView): IssuePri
     pending: write.pending,
     retry: write.retry,
     shown,
+    stopped: write.stopped,
     submit: write.submit,
   };
 }

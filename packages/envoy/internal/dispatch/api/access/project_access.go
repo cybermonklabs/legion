@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,7 +31,7 @@ func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
@@ -126,7 +125,7 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		answer = s.accessAfterWait(r, answer)
 		answer.Visibility = visibility
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
@@ -199,7 +198,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		return answer, []model.Event{event}, nil
 	})
 	if ok {
-		routing.WriteJSON(w, http.StatusOK, answer)
+		core.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 

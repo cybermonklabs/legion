@@ -15,9 +15,11 @@ import {
   type Writes,
 } from "../writes/write-store";
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
-import type { BroadcastRequest, RestoredBroadcast } from "./broadcast-plan";
+import type { BroadcastRequest } from "./broadcast-plan";
 
-export interface BroadcastSend extends RestoredBroadcast {
+export interface BroadcastSend {
+  readonly input: BroadcastRequest;
+  readonly key: string;
   readonly selected: readonly string[];
   readonly picked: boolean;
 }
@@ -103,7 +105,7 @@ const broadcastSend = defineBroadcastKind<Broadcast>({
   name: "broadcast",
 });
 
-export function broadcastWrite(send: RestoredBroadcast) {
+export function broadcastWrite(send: Pick<BroadcastSend, "input" | "key">) {
   return {
     key: send.key,
     label: `Broadcast to ${send.input.session_ids.length}`,
@@ -111,7 +113,6 @@ export function broadcastWrite(send: RestoredBroadcast) {
     method: "POST",
     presentation: "composer",
     target: "broadcast",
-    unseen: send.unseen,
     write: (bounds: WriteBounds) => api.createBroadcast(send.input, bounds),
   } as const;
 }

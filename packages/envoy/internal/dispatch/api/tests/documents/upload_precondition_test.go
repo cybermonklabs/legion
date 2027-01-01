@@ -253,8 +253,8 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 
 					refused := shape.send("bob", target, content, nil)
 					code, message := testserver.RefusalOf(t, refused)
-					if want := apitest.PreconditionRequiredStatus(version); refused.Code != want || code != "PRECONDITION_REQUIRED" {
-						t.Fatalf("a replacement naming no token = %d %s, want %d PRECONDITION_REQUIRED: %s", refused.Code, code, want, refused.Body.String())
+					if refused.Code != http.StatusBadRequest || code != "PRECONDITION_REQUIRED" {
+						t.Fatalf("a replacement naming no token = %d %s, want 400 PRECONDITION_REQUIRED: %s", refused.Code, code, refused.Body.String())
 					}
 					for _, want := range []string{`"notes.md"`, "`dispatch doc-read`", "`Document token: sha256:…`", `--precondition-json '{"document":"sha256:…"}'`, "`precondition`"} {
 						if !strings.Contains(message, want) {
@@ -425,7 +425,7 @@ func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 			{"a replacement that names its version", map[string]any{"name": notes, "content": "# Notes\n\nafter\n", "precondition": base},
 				http.StatusConflict, "PRECONDITION_FAILED"},
 			{"a creation that names no version", map[string]any{"name": fresh, "content": "# Fresh\n"},
-				apitest.PreconditionRequiredStatus(route.version), "PRECONDITION_REQUIRED"},
+				http.StatusBadRequest, "PRECONDITION_REQUIRED"},
 		} {
 			t.Run(route.name+", "+upload.name, func(t *testing.T) {
 				key := strings.ReplaceAll(route.name+" "+upload.name, " ", "-")

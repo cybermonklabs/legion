@@ -133,7 +133,6 @@ type workflowRuntime struct {
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
 	owedPasses                                              *owedPassTimer
-	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
@@ -335,8 +334,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
-	w.retainedRelist = newRetainedRelist()
-	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
 	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()

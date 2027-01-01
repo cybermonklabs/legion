@@ -10,7 +10,7 @@ import {
   type NotKeptReason,
   STORE_KEPT_UNITS,
   useDraftsNotKept,
-} from "../writes/draft-store";
+} from "./draft-store";
 
 const NOT_KEPT_WORDS: Record<NotKeptReason, string> = {
   occupied:

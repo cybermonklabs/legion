@@ -42,8 +42,7 @@
   It squash-merges a pull request into `main` that is approved, not a draft, conflict-free and not held, once `ci` and its compile check pass at the head.
   On each wake, read the issue’s comments for a reason to wait and a recorded hold.
   Leaving it to the train is its submission, also while your hold stands: record the ordinary handoff where “Route” asks for one, call `declare_wait` once with a `waiting_on` naming the train and head, and end the turn.
-  If the pull request repairs a fault in production or on `main`, and the issue’s comments give no reason to wait other than a recorded hold whose condition is met, send the holder one message with `envoy_send` before that wait: its first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and its second line names the fault.
-  A repair that must wait sends its hold first, as below.
+  If the pull request repairs a fault in production or on `main` and no hold stands, send the holder one message with `envoy_send` before that wait: its first line is `READY #<number> <full head> REPAIR OF PRODUCTION` or `READY #<number> <full head> REPAIR OF MAIN`, and its second line names the fault.
   The train lands a repair before other pull requests, a repair of `main` first.
   Send that message again for each new head, and record its first line in the issue’s comments as below.
   When the wait ends, read the pull request; declare a new wait until it merges.
@@ -55,7 +54,7 @@
   The train answers a hold with one line, `hold #<number> recorded`.
   Send the hold again only if no answer comes within 10 minutes.
   Record each line you send, exactly and in backticks, and each answer in the issue’s comments.
-  End the hold once its condition is met at the current head and the issue’s comments give no other reason to wait: with `READY #<number> <full head>`, or with the repair message above for a repair.
+  End the hold with `READY #<number> <full head>` once its condition is met at the current head.
   The train takes a `READY` for that head alone: after each later push, send a new one for the new head.
   The issue’s architect, merger or implementer may send the hold or the `READY`, and the train follows the latest line from the issue: your `READY` also ends a hold that the architect sent.
   No label, title or Dispatch acceptance is a hold.

@@ -25,11 +25,13 @@ run_database_url_env() {
 }
 
 psql_env() {
-  local - psql_env_dir
+  local -
   set +x
-  case ${BASH_SOURCE[0]} in */*) psql_env_dir=${BASH_SOURCE[0]%/*} ;; *) psql_env_dir=. ;; esac
+  local psql_env_dir pg_url_lib
+  psql_env_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+  pg_url_lib=$psql_env_dir/../../../packages/envoy/scripts/lib/pg-url.sh
   # shellcheck source-path=SCRIPTDIR/../../../packages/envoy/scripts/lib source=../../../packages/envoy/scripts/lib/pg-url.sh
-  . "$psql_env_dir/../../../packages/envoy/scripts/lib/pg-url.sh"
+  . "$pg_url_lib"
   pg_url_run "${!1}" psql "${@:2}"
 }
 

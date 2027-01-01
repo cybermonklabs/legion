@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -73,7 +72,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				pullRequestHeadsLock,
+				PullRequestHeadsLock,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{2, 4},
 		},
@@ -299,7 +298,7 @@ func TestDeferredOwnerStatementsKeepTheirScopeAndRunLast(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
 	system, request := openRequestProbe(t)
-	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []ownerrule.Rule{probeRule})
+	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []OwnerRule{probeRule})
 	for _, statement := range []string{
 		`create table deferred_owner_probe (wanted int[] not null, seen int[] not null)`,
 		`create function record_deferred_owner_probe(wanted int[]) returns void

@@ -5,11 +5,11 @@
 # must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -419,6 +419,7 @@
+@@ -408,6 +408,7 @@
  	for _, c := range in.CatchupStorageCalls {
  		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
  	}
 +	b.service(holder(topology.ControlStream), ClientsAccount, topology.ControlPrefix+"catchup.>", Response{})
  
  	if step == StepContainment {
- 		for _, account := range storeAccounts {
+ 		stepDowns := slices.DeleteFunc(natsgrant.StepDown().Publish, func(call string) bool {

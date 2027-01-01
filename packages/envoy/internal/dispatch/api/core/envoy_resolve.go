@@ -17,9 +17,7 @@ func ResolveThenLock[R, T any](
 ) (T, error) {
 	var zero T
 	for round := range ResolutionAttempts {
-		if round > 0 {
-			dropFirstAnswers(ctx)
-		}
+		ctx := context.WithValue(ctx, resolutionRoundKey{}, round)
 		resolved, err := resolve(ctx)
 		if err != nil {
 			return zero, err

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A folded comment card says who wrote the comment and when, above its words, in Details of the new issue page and in the margin beside a document. Before, a folded card with words showed neither, and a card with no words said them below its quote.
-time: 2027-01-01T07:25:40Z
-custom:
-  Issue: INFRA-6758

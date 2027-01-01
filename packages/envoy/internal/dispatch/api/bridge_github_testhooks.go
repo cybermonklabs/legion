@@ -19,8 +19,7 @@ import (
 // names has a package of its own.
 
 var ServerAskRewriteSideQuestionForTest = func(s *server, ctx apicontext.Context, waiting apicontext.Context, run apiasks.AskRewriteRun, subject apireviewer.Subject, deadline time.Time) <-chan apiasks.SideAnswer {
-	answers, _ := apiasks.Of(s.Server).AskRewriteSideQuestion(ctx, waiting, run, subject, deadline)
-	return answers
+	return apiasks.Of(s.Server).AskRewriteSideQuestion(ctx, waiting, run, subject, deadline)
 }
 
 func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }

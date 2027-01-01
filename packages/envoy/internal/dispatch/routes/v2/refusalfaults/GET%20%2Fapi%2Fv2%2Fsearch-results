@@ -1,5 +1,0 @@
-INVALID_AUTHOR search author invalid
-INVALID_NUMBER_PROJECT number project malformed
-INVALID_PROJECT query project malformed
-INVALID_QUERY search results query invalid
-INVALID_STATUS issue status invalid

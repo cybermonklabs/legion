@@ -2,6 +2,7 @@ package delivery_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,12 +32,15 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	h.Settle(7, seven)
 	h.Reconcile()
 	h.Pass()
-	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.ReviewDecision = "" })
-	h.ReadGitHub(8)
+	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.MoreReviewPages = true })
+	h.Reconcile()
 	h.Pass()
 	unread, ok := h.GitHub.LatestCheckRun(seven)
-	if !ok || unread.Title != "Not judged: #7 waits for whether #8 holds it; GitHub's review decision for #8" {
-		t.Fatalf("#7 before the successful read = %+v, want Not judged on #8's review decision", unread)
+	if !ok || unread.Title != "Not judged: #7 waits for whether #8 holds it; the reviews of #8" {
+		t.Fatalf("#7 before the successful read = %+v, want Not judged on #8's reviews", unread)
+	}
+	if answer := "the reviews of #8 (GitHub answered no pull request for page 2 of its reviews)"; !strings.Contains(unread.Summary, answer) {
+		t.Fatalf("#7's unread summary = %q, want %q", unread.Summary, answer)
 	}
 
 	evaluatorClock := clocktest.New(time.Now())
@@ -67,8 +71,8 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 		return len(armed) == 1 && armed[0].Equal(start.Add(mergewindow.PassInterval))
 	})
 
-	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.ReviewDecision = "APPROVED" })
-	h.ReadGitHub(8)
+	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.MoreReviewPages = false })
+	h.Reconcile()
 	gap := start.Add(2 * time.Second)
 	evaluatorClock.AwaitArmedAt(t, "the successful read's notification arming the evaluator's gap", gap)
 	evaluatorClock.Set(gap)

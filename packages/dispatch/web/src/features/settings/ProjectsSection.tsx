@@ -36,7 +36,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { stoppedNote, writeFailure } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -354,8 +354,9 @@ function useProjectSettingWrite<TValue, TRows>({
     refusal:
       error === null
         ? null
-        : (stoppedNote({ error, method }, what, "saved") ??
-          apiErrorMessage(error, `Couldn't update ${what}.`)),
+        : error instanceof SendStoppedError
+          ? stoppedWriteNote(what, "saved", { method, stopped: error })
+          : apiErrorMessage(error, `Couldn't update ${what}.`),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
         | SettingSave<TValue>

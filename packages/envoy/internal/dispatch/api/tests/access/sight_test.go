@@ -95,9 +95,9 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	mounted := api.ServerMountedRoutesForTest(fixture.Rig.Served)
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
-		walked, ran := map[string]bool{}, 0
+		walked, ran := 0, 0
 		visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, apptest.EveryRoute)
-		for served, route := range testserver.ServedWithRows(table) {
+		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			row, addressed := core.SightRowsForTest[route.ProjectOf]
 			spellings := []bool{false}
@@ -125,7 +125,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(fixture.Rig.Served, probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
-					visits.Add(served)
+					visits.Add(route)
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -182,15 +182,15 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					ran += runs
 				}
 			}
-			walked[apptest.RouteName(served)] = true
+			walked++
 		}
-		if len(walked) == 0 || len(walked) != mounted {
-			t.Fatalf("walked %d routes, want every one of the %d the server mounts", len(walked), mounted)
+		if walked == 0 || walked != mounted {
+			t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 		}
 		if ran == 0 {
 			t.Fatal("no handler ran: a walk that every gate refused proves nothing of what it passes")
 		}
-		t.Logf("walked %d routes; %d handler runs", len(walked), ran)
+		t.Logf("walked %d rows; %d handler runs", walked, ran)
 	}
 	t.Run("HIDDEN private", func(t *testing.T) { walk(t, true) })
 	fixture.HiddenNoLonger(t)
@@ -491,12 +491,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 }
 
 func readsTheViewer(route core.ApiRouteForTest) bool {
-	for _, row := range testserver.ServedWithRows([]core.ApiRouteForTest{route}) {
-		if row.Sight != core.SightOwnForTest && row.Sight != core.SightDeploymentForTest && row.Caller.Kind != core.CallerBearerForTest {
-			return true
-		}
-	}
-	return false
+	return route.Sight != core.SightOwnForTest && route.Sight != core.SightDeploymentForTest && route.Caller.Kind != core.CallerBearerForTest
 }
 
 func tableWithAnUntilPrivateRead(t *testing.T) []core.ApiRouteForTest {
@@ -528,7 +523,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	api.ServerDepsForTest(served).Identity = flaky
 	refusedBy := map[core.SightClassForTest]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
-	for mounted, route := range testserver.ServedWithRows(tableWithAnUntilPrivateRead(t)) {
+	for _, route := range tableWithAnUntilPrivateRead(t) {
 		if !readsTheViewer(route) {
 			continue
 		}
@@ -555,7 +550,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 		flaky.Failures.Store(1 << 30)
 		alone.ServeHTTP(response, request)
 		flaky.Failures.Store(0)
-		visits.Add(mounted)
+		visits.Add(route)
 		if ran.Load() != 0 {
 			t.Errorf("%s (%s) at %s: the handler ran while the caller's lookup failed (answered %d %s), want the gate to refuse",
 				name, route.Sight, path, response.Code, response.Body.String())
@@ -588,7 +583,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
 	classes := map[core.SightClassForTest]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
-	for mounted, route := range testserver.ServedWithRows(tableWithAnUntilPrivateRead(t)) {
+	for _, route := range tableWithAnUntilPrivateRead(t) {
 		if !readsTheViewer(route) {
 			continue
 		}
@@ -613,7 +608,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
 		alone.ServeHTTP(response, request)
-		visits.Add(mounted)
+		visits.Add(route)
 		switch {
 		case ran.Load() != 0:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: the handler ran %d times (answered %d %s), want no run",

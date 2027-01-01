@@ -26,7 +26,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
@@ -112,20 +112,18 @@ function dismissalOf(count: number | undefined, restore: boolean): string {
     : `the dismissal of ${threadsOf(count)}`;
 }
 
-function dismissDoubt(
+export function dismissStoppedText(
   count: number | undefined,
   restore: boolean,
-  refusal: Error
-): string | undefined {
+  stopped: SendStoppedError
+): string {
   const them = count === 1 ? "it" : "them";
-  return doubtedNote(
-    refusal,
-    dismissalOf(count, restore),
-    DISMISS_MADE,
-    restore
+  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
+    anew: restore
       ? `Moving ${them} back again sends a new write.`
-      : `Dismissing ${them} again sends a new write.`
-  );
+      : `Dismissing ${them} again sends a new write.`,
+    stopped,
+  });
 }
 
 export function dismissKeptText(
@@ -211,10 +209,6 @@ export function useInboxDismiss({
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myInboxCountQuery().queryKey;
-  const readAgain = () => {
-    void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-    void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
-  };
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {
@@ -236,14 +230,14 @@ export function useInboxDismiss({
     onError: (error, input, rollback) => {
       const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
-        dismissDoubt(named, input.restore === true, error) ??
-          dismissRefusalText(
-            named ?? droppedRows(rollback).length,
-            input.restore === true,
-            error.message
-          )
+        error instanceof SendStoppedError
+          ? dismissStoppedText(named, input.restore === true, error)
+          : dismissRefusalText(
+              named ?? droppedRows(rollback).length,
+              input.restore === true,
+              error.message
+            )
       );
-      if (endedWithoutVerdict(error)) readAgain();
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
         current === undefined ? current : withRows(current, rollback.inbox)
@@ -296,7 +290,10 @@ export function useInboxDismiss({
       }
       return { count: unread > 0 ? count : undefined, dismissed, inbox };
     },
-    onSuccess: readAgain,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+      void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
+    },
     onSettled: (_data, error, input, context) => {
       const refused = error !== null;
       if ("rows" in input) {

@@ -11,15 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// SideQuestionReachable says, without a call, whether a side question can reach writer at all:
-// writer is a session and the server has a listener to look it up. SideQuestionSession then asks
-// whether it takes one now.
-func (s *Server) SideQuestionReachable(writer string) bool {
-	return writer != "" && s.Deps.Envoy != nil
-}
-
 func (s *Server) SideQuestionSession(ctx context.Context, writer string) bool {
-	if !s.SideQuestionReachable(writer) {
+	if writer == "" || s.Deps.Envoy == nil {
 		return false
 	}
 	session, err := s.Deps.Envoy.Session(ctx, writer)

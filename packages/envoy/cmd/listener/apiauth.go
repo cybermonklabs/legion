@@ -100,7 +100,7 @@ type googleIdentities struct {
 	accounts []string
 }
 
-func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time.Time, error) {
+func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, error) {
 	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
@@ -114,32 +114,32 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 	case !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
-		return account, claims.Expiry, nil
+		return account, nil
 	}
 	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
 	a.logger.Warn("listener: Google identity token rejected", attrs...)
-	return "", time.Time{}, identityRefusal(err, reason)
+	return "", identityRefusal(err, reason)
 }
 
-func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
+func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
 	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
 			requestPath(r))
-		return "", time.Time{}, err
+		return "", err
 	}
 	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
 			requestPath(r),
 			slog.String("account", claims.Subject))
-		return "", time.Time{}, identityRefusal(nil, "not_listed")
+		return "", identityRefusal(nil, "not_listed")
 	}
-	return claims.Subject, claims.Expiry, nil
+	return claims.Subject, nil
 }
 
 const identityBudget = 4 * time.Second
@@ -214,31 +214,6 @@ func withVerifiedPrincipal(ctx context.Context, principal string) context.Contex
 func verifiedPrincipal(r *http.Request) string {
 	principal, _ := r.Context().Value(verifiedPrincipalKey{}).(string)
 	return principal
-}
-
-type verifiedCredentialExpiresKey struct{}
-
-func withVerifiedCredentialExpires(ctx context.Context, expires time.Time) context.Context {
-	return context.WithValue(ctx, verifiedCredentialExpiresKey{}, expires)
-}
-
-func verifiedCredentialExpires(r *http.Request) (time.Time, bool) {
-	expires, ok := r.Context().Value(verifiedCredentialExpiresKey{}).(time.Time)
-	return expires, ok
-}
-
-type checkWaitCredentialRefreshKey struct{}
-
-func revalidateCheckWaitCredential(r *http.Request) error {
-	refresh, _ := r.Context().Value(checkWaitCredentialRefreshKey{}).(func(context.Context) error)
-	if refresh != nil {
-		ctx := r.Context()
-		return waitForCheckAuthorization(ctx, func() error { return refresh(ctx) })
-	}
-	if _, broker := brokerCaller(r); broker {
-		return errors.New("the admitted broker credential has no refresh check")
-	}
-	return nil
 }
 
 type admissionWarnings struct {
@@ -456,11 +431,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
 			}
-			if r.URL.Path == listenerwire.CheckWaitPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-				ctx = context.WithValue(ctx, checkWaitCredentialRefreshKey{}, func(ctx context.Context) error {
-					return auth.brokers.recheckWaitCredential(ctx, r, caller)
-				})
-			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
 		}
@@ -489,19 +459,17 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, expires, err := auth.admitsGoogle(r, raw)
+				account, err := auth.admitsGoogle(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
-					admit(w, r.WithContext(ctx), credentialGoogle)
+					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), account)), credentialGoogle)
 					return
 				}
 				refuseIdentityToken(w, r, auth.refusals, err)
 				return
 			case auth.verifier != nil:
-				subject, expires, err := auth.admitsServiceAccount(r, raw)
+				subject, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
-					admit(w, r.WithContext(ctx), credentialOIDC)
+					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), subject)), credentialOIDC)
 					return
 				}
 				refuseIdentityToken(w, r, auth.refusals, err)

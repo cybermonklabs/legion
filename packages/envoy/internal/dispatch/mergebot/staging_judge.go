@@ -102,7 +102,7 @@ type causeCache struct {
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
 
-func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache, readBase func() []BaseFile) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
 		return Cause{}, err
@@ -114,7 +114,11 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 			return Cause{}, err
 		}
 	}
-	return failures.StagingCause(changes, nil), nil
+	var base []BaseFile
+	if readBase != nil && failures.hasFailureRecords() {
+		base = readBase()
+	}
+	return failures.StagingCause(changes, base), nil
 }
 
 func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {

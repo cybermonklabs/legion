@@ -1,3 +1,0 @@
-#!/bin/sh
-printf '%s\n' 'direct docker-compose calls are not allowed in this rig: use rig_docker compose or the skill rig adapter (docker_call with docker compose)' >&2
-exit 126

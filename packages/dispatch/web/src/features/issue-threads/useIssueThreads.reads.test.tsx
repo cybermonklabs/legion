@@ -3233,10 +3233,6 @@ async function drawKeyedThreads(
   };
   for (const ask of alone) client.setQueryData(askQuery(ask.id).queryKey, aloneRead(ask.id));
   client.setQueryData(commentQuery("c-far").queryKey, farRead);
-  const documentReads = [
-    spyOn(api, "getArtifact").mockReturnValue(new Promise(() => {})),
-    spyOn(api, "getArtifactText").mockReturnValue(new Promise(() => {})),
-  ];
   const aloneReads =
     alone.length === 0
       ? []
@@ -3280,7 +3276,7 @@ async function drawKeyedThreads(
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
-      for (const spy of [...aloneReads, ...documentReads]) spy.mockRestore();
+      for (const spy of aloneReads) spy.mockRestore();
     },
     setPriority,
     unmount,
@@ -3796,7 +3792,6 @@ describe("o opens the document an item lives in", () => {
       await page.user.keyboard("o");
       expect(page.place()).toBe(`/issues/${ISSUE.key}/spec#b-decide`);
     } finally {
-      page.unmount();
       page.restore();
     }
   });
