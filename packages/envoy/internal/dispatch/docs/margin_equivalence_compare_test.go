@@ -44,9 +44,23 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	if other := storedHistory(t, sides[1].database, ids.artifact); !slices.EqualFunc(history, other, historyRow.equal) {
 		t.Fatalf("the two sides start the flow from different stored histories (%d and %d rows)", len(history), len(other))
 	}
+	// The two histories compared above have the same stored bytes. Decode them once for
+	// the row oracle and give each side a private document before it applies a result row.
+	initialDocs := sync.OnceValues(func() ([2]*crdt.Doc, error) {
+		staged := newDocumentCopy()
+		for _, row := range history {
+			if err := crdt.ApplyUpdateV1(staged, row.update, nil); err != nil {
+				return [2]*crdt.Doc{}, err
+			}
+		}
+		return [2]*crdt.Doc{staged, staged.Clone(documentCopyOptions(maxUpdateItems)...)}, nil
+	})
 	var observed [2]flowObservation
 	inParallel(t, "run", sides, func(t *testing.T, index int, side *equivalenceSide) {
-		observed[index] = side.run(t, document, flow, ids, history)
+		observed[index] = side.run(t, document, flow, ids, func() (*crdt.Doc, error) {
+			initial, err := initialDocs()
+			return initial[index], err
+		})
 	})
 	compareObservations(t, document, observed[0], observed[1])
 	for index, side := range sides {
@@ -200,7 +214,7 @@ type rowEffect struct {
 	Deleted        []string
 }
 
-func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs, history []historyRow) flowObservation {
+func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs, initial func() (*crdt.Doc, error)) flowObservation {
 	t.Helper()
 	ctx := context.Background()
 	var observed flowObservation
@@ -247,7 +261,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		waitForLandedAppends(t, side.service, ids.artifact)
 	}
 
-	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
+	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, initial)
 	observed.Anchors = side.anchors(t, ids)
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
@@ -278,7 +292,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	return observed
 }
 
-func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
+func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, initial func() (*crdt.Doc, error)) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
 		return nil
@@ -299,11 +313,9 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 	if len(appended) != len(versions) {
 		t.Fatalf("the transaction appended %d rows, the store holds %d of them", len(versions), len(appended))
 	}
-	doc := newDocumentCopy()
-	for _, row := range history {
-		if err := crdt.ApplyUpdateV1(doc, row.update, nil); err != nil {
-			t.Fatalf("decode the stored history: %v", err)
-		}
+	doc, err := initial()
+	if err != nil {
+		t.Fatalf("decode the stored history: %v", err)
 	}
 	effects := make([]rowEffect, 0, len(appended))
 	for _, row := range appended {
