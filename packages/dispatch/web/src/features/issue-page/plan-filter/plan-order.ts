@@ -216,6 +216,8 @@ export interface GanttLayout {
 }
 
 export interface GanttOptions {
+  /** The least share of the axis between two ticks: none unless the caller says. */
+  readonly apart?: number;
   readonly due?: string | undefined;
   readonly now: number;
   readonly ticks: number;
@@ -379,7 +381,7 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
   const to = Math.max(from + HOUR, ...marks, ...drawn.map((shape) => shape.to));
   return {
     arrows,
-    axis: axisOf(from, to, options.ticks, clock),
+    axis: axisOf(from, to, options.ticks, options.apart ?? 0, clock),
     ...(due === undefined ? {} : { due }),
     now,
     rows: lines,
