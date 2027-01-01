@@ -1,4 +1,4 @@
-package api
+package checkins
 
 import (
 	"net/http"
@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/check-in/reminders", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.CheckInOtherSession}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/check-in/reminders", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.CheckInOtherSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Record that the agent session gave itself the check-in's prompt for the due time that came. " +
 			"check_in_id names the check-in of the issue in the path. Under a bearer credential, by the named session alone: " +
 			"it names itself in actor where its credential proves none, and a person's cookie or another session is 403 CHECK_IN_OTHER_SESSION. The record takes the due time, " +
@@ -26,14 +27,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a removed check-in, 409 ISSUE_CLOSED while its issue is closed, 409 CHECK_IN_PAUSED while it is paused. 404 " +
 			"CHECK_IN_NOT_FOUND for an id the issue does not have. 404 ISSUE_NOT_FOUND for an issue that does not exist " +
 			"or that the credential cannot read.",
-		Handler:  (&server{Server: s}).recordCheckInReminder,
-		Resource: "reminders", Kind: core.KindCollectionForAPI, Key: "{key}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: recordCheckInReminderInput{}},
+		Handler:  (&Server{Server: s}).recordCheckInReminder,
+		Resource: "reminders", Kind: routing.KindCollection, Key: "{key}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: recordCheckInReminderInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: recordedCheckInReminder{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: checkInNotDueBody{}}}},
-		Scope: core.ScopeSessionForAPI,
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: checkInNotDueBody{}}}},
+		Scope: routing.ScopeSession,
 		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{ReadsRow: (&server{Server: s}).canReplayCheckInReminder}, true
+			return core.KeyedRoute{ReadsRow: (&Server{Server: s}).canReplayCheckInReminder}, true
 		},
 		NoCommand: "program-only:check-ins",
 		Refusals: []apicode.Refusal{

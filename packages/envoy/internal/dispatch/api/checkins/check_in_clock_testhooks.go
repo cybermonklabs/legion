@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package api
+package checkins
 
 import (
 	"errors"
@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func checkInClockOf(base clock.Clock) checkins.Clock {
+func ClockOf(base clock.Clock) checkins.Clock {
 	if base == nil {
 		base = clock.Real()
 	}
@@ -23,7 +24,7 @@ type checkInClockInput struct {
 	OffsetSeconds int64 `json:"offset_seconds"`
 }
 
-func (s *server) setCheckInClock(w http.ResponseWriter, r *http.Request) {
+func (s *Server) setCheckInClock(w http.ResponseWriter, r *http.Request) {
 	var input checkInClockInput
 	if err := core.DecodeJSONTestHook(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -35,5 +36,5 @@ func (s *server) setCheckInClock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset.Set(time.Duration(input.OffsetSeconds) * time.Second)
-	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+	routing.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
 }
