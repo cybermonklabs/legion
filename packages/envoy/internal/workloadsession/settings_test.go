@@ -1,6 +1,7 @@
 package workloadsession_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -26,20 +27,23 @@ func TestLoadConfigRefusesEachFaultOfTheSettings(t *testing.T) {
 		t.Fatalf("LoadConfig of nothing = %+v, %v; want the path off", config, err)
 	}
 	for _, row := range []struct {
-		name, issuers, accounts, names string
+		name, issuers, accounts, names, setting string
 	}{
-		{"accounts with no issuer", "", "oidc:actors:team-a=person:ada=" + owner, "ISSUERS"},
-		{"an account of an unlisted issuer", issuers, "oidc:workers:team-a=person:ada=" + owner, "workers"},
-		{"an account listed twice", issuers, "oidc:actors:team-a=person:ada=" + owner + " oidc:actors:team-a=person:bob=" + owner, "oidc:actors:team-a"},
-		{"a principal of no form", issuers, "oidc:actors:team-a=ada=" + owner, `"ada"`},
-		{"a login that is not lowercase", issuers, "oidc:actors:team-a=person:Ada=" + owner, "person:Ada"},
-		{"an owner of another form", issuers, "oidc:actors:team-a=person:ada=ada@example.com", "ada@example.com"},
-		{"an entry of two fields", issuers, "oidc:actors:team-a=person:ada", "oidc:actors:team-a=person:ada"},
+		{"an issuer entry of one field", "actors", "", "ISSUERS entry 1", "ISSUERS"},
+		{"accounts with no issuer", "", "oidc:actors:team-a=person:ada=" + owner, "ISSUERS", "ACCOUNTS"},
+		{"an account of an unlisted issuer", issuers, "oidc:workers:team-a=person:ada=" + owner, "workers", "ACCOUNTS"},
+		{"an account listed twice", issuers, "oidc:actors:team-a=person:ada=" + owner + " oidc:actors:team-a=person:bob=" + owner, "oidc:actors:team-a", "ACCOUNTS"},
+		{"a principal of no form", issuers, "oidc:actors:team-a=ada=" + owner, `"ada"`, "ACCOUNTS"},
+		{"a login that is not lowercase", issuers, "oidc:actors:team-a=person:Ada=" + owner, "person:Ada", "ACCOUNTS"},
+		{"an owner of another form", issuers, "oidc:actors:team-a=person:ada=ada@example.com", "ada@example.com", "ACCOUNTS"},
+		{"an entry of two fields", issuers, "oidc:actors:team-a=person:ada", "oidc:actors:team-a=person:ada", "ACCOUNTS"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := load(row.issuers, row.accounts); err == nil || !strings.Contains(err.Error(), row.names) {
-				t.Fatalf("LoadConfig = %v, want a refusal that names %q", err, row.names)
+			_, err := load(row.issuers, row.accounts)
+			var refused *workloadsession.SettingError
+			if !errors.As(err, &refused) || refused.Setting != row.setting || !strings.Contains(err.Error(), row.names) {
+				t.Fatalf("LoadConfig = %v, want a refusal of %s that names %q", err, row.setting, row.names)
 			}
 		})
 	}

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/identity/oidcissuer"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -130,10 +129,6 @@ func collectBootIdentityAgentSecrets(env settingValues, boot bootConfig, problem
 
 func collectBootIdentityWorkloads(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	const issuersSetting, accountsSetting = "DISPATCH_WORKLOAD_ISSUERS", "DISPATCH_WORKLOAD_ACCOUNTS"
-	if _, err := oidcissuer.ParseIssuers(issuersSetting, env.get(issuersSetting)); err != nil {
-		problems.invalid(issuersSetting, err)
-		return boot
-	}
 	workloads, err := workloadsession.LoadConfig(env.get, workloadsession.Settings{
 		Issuers: issuersSetting, Accounts: accountsSetting,
 		Owner: func(owner string) bool {
@@ -145,9 +140,10 @@ func collectBootIdentityWorkloads(env settingValues, boot bootConfig, problems *
 		},
 		OwnerForm: "a service account DISPATCH_OIDC_ISSUER verifies: <issuer name>/" + workloadsession.KubernetesOwnerForm + ", or the subject alone where DISPATCH_OIDC_ISSUER is one bare URL",
 	})
+	var refused *workloadsession.SettingError
 	switch {
-	case err != nil:
-		problems.invalid(accountsSetting, err)
+	case errors.As(err, &refused):
+		problems.invalid(refused.Setting, err)
 	case workloads.Enabled() && boot.AgentSecretsURL == "":
 		problems.add(issuersSetting, "conflict", errors.New(issuersSetting+" names issuers, and DISPATCH_AGENT_SECRETS_URL is not set: its verifier of DPoP-bound tokens takes the workloads' requests, and asks the broker nothing for them"))
 	default:

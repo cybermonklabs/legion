@@ -99,6 +99,15 @@ type Settings struct {
 	OwnerForm string
 }
 
+type SettingError struct {
+	Setting string
+	Err     error
+}
+
+func (e *SettingError) Error() string { return e.Err.Error() }
+
+func (e *SettingError) Unwrap() error { return e.Err }
+
 // KubernetesOwner reports whether owner is a Kubernetes service account's subject,
 // system:serviceaccount:<namespace>:<name>.
 func KubernetesOwner(owner string) bool { return oauthwire.AccountSubject.MatchString(owner) }
@@ -127,13 +136,13 @@ const EnvoyOwnerForm = KubernetesOwnerForm + ", or a Google account's address"
 func LoadConfig(getenv func(string) string, settings Settings) (Config, error) {
 	issuers, err := oidcissuer.ParseIssuers(settings.Issuers, getenv(settings.Issuers))
 	if err != nil {
-		return Config{}, err
+		return Config{}, &SettingError{Setting: settings.Issuers, Err: err}
 	}
 	value := getenv(settings.Accounts)
 	if len(issuers) == 0 {
 		if strings.TrimSpace(value) != "" {
-			return Config{}, fmt.Errorf("%s names accounts, and %s names no issuer whose tokens could name them; set %s too, or unset %s",
-				settings.Accounts, settings.Issuers, settings.Issuers, settings.Accounts)
+			return Config{}, &SettingError{Setting: settings.Accounts, Err: fmt.Errorf("%s names accounts, and %s names no issuer whose tokens could name them; set %s too, or unset %s",
+				settings.Accounts, settings.Issuers, settings.Issuers, settings.Accounts)}
 		}
 		return Config{}, nil
 	}
@@ -141,11 +150,11 @@ func LoadConfig(getenv func(string) string, settings Settings) (Config, error) {
 	for place, entry := range strings.Fields(value) {
 		account, err := parseAccount(settings, issuers, entry)
 		if err != nil {
-			return Config{}, fmt.Errorf("%s entry %d: %w", settings.Accounts, place+1, err)
+			return Config{}, &SettingError{Setting: settings.Accounts, Err: fmt.Errorf("%s entry %d: %w", settings.Accounts, place+1, err)}
 		}
 		if _, listed := config.Account(account.Issuer.URL, account.Name); listed {
-			return Config{}, fmt.Errorf("%s entry %d: the account %s%s:%s is listed twice; list each account once",
-				settings.Accounts, place+1, oidcissuer.AccountPrefix, account.Issuer.Name, account.Name)
+			return Config{}, &SettingError{Setting: settings.Accounts, Err: fmt.Errorf("%s entry %d: the account %s%s:%s is listed twice; list each account once",
+				settings.Accounts, place+1, oidcissuer.AccountPrefix, account.Issuer.Name, account.Name)}
 		}
 		config.Accounts = append(config.Accounts, account)
 	}
