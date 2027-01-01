@@ -227,6 +227,11 @@ func (s *Server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			defer cancel()
 			return question.LookAtWords(ctx, decideBy(s.Deps.Decider), request.Words, page, request.Project)
 		},
+		Held: func(ctx context.Context, hits []going.Hit) (bool, error) {
+			ctx, cancel := context.WithTimeout(ctx, goingLineTime)
+			defer cancel()
+			return question.HitsHold(ctx, decideBy(s.Deps.Decider), request.Words, hits)
+		},
 		Search: search,
 		Bodies: s.GoingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),
