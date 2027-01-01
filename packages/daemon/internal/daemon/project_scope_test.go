@@ -628,6 +628,11 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 // OTHER-1 as OTHER's daemon left it and asks Dispatch nothing about it.
 func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	mark := func(stage string) {
+		t.Logf("boot sweep profile %s elapsed_ns=%d", stage, time.Since(started).Nanoseconds())
+	}
+	t.Cleanup(func() { mark("cleanup complete") })
 	const (
 		revision     = 9
 		readiness    = 40
@@ -639,7 +644,10 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		pullID       = 81001
 	)
 	head, merge, base := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	r := newBusRig(t)
+	busURL := workflowNATS(t)
+	mark("nats ready")
+	r := newBusRigOn(newLiveProofOn(t, busURL))
+	mark("migrated rig ready")
 	ctx := t.Context()
 	own := r.key(1)
 	merging := func(project, key, repo string, number int) (record.Issue, record.PullRequest) {
@@ -719,6 +727,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		},
 	}
 	r.board.showWorkflow(own, snapshot)
+	mark("rows and workflow seeded")
 
 	var mu sync.Mutex
 	var closes int
@@ -738,6 +747,9 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
 			mu.Lock()
 			closes++
+			if closes == 1 {
+				mark("first close request entered")
+			}
 			mu.Unlock()
 			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
 			return true
@@ -745,7 +757,10 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		return false
 	})
 
+	t.Cleanup(func() { mark("daemon cleanup returned") })
 	r.boot()
+	mark("healthz verified")
+	t.Cleanup(func() { mark("begin daemon cleanup") })
 	testwait.Until(t, "the boot's first task roster pass to end", func() (map[string]any, bool) {
 		lines := r.lines(bootPassLine, map[string]any{"project": r.cfg.Project})
 		if len(lines) == 0 {
@@ -753,6 +768,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		}
 		return lines[0], true
 	})
+	mark("first roster pass observed")
 	testers := func() []fake.Call {
 		return slices.DeleteFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool {
 			return call.Spec.Issue != own || call.Spec.Role != claim.RoleTester
@@ -763,6 +779,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		defer mu.Unlock()
 		return closes, closes > 0
 	})
+	mark("close request observed")
 	if launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking); err != nil || found {
 		t.Errorf("the launch of %s's production attempt %s after the boot = %+v (found %t, error %v), want none: the attempt has no recorded launch",
 			own, checking, launch, found, err)
@@ -795,6 +812,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	if started := testers(); len(started) != 0 {
 		t.Errorf("the daemon started %d testers of %s's production attempt %s, want none: the attempt has no recorded launch", len(started), own, checking)
 	}
+	mark("postconditions checked")
 }
 
 func acrossProjectsBasis() record.GateBasis {
