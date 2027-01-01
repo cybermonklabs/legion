@@ -230,7 +230,7 @@ func TestTheEndOfAnAccountAndAnotherEndNeverBlockEachOther(t *testing.T) {
 			return svc.RevokeCredential(ctx, login, person, "human:"+person)
 		}},
 		"the end of the second sign-in": {other: func(ctx context.Context, svc *Service, signIn string) error {
-			_, err := svc.RevokePersonSignIn(ctx, signIn, person, person)
+			_, err := svc.RevokePersonSignIn(ctx, signIn, person, "")
 			return err
 		}},
 	} {
@@ -311,7 +311,7 @@ func TestTheEndOfASignInAndAnotherEndNeverBlockEachOther(t *testing.T) {
 	const person, machine = "ada@example.com", "fleet@example.iam.gserviceaccount.com"
 	ends := map[string]func(ctx context.Context, svc *Service, in accountlessSignIn) error{
 		"the person ends it": func(ctx context.Context, svc *Service, in accountlessSignIn) error {
-			_, err := svc.RevokePersonSignIn(ctx, in.id, person, person)
+			_, err := svc.RevokePersonSignIn(ctx, in.id, person, "")
 			return err
 		},
 		"a trade ends it": func(ctx context.Context, svc *Service, in accountlessSignIn) error {

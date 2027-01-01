@@ -40,6 +40,14 @@ func (r behindReader) open(t *testing.T, artifactID string) {
 	}
 }
 
+func (r behindReader) openOneRowBehind(t *testing.T, database *store.Store, artifactID string, client crdt.ClientID) {
+	t.Helper()
+	writer, history := NewPgVersioned(database), newProofHistory(t, client)
+	appendUpdates(t, writer, artifactID, history.write("One.\n"))
+	r.open(t, artifactID)
+	appendUpdates(t, writer, artifactID, history.write("One.\n\nTwo.\n"))
+}
+
 func (r behindReader) requireReadsTheStore(t *testing.T, database *store.Store, artifactID string, wholeLoads int64) string {
 	t.Helper()
 	if !roomBehind(t, r.Service, artifactID) {
@@ -178,8 +186,8 @@ func TestNewerRowsOnACopyEqualTheWholeHistory(t *testing.T) {
 				sent := slices.DeleteFunc(slices.Clone(rows), func(row storedRow) bool {
 					return row.version <= int64(held) && row.markers == nil
 				})
-				doc, err := copyWithRows(openedRoom(t, rows[:held]), storedBounds{}, sent)
-				if err != nil {
+				doc := copyOfRoom(openedRoom(t, rows[:held]))
+				if err := addRows(doc, storedBounds{}, sent); err != nil {
 					t.Fatalf("apply the rows after version %d to a copy of the room: %v", held, err)
 				}
 				if got := readDocument(t, "the copy", doc); got != want {

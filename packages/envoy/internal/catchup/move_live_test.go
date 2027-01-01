@@ -19,7 +19,7 @@ import (
 )
 
 func (h *mailHub) movedHere(change, start uint64, topics ...string) native.Transfer {
-	id, log, now := newRequestID(), h.ids[bus.Stream], testwait.Now().UTC()
+	id, log, now := newRequestID(), h.ids[bus.Stream], testwait.Now().Add(time.Hour).UTC()
 	return native.Transfer{
 		State: native.TransferClosed, TransferID: id, To: native.SideNative, OpenedAt: now, Run: newRequestID(), Log: log,
 		Change: &native.TransferChange{
@@ -370,13 +370,14 @@ func TestAMoveThatCannotBeRead(t *testing.T) {
 		request.PathChange = new(change)
 		return request
 	}
-	signsIn := func(session string, change uint64) *native.SessionListBase {
+	signsIn := func(session string, change uint64) (base *native.SessionListBase, word string) {
 		t.Helper()
 		h.moved(session, h.movedHere(change, 0))
 		program := h.session(session)
 		whole := wholeAfter(program.insists(native.SessionListStatusNoList, arrives(change, nil), r), nil, ownTopic)
 		whole.PathChange = new(change)
-		return baseOf(program.insists(native.SessionListStatusStored, whole, r).List)
+		stored := program.insists(native.SessionListStatusStored, whole, r)
+		return baseOf(stored.List), stored.PathChangeSaved
 	}
 	unread := func(session string) {
 		t.Helper()
@@ -387,28 +388,32 @@ func TestAMoveThatCannotBeRead(t *testing.T) {
 	stands := a.signIn(ownTopic)
 	a.ask(native.SessionListStatusStored, arrives(0, baseOf(stands)))
 
-	base := signsIn(stayed, last)
+	base, word := signsIn(stayed, last)
 	unread(stayed)
-	h.session(stayed).ask(native.SessionListStatusStored, arrives(last, base))
+	known := arrives(last, base)
+	known.PathChangeSaved = word
+	h.session(stayed).ask(native.SessionListStatusStored, known)
 
-	base = signsIn(returned, first)
+	base, _ = signsIn(returned, first)
 	left := h.lastEntry(returned).List
 	left.Topics, left.Ended, left.LeftBy, left.ListID = []string{}, "move", new(uint64(back)), newRequestID()
 	h.plants(returned, left)
 	require.Equal(t, listentry.MoveEnd, h.lastEntry(returned).Kind())
-	signsIn(returned, last)
+	_, word = signsIn(returned, last)
 	unread(returned)
 	seq := h.lastEntry(returned).seq
-	h.session(returned).waits(arrives(first, base))
+	older := arrives(first, base)
+	older.PathChangeSaved = word
+	h.session(returned).waits(older)
 	require.Equal(t, seq, h.lastEntry(returned).seq, "a program that holds its first token changes nothing")
 
-	base = signsIn(lost, last)
+	base, _ = signsIn(lost, last)
 	require.NoError(t, h.stored.PurgeStream("KV_"+native.TransfersBucket, &natsgo.StreamPurgeRequest{Subject: h.moveKey(lost)}))
 	h.session(lost).waits(arrives(last, base))
 	found := r.metric(t, cases)
 	require.NotZero(t, found)
 
-	base = signsIn(unsure, last)
+	base, _ = signsIn(unsure, last)
 	h.moved(unsure, native.Transfer{State: native.TransferUnknown})
 	h.session(unsure).waits(arrives(last, base))
 	require.Greater(t, r.metric(t, cases), found)

@@ -408,7 +408,7 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	requireVerdicts(t, "with #20 queued", windowVerdicts(t, ctx, r.pool), map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
 	linkPull(t, ctx, r.pool, "LINK-3", "https://github.com/acme/widgets/pull/20")
 	requireVerdicts(t, "with #20 queued and its link's read owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": queued, "head-30": "failure Held by #20"})
+		map[string]string{"head-20": queued, "head-30": "action_required Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"})
 	if _, err := r.pool.Exec(ctx, `
 		update pull_request_window_facts set queued = false, queue_head = '' where repo = 'acme/widgets' and number = 20`); err != nil {
 		t.Fatal(err)

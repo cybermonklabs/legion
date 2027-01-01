@@ -27,12 +27,13 @@ import (
 )
 
 // Pointer is one reference a typed block's `block[]` attribute holds (pmdoc.BlockPointer): the
-// typed block's id and type, the link's kind (the attribute's name), the block reference it names,
+// typed block's id and type, the link that the attribute makes, the block reference it names,
 // and the block types the attribute points at (none: any block).
 type Pointer struct {
-	Block, BlockType, Kind string
-	Target                 text.Ref
-	Targets                []string
+	Block, BlockType string
+	Kind             graphstore.LinkKind
+	Target           text.Ref
+	Targets          []string
 }
 
 // BlockNodeKind is what the node and tuple store calls one block of a document, and
@@ -44,15 +45,6 @@ const (
 	BlockNodeKind = "block"
 	BlockSupertag = "block"
 )
-
-// TupleInDocument carries a block's membership of its document, dated its document_blocks row's own
-// created_at. The server reads the membership elsewhere: `graph_edges` and the backlink count take it from that
-// row, and the other reads from the block's address, so a block without this tuple answers as a block with it.
-// `census --store` reads the tuple: a block that stores its first live state and no join has lost the join.
-// Beside it graphstore.TuplePartOf carries the block of the same document that holds this one, which
-// document_blocks's parent_block_id projects and which is the document's own artifact address for a block no
-// block holds.
-const TupleInDocument = "in_document"
 
 // BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
 // row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
@@ -165,7 +157,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 			whole.blocks[id] = row
 		}
 	}
-	whole.links = slices.DeleteFunc(whole.links, func(link indexedLink) bool { return slices.Contains(typedKinds, link.kind) })
+	whole.links = slices.DeleteFunc(whole.links, func(link indexedLink) bool { return slices.Contains(typedKinds, link.kind.String()) })
 	whole.links = append(whole.links, i.links...)
 	whole.placed = i.placed
 	return whole, nil
@@ -173,7 +165,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 
 // storedLinks is the rows of block_refs of artifactID, of every kind where kinds is nil.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
 		from block_refs where artifact_id = $1 and ($2::text[] is null or kind = any($2::text[]))
 	`, artifactID, kinds)
@@ -184,11 +176,13 @@ func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds 
 	var links []indexedLink
 	for rows.Next() {
 		var link indexedLink
+		var field string
 		var nodeKind, nodeAddress *string
-		if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
+		if err := rows.Scan(&link.blockID, &field, &link.target.Kind, &link.target.ID, &link.toTypes,
 			&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
 			return nil, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
 		}
+		link.kind = graphstore.SchemaLink(field)
 		link.named = nodeKind != nil && nodeAddress != nil
 		// A row marked with a node other than its block's - an ask block's shaped, on the ask's
 		// node - is stated out of that node, as its retraction is once the row goes.
@@ -357,6 +351,8 @@ type VersionBlocks struct {
 	// MostWrites is how many rows and links the plan may write (BlockIndexing.Writes) before it answers
 	// ErrTooManyBlockWrites. 0 is no limit.
 	MostWrites int
+	// MostMoves is the same limit for the stored blocks that take another number.
+	MostMoves int
 }
 
 var ErrTooManyBlockWrites = errors.New("the block index of the version takes more rows and links than its write may make")
@@ -612,6 +608,9 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, version.Typed.askParents, nil, writer)
 	if err != nil {
 		return BlockIndexing{}, err
+	}
+	if version.MostMoves > 0 && indexing.renumbered(index) > version.MostMoves {
+		return BlockIndexing{}, ErrTooManyBlockWrites
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
 	indexing.pairs = version.Typed.pairs(blockPairs(nodes, version.Located, version.Typed.withTies(version.Pointers)))
@@ -969,6 +968,18 @@ func (b BlockIndexing) Writes() int {
 	return len(b.ids) + len(b.respelledIDs) + len(b.deleted) + b.linkMoves
 }
 
+// renumbered counts the blocks of index that the plan gives another number.
+func (b *BlockIndexing) renumbered(index BlockIndex) int {
+	count := 0
+	for position, id := range b.placedIDs {
+		held, stored := index.blocks[id]
+		if given := b.placedPositions[position]; stored && given != nil && (held.number == nil || *held.number != *given) {
+			count++
+		}
+	}
+	return count
+}
+
 // Won says the indexing won the revision fence: a pass that lost it - one holding the same
 // version as the document's blocks stand at, or a lower one - writes nothing.
 func (b BlockIndexing) Won() bool {
@@ -1136,14 +1147,14 @@ func CurrentPreventionsSQL(columns, blocks string) string {
 // them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
 // own words, and appends the retractions in its write phase, after the read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
-	rows, err := q.Query(ctx, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
 		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)
 	}
 	retracted, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
 		tuple := graphstore.Tuple{
-			Kind: graphstore.TuplePreventedBy, ToKind: BlockNodeKind,
+			Kind: graphstore.LinkPreventedBy, ToKind: BlockNodeKind,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: false,
 		}
 		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToID)
@@ -1183,7 +1194,7 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select held.from_kind, held.from_id, held.to_kind, held.to_id
 		from (
 			`+graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.from_kind, t.from_id, t.to_kind, t.to_id, t.asserted`,
@@ -1196,7 +1207,7 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 		return nil, err
 	}
 	constrained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
-		tuple := graphstore.Tuple{Kind: graphstore.TupleConstrainedBy, At: at, Who: writer, Asserted: false}
+		tuple := graphstore.Tuple{Kind: graphstore.LinkConstrainedBy, At: at, Who: writer, Asserted: false}
 		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToKind, &tuple.ToID)
 		return tuple, err
 	})
@@ -1206,11 +1217,11 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	retracted := make([]graphstore.UncausedTuple, 0, len(prevented)+len(constrained))
 	perBlock := map[string]int{}
 	for _, tuple := range prevented {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Derived: true})
 		perBlock[tuple.ToID]++
 	}
 	for _, tuple := range constrained {
-		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple})
+		retracted = append(retracted, graphstore.UncausedTuple{Tuple: tuple, Derived: true})
 		perBlock[tuple.FromID]++
 	}
 	for _, block := range slices.Sorted(maps.Keys(perBlock)) {
@@ -1859,7 +1870,7 @@ func FirstMarkerSum(markdown string, blocks []pmdoc.BlockOffset) func(sum string
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text, its
 // type, when its document_blocks row was written, which is the time a membership of the document is
-// dated from (TupleInDocument), the node that row names, "" for a row that names none, its number
+// dated from (in_document), the node that row names, "" for a row that names none, its number
 // (numberBlocks), nil for none, and the parent that ReadBlockIndex read of the row, "" for none. The Held of an indexing has no parents
 // here, but in BlockIndex.placed.
 type storedBlock struct {
@@ -1893,34 +1904,6 @@ func (i BlockIndex) unindexed() bool {
 func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 	block, held := i.blocks[blockID]
 	return block.node, held && block.node != ""
-}
-
-// heldSupertags is the supertag the store holds for each of ids, blocks of the document refKey
-// names, by id: a block a version deletes keeps the supertag its node carries, since no block of
-// that version is left to say its type. An id the store holds no node of is absent. The read is
-// the plan's, in its write's read phase.
-func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []string) (map[string]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `
-		select substr(n.id, length($2) + 2), n.supertag
-		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
-	`, BlockNodeKind, refKey, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
-	}
-	defer rows.Close()
-	held := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, supertag string
-		if err := rows.Scan(&id, &supertag); err != nil {
-			return nil, fmt.Errorf("scan the supertag of a block of %s: %w", refKey, err)
-		}
-		held[id] = supertag
-	}
-	return held, rows.Err()
 }
 
 // storedBlocks is each block the document's index holds, by id, and, by id, the version its text
@@ -1971,7 +1954,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 // marked ('ask', <ask id>) (TypedFacts.pairs).
 type blockPair struct {
 	blockID     string
-	kind        string
+	kind        graphstore.LinkKind
 	target      Target
 	toTypes     []string
 	nodeKind    string
@@ -1993,7 +1976,7 @@ func (p blockPair) from(refKey string) (kind, address string) {
 // insert writes and a pair that survives on another node moves (planBlockRefs).
 type blockPairKey struct {
 	blockID string
-	kind    string
+	kind    graphstore.LinkKind
 	target  Target
 }
 
@@ -2015,7 +1998,7 @@ func (s *pairScope) reaches(pair blockPair) bool {
 		return true
 	}
 	_, held := slices.BinarySearch(s.blocks, pair.blockID)
-	return held && slices.Contains(s.kinds, pair.kind)
+	return held && slices.Contains(s.kinds, pair.kind.String())
 }
 
 // heldTarget is a target as one block holds it.
@@ -2055,7 +2038,7 @@ func blockPairs(nodes versionNodes, located []text.Located, pointers []Pointer) 
 	}
 	for _, held := range mentions {
 		if counts[held] > pointed[held] {
-			pairs = append(pairs, blockPair{blockID: held.blockID, kind: "mentions", target: held.target})
+			pairs = append(pairs, blockPair{blockID: held.blockID, kind: graphstore.LinkMentions, target: held.target})
 		}
 	}
 	return pairs
@@ -2082,7 +2065,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 	}
 	type pointerKey struct {
 		held heldTarget
-		kind string
+		kind graphstore.LinkKind
 	}
 	written := make(map[pointerKey]struct{}, len(pointers))
 	holders := make(map[string]int, len(pointers))

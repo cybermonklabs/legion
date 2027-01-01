@@ -21,9 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -48,6 +50,7 @@ type RouteTour struct {
 	Database                    *store.Store
 	Docs                        *docs.Service
 	Served                      *api.ServerForTest
+	register                    RegisterServer
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
 	MoveRegistrations           *sync.Map
@@ -150,7 +153,7 @@ func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request
 
 func (tour *RouteTour) ExpectedTie(token string) string {
 	answer, told := tour.BrokerAnswer(token)
-	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+	if !told || answer.Person == "" || answer.ProjectScope == cipheroauth.ProjectScopeResults {
 		return ""
 	}
 	return answer.Session + " " + answer.Person
@@ -159,6 +162,12 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, nil, nil)
+}
+
+// NewRouteTourOnStore serves the normal routes on a populated test store.
+func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
+	t.Helper()
+	return newRouteTourOnStore(t, nil, nil, database)
 }
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
@@ -189,7 +198,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
-	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Serve})
+	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Counted(github.Serve)})
 	secrets := apitest.NewTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := apitest.FixtureAppPEM(t)
@@ -224,8 +233,9 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
-		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
+		GithubOAuth:              githuboauth.New(apitest.TourOAuthClient, "tour-oauth-secret", githubURL, githubURL),
 		AgentSecretsURL:          secrets.Server.URL,
 		BrokerTokens:             apitest.StubBrokerTokens(t, brokerTokens),
 		Oidc:                     serviceTokens.Verifier(t),
@@ -234,7 +244,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		SessionMoveConsumers:     []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
-		AgentStream:              agentStream,
+		AgentStream:              &apitest.TourStopSource{Memory: agentStream},
 		PodView:                  &apitest.FakePodReader{},
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		Identity:                 principals,
@@ -250,7 +260,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, register: register, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
@@ -465,7 +475,7 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 
 func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	t.Helper()
-	repo := "tour/arch-" + uuid.NewString()[:8]
+	repo := fmt.Sprintf("tour/arch-%d", tour.Keys.Add(1))
 	answerJSON := func(status int, body any) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
