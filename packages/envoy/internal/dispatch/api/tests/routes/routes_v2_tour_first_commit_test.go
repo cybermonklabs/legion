@@ -109,13 +109,11 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v1/credential-requests/{id}/dismiss":          brokerWrites,
 	"POST /api/v1/issues/{key}/result-carries/dry-run":       onlyDryRun,
 	"POST /api/v1/issues/{key}/results/dry-run":              onlyDryRun,
-	"POST /api/v1/machine-logins/{id}/revoke":                brokerWrites,
 	"POST /api/v1/markdown/file-round-trip":                  storesNoText,
 	"POST /api/v1/markdown/round-trip":                       storesNoText,
 	"POST /api/v1/projects/{key}/related":                    relatedSearchRefresh,
 	"POST /api/v1/delivery-rank":                             storesNoRank,
 	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
-	"POST /api/v1/signins/{id}/revoke":                       brokerWrites,
 }
 
 func refuseFirstCommits(t *testing.T, tour *testserver.RouteTour, target string) func() []core.WriteAttemptTraceForTest {

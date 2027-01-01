@@ -309,7 +309,7 @@ func TestAPushSubscriptionWriteThatConflictsRunsAgainAndTellsNoDeviceCredential(
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: apitest.PushTestPublicKey, Logger: slog.Default()})
 			var sent any = body
 			if write.method == http.MethodDelete {
-				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusOK, "")
+				apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusOK)
 				sent = nil
 			}
 			pushSQL(t, database, `create sequence push_writes`)
