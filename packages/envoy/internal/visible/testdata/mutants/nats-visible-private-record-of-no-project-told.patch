@@ -7,7 +7,7 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject/no_project_without_a_list
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -243,7 +243,9 @@
+@@ -366,7 +366,9 @@
  		if name.Err != nil {
  			return Withheld, name.Err
  		}

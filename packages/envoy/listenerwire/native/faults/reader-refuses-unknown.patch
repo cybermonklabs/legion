@@ -1,6 +1,6 @@
 --- a/packages/envoy/listenerwire/native/copy_generated.go
 +++ b/packages/envoy/listenerwire/native/copy_generated.go
-@@ -277,7 +277,7 @@
+@@ -297,7 +297,7 @@
  func readFanoutGap(r *recordReader) *FanoutGap {
  	r.keys([]string{"reason", "since"}, "last_lost_log_seq", "log_seq", "log_time")
  	v := new(FanoutGap)

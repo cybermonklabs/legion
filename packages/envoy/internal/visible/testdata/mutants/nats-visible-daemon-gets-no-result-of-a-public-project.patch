@@ -3,7 +3,7 @@
 # must fail: TestALegionDaemonGetsAMessageWholeOrNotAtAll/result-of-a-public-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -244,7 +244,7 @@
+@@ -247,7 +247,7 @@
  // alone, nor a result of a check that does not say which project recorded it. A message of Slack waits as
  // for a session. An error means what Verdict.Err says.
  func JudgeHandOff(session string, private PrivateList, copied Copy) (Answer, error) {

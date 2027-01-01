@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -159,15 +158,22 @@ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error
 	return Copy{Kind: kind, Body: body, Encoded: encoded}, nil
 }
 
+// publishersWithLanes is in the order in which publisherOf asks: legion-daemon stands before dispatch,
+// which may use the lane of GitHub's rate reports too, and the first of the two gets that lane.
+var publishersWithLanes = [...]string{
+	native.CopyPublisherLegionDaemon,
+	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+}
+
 func publisherOf(subject string) string {
 	subject = contracts.PublicForm(subject)
+	for _, publisher := range publishersWithLanes {
+		if native.PublisherSourceAllowed(publisher, subject) {
+			return publisher
+		}
+	}
 	switch {
-	case strings.HasPrefix(subject, contracts.GithubRateTopicPrefix):
-		return native.CopyPublisherLegionDaemon
-	case native.PublisherSourceAllowed(native.CopyPublisherDispatch, subject):
-		return native.CopyPublisherDispatch
-	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):
-		return native.CopyPublisherGithub
 	case copyrules.OnEnvoyLane(subject):
 		return native.CopyPublisherEnvoy
 	case native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside:
