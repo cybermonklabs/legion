@@ -159,6 +159,33 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	require("for a person outside the private project", held/2, seeing(countsPublicProject))
 }
 
+func TestTheAgentsWithoutWhatHasNamesStayInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const read, pinned = 300, 3
+	sent := &storetest.SentStatements{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
+	seedMarks(t, served.Database,
+		fmt.Sprintf(`insert into user_agent_read (login, session_id, read_through) select '%s', 'ses-' || n, now() from generate_series(1, %d) n`, seenReader, read),
+		fmt.Sprintf(`insert into user_agent_pin (login, session_id, pinned_at) select '%s', 'ses-' || n, now() from generate_series(1, %d) n`, seenReader, pinned))
+	for has, held := range map[string]int{"": read, "&has=pinned": pinned, "&has=pinned,unread_replies": pinned, "&has=unread_replies": 0} {
+		before, reads := sent.StatementCount(), 0
+		if page, total := marksListed(t, served.Handler, seenReader, "kind=agent&limit=2"+has); len(page) != min(held, 2) || total != held {
+			t.Errorf("under %q a page of 2 agent marks holds %d and a total of %d, want %d and %d", has, len(page), total, min(held, 2), held)
+		}
+		for _, statement := range sent.StatementsSince(before) {
+			if !strings.Contains(statement.SQL, "from user_agent_pin") {
+				continue
+			}
+			if reads++; statement.Rows != held {
+				t.Errorf("under %q the agent marks take %d rows from the database, want %d", has, statement.Rows, held)
+			}
+		}
+		if reads != 1 {
+			t.Errorf("under %q the agent marks take %d statements, want 1", has, reads)
+		}
+	}
+}
+
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	t.Parallel()
 	const (

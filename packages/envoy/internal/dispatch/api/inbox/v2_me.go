@@ -249,11 +249,6 @@ func (query markListV2Query) kinds() []string {
 	})
 }
 
-func (mark MarkV2) holdsAny(has []string) bool {
-	return slices.Contains(has, "pinned") && mark.Pinned != nil && *mark.Pinned ||
-		slices.Contains(has, "unread_replies") && mark.UnreadReplies != nil && *mark.UnreadReplies > 0
-}
-
 func markTargetID(kind, id string) string {
 	if kind == "issue" || kind == "agent" {
 		return id
@@ -1244,10 +1239,7 @@ func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, 
 	}
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
-		marks, err := s.marksOf(ctx, actor, kind, ids)
-		if len(has) > 0 {
-			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !mark.holdsAny(has) })
-		}
+		marks, err := s.marksOf(ctx, actor, kind, ids, has)
 		return cutMarks(marks, limit, offset), len(marks), err
 	}
 	login := model.CanonicalLogin(actor.ID)
@@ -1292,13 +1284,13 @@ var storedMarksOf = map[string]storedMarks{
 	},
 }
 
-func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, ids []string) ([]MarkV2, error) {
+func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, ids, has []string) ([]MarkV2, error) {
 	if kind == "agent" {
 		var only *string
 		if len(ids) == 1 {
 			only = &ids[0]
 		}
-		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
+		states, err := s.LoadUserAgentStates(ctx, actor.ID, only, has)
 		if err != nil {
 			return nil, err
 		}

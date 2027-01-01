@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -228,7 +229,7 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil)
+	states, err := s.LoadUserAgentStates(r.Context(), actor.ID, nil, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -311,7 +312,7 @@ func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		}
 		s.Publish(ctx, event)
 	}
-	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID)
+	states, err := s.LoadUserAgentStates(ctx, actor.ID, &sessionID, nil)
 	if err != nil {
 		return UserAgentState{}, err
 	}
@@ -493,9 +494,19 @@ type UserAgentState struct {
 
 type UserAgentStates map[string]UserAgentState
 
-var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
-
-func userAgentStatesQuery(viewer string) string {
+func userAgentStatesQuery(viewer string, has []string) string {
+	var held []string
+	if slices.Contains(has, "pinned") {
+		held = append(held, `pinned.pinned_at is not null`)
+	}
+	if slices.Contains(has, "unread_replies") {
+		held = append(held, `unread.unread > 0`)
+	}
+	where := ""
+	if len(held) > 0 {
+		where = `
+	where ` + strings.Join(held, ` or `)
+	}
 	return `
 	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
@@ -510,19 +521,19 @@ func userAgentStatesQuery(viewer string) string {
 	       coalesce(unread.unread, 0), pinned.pinned_at
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)` + where + `
 	order by 1
 `
 }
 
-func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
+func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string, has []string) (UserAgentStates, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return nil, err
 	}
-	statement, args := everyUserAgentStates, core.UnreadDirectRepliesArgs(login, sessionID)
+	statement, args := userAgentStatesQuery("", has), core.UnreadDirectRepliesArgs(login, sessionID)
 	if !access.SeesEveryRow(viewer) {
-		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
+		statement, args = userAgentStatesQuery("$4", has), append(args, access.VisibilityArgument(viewer))
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
