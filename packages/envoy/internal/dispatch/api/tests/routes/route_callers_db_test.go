@@ -93,7 +93,7 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	}
 	credential := callerCredential{resolves: true, person: call.Holds(model.ScopePerson), hidden: call.hidden, session: requestkit.ProvesControllerSessionForTest(call.actor)}
 	credential.admission = call.admission(w, mount)
-	asked := kind.present(t, w, built.send.rekeyed(), built.target)
+	asked := kind.present(t, w, built.send.atEntry().rekeyed(), built.target)
 	credential.unread = w.leavesTheCallerUnread(mount, asked)
 	if credential.unread == "" {
 		credential.named = usecases.CallerHeaderValueForTest(access.MeOfForTest(asked, call.actor, call.human))
@@ -215,9 +215,7 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
 	rule := mount.rule()
-	row := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
-		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}
-	where := row.where()
+	where := mount.answer(w.server, kind.id).where()
 	var probed struct {
 		sent  bool
 		reply callerReply
@@ -464,7 +462,14 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
 		}
-		mux.HandleFunc(mount.Name(), api.ServerRouteHandlerForTest(w.served, route))
+		if mount.at != nil {
+			route = w.servedRoute(t, mount)
+			route.Entries = slices.Clone(route.Entries)
+			for at := range route.Entries {
+				route.Entries[at].Route.Handler = counter
+			}
+		}
+		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(w.served, route))
 	case mount.pattern == core.LiveSocketPatternForTest:
 		mux.Handle(mount.Name(), api.ServerLiveSocketHandlerForTest(w.served, counter))
 	default:
@@ -478,9 +483,10 @@ func (w *callerWorld) Probe(t *testing.T, mount callerMount, request *http.Reque
 
 func (w *callerWorld) servedRoute(t *testing.T, mount callerMount) core.ApiRouteForTest {
 	t.Helper()
-	routes := api.ServerRoutesForTest(w.served)
+	routes := slices.Concat(api.ServerRoutesForTest(w.served), w.beside)
+	method, pattern, _ := mount.address()
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == mount.method && route.Pattern == mount.pattern
+		return route.Method == method && route.Pattern == pattern
 	})
 	if at < 0 {
 		t.Fatalf("the served server mounts no %s", mount.Name())
