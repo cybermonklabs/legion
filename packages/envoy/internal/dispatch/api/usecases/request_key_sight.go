@@ -211,10 +211,6 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAn
 		if named.Project == "" {
 			return s.RefuseOtherWriter(r, held)
 		}
-		// A private project's daemon asks by its list, so its repeat is judged by it too, whoever its person is.
-		if err := s.HoldOwnListedProject(r); err != nil {
-			return err
-		}
 		project = named.Project
 	}
 	if project == "" {

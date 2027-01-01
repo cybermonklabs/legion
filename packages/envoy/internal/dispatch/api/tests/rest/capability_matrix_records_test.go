@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -945,21 +946,16 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 			return err
 		}
 	}
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	if err := tx.Commit(fill.ctx); err != nil {
-		return err
-	}
+	apitest.AccessWrite(t, fill.database, "make "+matrixRecordsPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixRecordsPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, each := range capabilityMatrixRecordsCases {
 		for name, statement := range each.lookup {
 			var id string

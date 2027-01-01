@@ -711,21 +711,21 @@ func TestARefusedWritesAnsweredAskRemovalsStandWhereTheBaseHeldThem(t *testing.T
 		{
 			name: "a person's upload drop refused after its write", refused: true, edit: true, beforeMarker: true,
 			write: func(ctx context.Context, issue *specIssue) error {
-				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, alice, nil)
+				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, alice, liveDocumentToken(issue.t, issue.service, issue.spec))
 				return err
 			},
 		},
 		{
 			name: "an upload refused after deciding the room's removal", browser: true, refused: true,
 			write: func(ctx context.Context, issue *specIssue) error {
-				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, agent, nil)
+				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, agent, liveDocumentToken(issue.t, issue.service, issue.spec))
 				return err
 			},
 		},
 		{
 			name: "an upload taken after deciding the room's removal", browser: true, beforeMarker: true,
 			write: func(ctx context.Context, issue *specIssue) error {
-				_, err := issue.service.ReplaceText(ctx, issue.spec, edited, agent, nil)
+				_, err := issue.service.ReplaceText(ctx, issue.spec, edited, agent, liveDocumentToken(issue.t, issue.service, issue.spec))
 				return err
 			},
 		},

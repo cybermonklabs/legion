@@ -17,13 +17,7 @@ import type {
   SessionMailHarness,
 } from "@legion/envoy-client/host/session-mail-host"
 import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
-import {
-  acceptUnlessStopped,
-  readAttempt,
-  type ShownAttempt,
-  StopUnreadError,
-  stopOutcome,
-} from "@legion/pi-shared/stop-told"
+import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
 import type { ChannelNotifier } from "./envoy-channel-server"
 import type { UserTurnRouter } from "./user-turn-router"
@@ -47,28 +41,20 @@ export interface MailHarnessHost {
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
 
 export interface MailHarnessWays
-  extends Pick<SessionMailHarness, "carryOut" | "mayHaveSeen" | "stopWords"> {
+  extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
   readonly card: (message: HostMessage, text: () => Promise<string>) => Placed<DurableEffect>
-  readonly line: (identity: HandledIdentity, text: () => Promise<string>) => Placed<DurableEffect>
+  readonly line: (
+    identity: HandledIdentity,
+    text: () => Promise<string>,
+    message?: HostMessage,
+  ) => Placed<DurableEffect>
 }
 
 export const isCommand = (text: string): boolean => text.startsWith("/")
 
-export async function attemptShown(
-  { dispatch, runtime }: Pick<MailHarnessHost, "dispatch" | "runtime">,
-  post: Parameters<typeof readAttempt>[2],
-): Promise<ShownAttempt | undefined> {
-  try {
-    return await readAttempt(dispatch, runtime.binding.sessionId, post)
-  } catch (error) {
-    if (error instanceof StopUnreadError && error.refused) return undefined
-    throw error
-  }
-}
-
 export function createMailHarness(
   host: MailHarnessHost,
-  { card, carryOut, line, mayHaveSeen, stopWords }: MailHarnessWays,
+  { card, carryOut, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
 ): SessionMailHarness {
   const { dispatch, runtime } = host
   const { sessionId } = runtime.binding
@@ -101,7 +87,9 @@ export function createMailHarness(
   return {
     show(message) {
       const text = () => cardText(message)
-      const placed = message.startsTurn ? card(message, text) : line(message.identity, text)
+      const placed = message.startsTurn
+        ? card(message, text)
+        : line(message.identity, text, message)
       listed(message, placed)
       return placed
     },
@@ -134,21 +122,13 @@ export function createMailHarness(
       listed(message, placed)
       return placed
     },
-    async findAnswer(delivery) {
-      const shown = await attemptShown(host, delivery)
-      if (shown === undefined) return undefined
-      const stopped = stopOutcome(shown, sessionId, delivery)
-      if (stopped !== undefined) return stopped
-      if (shown.delivery.reply_id == null) return undefined
-      return {
-        kind: "answered-command",
-        shown: false,
-        answer: dispatchAnswer(sessionId, delivery, runtime.now()),
-      }
-    },
+    findAnswer: (delivery) =>
+      findAnswer(dispatch, sessionId, delivery, () =>
+        dispatchAnswer(sessionId, delivery, runtime.now()),
+      ),
     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
+    knowsHandOver,
     mayHaveSeen,
     stillHandling: (identity) => runtime.stillHandling(identity),
-    wasRead: async () => true,
   }
 }

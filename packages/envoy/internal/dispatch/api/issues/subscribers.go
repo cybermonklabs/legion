@@ -51,29 +51,3 @@ func (s *Server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person
 	}
 	return human || caller.Credential.Holds(model.ScopePerson), true
 }
-
-func (s *Server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	person, ok := s.removesAsPerson(w, r)
-	if !ok {
-		return
-	}
-	var project string
-	if !person {
-		project, ok = s.seenIssueProject(w, r, key)
-		if !ok {
-			return
-		}
-	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemoverV1(w, r)
-	if !ok {
-		return
-	}
-	if person {
-		project, ok = s.SubscriberIssueProject(w, r, key)
-		if !ok {
-			return
-		}
-	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
-}

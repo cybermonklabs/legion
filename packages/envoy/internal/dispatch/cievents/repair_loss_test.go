@@ -511,9 +511,10 @@ func TestReceiptCoverageRequiresTheSameLeaderTerm(t *testing.T) {
 		if replies.Add(1) >= 2 {
 			term = term.Add(time.Second)
 		}
-		answer := fmt.Sprintf(`{"created":%q,"ts":%q,"config":{"num_replicas":3},"state":{"last_seq":0},
+		answer := fmt.Sprintf(`{"created":%q,"ts":%q,"config":{"name":%q,"num_replicas":3},"state":{"last_seq":0},
 			"cluster":{"name":"hub","leader":"same-member","leader_since":%q}}`,
-			stream.Created.Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano), term.Format(time.RFC3339Nano))
+			stream.Created.Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano),
+			stream.Config.Name, term.Format(time.RFC3339Nano))
 		if err := request.Respond([]byte(answer)); err != nil {
 			t.Error(err)
 		}

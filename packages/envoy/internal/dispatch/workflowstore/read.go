@@ -410,7 +410,7 @@ func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, 
 // Legion state carries it, and moves on RunsChannel, which the same writes signal.
 //
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
-// issue's runs hold the issue's owner lock shared (api/steps.go's lockRecordedIssue), so neither
+// issue's runs hold the issue's owner lock shared (api/issues/steps.go's lockRecordedIssue), so neither
 // waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands.
@@ -881,9 +881,8 @@ type IssuePlans struct {
 // the moment that version's write made it, oldest first in compare's order. One run keeps one plan node, whose made_at is its first
 // write's, and a later version replaces the node's tasks whole (planFact); every write of the
 // tasks appends a value tuple of them, stamped with the write's moment (putNode). So each version
-// is read from its tuple, with its document version from the tuple the same write appended, and
-// the metrics' fallback timeline reads each mark by the version in force at that mark, not the
-// whole run by the newest. An issue Legion never ran answers none.
+// is read from its tuple, with its document version from the tuple the same write appended. An
+// issue Legion never ran answers none.
 //
 // It answers each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound,
 // whose predicate the literal to_kind implies) with its node's row and each of the node's `tasks`
