@@ -182,7 +182,11 @@ export interface SessionMailHarness {
       readonly storedAt: number;
     }
   ): HandedOn | undefined;
-  show(message: HostMessage, begin: () => Promise<void>): Placed<DurableEffect>;
+  show(
+    message: HostMessage,
+    begin: () => Promise<void>,
+    owe?: () => Promise<void>
+  ): Placed<DurableEffect>;
   note(line: HostLine): Placed<DurableEffect>;
   isCommand(text: string): boolean;
   accept(
@@ -312,10 +316,14 @@ interface OpenMail {
   placed?: Placed<unknown>;
   waiting?: Placed<DurableEffect>;
   begun?: Promise<void>;
+  readonly answered: ReturnType<typeof Promise.withResolvers<HostWord>>;
   end?: (outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>) => void;
   stopping?: Promise<readonly StoppedMessage[]>;
   stopped?: ConfirmedOutcome | Promise<ConfirmedOutcome>;
   isSaved: boolean;
+  isOwed: boolean;
+  owing?: Promise<void>;
+  ended: Promise<unknown>;
   owed?: OwedAnswer | undefined;
   running?: Promise<ConfirmedOutcome> | undefined;
 }
@@ -1029,6 +1037,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry.begun = append({ kind: "hand-over", payload: { identity: entry.identity } });
     await entry.begun;
   };
+  const oweCard = async (entry: OpenMail): Promise<void> => {
+    if (entry.isLeaving) return;
+    const { identity, mail } = entry;
+    const raw = JSON.stringify(mail.envelope);
+    const debt = { kind: "card" as const, subject: mail.subject, raw };
+    entry.owing ??= append({ kind: "owed", payload: { identity, debt, ...factsOf(entry) } }).then(
+      () => {
+        entry.isOwed = true;
+        entry.answered.resolve("handled");
+      }
+    );
+    await entry.owing;
+  };
   const endTakenBack = async (begun: Promise<void>, identity: HandledIdentity): Promise<void> => {
     try {
       await begun;
@@ -1075,7 +1096,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
     entry.signal.throwIfAborted();
-    const shown = handTo(() => harness.show(messageOf(entry), () => beginCard(entry)));
+    const owe = tellNotRun === undefined ? () => oweCard(entry) : undefined;
+    const shown = handTo(() => harness.show(messageOf(entry), () => beginCard(entry), owe));
     entry.placed = shown;
     return shownAs(shown, async (effect) => {
       await tellNotRun?.();
@@ -1175,14 +1197,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const carriers = new WeakMap<SettledWork, OpenMail>();
   const left = new WeakSet<SettledWork>();
   const unended = new Map<OpenMail, Promise<void>>();
+  const keepUntil = (entry: OpenMail, end: Promise<unknown>): void => {
+    const forget = (): void => {
+      unended.delete(entry);
+    };
+    unended.set(entry, end.then(forget, forget));
+  };
   const follow = (entry: OpenMail, work: SettledWork, admit: () => void): void => {
     entry.work = work;
     if (!carriers.has(work)) {
       carriers.set(work, entry);
-      const forget = (): void => {
-        unended.delete(entry);
-      };
-      unended.set(entry, bound(work.effect, entry.signal).then(forget, forget));
+      keepUntil(entry, bound(work.effect, entry.signal));
     }
     void work.admitted.then(admit, () => undefined);
   };
@@ -1510,31 +1535,41 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       isLeaving: false,
       isKept: false,
       start: { since: arrivedAt, waitedMs: 0 },
+      answered: Promise.withResolvers(),
       isSaved: false,
+      isOwed: false,
+      ended: Promise.resolve(),
     };
     open.add(entry);
     carried.takeBack = () => leave(entry);
-    try {
-      const opens = untilOpen(carried, entry.signal);
-      if (opens !== undefined) {
-        await opens;
-        entry.arrivedAt = now();
+    const handle = async (): Promise<HostWord> => {
+      try {
+        const opens = untilOpen(carried, entry.signal);
+        if (opens !== undefined) {
+          await opens;
+          entry.arrivedAt = now();
+        }
+        const word = await prepare(entry);
+        if (word !== undefined) return word;
+        await bound(before, entry.signal);
+        await endFollows(entry);
+        if (mail.givenAt !== undefined && !rendered.skip)
+          return await giveAgain(entry, mail.givenAt, admit);
+        return await deliver(entry, (begin) => handOver(entry, begin), admit);
+      } catch (error) {
+        if (entry.signal.aborted) return "not-now";
+        if (!(error instanceof InvalidRecordError)) throw error;
+        failed(`message ${mail.id} fits no record`, error);
+        return "never";
+      } finally {
+        open.delete(entry);
       }
-      const word = await prepare(entry);
-      if (word !== undefined) return word;
-      await bound(before, entry.signal);
-      await endFollows(entry);
-      if (mail.givenAt !== undefined && !rendered.skip)
-        return await giveAgain(entry, mail.givenAt, admit);
-      return await deliver(entry, (begin) => handOver(entry, begin), admit);
-    } catch (error) {
-      if (entry.signal.aborted) return "not-now";
-      if (!(error instanceof InvalidRecordError)) throw error;
-      failed(`message ${mail.id} fits no record`, error);
-      return "never";
-    } finally {
-      open.delete(entry);
-    }
+    };
+    const handled = handle();
+    entry.ended = handled.catch((error: unknown) => {
+      if (entry.isOwed) failed("a saved card did not show, and waits for the next start", error);
+    });
+    return Promise.race([handled, entry.answered.promise]);
   };
 
   const missingIn = (session: string, { native }: RecordView): MissingSince => {
@@ -1731,8 +1766,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return true;
   };
   const leave = async (entry: OpenMail): Promise<boolean> => {
+    if (entry.owing !== undefined) await entry.owing.catch(() => undefined);
+    if (entry.isOwed) return false;
     entry.isLeaving = true;
-    const { work } = entry;
+    const { work, waiting } = entry;
     if (work !== undefined && carriers.get(work) === entry) {
       if (!mayAskBack(entry, work)) return false;
       left.add(work);
@@ -1741,6 +1778,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         return false;
       }
       if (entry.begun !== undefined) await endTakenBack(entry.begun, entry.identity);
+    } else if (work === undefined && waiting !== undefined) {
+      if ((await waiting.takeBack()) !== "taken") {
+        keepUntil(entry, entry.ended);
+        return false;
+      }
     }
     entry.gone.abort(new Error("the message is put off"));
     return true;
@@ -1789,7 +1831,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const { identity } = entry;
     const standing = await Promise.race([standingOf(entry), late]);
     if (standing?.by !== undefined) return [];
-    const mayHaveBeenSeen = standing?.mayHaveBeenSeen ?? true;
+    const word = (await entry.waiting?.takeBack(true)) ?? "taken";
+    if (word === "seen") return [{ delivery: person, end: "not-known" }];
+    const mayHaveBeenSeen = word === "not-known" || (standing?.mayHaveBeenSeen ?? true);
     const end = mayHaveBeenSeen ? "not-known" : "not-run";
     if (isOfReplaced(entry)) {
       await oweStopEnd(entry, person, end);
@@ -2179,19 +2223,30 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       );
       const learns = after(STOP_LEARNS_WITHIN_MS);
       const saves = after(STOP_SAVES_WITHIN_MS);
-      const ends = placed.map(({ entry, person }) => {
-        const end: Promise<readonly StoppedMessage[]> = withdraw(entry, person).finally(() => {
+      const stopping = (
+        entry: OpenMail,
+        withdrawn: Promise<readonly StoppedMessage[]>
+      ): Promise<readonly StoppedMessage[]> => {
+        const end = withdrawn.finally(() => {
           if (entry.stopping === end && entry.stopped === undefined) delete entry.stopping;
         });
         entry.stopping = end;
-        return { entry, person, end };
-      });
+        return end;
+      };
+      const ends = placed.map(({ entry, person }) => ({
+        entry,
+        person,
+        end: stopping(entry, withdraw(entry, person)),
+      }));
       let before: Promise<unknown> = Promise.all(ends.map(({ end }) => end));
       before.catch(() => undefined);
       for (const { entry, person } of waiting) {
         const end =
-          entry.stopping ?? before.then(() => withdrawWaiting(entry, person, learns.passed));
-        entry.stopping = end;
+          entry.stopping ??
+          stopping(
+            entry,
+            before.then(() => withdrawWaiting(entry, person, learns.passed))
+          );
         entry.asking.abort(new Error(STOPPED));
         ends.push({ entry, person, end });
         before = end;
@@ -2215,6 +2270,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));
       outage.libraryStopped();
+      const stops = [...open].flatMap(({ stopping }) => stopping ?? []);
+      if (stops.length > 0) {
+        const saves = after(STOP_SAVES_WITHIN_MS);
+        await Promise.race([Promise.allSettled(stops), saves.passed]);
+        saves.cancel();
+      }
       await Promise.allSettled([...open].map(leave));
       for (const { gone, stopped, stopping } of open)
         if ((stopped ?? stopping) !== undefined) gone.abort(new Error(STOPPED));
