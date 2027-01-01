@@ -3,6 +3,7 @@ package question
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -91,5 +92,57 @@ func TestOnlyAFileReadTakesTheFirstPartOfAnAnswerTheServerCut(t *testing.T) {
 	part, found, err := a.getPart(t.Context(), "Read lag-report.csv", file)
 	if err != nil || !found || string(part.Body) != run.reads[file] {
 		t.Errorf("a cut file is found %t, %v, with %d bytes, want found with its first part", found, err, len(part.Body))
+	}
+}
+
+func TestAFileTheServerCutIsReadOnInPartsUpToABound(t *testing.T) {
+	const file, line = "/api/v2/artifacts/a3/versions/1", "2026-11-17T10:00:00Z shard=07 lag_seconds=312\n"
+	first, rest := strings.Repeat(line, 300), strings.Repeat(line, 60)
+	sized := func(size int) *fakeRun {
+		run := filesRun("[FERRY-7](1) holds a spec and three files.")
+		run.yes = map[string]bool{aspectDocument: true}
+		run.reads["/api/v2/issues/FERRY-7/artifacts"] = strings.Replace(run.reads["/api/v2/issues/FERRY-7/artifacts"], "1160000", strconv.Itoa(size), 1)
+		run.reads[file] = first
+		run.cut = map[string]bool{file: true}
+		return run
+	}
+	said := func(run *fakeRun, words string) string {
+		for _, line := range strings.Split(factsOf(run), "\n") {
+			if strings.Contains(line, words) {
+				return line
+			}
+		}
+		return ""
+	}
+	whole := sized(len(first) + len(rest))
+	whole.reads[file+"?from_byte="+strconv.Itoa(len(first))] = rest
+	ask(t, whole, "what do the documents of FERRY-7 hold")
+	if line := said(whole, `lag_seconds=312" (`); !strings.Contains(line, fmt.Sprintf("all %d bytes", len(first)+len(rest))) || !strings.Contains(line, `lag_seconds=312" (360 times)`) || strings.Contains(line, "not read") {
+		t.Errorf("the item of a file read in two parts does not say that all its 360 lines are one line:\n%s", factsOf(whole))
+	}
+	half := sized(len(first) + len(rest))
+	ask(t, half, "what do the documents of FERRY-7 hold")
+	if line := said(half, `lag_seconds=312" (`); !strings.Contains(line, `lag_seconds=312" (300 times)`) || !strings.Contains(line, "The rest of the file was not read") {
+		t.Errorf("the item of a file whose second part did not answer does not say that only its first part was read:\n%s", factsOf(half))
+	}
+	part := strings.Repeat("x\n", 1<<19)
+	long := sized(8 << 20)
+	long.reads[file] = part
+	for from := len(part); from <= fileBytesRead; from += len(part) {
+		long.reads[file+"?from_byte="+strconv.Itoa(from)] = part
+		long.cut[file+"?from_byte="+strconv.Itoa(from)] = true
+	}
+	ask(t, long, "what do the documents of FERRY-7 hold")
+	var parts []string
+	for _, path := range long.steps {
+		if strings.HasPrefix(path, file) {
+			parts = append(parts, path)
+		}
+	}
+	if len(parts) != fileBytesRead/len(part) || slices.Contains(parts, file+"?from_byte="+strconv.Itoa(fileBytesRead)) {
+		t.Errorf("a file that the server cuts in each part was read in %d parts, %v, want %d parts and no byte past %d", len(parts), parts, fileBytesRead/len(part), fileBytesRead)
+	}
+	if line := said(long, `"x" (`); !strings.Contains(line, fmt.Sprintf(`"x" (%d times)`, fileBytesRead/2)) || !strings.Contains(line, "The rest of the file was not read") {
+		t.Errorf("the item of a file read up to the bound does not say that the rest was not read: %s", line)
 	}
 }
