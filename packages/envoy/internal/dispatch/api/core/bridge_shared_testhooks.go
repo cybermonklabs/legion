@@ -309,8 +309,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -1078,6 +1076,8 @@ const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
+
 type QueryerForTest = Queryer
 
 type QueuedLiveEventForTest = QueuedLiveEvent
@@ -1134,6 +1134,8 @@ type ReceivingKeyFieldsForTest struct {
 type ReferenceLinkReadForTest = ReferenceLinkRead
 
 const ReferenceTargetsMaxForTest = ReferenceTargetsMax
+
+const ReferencesSinceWaitForTest = ReferencesSinceWait
 
 var RefreshSearchTermStatsForTest = RefreshSearchTermStats
 

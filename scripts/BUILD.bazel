@@ -129,6 +129,28 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "e2e-sign-in-files.test.sh",
+    data = [
+        "e2e/approved-version-news.sh",
+        "e2e/claude-backend-tmux.sh",
+        "e2e/clean-session-stop-tmux.sh",
+        "e2e/envoy-session-delivery.sh",
+        "e2e/envoy-session-states.sh",
+        "e2e/forward-count.sh",
+        "e2e/multi-repo-acceptance.sh",
+        "e2e/multi-task-release.sh",
+        "e2e/nats-callout-sessions.sh",
+        "e2e/single-node-acceptance.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:sign_in_files",
+    ],
+    tools = ["jq"],
+)
+
+tool_harness_test(
     name = "dispatch_credential_preflight_test",
     size = "small",
     timeout = "short",

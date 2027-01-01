@@ -973,6 +973,7 @@ var RowSecurityClasses = RowSecurityList{
 
 	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 
+	"access_losses":                        {Class: RowSecurityServer, Holds: "a person and a project that they no longer see, for the secrets broker", Requests: true},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
@@ -1001,9 +1002,9 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
-	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. Before a request reads or writes it under row security, it needs the keys of the event and of the addressee here, a trigger and a policy", Requests: true},
+	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read", Requests: true},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. Before a request reads or writes it under row security, it needs the keys of the event here, a trigger and a policy", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},

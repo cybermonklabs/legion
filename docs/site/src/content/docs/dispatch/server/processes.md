@@ -440,6 +440,15 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
+- **An event's static recipients.**
+  This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
+  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and both builds choose an event's recipients by their lookups.
+  Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
+  [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
+  A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
+  An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
+
 - **Writes of the wait graph.**
   This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
   An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
@@ -506,5 +515,5 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
-Run the [native-cost reader's binary](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) directly, not through `go run`, which replaces its nonzero statuses with exit 1.
+Run the native-cost reader's binary directly, not through `go run`, which replaces its nonzero statuses with exit 1.
 Do not treat sampled installation usage as a caller's charge or reading-only historical inputs as prospective evidence.

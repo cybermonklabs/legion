@@ -20,8 +20,6 @@ var NodeGoneForTest = NodeGone
 
 var PlanHeldReferencesForTest = planHeldReferences
 
-const ReferencesSinceWaitForTest = ReferencesSinceWait
-
 var UnderNodeKindsForTest = underNodeKinds
 
 var ResolveUnderForTest = resolveUnder

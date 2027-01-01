@@ -1247,9 +1247,11 @@ await runCase("message-direct-during-registration", async () => {
   }
   const [answer] = await create;
   if (earlyHold) {
-    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration`;
+    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration: the log held a "${outboxHoldLine}" line before "${registeredLine}" (one queue writes both lines, in the order the server logged them), or a ${publisherHold} row stood before the server's own row in server_processes`;
   }
-  if (earlyRelay) return "the outbox tried to send before registration";
+  if (earlyRelay) {
+    return "the outbox tried to send before registration: a copy of the pending message was there before the server's own row stood in server_processes";
+  }
   if (answer?.status === "rejected") throw answer.reason;
   const state = await settledState(answer?.value);
   note(

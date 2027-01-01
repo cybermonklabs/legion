@@ -106,6 +106,147 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 	requireMentionRecorded(t, database, commentID, reached, sent.ID)
 }
 
+// TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce is a mention its session answers
+// before the relay settles it: the API's reply moves the pending attempt to sent, states the
+// delivery as a delivered_to tuple under its comment.answered and appends the attempt's
+// comment.delivery receipt, all in one transaction (answerMention). The outbox then publishes the
+// receipt, and the store already states that delivery, so the receipt states none again. Nor does
+// a second receipt of the same attempt, as an older build's relay appends one after a reply.
+func TestAMentionAnsweredBeforeItsReceiptIsPublishedIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	const reached = "session-quick-reader"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
+	created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
+		ID: commentID, Body: "@" + reached + " answer this before the relay settles it.",
+	}, reached)
+	seedMentionDelivery(t, database, commentID, reached, "pending")
+	answered, receipt := answerMention(t, database, broker, commentID, reached)
+
+	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})
+	outbox.scan(ctx, unfenced{})
+	requirePublished(t, database, created, true)
+	requirePublished(t, database, receipt, true)
+	requireOneDeliveryUnder(t, database, commentID, reached, answered.ID)
+
+	again := appendMentionReceipt(t, database, broker, commentID, reached, alice)
+	outbox.scan(ctx, unfenced{})
+	requirePublished(t, database, again, true)
+	requireOneDeliveryUnder(t, database, commentID, reached, answered.ID)
+}
+
+// TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery is an attempt the relay settled sent,
+// whose receipt the outbox recorded as the comment's delivered_to tuple, and then a second
+// receipt of that attempt, as an older build's relay appends after a reply. The attempt delivered
+// the comment once, so the store keeps the one tuple under the first receipt.
+func TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery(t *testing.T) {
+	t.Parallel()
+	const reached = "session-twice-told"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedThreadComment(t, database, "T-1", "", alice, nil)
+	appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
+		ID: commentID, Body: "@" + reached + " one delivery, two receipts.",
+	}, reached)
+	seedMentionDelivery(t, database, commentID, reached, "pending")
+	sent := settleMention(t, database, broker, commentID, reached, alice, "")
+
+	outbox := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})
+	outbox.scan(ctx, unfenced{})
+	requireDeliveredOnce(t, database, commentID, reached, sent.ID)
+
+	again := appendMentionReceipt(t, database, broker, commentID, reached, alice)
+	outbox.scan(ctx, unfenced{})
+	requirePublished(t, database, again, true)
+	requireDeliveredOnce(t, database, commentID, reached, sent.ID)
+}
+
+func answerMention(t *testing.T, database *store.Store, broker *events.Broker, commentID, session string) (model.Event, model.Event) {
+	t.Helper()
+	ctx := context.Background()
+	replier := model.Actor{Kind: "session", ID: session}
+	replyID := seedThreadComment(t, database, "T-1", "", replier, &commentID)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the reply to the mention of %s: %v", session, err)
+	}
+	defer tx.Rollback(ctx)
+	owner := model.Event{IssueKey: new("T-1")}
+	if err := broker.LockOwners(ctx, tx, owner); err != nil {
+		t.Fatalf("lock the comment's owner: %v", err)
+	}
+	receipt := model.CommentDeliveryEventPayload{CommentID: commentID, State: model.DeliveryStateSent}
+	if err := tx.QueryRow(ctx, `
+		update comment_deliveries set state = 'sent', reply_id = $3, error = null
+		where comment_id = $1 and target = $2 and state = 'pending'
+		returning target, attempt, delivery, session_id, reply_id::text
+	`, commentID, "session:"+session, replyID).Scan(
+		&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.ReplyID); err != nil {
+		t.Fatalf("answer the mention of %s: %v", session, err)
+	}
+	answer := owner
+	answer.Type, answer.Actor = "comment.answered", replier
+	answer.Payload = model.CommentEventPayload{Comment: model.Comment{
+		ID: replyID, IssueKey: new("T-1"), Author: replier, Body: "In the thread.", ReplyTo: &commentID,
+	}}
+	answered, err := broker.Append(ctx, tx, answer)
+	if err != nil {
+		t.Fatalf("append the answer to the mention of %s: %v", session, err)
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: answered.CreatedAt, Who: replier, SourceEvent: answered.ID, Asserted: true,
+		}})
+		return nil
+	}); err != nil {
+		t.Fatalf("state the delivery the answer to the mention of %s reached: %v", session, err)
+	}
+	event := owner
+	event.Type, event.Actor, event.Payload = "comment.delivery", model.Actor{Kind: "user", ID: "alice"}, receipt
+	appended, err := broker.Append(ctx, tx, event)
+	if err != nil {
+		t.Fatalf("append the receipt of the answered mention of %s: %v", session, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the reply to the mention of %s: %v", session, err)
+	}
+	return answered, appended
+}
+
+func appendMentionReceipt(t *testing.T, database *store.Store, broker *events.Broker, commentID, session string, actor model.Actor) model.Event {
+	t.Helper()
+	receipt := model.CommentDeliveryEventPayload{CommentID: commentID}
+	if err := database.Pool.QueryRow(context.Background(), `
+		select target, attempt, delivery, session_id, state, reply_id::text
+		from comment_deliveries where comment_id = $1 and target = $2
+	`, commentID, "session:"+session).Scan(
+		&receipt.Target, &receipt.Attempt, &receipt.Delivery, &receipt.SessionID, &receipt.State, &receipt.ReplyID); err != nil {
+		t.Fatalf("read the settled attempt of the mention of %s: %v", session, err)
+	}
+	return appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.delivery", Actor: actor, Payload: receipt,
+	})
+}
+
+func requireOneDeliveryUnder(t *testing.T, database *store.Store, commentID, session string, cause int64) {
+	t.Helper()
+	delivered := history(t, database, graphstore.KindComment, commentID, graphstore.TupleDeliveredTo)
+	if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != session ||
+		!delivered[0].Asserted || delivered[0].SourceEvent != cause {
+		t.Fatalf("the comment's deliveries read %+v, want one delivered_to tuple into session %s caused by event %d",
+			delivered, session, cause)
+	}
+}
+
 // TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the other half of
 // c-person-graph's "a session that claimed no role carries its own page and no part_of tuple": a
 // session that claimed a role carries no page of its own, the role's page being its page. An
