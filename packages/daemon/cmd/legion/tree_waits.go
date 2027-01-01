@@ -68,7 +68,7 @@ func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), programbound.Of(&treeRunTime))
 			defer cancel()
-			q := treeWaitQuery{ctx: ctx, issues: make(map[string]*treeIssue), sources: make(map[string]treeSource)}
+			q := treeWaitQuery{ctx: ctx, issues: make(map[string]*dispatch.TreeIssue), sources: make(map[string]treeSource)}
 			encoder := json.NewEncoder(stdout)
 			encoder.SetIndent("", "  ")
 			return encoder.Encode(q.report(root, delivery, ref, parts[1], parts[2], compare, pr))
@@ -84,16 +84,6 @@ type treeSource struct {
 	State  string    `json:"state"`
 	ReadAt time.Time `json:"read_at"`
 	Reason string    `json:"reason,omitempty"`
-}
-
-type treeIssue struct {
-	Key          string               `json:"key"`
-	Parent       json.RawMessage      `json:"parent"`
-	Status       string               `json:"status"`
-	Title        string               `json:"title"`
-	BlockedBy    []string             `json:"blocked_by"`
-	ResolvedRepo string               `json:"resolved_repo"`
-	Links        []dispatch.IssueLink `json:"external_links"`
 }
 
 type treePull struct {
@@ -154,7 +144,7 @@ type treeWaitReport struct {
 
 type treeWaitQuery struct {
 	ctx     context.Context
-	issues  map[string]*treeIssue
+	issues  map[string]*dispatch.TreeIssue
 	sources map[string]treeSource
 }
 
@@ -194,13 +184,13 @@ func (q *treeWaitQuery) read(name, link string, dst any, valid func() bool, tool
 	return true
 }
 
-func (q *treeWaitQuery) issue(key string) *treeIssue {
+func (q *treeWaitQuery) issue(key string) *dispatch.TreeIssue {
 	if i, ok := q.issues[key]; ok {
 		return i
 	}
-	i := new(treeIssue)
+	i := new(dispatch.TreeIssue)
 	if !q.read("issue:"+key, treeWaitLink(key), i, func() bool { return i.Key == key },
-		"dispatch", "api", "--path", "/api/v1/issues/"+key+"?referenced_by_count=none") {
+		"dispatch", "api", "--path", dispatch.TreeIssuePath(key)) {
 		i = nil
 	}
 	q.issues[key] = i
@@ -240,18 +230,10 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 		out.Wait.Reason = reason
 		return out
 	}
-	var note struct {
-		Comment struct {
-			ID      string          `json:"id"`
-			Issue   string          `json:"issue_key"`
-			Body    string          `json:"body"`
-			Deleted json.RawMessage `json:"deleted_at"`
-		} `json:"comment"`
-	}
+	var note dispatch.TreeNote
 	if !q.read("result", ref, &note, func() bool {
-		c := note.Comment
-		return c.ID == noteID && c.Issue == noteIssue && string(c.Deleted) == "null" && strings.TrimSpace(c.Body) != ""
-	}, "dispatch", "api", "--path", "/api/v1/comments/"+noteID) {
+		return note.ID == noteID && note.Issue == noteIssue && string(note.Deleted) == "null" && strings.TrimSpace(note.Body) != ""
+	}, "dispatch", "api", "--path", dispatch.TreeNotePath(noteID)) {
 		out.Wait.Reason = "cannot verify the selected result record"
 		return out
 	}
@@ -271,7 +253,7 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 	var open []string
 	incomplete := false
 	seen := make(map[string]bool)
-	for _, key := range target.BlockedBy {
+	for _, key := range target.NeededIssues() {
 		if seen[key] {
 			continue
 		}
@@ -308,11 +290,11 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 	return out
 }
 
-func treeDependenciesKnown(i *treeIssue) bool {
-	if i == nil || i.BlockedBy == nil {
+func treeDependenciesKnown(i *dispatch.TreeIssue) bool {
+	if i == nil || i.NeededIssues() == nil {
 		return false
 	}
-	for _, key := range i.BlockedBy {
+	for _, key := range i.NeededIssues() {
 		if !treeIssueKey.MatchString(key) {
 			return false
 		}
@@ -320,18 +302,18 @@ func treeDependenciesKnown(i *treeIssue) bool {
 	return true
 }
 
-func (q *treeWaitQuery) compare(root string, target *treeIssue, key string) *treeComparison {
+func (q *treeWaitQuery) compare(root string, target *dispatch.TreeIssue, key string) *treeComparison {
 	out := &treeComparison{Issue: key, Relation: "unknown", Sources: []string{treeWaitLink(target.Key), treeWaitLink(key)},
 		Limit: "This checks direct recorded links, not indirect or unrecorded dependencies."}
 	if state, reason := q.membership(root, key); state != "verified" {
 		out.Reason = reason
 		return out
 	}
-	if slices.Contains(target.BlockedBy, key) {
+	if slices.Contains(target.NeededIssues(), key) {
 		out.Relation = "recorded_direct_prerequisite"
 	} else if other := q.issue(key); treeDependenciesKnown(other) {
 		out.Relation = "not_a_recorded_direct_prerequisite"
-		if slices.Contains(other.BlockedBy, target.Key) {
+		if slices.Contains(other.NeededIssues(), target.Key) {
 			out.Relation = "downstream"
 		}
 	}
@@ -346,7 +328,7 @@ func (q *treeWaitQuery) github(name, link, endpoint string, dst any, valid func(
 	return q.read(name, link, dst, valid, "gh", args...)
 }
 
-func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWaitReport) {
+func (q *treeWaitQuery) pullWait(link *treePull, issue *dispatch.TreeIssue, out *treeWaitReport) {
 	out.Wait.Reason = "no verified wait in the sources read; this does not mean the result is clear"
 	repo, prURL := link.repo.String(), link.url
 	endpoint := "repos/" + repo

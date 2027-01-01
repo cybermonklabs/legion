@@ -22,13 +22,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // The installed rig sets its broker and database environment.
 func TestComposedCancelLastTaskLive(t *testing.T) {
-	if os.Getenv(liveNATSURLEnv) == "" {
-		t.Skip("the composed driver supplies the real services")
+	if os.Getenv(liveNATSURLEnv) == "" && !slices.Contains(strings.Split(os.Getenv("LEGION_E2E_COMPOSED_CASES"), ","), "cancel-last-task") {
+		t.Skip("select the composed workflow case or run scripts/e2e/composed-workflows.sh")
+	}
+	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
+		evidence := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+		if evidence == "" {
+			evidence = t.TempDir()
+		}
+		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", evidence)
 	}
 	planDeliveryCancelLastTask(t, "cancel-last-task")
 }
@@ -118,18 +126,20 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 	repository := f.gitHome.Dir()
 	remote.Store(&repository)
 	issue := f.issue(f.home, "Retain the last cancelled task's pushed work", "backlog", "")
+	doc := f.home.uploadDocument(issue.Key, "plan.md",
+		"Retain any work the architect explicitly cancels.\n\n"+
+			":::plan_task{#"+task+" role=\"implementer\" merges=\"false\"}\nImplement the obsolete guard.\n:::\n")
+	f.selectPlan("selected-original-before-plan-take", issue.Key, plan.PlanID(issue.Key, 1),
+		composedPlanBody("owner", doc, 1, composedOutsideTask(task)))
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, issue)
 	verification := f.home.uploadDocument(issue.Key, "verification.md",
 		":::check{#"+check+" when=\"default_branch\"}\nVerify ledger behavior.\n:::\n")
 	f.home.approve(verification)
 	team := f.planTeam(f.home, issue.Key)
-	doc := f.publishPlan("original-plan", team, issue.Key,
-		"Retain any work the architect explicitly cancels.\n\n"+
-			":::plan_task{#"+task+" role=\"implementer\" merges=\"false\"}\nImplement the obsolete guard.\n:::\n")
 	owner := f.home.architects[issue.Key]
 	grant := sessionGrants(t, f.home.d, owner.session, owner.secret, issue.Key)
-	register := func(label string, version int, cancellations []dispatch.PlanTaskCancellation, archives []dispatch.PlanTaskArchive) (int, []byte) {
+	register := func(label string, version int, cancellations []report.PlanTaskCancellation, archives []report.TaskArchive) (int, []byte) {
 		t.Helper()
 		status, body := dispatchAnswerWithClient(t, f.home.d.client, f.home.d.base, http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 			GrantID: grant(), Issue: issue.Key, ArtifactID: doc, Version: version, Cancellations: cancellations, Archives: archives,
@@ -159,7 +169,7 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 	receipt := f.report(original, report.Facts{Summary: "Record the exact pushed change before cancellation.", Commit: head, Body: `{}`})
 	type archivedSlot struct {
 		dispatch.WorkflowTaskSlot
-		Archive *dispatch.PlanTaskArchive `json:"archive"`
+		Archive *report.TaskArchive `json:"archive"`
 	}
 	type cancellationView struct {
 		dispatch.WorkflowSnapshot
@@ -214,8 +224,8 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 		t.Fatalf("the current architect's deletion did not save plan %s version 2: %s (%v)", doc, edit, err)
 	}
 	version := saved.Version.Number
-	archives := []dispatch.PlanTaskArchive{{Task: slot.Key, Repository: composedSourceRepo, Tag: tag, Commit: head}}
-	cancellations := []dispatch.PlanTaskCancellation{{Task: task, Reason: reason}}
+	archives := []report.TaskArchive{{Task: slot.Key, Repository: composedSourceRepo, Tag: tag, Commit: head}}
+	cancellations := []report.PlanTaskCancellation{{Task: task, Reason: reason}}
 	requireUnchanged := func(label string) {
 		t.Helper()
 		if after := read(label); !reflect.DeepEqual(after.Plan, before.Plan) ||
@@ -247,7 +257,7 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 	requireUnchanged("after-missing-archive")
 	wrongArchive := archives[0]
 	wrongArchive.Tag = wrongTag
-	if status, body := register("cancel-with-unrelated-archive", version, cancellations, []dispatch.PlanTaskArchive{wrongArchive}); status != http.StatusConflict ||
+	if status, body := register("cancel-with-unrelated-archive", version, cancellations, []report.TaskArchive{wrongArchive}); status != http.StatusConflict ||
 		!strings.Contains(string(body), "does not reach task") || !strings.Contains(string(body), head) ||
 		tagReads.Load() != 1 || comparisons.Load() != 1 {
 		t.Fatalf("a readable tag for unrelated work returned HTTP %d %s (%d tag reads, %d comparisons)", status, body, tagReads.Load(), comparisons.Load())
@@ -293,11 +303,11 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 		historical.Launches[0].Number != original.start.Launch || historical.Launches[0].Session != original.start.Session {
 		t.Fatalf("the cancelled task lost its original launch history: %+v", historical)
 	}
-	changed := []dispatch.PlanTaskCancellation{{Task: task, Reason: "Replace the recorded reason."}}
+	changed := []report.PlanTaskCancellation{{Task: task, Reason: "Replace the recorded reason."}}
 	for _, retry := range []struct {
 		label         string
-		cancellations []dispatch.PlanTaskCancellation
-		archives      []dispatch.PlanTaskArchive
+		cancellations []report.PlanTaskCancellation
+		archives      []report.TaskArchive
 	}{
 		{"replay-with-changed-reason", changed, archives},
 		{"replay-without-archive", cancellations, nil},

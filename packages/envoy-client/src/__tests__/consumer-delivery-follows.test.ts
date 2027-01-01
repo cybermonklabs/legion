@@ -127,6 +127,17 @@ describe("adopted follows", () => {
     expect(seqs(handed)).toEqual([2, 3]);
   });
 
+  test("a topic adopted from a known time delivers what was stored since then, and nothing older", () => {
+    const { delivery, handed, answersTo } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0);
+    delivery.setFollowed([ROLE_TOPIC]);
+    delivery.receive(relay(1, ROLE_POST, T0 - MINUTE));
+    delivery.receive(relay(2, ROLE_POST, T0));
+
+    expect(answersTo(1)).toEqual(["done"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
+
   test("an adopted topic's backlog is still owed after a restart", () => {
     const original = setup(END);
     original.delivery.adoptFollows([ROLE_TOPIC]);
@@ -141,6 +152,21 @@ describe("adopted follows", () => {
 });
 
 describe("ended follows", () => {
+  test("a new time for a follow leaves a message that was put off, and the end of its topic, as they are", () => {
+    const { delivery, handed } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0 + MINUTE);
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE));
+    handed.at(-1)?.nak("busy");
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    delivery.dateFollow(ROLE_TOPIC, T0);
+    const { resume, follows, ended } = delivery.snapshot();
+    expect({ resume, follows, ended }).toEqual({
+      resume: { stream_id: STREAM, seq: 4 },
+      follows: { [ROLE_TOPIC]: T0 },
+      ended: { [ROLE_TOPIC]: END },
+    });
+  });
+
   test("an ended role follow brings its older frames, also where the next registration leaves it out", () => {
     const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
@@ -502,5 +528,63 @@ describe("what the listener's answer settles in a drain", () => {
     delivery.receive(relay(2, ROLE_POST, LAST_OWED, 1, "stream-new"));
     expect(answersTo(1)).toEqual(["done"]);
     expect(seqs(handed)).toEqual([5, 9, 2]);
+  });
+});
+
+describe("a refused frame of a topic that is left", () => {
+  const LEAVES = [
+    ["an unfollow", (delivery: ConsumerDelivery) => delivery.unfollow([SHARED_TOPIC])],
+    [
+      "a registration without it",
+      (delivery: ConsumerDelivery) => delivery.setFollowed([OTHER_TOPIC]),
+    ],
+  ] as const;
+
+  for (const [how, leave] of LEAVES) {
+    test(`moves the saved point past it, refused before or after ${how}`, () => {
+      const { delivery, handed, saves } = setup();
+      delivery.setFollowed([SHARED_TOPIC, OTHER_TOPIC]);
+      delivery.receive(relay(10, SHARED_POST, T0));
+      delivery.receive(relay(11, SHARED_POST, T0));
+      const [first, second] = handed;
+      first?.nak();
+      delivery.receive(relay(12, AGENT, T0));
+      handed.at(-1)?.done();
+      delivery.persist();
+      expect(saves.at(-1)?.resume?.seq).toBe(9);
+
+      leave(delivery);
+      expect(saves.at(-1)?.resume?.seq).toBe(10);
+      second?.nak();
+      expect(saves.at(-1)?.resume?.seq).toBe(12);
+    });
+  }
+
+  test("still holds the saved point where another follow, a subagent or the session's own address wants it", () => {
+    let atSubagent: string | undefined = SHARED_POST;
+    const { delivery, handed, saves } = setup(T0, ({ subject }) => subject === atSubagent);
+    delivery.setFollowed([ROLE_TOPIC, SHARED_TOPIC, OTHER_TOPIC]);
+    for (const [seq, subject] of [
+      [5, OTHER_POST],
+      [6, SHARED_POST],
+      [7, AGENT],
+      [8, ROLE_POST],
+    ] as const) {
+      delivery.receive(relay(seq, subject, T0));
+      handed.at(-1)?.nak();
+    }
+    const point = () => saves.at(-1)?.resume?.seq;
+    delivery.unfollow([ROLE_TOPIC, SHARED_TOPIC]);
+    expect(point()).toBe(4);
+    delivery.unfollow([OTHER_TOPIC]);
+    expect(point()).toBe(5);
+    atSubagent = undefined;
+    delivery.setFollowed([]);
+    expect(point()).toBe(6);
+
+    delivery.receive(relay(7, AGENT, T0, 2));
+    handed.at(-1)?.done();
+    delivery.persist();
+    expect(point()).toBe(8);
   });
 });

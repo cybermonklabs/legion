@@ -190,7 +190,7 @@ type timedServer struct {
 	database *pgx.Conn
 }
 
-func startTimedServer(t *testing.T, ctx context.Context, binary string) timedServer {
+func startTimedServer(t *testing.T, ctx context.Context, build dispatchOptions) timedServer {
 	t.Helper()
 	databaseURL := storetest.Empty(t)
 	database, err := pgx.Connect(ctx, databaseURL)
@@ -198,7 +198,8 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close(ctx) })
-	p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	build.SigningKey, build.SettleDelay = previousBuildSigningKey, oneAnswerSettleDelay
+	p := startDispatchProcessWith(t, databaseURL, build)
 	t.Cleanup(func() { stopProcess(t, p) })
 	p.waitHealthy(t)
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COST","name":"Upload cost"}`, http.StatusCreated)
@@ -220,9 +221,10 @@ func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, ar
 
 func uploadCostText(t *testing.T, p *dispatchProcess, issue, name, shape, text string) (string, time.Duration) {
 	t.Helper()
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	body := encodeJSON(t, map[string]any{"name": name, "content": text, "precondition": p.uploadBase(t, uploads, name)})
 	started := time.Now()
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
-		encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
 	took := time.Since(started)
 	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
 		t.Fatalf("upload %s (%s): %s", name, shape, answer)
@@ -380,13 +382,13 @@ func requireCostUpload(t *testing.T, server timedServer, artifactID string, shap
 	}
 }
 
-func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
+func uploadTimes(t *testing.T, builds []dispatchOptions, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
-	servers := make([]timedServer, len(binaries))
-	times := make([][]time.Duration, len(binaries))
-	for side, binary := range binaries {
-		servers[side] = startTimedServer(t, ctx, binary)
+	servers := make([]timedServer, len(builds))
+	times := make([][]time.Duration, len(builds))
+	for side, build := range builds {
+		servers[side] = startTimedServer(t, ctx, build)
 		times[side] = make([]time.Duration, len(shapes))
 	}
 	for index, shape := range shapes {
@@ -444,7 +446,7 @@ func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
-	times := uploadTimes(t, []string{base, head}, shapes)
+	times := uploadTimes(t, []dispatchOptions{{Binary: base, EarlierBuild: true}, {Binary: head}}, shapes)
 	atBase, atHead := times[0], times[1]
 	for index, shape := range shapes {
 		t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead[index], atBase[index])
@@ -484,13 +486,13 @@ func readingsCostShapes() []costShape {
 	}
 }
 
-func testUploadCosts(t *testing.T, shapes []costShape, measure func(*testing.T, []string, []costShape) [][]time.Duration) {
+func testUploadCosts(t *testing.T, shapes []costShape, measure func(*testing.T, []dispatchOptions, []costShape) [][]time.Duration) {
 	t.Helper()
 	for _, shape := range shapes {
 		t.Run(shape.name, func(t *testing.T) {
 			base := baseRelease(t)
 			head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
-			times := measure(t, []string{base, head}, []costShape{shape})
+			times := measure(t, []dispatchOptions{{Binary: base, EarlierBuild: true}, {Binary: head}}, []costShape{shape})
 			atBase, atHead := times[0][0], times[1][0]
 			t.Logf("%s: the upload took %s at this head and %s under the base release", shape.name, atHead, atBase)
 			if atHead > 2*atBase {
@@ -537,7 +539,7 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("find occurrence %d of %q in %s: %v", occurrence, anchor["quote"], artifactID, err)
 		}
 	}
@@ -682,7 +684,7 @@ func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, i
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("%s: find occurrence %d of %q: %v", shape.name, anchor["occurrence"], anchor["quote"], err)
 		}
 	}
@@ -737,13 +739,13 @@ func requireAnchorRowsKept(t *testing.T, side int, shape costShape, before, afte
 	}
 }
 
-func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
+func anchoredUploadTimes(t *testing.T, builds []dispatchOptions, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
-	servers := make([]timedServer, len(binaries))
-	times := make([][]time.Duration, len(binaries))
-	for side, binary := range binaries {
-		servers[side] = startTimedServer(t, ctx, binary)
+	servers := make([]timedServer, len(builds))
+	times := make([][]time.Duration, len(builds))
+	for side, build := range builds {
+		servers[side] = startTimedServer(t, ctx, build)
 		times[side] = make([]time.Duration, len(shapes))
 	}
 	for index, shape := range shapes {
@@ -805,7 +807,7 @@ func TestAnAnchoredReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
-	times := anchoredUploadTimes(t, []string{base, head}, shapes)
+	times := anchoredUploadTimes(t, []dispatchOptions{{Binary: base, EarlierBuild: true}, {Binary: head}}, shapes)
 	atBase, atHead := times[0], times[1]
 	for index, shape := range shapes {
 		t.Logf("%s, %d anchored comments: the upload took %s at this head and %s under the base release", shape.name, anchoredComments, atHead[index], atBase[index])

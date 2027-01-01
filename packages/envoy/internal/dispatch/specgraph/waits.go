@@ -3,6 +3,8 @@ package specgraph
 import (
 	"errors"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type Unit struct {
@@ -18,7 +20,7 @@ func unitsFault(units []Unit) string {
 		if u.ID == "" {
 			return fmt.Sprintf("unit %d has no id", i+1)
 		}
-		if !hasWord(u.ID) {
+		if !text.HasWordRune(u.ID) {
 			return fmt.Sprintf("unit %d: its id has no letter and no digit, so it names no unit", i+1)
 		}
 		if ids[u.ID] {
@@ -33,7 +35,7 @@ func unitsFault(units []Unit) string {
 				return fmt.Sprintf("unit %s: it sets no %s; a unit with none sets an empty list", quoted(u.ID), list.member)
 			}
 			for _, id := range list.ids {
-				if !hasWord(id) {
+				if !text.HasWordRune(id) {
 					return fmt.Sprintf("unit %s: %s holds %s, which names no %s", quoted(u.ID), list.member, quoted(id), list.what)
 				}
 			}

@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -44,27 +46,83 @@ type CreateAskInput struct {
 }
 
 // Create opens an ask on /api/v1.
-func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
+func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, keep asking.KeepOpened) {
 	var input CreateAskInput
 	if !h.decode(w, r, &input) {
 		return
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, nil)
+	opened, suggestions, ok := h.open(w, r, owner, input, nil, keep)
 	if !ok {
 		return
 	}
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+// ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
+// with what opened kept of the first answer.
+func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	if !h.mayRepeat(w, r, opened.Sent) {
+		return
+	}
+	caller, err := h.Kit.Caller(r)
+	var found asks.Answer
+	if err == nil {
+		found, err = h.Asks.Reads.Read(r.Context(), asks.Reader{Who: caller.Actor}, asks.Written(opened.Ask.ID))
+	}
+	if err == nil && len(found.Asks) == 0 {
+		err = NoAsk(opened.Ask.ID)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	opened.Ask = found.Asks[0].Ask
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
 		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
 	}, opened.Advice, suggestions))
 }
 
 // CreateV2 opens an ask on /api/v2.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput) {
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, keep asking.KeepOpened) {
 	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack)
+	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
 	if !ok {
 		return
 	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+// ReplayCreatedV2 is ReplayCreated for CreateV2.
+func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	if !h.mayRepeat(w, r, opened.Sent) {
+		return
+	}
+	written := h.NewWritten(r)
+	if err := written.ReadBack(r.Context(), h.Asks.Reads, opened.Ask.ID); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+// mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
+// named, as open decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as open does, not as a replay. sent comes from the kept answer, since a
+// repeat that waited for the first request has no body left to read.
+func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
+	_, _, err := h.Kit.Writer(r, sent)
+	if err != nil {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+		h.Kit.Refuse(w, r, err)
+	}
+	return err == nil
+}
+
+func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	written.people = opened.People
 	row, err := written.Row(r)
 	if err != nil {
@@ -74,7 +132,7 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, opened.Advice, suggestions))
 }
 
-func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
+func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
 	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
@@ -90,7 +148,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
-	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
 	if input.AskedOf != nil {
@@ -102,20 +160,12 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		}
 		ask.AskedOf = &login
 	}
-	if input.After != nil && input.Under == nil {
-		return refused(apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it"))
+	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
+		return refused(err)
 	}
-	if input.Under != nil || input.RespondsTo != nil {
-		if err := refuseUnderBeside(owner, input); err != nil {
+	if ask.Under != nil {
+		if ask.Under.Reader, err = h.Kit.UnderReader(r); err != nil {
 			return refused(err)
-		}
-		reader, err := h.Kit.UnderReader(r)
-		if err != nil {
-			return refused(err)
-		}
-		ask.Under = &asking.Under{After: input.After, RespondsTo: input.RespondsTo, Reader: reader}
-		if input.Under != nil {
-			ask.Under.Address = *input.Under
 		}
 	}
 	if owner.Missing != nil {
@@ -123,16 +173,35 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 			return refused(err)
 		}
 	}
-	opened, err := h.Asks.Open(r.Context(), ask, actor, read)
+	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
 	if err != nil {
-		return refused(err)
+		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
 	}
 	committed := h.Clock.Now()
-	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
+	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
 	return opened, offered(opened.Ask, committed), true
 }
 
-func refuseUnderBeside(owner Owner, input CreateAskInput) error {
+// UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
+// reader whose sight judges it, or nil where the request names none, or why its form is refused.
+func UnderOf(owner asking.Owner, input CreateAskInput) (*asking.Under, error) {
+	if input.After != nil && input.Under == nil {
+		return nil, apicode.Refuse(apicode.InvalidAsk, "after places the ask among the nodes under its under: send under with it")
+	}
+	if input.Under == nil && input.RespondsTo == nil {
+		return nil, nil
+	}
+	if err := refuseUnderBeside(owner, input); err != nil {
+		return nil, err
+	}
+	under := &asking.Under{After: input.After, RespondsTo: input.RespondsTo}
+	if input.Under != nil {
+		under.Address = *input.Under
+	}
+	return under, nil
+}
+
+func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	member := "under"
 	if input.Under == nil {
 		member = "responds_to"

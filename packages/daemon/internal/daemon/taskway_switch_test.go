@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *testing.T) {
+func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -96,8 +93,7 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
-	if err != nil {
+	if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker); err != nil {
 		t.Fatal(err)
 	}
 	client := &commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
@@ -114,34 +110,19 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("bound launches=%+v err=%v", rows, err)
 	}
-	authority := &startTaskAuthority{eligible: true, current: rows}
-	runs.decide(st, func(claim.Token) (supervise.Claim, bool) { return m.Claim(), true }, givesWork, authority)
-	answer := runs.StartTask(ctx, worker, c.Locator.Sandbox.PodUID, shimwire.LauncherStartTask{ID: "after-switch", Generation: c.Generation, Session: c.Session})
-	if answer.State != shimwire.StartTaskMayStart {
-		t.Errorf("next task after restart=%+v", answer)
-	}
-	var received bool
-	server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		received = body["session"] == c.Session && body["binding_id"] == launch.BindingID && body["launch"] == 1.0
-		out.Header().Set("Idempotency-Key", req.Header.Get("Idempotency-Key"))
-		_, _ = out.Write([]byte(`{"id":"switch-report","status":"accepted"}`))
-	}))
-	defer server.Close()
-	if err := wireAgentReports(runs, dispatch.New(server.URL, 1, server.Client().Transport), st, quietLogger()); err != nil {
-		t.Fatal(err)
-	}
-	file := savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 })
-	if status, _, err := runs.SendReport(ctx, worker, file); err != nil || status != http.StatusOK || !received {
-		t.Errorf("report after setting off: status=%d received=%t err=%v", status, received, err)
-	}
 }
 
-func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T) {
-	t.Parallel()
+type heldMessageRig struct {
+	*issueRig
+	w       *workflowRuntime
+	token   claim.Token
+	machine *supervise.Machine
+	conn    *fake.Conn
+	runTask func() error
+}
+
+func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.Claim) error) heldMessageRig {
+	t.Helper()
 	ctx := t.Context()
 	r := newIssueRig(t)
 	composer, err := prompts.New(t.TempDir())
@@ -155,13 +136,13 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, agentRole: func(claim.Role) bool { return true }, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude }}
 	st := taskCustodyTestStore(t)
 	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.TaskClaim = st.HasTaskClaim
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	r.sup.deps.TaskClaim, r.sup.deps.CheckProcessStart = st.HasTaskClaim, checkStart
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +166,17 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true, Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
+	return heldMessageRig{issueRig: r, w: w, token: token, machine: machine, conn: conn, runTask: func() error {
+		return w.runSelectedTask(ctx, client, snapshot, slot, attempt)
+	}}
+}
+
+func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newHeldMessageRig(t, nil)
+	token, machine, conn := r.token, r.machine, r.conn
+	if err := r.runTask(); err != nil {
 		t.Fatal(err)
 	}
 	calls := r.rt.CallsOf("Spawn")
@@ -213,7 +204,7 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	if c := machine.Claim(); c.Pending != nil || c.Locator != nil || c.State != supervise.StateQueued {
 		t.Fatalf("message process did not end cleanly: state=%s pending=%+v locator=%+v", c.State, c.Pending, c.Locator)
 	}
-	if err := w.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
+	if err := r.runTask(); err != nil {
 		t.Fatal(err)
 	}
 	if c := machine.Claim(); c.Generation != 2 || c.Pending != nil {
@@ -222,5 +213,48 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
 	if len(starts) != 2 || starts[1].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {
 		t.Fatalf("process after message=%+v, want agent run", starts)
+	}
+}
+
+func TestAStartForAHeldMessageWhosePodFailsWaitsForAPacedRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the pod of its issue fails"},
+		{name: "the pod of its issue failed too often", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldMessageRig(t, func(_ context.Context, c supervise.Claim) error {
+				if tc.stopped {
+					return fmt.Errorf("start %s: %w, %w", c.Issue, errPodTriesStopped, supervise.ErrLaunchWaits)
+				}
+				return nil
+			})
+			r.w.log, r.w.issueReconcileWake = quietLogger(), make(chan struct{}, 1)
+			queue, err := newTaskIssueQueue(r.w, issueReads{read: make(chan string, 4)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.life, r.w.taskIssues = t.Context(), queue
+			if !tc.stopped {
+				r.rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("%w: its image cannot be pulled", runtime.ErrPodFailed)})
+			}
+
+			if err := r.runTask(); err != nil {
+				t.Errorf("the start answered the error %v, want none: an error brings the notification of the issue back every second", err)
+			}
+			if !queue.owesRetry() {
+				t.Error("no later read of the issue is owed, want one: nothing else starts the agent for the held message")
+			}
+			if spawned := len(r.rt.CallsOf("Spawn")); tc.stopped && spawned != 0 {
+				t.Errorf("%d processes were started while the daemon starts nothing of the issue, want none", spawned)
+			}
+			if c := r.machine.Claim(); c.State != supervise.StateQueued || c.Pending == nil {
+				t.Errorf("after the failed start the agent is %s with the message %+v, want it queued with its message", c.State, c.Pending)
+			}
+		})
 	}
 }

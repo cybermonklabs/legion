@@ -7,41 +7,23 @@ import (
 
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const DeliveryCauseExpiryForTest = deliveryCauseExpiry
-
-var DeliveryColorCountsForTest = deliveryColorCounts
-
-var DeliveryColorFacetsForTest = deliveryColorFacets
-
-var DeliveryFacetCountsForTest = deliveryFacetCounts
-
-const DeliveryFlagsSourceNoneForTest = deliveryFlagsSourceNone
-
-type DeliveryFreshnessVerdictForTest = deliveryFreshnessVerdict
-
-func DeliveryFreshnessVerdictLastErrorForTest(v *deliveryFreshnessVerdict) *string {
-	return v.lastError
-}
-
-func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
+var DeliveryHubEventPageForTest = (*DeliveryHub).eventPage
 
 func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
-func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
-
-func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
+func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.Running }
 
 type DeliveryLiveConnForTest = deliveryLiveConn
 
@@ -49,100 +31,29 @@ func DeliveryLiveEncodedRevsForTest(v *deliveryLiveEncoded) DeliveryLiveRevs { r
 
 var DeliveryLiveEncodedSnapshotForTest = deliveryLiveEncoded.snapshot
 
-type DeliveryLiveSpecForTest = deliveryLiveSpec
-
-var DeliveryMeasuresComputeForTest = deliveryMeasuresCompute
-
-type DeliveryMeasuresResponseForTest = deliveryMeasuresResponse
-
-const DeliveryNoSessionForTest = deliveryNoSession
-
-var DeliveryPipelineComputeForTest = deliveryPipelineCompute
-
-type DeliveryPipelinePRChecksForTest = deliveryPipelinePRChecks
-
-type DeliveryPipelineResponseForTest = deliveryPipelineResponse
-
-func DeliveryPopulationApplyRunsForTest(v *deliveryPopulation) []delivery.DeliveryRun {
-	return v.applyRuns
-}
-
-type DeliveryPopulationFieldsForTest struct {
-	Prs         []delivery.DeliveryPullRequest
-	WindowRuns  []delivery.DeliveryRun
-	WithWaiting bool
-}
-
-func DeliveryPopulationJobsByRunForTest(v *deliveryPopulation) *map[int64][]delivery.DeliveryRunJob {
-	return &v.jobsByRun
-}
-
-var DeliveryPopulationNarrowedToForTest = deliveryPopulation.narrowedTo
-
-func DeliveryPopulationWaitingForTest(v *deliveryPopulation) []delivery.DeliveryPullRequest {
-	return v.waiting
-}
-
-func DeliveryPopulationWindowJobsForTest(v *deliveryPopulation) *map[int64][]delivery.DeliveryRunJob {
-	return &v.windowJobs
-}
-
-func DeliveryPopulationWindowRunsForTest(v *deliveryPopulation) []delivery.DeliveryRun {
-	return v.windowRuns
-}
-
-var DeliveryReconciledSourcesForTest = deliveryReconciledSources
-
-const DeliveryReworkValueForTest = deliveryReworkValue
-
-type DeliveryRowForTest = deliveryRow
-
-func DeliveryRowValuesForTest(v *deliveryRow) map[string][]string { return v.values }
-
-type DeliverySelectionForTest = deliverySelection
-
-const DeliveryStaleAfterForTest = deliveryStaleAfter
-
-var DeliveryTimelineComputeForTest = deliveryTimelineCompute
-
-type DeliveryTimelineWithMeasuresForTest = deliveryTimelineWithMeasures
-
-func DeliveryViewBodyForTest(v *deliveryView) *deliveryLiveEncoded { return v.body }
-
-func DeliveryViewExpiryForTest(v *deliveryView) time.Time { return v.expiry }
-
-type DeliveryViewFieldsForTest struct {
-	Issues map[string]struct{}
-	Spec   deliveryLiveSpec
-}
-
-func DeliveryViewHeardSessionsForTest(v *deliveryView) map[string]string { return v.heardSessions }
-
-func DeliveryViewIssuesForTest(v *deliveryView) map[string]struct{} { return v.issues }
-
-func DeliveryViewReadingForTest(v *deliveryView) bool { return v.reading }
-
-var DeliveryViewTouchedByForTest = (*deliveryView).touchedBy
-
 var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
 
 var DiffDeliveryBodyForTest = diffDeliveryBody
 
-func HolderLivenessFetchedForTest(v *holderLiveness) bool { return v.fetched }
+type HubEventLogForTest = hubEventLog
 
-func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
+func HubEventLogPositionForTest(v *hubEventLog) *int64 { return &v.position }
 
-func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
-
-func HubGenerationKnownForTest(v *hubGeneration) bool { return v.known }
+func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
 
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
-func HubGenerationSentForTest(v *hubGeneration) deliveryFreshnessVerdict { return v.sent }
-
 func HubGenerationWakeWorkForTest(v *hubGeneration) chan struct{} { return v.wakeWork }
 
-var IssueComponentsEqualForTest = issueComponentsEqual
+type HubHeardForTest = hubHeard
+
+type HubInboxFieldsForTest struct {
+	Filled chan struct{}
+}
+
+var HubInboxRetryEventsForTest = (*hubInbox).retryEvents
+
+var HubInboxTakeForTest = (*hubInbox).take
 
 type LegionBoardColumnForTest = legionBoardColumn
 
@@ -162,52 +73,13 @@ type LegionBoardWaitingForTest = legionBoardWaiting
 
 var LiveHeartbeatForTest = liveHeartbeat
 
-func NewDeliveryPopulationForTest(f DeliveryPopulationFieldsForTest) *deliveryPopulation {
-	return &deliveryPopulation{prs: f.Prs, windowRuns: f.WindowRuns, withWaiting: f.WithWaiting}
-}
-
-var NewDeliveryRowForTest = newDeliveryRow
-
-func NewDeliveryViewForTest(f DeliveryViewFieldsForTest) *deliveryView {
-	return &deliveryView{issues: f.Issues, spec: f.Spec}
-}
+func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }
 
 func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legionBoardPopulation {
 	return &legionBoardPopulation{cards: f.Cards, project: f.Project, telemetry: f.Telemetry}
 }
 
-func NewPipelinePopulationForTest(f PipelinePopulationFieldsForTest) *pipelinePopulation {
-	return &pipelinePopulation{checks: f.Checks, deploys: f.Deploys}
-}
-
-func NewUndeliveredDocumentForTest(f UndeliveredDocumentFieldsForTest) *undeliveredDocument {
-	return &undeliveredDocument{Id: f.Id, IssueKey: f.IssueKey, Kind: f.Kind, Primary: f.Primary, Project: f.Project, Slug: f.Slug}
-}
-
-func NewUndeliveredEventForTest(f UndeliveredEventFieldsForTest) *UndeliveredEvent {
-	return &UndeliveredEvent{ArtifactID: f.ArtifactID, Document: f.Document, EventType: f.EventType, IssueKey: f.IssueKey, PostID: f.PostID, WrittenAt: f.WrittenAt}
-}
-
-var NextExpiryForTest = nextExpiry
-
-var OptionalDeployJobTimingForTest = optionalDeployJobTiming
-
-var PipelineNextExpiryForTest = pipelineNextExpiry
-
-type PipelinePopulationFieldsForTest struct {
-	Checks  delivery.RunsWithJobs
-	Deploys delivery.RunsWithJobs
-}
-
-var PipelinePopulationNarrowedToForTest = pipelinePopulation.narrowedTo
-
-var ProjectOwnerForTest = ProjectOwner
-
 var ProvesServiceAloneForTest = provesServiceAlone
-
-func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
-
-func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string
@@ -218,17 +90,15 @@ type UndeliveredDocumentFieldsForTest struct {
 	Slug     string
 }
 
-type UndeliveredEventFieldsForTest struct {
-	ArtifactID *string
-	Document   undeliveredDocument
-	EventType  string
-	IssueKey   *string
-	PostID     string
-	WrittenAt  time.Time
-}
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
 
-type UndeliveredEventForTest = UndeliveredEvent
+func SweepCutoffAtForTest(v *SweepCutoff) time.Time { return v.At }
 
-var UndeliveredEventNameForTest = UndeliveredEvent.Name
+func SweepCutoffClockOfForTest(v SweepCutoff) clock.Clock { return v.Clock }
 
-var WriteIssueAdvancesForTest = writeIssueAdvances
+type SweepCutoffForTest = SweepCutoff
+
+var SweepCutoffFromForTest = SweepCutoffFrom
+
+type SweepCutoffKeyForTest = SweepCutoffKey

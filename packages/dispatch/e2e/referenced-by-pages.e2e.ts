@@ -6,7 +6,7 @@
  *  rows it was asked for, also when it is closed and opened again during that read, and offers
  *  Retry, which reads up to them, when a page of that read fails; and a count newer than the pages
  *  held, which Show more names, whose press past the held rows reads the pages again and goes
- *  when they hold no further row. The time each step of the click takes is
+ *  when they hold no further row. What each step of the click waits for on the page's clock is
  *  e2e/referenced-by-clocks.e2e.ts's.
  *
  *  @stack real The server decides which of the issue's links the first page holds, for the surface
@@ -18,7 +18,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { createMessage } from "./api";
+import { createMessage, putProjectAccessPerson } from "./api";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { issueRead, openDetails, viewportAt } from "./issue-page";
 import {
@@ -37,6 +37,7 @@ import {
   type WholeEdge,
   widthOf,
 } from "./referenced-by-seed";
+import { atRest, topsOf } from "./settled";
 import {
   type Browser,
   expect,
@@ -638,5 +639,61 @@ test("the new page's Show more under a count one row above every page held reads
       `${PROPERTY_LABELS.referenced_by} (${rows.length})`
     );
     expect(reads.slice(readsBefore), "the press read a page more than once").toEqual(pagesHeld);
+  });
+});
+
+function linkOfRow(row: Locator): Locator {
+  return row.locator("xpath=ancestor::*[@data-reference-card]").getByRole("link").first();
+}
+
+async function readAgainForAnAccessChange(page: Page, drawn: Locator): Promise<void> {
+  const pages = await holdRequests(page, "GET", /reference-rows/u, readsAPage);
+  await putProjectAccessPerson("PRIV", "bob@example.com", { login: "alice" });
+  await expect(drawn, "the change of access dropped no row").toHaveCount(0);
+  await pages.release();
+}
+
+// SLOW(>=2s): fifty links seeded, a list read again after a change of access.
+test("the row of the new page's Referenced by that holds the keyboard focus has it again, where it stood on the screen, once the list is read again after a change of access @phone", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await asAliceInDetails(browser, testInfo, async ({ drawn, page, seeded }) => {
+    await (await listControl(page, seeded, "details")).click();
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    const link = linkOfRow(drawn.nth(PAGE_ROWS - 5));
+    await link.focus();
+    await expect(link).toBeInViewport();
+    const before = await atRest("the page", () => topsOf(link));
+
+    await readAgainForAnAccessChange(page, drawn);
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await expect(link, "the focus did not come back to its row").toBeFocused();
+    await expect
+      .poll(() => topsOf(link), { message: "the row with the focus left its place on the screen" })
+      .toEqual(before);
+  });
+});
+
+// SLOW(>=2s): fifty links seeded, a list read again after a change of access.
+test("the new page stays where its reader wheeled to, away from the row of Referenced by that holds the focus, once the list is read again after a change of access", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
+    await (await listControl(page, seeded, "details")).click();
+    await readEveryPage({ drawn, more, rows });
+    const link = linkOfRow(drawn.nth(4));
+    await link.focus();
+    await link.hover();
+    await page.mouse.wheel(0, 1000);
+    await expect(link, "the wheel did not leave the row with the focus").not.toBeInViewport();
+    const theirs = () => topsOf(drawn.nth(PAGE_ROWS));
+    const before = await atRest("the page", theirs);
+
+    await readAgainForAnAccessChange(page, drawn);
+    await expect(drawn).toHaveCount(rows.length);
+    await expect(link, "the focus did not come back to its row").toBeFocused();
+    await expect.poll(theirs, { message: "the page left the place of its reader" }).toEqual(before);
   });
 });

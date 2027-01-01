@@ -53,11 +53,13 @@ func TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart(t *testin
 
 	now := time.Now().UTC()
 	oldContract := api.DaemonAPIVersion() - 1
+	// A next task waits behind the worker's turn, so a refresh is owed, and the turn holds it.
+	// Without owed work the lane moves no process, so nothing is held and no notice goes out.
 	stale := supervise.Claim{
 		Token: worker, Project: project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateWorking, Session: "ses_implementer",
 		SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"), PluginContract: oldContract,
-		Locator: pluginTestLocator(worker), LastTurnStart: now,
+		Locator: pluginTestLocator(worker), LastTurnStart: now, Pending: owedTask(worker),
 	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{
 		Key: issue, Tree: issue, Project: cfg.Project, Repo: "acme/widgets", GitHubRepo: "acme/widgets",

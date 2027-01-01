@@ -3,11 +3,11 @@
 # must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
 --- a/packages/envoy/internal/cipher/natscallout/metrics.go
 +++ b/packages/envoy/internal/cipher/natscallout/metrics.go
-@@ -43,7 +43,6 @@
+@@ -44,7 +44,6 @@
  	{ReadToken, []ReadResult{ReadOK, NoAnswer, BadRow}},
  	{ReadStopRecord, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
  	{ReadPath, []ReadResult{ReadOK, NoAnswer, BadRow}},
 -	{ReadProjectList, []ReadResult{ReadOK, NoAnswer}},
  	{ReadLabelKey, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
+ 	{ReadEnd, []ReadResult{ReadOK, NoAnswer}},
  }
- 

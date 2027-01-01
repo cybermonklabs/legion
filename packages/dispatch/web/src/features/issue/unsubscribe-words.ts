@@ -4,10 +4,11 @@ import { sessionPart } from "../refs/AgentName";
 import {
   endedWithoutVerdict,
   type RetryWords,
+  retryCanHelp,
   retryNote,
   SendInterruptedError,
 } from "../writes/keyed-write";
-import { DEFAULT_MADE, notSentSendNote } from "../writes/write-words";
+import { DEFAULT_MADE, lastAnswerText, notSentSendNote } from "../writes/write-words";
 
 export const UNSUBSCRIBE = "Unsubscribe";
 
@@ -15,7 +16,7 @@ export const UNSUBSCRIBE_SENDING = "Requesting…";
 
 export const UNSUBSCRIBE_REQUESTED = "Unsubscribe requested";
 
-export const UNSUBSCRIBE_REQUESTED_NOTE = `${UNSUBSCRIBE_REQUESTED}. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.`;
+export const UNSUBSCRIBE_REQUESTED_NOTE = `${UNSUBSCRIBE_REQUESTED}: the agent's program has not confirmed it yet. If this stays, restart the agent with an up-to-date plugin. A plugin that can confirm requests acts on yours when it starts. If it still stays, ask the agent. If the agent never comes back, you need do nothing.`;
 
 export const UNSUBSCRIBE_NOT_TAKEN = "Could not request the unsubscribe.";
 
@@ -64,9 +65,11 @@ export function unsubscribeFailure(error: unknown): string {
   if (error instanceof SendInterruptedError) {
     return notSentSendNote({ made: DEFAULT_MADE, what: "your unsubscribe request" });
   }
-  return error instanceof Error && endedWithoutVerdict(error)
-    ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)}`
-    : UNSUBSCRIBE_NOT_TAKEN;
+  if (!(error instanceof Error) || !endedWithoutVerdict(error)) return UNSUBSCRIBE_NOT_TAKEN;
+  const next = retryCanHelp(error)
+    ? retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)
+    : lastAnswerText(error.message);
+  return `Your unsubscribe request may have been saved. ${next}`;
 }
 
 type SubscriptionEvent = Extract<

@@ -1,0 +1,14 @@
+# nats-cut-right-retired-login-without-its-row: a machine login that is retired leaves no ended right, so its connections stay until their logins end.
+# package: ./cmd/cipherd/
+# must fail: TestARevokedRightIsCutWithinTenSeconds/a-retired-login
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -1065,7 +1065,7 @@
+ 	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
+ 		return fmt.Errorf("end the credential's access tokens: %w", err)
+ 	}
+-	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
++	return nil
+ }
+ 
+ const jtiRetentionMargin = time.Minute

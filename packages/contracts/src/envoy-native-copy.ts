@@ -5,6 +5,7 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
+  LOGIN_PROJECTS_PREFIX,
   listedWord,
   plainTextMaxBytes,
   readFormObject,
@@ -19,7 +20,19 @@ import {
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
-export const COPY_PUBLISHERS = ["agent", "dispatch", "github", "envoy", "legion-daemon"] as const;
+export const COPY_PROTECTED_PROJECTS_MAX = 1_024;
+export const COPY_SOURCE_PROJECTS_MAX = 128;
+export const COPY_PUBLISHERS = [
+  "agent",
+  "dispatch",
+  "github",
+  "envoy",
+  "legion-daemon",
+  "program",
+  "slack",
+  "whatsapp",
+  "ghostwispr",
+] as const;
 export type CopyPublisher = (typeof COPY_PUBLISHERS)[number];
 export const COPY_KINDS = [...SESSION_MAIL_COPY_KINDS, SESSION_LIVE_GAP] as const;
 export type CopyKind = (typeof COPY_KINDS)[number];
@@ -31,8 +44,11 @@ export const FANOUT_GAP_REASONS = [
   "chain_not_readable",
   "subagent_mail_before_list",
   "row_lost",
+  "copy_missing",
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
+
+export const FIRST_SUBJECT_UNKNOWN = "unknown";
 
 interface HeaderField extends FormField {
   readonly header: string;
@@ -112,6 +128,15 @@ export const COPY_HEADER_FIELDS = [
     zero: "calls v58 lines 99, 401",
     doc: "The change by which the session came to this path when fan-out wrote the entry.",
   },
+  {
+    name: "first_subject",
+    go: "FirstSubject",
+    header: "Envoy-First-Subject",
+    kind: "subject",
+    optional: true,
+    absentWith: ["kind", SESSION_LIVE_GAP],
+    doc: "The subject under which the copy's message was first stored, where its subject in the log is another one. It is the word unknown where fan-out finds that the message was handed over but not from which subject.",
+  },
 ] as const satisfies readonly HeaderField[];
 
 const HEADER_FORMS = { CopyHeader: COPY_HEADER_FIELDS } as const satisfies Forms;
@@ -120,13 +145,19 @@ type SourceField = Extract<
   (typeof COPY_HEADER_FIELDS)[number],
   { readonly absentWith: readonly unknown[] }
 >["name"];
+type OptionalField = Extract<
+  (typeof COPY_HEADER_FIELDS)[number],
+  { readonly optional: true }
+>["name"];
+type MessageHeader = Required<Omit<HeaderFields, OptionalField>> &
+  Pick<HeaderFields, OptionalField>;
 
 export type CopyHeader =
-  | Required<HeaderFields>
+  | MessageHeader
   | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: typeof SESSION_LIVE_GAP });
 
 export type WrittenCopyHeader =
-  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
+  | (MessageHeader & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
   | (Omit<HeaderFields, SourceField | "kind"> & {
       readonly kind: typeof SESSION_LIVE_GAP;
     } & { readonly [F in SourceField]?: never });
@@ -164,32 +195,21 @@ export function copyHeaderLines(header: WrittenCopyHeader): NativeHeaders {
 
 const HEADER_FIELDS: readonly HeaderField[] = COPY_HEADER_FIELDS;
 
-function gapHolding(): readonly [field: string, word: string] {
-  const holding = HEADER_FIELDS.find((field) => field.absentWith !== undefined)?.absentWith;
-  if (holding === undefined) throw new Error("no copy header field is absent with a word");
-  return holding;
-}
-
-function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): number {
+function headerBlockMaxBytes(kind: CopyKind): number {
   return HEADER_FIELDS.reduce((bytes, field) => {
-    const absent = field.absentWith;
-    if (holding !== undefined && absent?.[0] === holding[0] && absent[1] === holding[1])
-      return bytes;
-    const value =
-      holding !== undefined && field.name === holding[0]
-        ? holding[1].length
-        : plainTextMaxBytes(field, "written");
+    if (field.absentWith?.includes(kind)) return bytes;
+    const value = field.name === "kind" ? kind.length : plainTextMaxBytes(field);
     return bytes + field.header.length + ": \r\n".length + value;
   }, "NATS/1.0\r\n\r\n".length);
 }
 
-export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes();
-export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(gapHolding());
+export const COPY_HEADER_BLOCK_MAX_BYTES = Math.max(...COPY_KINDS.map(headerBlockMaxBytes));
+export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(SESSION_LIVE_GAP);
 
 const FIRST_AT = {
   name: "first_at",
   go: "FirstAt",
-  kind: "ms",
+  kind: "int",
   doc: "When the message was first published, in milliseconds since 1970.",
 } as const;
 
@@ -231,6 +251,21 @@ export const COPY_WIRE_FORMS = {
       doc: "The message's project, empty for one of none.",
     },
     {
+      name: "protected_projects",
+      go: "ProtectedProjects",
+      kind: "protected_projects",
+      max: COPY_PROTECTED_PROJECTS_MAX,
+      doc: `What the message asks of whoever gets its text, beside what its own project asks. Every entry has to hold. A project key is a private project, or one being prepared, that protects the message's item: the receiver must see it. One entry at most is "${LOGIN_PROJECTS_PREFIX}" with project keys behind it, sorted, each once, and with commas between them: the receiver's login must name at least one of them, public or private, and no login fulfils "${LOGIN_PROJECTS_PREFIX}" alone. The entries are sorted by their bytes, each once, with at most ${COPY_PROTECTED_PROJECTS_MAX} keys over all of them, and there are none where nothing is asked. They stand here because the body is without them, and no session is shown them.`,
+    },
+    {
+      name: "source_projects",
+      go: "SourceProjects",
+      kind: "project_keys",
+      max: COPY_SOURCE_PROJECTS_MAX,
+      optional: true,
+      doc: `The projects of what the text speaks of without naming a project: the results of a check, and changed references whose address shows none. Public projects stand here too, sorted by their bytes, each once. The field stands only where fan-out knew the project of every such result and reference that it left in the text. A receiver who sees every project here gets them all, and any other gets none of them. Without the field nobody knows the projects, so only a receiver from whom nothing is hidden gets them.`,
+    },
+    {
       name: "body",
       go: "Body",
       kind: "envelope",
@@ -262,14 +297,28 @@ export const COPY_WIRE_FORMS = {
       go: "LastLostLogSeq",
       kind: "uint",
       optional: true,
-      absentWith: ["reason", "subagent_mail_before_list"],
-      doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.",
+      absentWith: ["reason", "subagent_mail_before_list", "copy_missing"],
+      doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list or copy_missing.",
+    },
+    {
+      name: "log_seq",
+      go: "LogSeq",
+      kind: "uint",
+      onlyWith: ["reason", "copy_missing"],
+      doc: "The log number of the one message whose copy is missing, under the entry's Envoy-Log-Id.",
+    },
+    {
+      name: "log_time",
+      go: "LogTime",
+      kind: "time",
+      onlyWith: ["reason", "copy_missing"],
+      doc: "When the log stored that message, in nanoseconds since 1970.",
     },
     {
       name: "since",
       go: "Since",
-      kind: "ms",
-      doc: "Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the gap is written (calls v77).",
+      kind: "int",
+      doc: "Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the gap is written (calls v77), and for copy_missing, when the log stored the message.",
     },
   ],
 } as const satisfies Forms;

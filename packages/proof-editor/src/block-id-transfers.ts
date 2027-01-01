@@ -7,15 +7,9 @@ import {
 import type { Transaction } from "@milkdown/kit/prose/state";
 import { ReplaceAroundStep, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { blockIdOf, withKeptIds } from "./editor/schema/block-ids";
-import {
-  type Arrival,
-  arrivingIn,
-  cuttingIn,
-  type OpenCut,
-  removedHolders,
-  transferOf,
-} from "./transfers";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { withKeptIds } from "./editor/schema/kept-block-ids";
+import { type Arrival, arrivingIn, cuttingIn, type OwnCut, transferOf } from "./transfers";
 import { undrawnBlockIds } from "./undrawn-blocks";
 
 export type ChangedNodes = (f: (node: ProseMirrorNode, pos: number) => void) => void;
@@ -51,11 +45,11 @@ interface RecordedCut {
   readonly emptied: ReadonlySet<string>;
 }
 
-const recordedCuts = new WeakMap<OpenCut, RecordedCut>();
+const recordedCuts = new WeakMap<OwnCut, RecordedCut>();
 
 export function recordCut(
   tr: Transaction,
-  cut: OpenCut,
+  cut: OwnCut,
   before: ChangedNodes,
   undrawn: ReadonlySet<string>
 ): void {
@@ -88,7 +82,7 @@ export function heldBeforeArrival(
     if (wrote === 0 || (counts.get(id) ?? 0) !== here) return false;
     held ??= holdersIn(before, written);
     if (!plainText) return !held.has(id);
-    return removedHolders([id], held, new Map([[id, here - wrote]])).has(id);
+    return (held.get(id) ?? 0) > here - wrote;
   };
 }
 

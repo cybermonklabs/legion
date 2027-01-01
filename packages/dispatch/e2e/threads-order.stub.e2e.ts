@@ -1,7 +1,7 @@
 /** @stack stub
  *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
- *  answer: an ask's own thread in the reading pane, with the fold and the reply box the chosen
- *  order places.
+ *  answer: an ask's own thread in the reading pane, with the fold the chosen order places and
+ *  the reply box the card holds in its foot in either order.
  *
  *  The fixture puts another ask above the one the test opens. The test exercises the reader's
  *  order stored in the browser. The document block, margin and anchored comment threads in
@@ -10,13 +10,14 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Body } from "../web/src/api/paths";
+import { answers, type Endpoint, UnmodelledRequest } from "./fake/endpoint";
+import { issueEndpoints } from "./fake/endpoints/issues";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { threadEndpoints } from "./fake/endpoints/threads";
+import { agentSession, askThread, person, project } from "./fake/world";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
-import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
-import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { agentSession, askThread, person, project } from "./stub/fixtures/world";
 import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "./threads-order";
 
 const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
@@ -124,7 +125,7 @@ async function openTarget(page: Page) {
   return targetThread;
 }
 
-const endpoints = [...shellEndpoints, ...threadEndpoints];
+const endpoints = [...shellEndpoints, ...threadEndpoints, ...issueEndpoints];
 const askTest = fixtured(
   [
     ...endpoints,
@@ -141,7 +142,21 @@ askTest("an ask's thread folds and places its box by the chosen order", async ({
     await page.goto("/");
     await setThreadOrder(page, order);
     const thread = await openTarget(page);
-    expect(await verticalOrder(foldParts(thread, 4)), order).toEqual(expected);
+    const { box: threadBox, ...threadParts } = foldParts(thread, 4);
+    expect(await verticalOrder(threadParts), order).toEqual(
+      expected.filter((part) => part !== "box")
+    );
+    await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
+    const box = inboxPane(page)
+      .locator("article[data-ask-card]")
+      .filter({ has: page.getByTestId(`thread-${ASK_ID}`) })
+      .getByRole("textbox", { name: "Reply" });
+    await expect(box, `${order}: the card's Reply boxes`).toHaveCount(1);
+    await expect(box, order).toBeVisible();
+    expect(
+      await box.evaluate((held) => held.closest("[data-held-foot]") !== null),
+      `${order}: its box stands in the foot held at the column's bottom`
+    ).toBe(true);
   }
   await expectReadMark(marks, 204);
 });
@@ -161,6 +176,7 @@ unreadAskTest(
     for (const place of [1, 2]) {
       await expect(thread.getByText(REPLIES[place - 1] ?? "")).toHaveCount(0);
     }
+    await thread.getByText(REPLIES.at(-1) ?? "").scrollIntoViewIfNeeded();
     await expectReadMark(marks, 503);
   }
 );

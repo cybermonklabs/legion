@@ -1,4 +1,17 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The live test drives the guard on the memory of its own container (live_test.go).
+# Ordinary runs skip it unless the live-test opt-in is set.
+# keep
+LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
+
+# The guard runs these scenarios on fixture files in memoryguard_live_scenarios_test.
+# keep
+LIVE_SCENARIO_TESTS = [
+    "TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses",
+    "TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent",
+]
 
 go_library(
     name = "memoryguard",
@@ -36,6 +49,7 @@ go_test(
         "guest_linux_test.go",
         "guest_processes_test.go",
         "guest_test.go",
+        "live_scenarios_test.go",
         "live_test.go",
         "memoryguard_sim_test.go",
         "memoryguard_test.go",
@@ -43,9 +57,15 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LIVE_SCENARIO_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
+    shards = 1,  # keep
+    shared_inner = True,
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/shimwire",
@@ -60,4 +80,44 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# A pull request's ci runs small tests alone, and memoryguard_test is medium.
+go_test_part(
+    name = "memoryguard_live_scenarios_test",
+    size = "small",
+    timeout = "short",
+    of = "memoryguard_test",
+    args = [
+        "-test.run",
+        anchored(LIVE_SCENARIO_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+)
+
+# On demand: build memoryguard_live_binary and run it with -test.run=^TestMemoryGuardLiveSandbox$
+# in a dedicated gVisor container with a cgroup v1 memory limit, python3,
+# LEGION_MEMORY_GUARD_LIVE=1, and the scenario settings from live_test.go.
+# keep
+go_test_by_hand(
+    name = "memoryguard_live",
+    of = "memoryguard_test",
+    tests = LIVE_TESTS,
+)
+
+go_test_part(
+    name = "memoryguard_real_child_test",
+    size = "small",
+    of = "memoryguard_test",
+    args = [
+        "-test.run",
+        "^TestGuestRaisesARealChild$$",
+    ],
+    deadline = 50,
+    shared = True,
+    tags = [
+        "no-remote",
+        "x86_64",
+    ],
 )

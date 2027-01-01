@@ -1,0 +1,103 @@
+package omprpc
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const inputHold = `export default function (pi) {
+  let started = () => {};
+  pi.on("agent_start", () => started());
+  pi.on("input", async (event, ctx) => {
+    if (!event.text.includes("Wait in the hook")) return;
+    const another = new Promise((resolve) => { started = resolve; });
+    ctx.ui.notify("input held");
+    await another;
+  });
+}
+`
+
+func TestAPromptTheRealOMPDropsRanNoTurn(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	provider := modelfake.Start(t, modelfake.Options{})
+	provider.Script(
+		modelfake.Rule{Contains: []string{"Another message."}, Turn: modelfake.Turn{Text: "done"}},
+		modelfake.Rule{Contains: []string{"Take a long turn."}, Turn: modelfake.Turn{Hold: "the long turn"}},
+	)
+	dir := testbin.OMPDirForChild(t)
+	home, hook := filepath.Join(dir, "home"), filepath.Join(dir, "hold.js")
+	testbin.OMPHome(t, omp, home)
+	testbin.WriteOMPFakeModel(t, home, provider.BaseURL(modelfake.Chat, ""), "")
+	if err := os.WriteFile(hook, []byte(inputHold), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := "http://" + testport.Refused(t)
+	c, err := Start(Spec{Path: omp,
+		Args: []string{"--mode", "rpc", "--model", testbin.OMPFakeModel, "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
+			"--no-skills", "--no-rules", "--no-context-files", "--no-lsp"},
+		Env: append(testbin.OMPEnviron(home), "TMPDIR="+dir, "PI_NO_TITLE=1", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1"),
+		Dir: dir, Start: procgroup.NoReaper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	ctx := testwait.Context(t)
+	if _, err := c.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	event := func(what string, into any, is func() bool) {
+		t.Helper()
+		for {
+			frame := testwait.Receive(t, what, c.Events())
+			if frame.Type == "" {
+				t.Fatalf("Oh My Pi exited before %s: %s", what, c.Stderr())
+			}
+			if frame.Decode(into) == nil && is() {
+				return
+			}
+		}
+	}
+
+	if _, err := c.Prompt(ctx, "Take a long turn."); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the long turn's model request", func() bool { return provider.Held("the long turn") == 1 })
+	if _, err := c.Call(ctx, "steer", struct {
+		Message string `json:"message"`
+	}{"Another message."}); err != nil {
+		t.Fatal(err)
+	}
+	type acceptance struct {
+		id  string
+		err error
+	}
+	accepted := make(chan acceptance, 1)
+	go func() {
+		id, err := c.Prompt(ctx, "Wait in the hook.")
+		accepted <- acceptance{id, err}
+	}()
+	var notice struct {
+		Message string `json:"message"`
+	}
+	event("the prompt's wait in the hook", &notice, func() bool { return notice.Message == "input held" })
+	if err := c.Abort(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dropped := testwait.Receive(t, "the held prompt's acceptance", accepted)
+	if dropped.err != nil {
+		t.Fatal(dropped.err)
+	}
+	var result PromptResult
+	event("the held prompt's result", &result, func() bool { return result.ID == dropped.id })
+	if result.AgentInvoked || result.Status != PromptAborted {
+		t.Errorf("the dropped prompt's result = %+v, want status %q and no turn run", result, PromptAborted)
+	}
+}

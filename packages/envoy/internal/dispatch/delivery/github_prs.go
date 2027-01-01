@@ -85,6 +85,30 @@ type pullRequestPayload struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
+
+	headRepositoryDeleted bool
+}
+
+func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
+	type pullResponse pullRequestPayload
+	var response pullResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	*p = pullRequestPayload(response)
+	if p.Head.Repo != nil {
+		return nil
+	}
+	var source struct {
+		Head struct {
+			Repo json.RawMessage `json:"repo"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(data, &source); err != nil {
+		return err
+	}
+	p.headRepositoryDeleted = string(source.Head.Repo) == "null"
+	return nil
 }
 
 type commitPayload struct {
@@ -156,46 +180,28 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 	}, nil
 }
 
-// ReadPullIdentity reads the IDs from GitHub without attributing the pull or recording a head.
-// The caller matches the returned IDs to the original identity, even when GitHub redirects the name.
-func (a *Attributor) ReadPullIdentity(ctx context.Context, client *githubapp.Client, repository string, number int) (repositoryID, pullID int64, err error) {
-	pull, err := a.readNamedPull(ctx, client, repository, number)
-	if err != nil {
-		return 0, 0, err
-	}
-	return pull.Base.Repo.ID, pull.ID, nil
-}
-
 // ReadBoundPullHead reads the current head of the same GitHub pull and source repository that the task bound.
 func (a *Attributor) ReadBoundPullHead(ctx context.Context, client *githubapp.Client, repository string, number int, repositoryID, pullID int64) (string, error) {
-	pull, err := a.readNamedPull(ctx, client, repository, number)
+	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
 		return "", err
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	pull, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
+	if err != nil {
+		return "", err
+	}
+	if pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
+		return "", fmt.Errorf("GitHub did not identify the requested pull %s#%d", repository, number)
 	}
 	if pull.Base.Repo.ID != repositoryID || pull.ID != pullID || pull.Head.Repo == nil ||
 		pull.Head.Repo.ID != repositoryID || !commitid.Valid(pull.Head.SHA) || commitid.Zero(pull.Head.SHA) {
 		return "", fmt.Errorf("GitHub did not verify the head of the original pull %s#%d", repository, number)
 	}
 	return pull.Head.SHA, nil
-}
-
-func (a *Attributor) readNamedPull(ctx context.Context, client *githubapp.Client, repository string, number int) (pullRequestPayload, error) {
-	owner, repo, err := refs.SplitGitHubRepo(repository)
-	if err != nil {
-		return pullRequestPayload{}, err
-	}
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return pullRequestPayload{}, err
-	}
-	pull, err := fetchPullRequestPayload(ctx, a.waits, client, token, owner, repo, number)
-	if err != nil {
-		return pullRequestPayload{}, err
-	}
-	if pull.Number != number || pull.Base.Repo.ID <= 0 || pull.ID <= 0 {
-		return pullRequestPayload{}, fmt.Errorf("GitHub did not identify the requested pull %s#%d", repository, number)
-	}
-	return pull, nil
 }
 
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {

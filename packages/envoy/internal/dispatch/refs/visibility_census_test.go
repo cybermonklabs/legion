@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -36,6 +37,14 @@ func TestTheTupleRuleNamesEveryNodeKindAsATarget(t *testing.T) {
 	if want := []string{"attribute", "supertag"}; !slices.Equal(missing, want) {
 		t.Errorf("the rule of graph_tuples lacks the target kinds %q, want %q alone: those two are the block schema's, which belongs to "+
 			"no project and which migrations write with every source. Name each other kind in tupleIsLink, or a tuple to it whose source is lost is hidden from everybody", missing, want)
+	}
+}
+
+func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
+	t.Parallel()
+	field, _ := reflect.TypeFor[model.GraphNode]().FieldByName("Kind")
+	if got, want := strings.Split(field.Tag.Get("enum"), ","), ResolvableKinds(); !slices.Equal(got, want) {
+		t.Errorf("model.GraphNode's kind enum is %q, and the registry loads %q: a client generated from the OpenAPI document reads the enum", got, want)
 	}
 }
 
@@ -313,7 +322,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			})
 			record("QueueBacklinkCounts", "QueueBacklinkCounts of kind "+kind, func() error {
 				batch := &pgx.Batch{}
-				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, nil, map[string]int{}); err != nil {
+				if err := QueueBacklinkCounts(ctx, batch, who, kind, []string{"no-such-node"}, map[string]int{}); err != nil {
 					return err
 				}
 				return recorder.SendBatch(ctx, batch).Close()
@@ -493,7 +502,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("QuestionMapCopies", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMapCopies", "QuestionMapCopies of a map holding one copy", func() error {
-			_, err := QuestionMapCopies(ctx, recorder, who, QuestionMapMeta{
+			_, err := QuestionMapCopies(ctx, recorder, *model.ServerViewer, who, QuestionMapMeta{
 				Questions:     map[string]text.Ref{},
 				document:      "00000000-0000-4000-8000-000000000001",
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
@@ -507,7 +516,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				document:      "00000000-0000-4000-8000-000000000001",
 				pendingCopies: []pendingCopy{{ask: "00000000-0000-4000-8000-000000000003", blocks: []string{"b1"}}},
 			}
-			QueueQuestionMapCopies(batch, who, &meta)
+			QueueQuestionMapCopies(batch, *model.ServerViewer, who, &meta)
 			if err := recorder.SendBatch(ctx, batch).Close(); err != nil {
 				return err
 			}
@@ -702,6 +711,10 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		}
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(r)
 }
 
 func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {

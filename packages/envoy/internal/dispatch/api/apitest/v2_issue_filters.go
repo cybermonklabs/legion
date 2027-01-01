@@ -4,10 +4,12 @@ package apitest
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,14 +32,17 @@ type V2IssueListTestPage struct {
 	Offset int                   `json:"offset"`
 }
 
-func DecodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) V2IssueListTestPage {
+func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2IssueListTestPage {
 	t.Helper()
 	page := DecodeBody[V2IssueListTestPage](t, resp)
+	if page.Items == nil {
+		t.Fatalf("the page answers no items: %s", resp.Body.String())
+	}
 	RequireStatedEventIDs(t, resp, len(page.Items))
 	return page
 }
 
-func RequireStatedEventIDs(t *testing.T, resp *httptest.ResponseRecorder, items int) {
+func RequireStatedEventIDs(t testing.TB, resp *httptest.ResponseRecorder, items int) {
 	t.Helper()
 	if stated := bytes.Count(resp.Body.Bytes(), []byte(`"last_event_id":`)); stated != items {
 		t.Fatalf("the page of %d items states last_event_id %d times, want once for each: %s", items, stated, resp.Body.String())
@@ -177,7 +182,7 @@ func OracleMatchesAdvances(filter string, ownOnly bool, own, inherited map[strin
 }
 
 func FetchAllV2IssuePages(
-	t *testing.T,
+	t testing.TB,
 	send func(target string) *httptest.ResponseRecorder,
 	baseTarget string,
 	pageSize int,
@@ -192,9 +197,16 @@ func FetchAllV2IssuePages(
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
 		}
-		p := DecodeV2IssueListPage(t, resp)
+		var p V2IssueListTestPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", target, resp.Body.String(), err)
+		}
+		if p.Items == nil {
+			t.Fatalf("GET %s: the page answers no items: %s", target, resp.Body.String())
+		}
+		RequireStatedEventIDs(t, resp, len(p.Items))
 		if p.Total == nil {
-			t.Fatalf("GET %s: total is null, want integer count", target)
+			t.Fatalf("GET %s: total is null, want integer count: %s", target, resp.Body.String())
 		}
 		if wantTotal < 0 {
 			wantTotal = *p.Total
@@ -223,4 +235,20 @@ func BuiltV2IssueListTexts(served any) map[string]string {
 		return method.Call(nil)[0].Interface().(map[string]string)
 	}
 	return map[string]string{}
+}
+
+// SideBySide returns a t.Run that starts each subtest beside the others, four at a time, and a
+// function that waits for them all. A subtest that calls t.Parallel waits behind every parallel
+// test of the binary that is ready to run, and the time of the test above it counts that wait.
+func SideBySide(t *testing.T) (run func(name string, test func(*testing.T)), wait func()) {
+	t.Helper()
+	var running sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	return func(name string, test func(*testing.T)) {
+		slots <- struct{}{}
+		running.Go(func() {
+			defer func() { <-slots }()
+			t.Run(name, test)
+		})
+	}, running.Wait
 }

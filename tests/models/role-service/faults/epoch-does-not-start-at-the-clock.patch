@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -131,7 +131,7 @@
+ 
+   def newest: int = if (now.epochs.length() == 0) 0 else now.epochs[now.epochs.length() - 1]
+   /// The clock is above every epoch given so far, since each of them started at an earlier reading.
+-  def clock: int = newest + 1
++  def clock: int = 1
+   def nextEpoch: int =
+     val last = if (now.lease.epoch > now.key.epoch) now.lease.epoch else now.key.epoch
+     if (last + 1 > clock) last + 1 else clock

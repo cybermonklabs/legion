@@ -65,11 +65,11 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, _, err := parseForWrite(markdown, nil, budget)
+				_, _, _, err := parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
-				_, err := ParseFragment(markdown, false, budget)
+				_, err := ParseFragment(markdown, budget)
 				return err
 			}},
 		} {
@@ -103,13 +103,13 @@ func TestAWritesFragmentsShareOneElementBudget(t *testing.T) {
 	t.Parallel()
 	half := strings.Repeat("# a\n", MaxDocumentElements/4/2)
 	budget := NewWriteBudget()
-	if _, err := ParseFragment(half, false, budget); err != nil {
+	if _, err := ParseFragment(half, budget); err != nil {
 		t.Fatalf("the first half: %v", err)
 	}
 	if _, err := ParseInline(strings.Repeat("a ", 100), budget); err != nil {
 		t.Fatalf("an inline replacement beside it: %v", err)
 	}
-	if _, err := ParseFragment(half, false, budget); !errors.Is(err, ErrTooManyElements) {
+	if _, err := ParseFragment(half, budget); !errors.Is(err, ErrTooManyElements) {
 		t.Fatalf("the second half: %v, want ErrTooManyElements", err)
 	}
 }
@@ -221,7 +221,7 @@ func TestATableRowInsertIsChargedItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	anchor, err := FindQuote(doc, "A10", nil, nil)
+	anchor, err := FindQuote(doc, "A10", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,6 +306,26 @@ func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
 	twice := "\ufeff\ufeff" + frontMatter
 	if size := MeasureDocument(twice); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
 		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
+	}
+}
+
+func TestADocumentWeighsItsBlocksAndTextAndNoMore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		weight         int
+	}{
+		{"an empty quote", ">\n", 2 * blockWeight},
+		{"an empty list item", "-\n", 3 * blockWeight},
+		{"a callout holding an empty paragraph", ":::callout{#k}\n:::\n", 2 * blockWeight},
+		{"code alone", "```\n" + strings.Repeat("a line of code\n", 200) + "```\n", blockWeight},
+		{"a paragraph of text", "a\n", blockWeight + inlineWeight},
+		{"a heading of text", "# Title\n", blockWeight + inlineWeight},
+		{"a table of text", "| h |\n| --- |\n| c |\n", 3*blockWeight + 2*(tableCellWeight+inlineWeight)},
+	} {
+		if size := MeasureDocument(row.markdown); !size.Counted || size.Elements != row.weight {
+			t.Errorf("%s: the Markdown %q weighs %+v, want %d elements", row.name, row.markdown, size, row.weight)
+		}
 	}
 }
 

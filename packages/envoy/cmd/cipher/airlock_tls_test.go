@@ -455,7 +455,7 @@ const tlsClientURLVar = "CIPHER_TEST_TLS_CLIENT_URL"
 func TestAirlockTLSGoClientChild(t *testing.T) {
 	target := os.Getenv(tlsClientURLVar)
 	if target == "" {
-		t.Skip("subprocess of TestACommandReachesAnOriginThroughTheAirlocksTLSPort")
+		t.Fatal("subprocess of TestACommandReachesAnOriginThroughTheAirlocksTLSPort")
 	}
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}, Timeout: 30 * time.Second}
 	answer, err := client.Get(target)
@@ -559,7 +559,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			if _, err := exec.LookPath(c.program); err != nil {
-				t.Skipf("%s is not on PATH: %v", c.program, err)
+				t.Skipf("the machine lacks %s: it is not on PATH: %v", c.name, err)
 			}
 			t.Run("reaches the origin through the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
@@ -623,7 +623,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		t.Parallel()
 		for _, program := range []string{"curl", "openssl"} {
 			if _, err := exec.LookPath(program); err != nil {
-				t.Skipf("%s is not on PATH: %v", program, err)
+				t.Skipf("the machine lacks %s: it is not on PATH: %v", program, err)
 			}
 		}
 		widens := "proxy-capath = " + curlQuoted(hashedCADirectory(t, other.CertificatePEM())) + "\n" + keptCurlrc
@@ -673,7 +673,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 	t.Run("curl trusts the TLS port by the airlock's roots, not a proxy-cacert of the command's own curlrc", func(t *testing.T) {
 		t.Parallel()
 		if _, err := exec.LookPath("curl"); err != nil {
-			t.Skipf("curl is not on PATH: %v", err)
+			t.Skipf("the machine lacks curl: it is not on PATH: %v", err)
 		}
 		own := "proxy-cacert = " + curlQuoted(otherRoots) + "\n" + keptCurlrc
 		command := []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}
@@ -694,7 +694,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		t.Parallel()
 		for _, program := range []string{"curl", "git", "openssl"} {
 			if _, err := exec.LookPath(program); err != nil {
-				t.Skipf("%s is not on PATH: %v", program, err)
+				t.Skipf("the machine lacks %s: it is not on PATH: %v", program, err)
 			}
 		}
 		otherDir, emptyDir := hashedCADirectory(t, other.CertificatePEM()), t.TempDir()
@@ -727,10 +727,10 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 				refuse = t.Fatalf
 			}
 			if _, err := exec.LookPath("bwrap"); err != nil {
-				refuse("bwrap is not on PATH, so no row can give a command its own /etc/ssl/certs: %v", err)
+				refuse("the machine lacks bwrap: it is not on PATH, so no row can give a command its own /etc/ssl/certs: %v", err)
 			}
 			if out, err := exec.Command("bwrap", "--dev-bind", "/", "/", "--bind", emptyDir, "/etc/ssl/certs", "--", "true").CombinedOutput(); err != nil {
-				refuse("bwrap cannot bind a directory over /etc/ssl/certs here: %v: %s", err, out)
+				refuse("the machine lacks a bwrap that can bind a directory over /etc/ssl/certs: %v: %s", err, out)
 			}
 			t.Run("curl refuses a port signed by a root in the machine's CA directory", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)

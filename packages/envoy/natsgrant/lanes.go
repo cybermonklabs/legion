@@ -2,9 +2,11 @@ package natsgrant
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -13,6 +15,10 @@ const (
 	githubLane   = contracts.GithubTopicPrefix + ">"
 	ciLane       = contracts.CITopicPrefix + ">"
 )
+
+// DaemonEngineSubjects are the subjects of Dispatch's lane that the Legion daemons' shared login may
+// hear, beside what Daemon grants, on a hub with private projects.
+const DaemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 func WebhookListener(machineID string, storeWords []string) Permissions {
 	return webhookListener(Listener(machineID, storeWords), topology.Declared())
@@ -48,10 +54,33 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+bus.ListenerCIRepairsDurable,
 		jsAck+bus.Stream+"."+bus.ListenerCIRepairsDurable+".>",
 	)
+	grant.Publish = append(grant.Publish, WebhookHandledCalls()...)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+kvStream+topology.WebhookHandledBucket, jsAPI+"STREAM.UPDATE."+kvStream+topology.WebhookHandledBucket)
 	return built(grant)
+}
+
+// WebhookHandledCalls lets a webhook handler claim and confirm an event ID.
+func WebhookHandledCalls() []string {
+	bucket := topology.WebhookHandledBucket
+	return append(KVRead(bucket), kvSubjects+bucket+".>")
 }
 
 func publishing(grant Permissions, lanes ...string) Permissions {
 	grant.PublishDeny = slices.DeleteFunc(grant.PublishDeny, func(entry string) bool { return slices.Contains(lanes, entry) })
 	return grant
+}
+
+func dispatchLaneButSessionCopies() []string {
+	denies := []string{
+		bus.DispatchTopicPrefix + "*",
+		bus.DispatchTopicPrefix + "*.*",
+		bus.DispatchTopicPrefix + "*.*.*.>",
+		DaemonEngineSubjects,
+	}
+	for _, family := range contracts.SubjectProjectFamilies() {
+		if strings.HasPrefix(family, bus.DispatchTopicPrefix) && family != native.DispatchAgentPrefix+">" {
+			denies = append(denies, family)
+		}
+	}
+	return denies
 }

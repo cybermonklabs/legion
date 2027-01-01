@@ -75,8 +75,20 @@ func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (R
 }
 
 func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]Record, error) {
-	var out []Record
-	err := b.Scan(ctx, filter, func(key string, value []byte) error {
+	recs, _, err := stored(ctx, b, filter, log)
+	return recs, err
+}
+
+func stored(ctx context.Context, b Bucket, filter string, log *slog.Logger) (recs []Record, notes []pushNote, err error) {
+	err = b.Scan(ctx, filter, func(key string, value []byte) error {
+		if isPushKey(key) {
+			kept, err := decodePushes(key, value)
+			if err != nil {
+				log.Warn("merge state left out push notes it cannot read", slog.String("key", key), slog.String("error", err.Error()))
+			}
+			notes = append(notes, kept...)
+			return nil
+		}
 		if !IsKey(key) {
 			return nil
 		}
@@ -85,10 +97,10 @@ func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]
 			log.Warn("merge state left out a record it cannot read", slog.String("key", key), slog.String("error", err.Error()))
 			return nil
 		}
-		out = append(out, r)
+		recs = append(recs, r)
 		return nil
 	})
-	return out, err
+	return recs, notes, err
 }
 
 type KV struct {

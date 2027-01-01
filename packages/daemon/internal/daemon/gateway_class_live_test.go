@@ -1896,7 +1896,7 @@ type gatewayClassBoard struct {
 }
 
 func (b gatewayClassBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v1/issues") && !strings.HasPrefix(req.URL.Path, "/api/v2/issues/") {
+	if req.Method != http.MethodGet || !strings.HasPrefix(req.URL.Path, "/api/v2/issues") {
 		b.board.ServeHTTP(w, req)
 		return
 	}
@@ -1924,6 +1924,7 @@ func (b gatewayClassBoard) rewrite(decoded any) {
 		if _, ok := value["resolved_repo"]; ok {
 			value["resolved_repo"] = b.repo
 		}
+		b.rewrite(value["items"])
 	case []any:
 		for _, item := range value {
 			b.rewrite(item)

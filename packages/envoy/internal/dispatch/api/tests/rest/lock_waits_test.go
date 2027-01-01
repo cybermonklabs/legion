@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,13 +13,19 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -82,66 +87,72 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	claim := core.RequestKeyClaim{Login: login, Key: "held-key", Attempt: 1}
 	if err := database.Pool.QueryRow(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		values ($1, $2, 'digest', 'POST', '/api/v1/broadcasts') returning created_at
+		values ($1, $2, 'digest', 'POST', '/api/v2/broadcasts') returning created_at
 	`, claim.Login, claim.Key).Scan(&claim.CreatedAt); err != nil {
 		t.Fatalf("write a request's key: %v", err)
 	}
-	removed := func(ctx context.Context, tx pgx.Tx) error { return api.LockRemovedDocumentForTest(ctx, tx, document) }
+	removed := func(ctx context.Context, tx pgx.Tx) error {
+		return documents.LockRemovedDocumentForTest(ctx, tx, document)
+	}
 	requestKey := func(ctx context.Context, tx pgx.Tx) error {
-		return core.HoldRequestKeyUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
+		return core.RecoveryHandle[core.BroadcastRecovery]{}.HoldUntilBound(context.WithValue(ctx, core.RequestKeyClaimKey{}, claim), tx)
 	}
 	marks := func(mode core.PersonMarksLockForTest) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return core.LockPersonMarksForTest(ctx, tx, login, mode) }
 	}
 	agentArtifacts := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
+		return documentkit.LockAgentArtifactsForTest(ctx, tx, "ses_lock_waits")
 	}
 	issueTree := func(ctx context.Context, tx pgx.Tx) error { return core.LockIssueTreeForTest(ctx, tx, "WAIT-1") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return core.LockSpecTermsForTest(ctx, tx, "WAIT-1") }
-	delivered := func(ctx context.Context, tx pgx.Tx) error { return api.LockDeliveredMessageForTest(ctx, tx, message) }
-	withdrawn := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockWithdrawnMessagesForTest(ctx, tx, []string{message})
+	delivered := func(ctx context.Context, tx pgx.Tx) error {
+		return conversations.LockDeliveredMessageForTest(ctx, tx, message)
 	}
-	replyParent := func(ctx context.Context, tx pgx.Tx) error { return api.LockReplyParentMessageForTest(ctx, tx, message) }
+	withdrawn := func(ctx context.Context, tx pgx.Tx) error {
+		return conversations.LockWithdrawnMessagesForTest(ctx, tx, []string{message})
+	}
+	replyParent := func(ctx context.Context, tx pgx.Tx) error {
+		return conversations.LockReplyParentMessageForTest(ctx, tx, message)
+	}
 	messageAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockMessageAttemptTxForTest(ctx, tx, message, 1)
+		return conversations.LockMessageAttemptTxForTest(ctx, tx, message, 1)
 	}
 	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
+		return conversations.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
 	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockInboxAgentRootsForTest(ctx, tx, []string{message})
+		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{message})
 	}
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
+		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockInboxThreadsForTest(ctx, tx, login, []string{message})
+		return inbox.LockInboxThreadsForTest(ctx, tx, login, message, "WAIT")
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			core.QueueOwnAgentReplyRootLockForTest(b, message)
+			conversationkit.QueueOwnAgentReplyRootLockForTest(b, message)
 			return nil
 		})
 	}
 	sessionMoves := func(ctx context.Context, tx pgx.Tx) error {
-		return api.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
+		return access.LockSessionMovesForTest(ctx, tx, "ses_lock_waits")
 	}
 	externalCreate := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
+		return issuekit.LockExternalIssueCreationForTest(ctx, tx, "acme/widgets#47")
 	}
-	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return api.LockProvenSessionsForTest(ctx, tx, "WAIT") }
+	provenSessions := func(ctx context.Context, tx pgx.Tx) error { return access.LockProvenSessionsForTest(ctx, tx, "WAIT") }
 	provenSessionsShared := func(ctx context.Context, tx pgx.Tx) error {
 		return core.LockProvenSessionsSharedForTest(ctx, tx, "WAIT")
 	}
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockGitHubIssueLinksForTest(ctx, tx, []string{"acme/widgets#1"})
+		return issuekit.LockGitHubIssueLinksForTest(ctx, tx, []string{"acme/widgets#1"})
 	}
-	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return core.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
+	goingWrites := func(ctx context.Context, tx pgx.Tx) error { return going.LockGoingWrites(ctx, tx, "WAIT-PLAN") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "an issue tree (LockDependencyTree)", Hold: issueTree, Wait: issueTree},
-		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: core.LockDeploymentIssueDependenciesForTest, Wait: core.LockDeploymentIssueDependenciesForTest},
+		{Name: "the deployment's issue dependencies (LockDeploymentIssueDependencies)", Hold: issuekit.LockDeploymentIssueDependenciesForTest, Wait: issuekit.LockDeploymentIssueDependenciesForTest},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksAloneForTest)},
@@ -152,7 +163,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
-		{Name: "a request's key (HoldRequestKeyUntilBound)", Hold: requestKey, Wait: requestKey},
+		{Name: "a request's key (HoldUntilBound)", Hold: requestKey, Wait: requestKey},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
@@ -168,7 +179,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 				return store.LockOwner(ctx, tx, store.IssueOwner("WAIT-2"))
 			},
 			Wait: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := core.LockIssueOwnersForTest(ctx, tx, "WAIT-1", "WAIT-2")
+				_, err := issuekit.LockIssueOwnersForTest(ctx, tx, "WAIT-1", "WAIT-2")
 				return err
 			},
 		},
@@ -192,7 +203,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		testdb.Warm(t, connection, statements)
 		return connection
 	}
-	holding := acquire("holder", func(ctx context.Context, tx pgx.Tx) error { return api.LockSessionMovesForTest(ctx, tx, session) })
+	holding := acquire("holder", func(ctx context.Context, tx pgx.Tx) error { return access.LockSessionMovesForTest(ctx, tx, session) })
 	connection := acquire("waiter", func(ctx context.Context, tx pgx.Tx) error {
 		storetest.StatementTimeoutIn(t, tx, "in the waiter's warm-up")
 		_, err := tx.Exec(ctx, plainLock, session)
@@ -203,7 +214,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := api.LockSessionMovesForTest(ctx, holder, session); err != nil {
+	if err := access.LockSessionMovesForTest(ctx, holder, session); err != nil {
 		t.Fatalf("hold the session's moves lock: %v", err)
 	}
 	waiter, err := connection.Begin(ctx)
@@ -215,8 +226,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s", before, storetest.LockWaitRoleDefault)
 	}
 	_, err = waiter.Exec(ctx, plainLock, session)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("a plain Exec of the session's moves lock behind its holder answered %v, want SQLSTATE %s at the role's default of %s", err, pgerrcode.QueryCanceled, storetest.LockWaitRoleDefault)
 	}
 }
@@ -263,7 +273,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		elapsed := time.Since(began)
 		logText := logged.String()
 		if response.Code != http.StatusInternalServerError ||
-			!strings.Contains(logText, "error.sqlstate="+pgerrcode.QueryCanceled) || !strings.Contains(logText, "site=api.(*server).markInboxReadUnder:") {
+			!strings.Contains(logText, "error.sqlstate="+pgerrcode.QueryCanceled) || !strings.Contains(logText, "site=inbox.(*Server).markInboxReadUnder:") {
 			t.Fatalf("mark-all answered %d %s after %s, want 500 from SQLSTATE %s at its own %s bound:\n%s",
 				response.Code, response.Body.String(), elapsed, pgerrcode.QueryCanceled, shortBound, logText)
 		}

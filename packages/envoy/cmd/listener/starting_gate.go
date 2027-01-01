@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -44,8 +45,8 @@ func (g *startingGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	g.logger.Warn("request refused while starting",
 		slog.String("gate", g.name),
-		slog.String("method", r.Method),
-		slog.String("path", r.URL.Path),
+		slog.String("method", callerText(r.Method)),
+		requestPath(r),
 	)
 	if isListRead(r) {
 		writeListRefilling(w)
@@ -54,7 +55,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		g.refusals.writeJSON(w, r, refusedNotReady, http.StatusServiceUnavailable,
+		g.refusals.writeJSON(w, r, refusal.NotReady, http.StatusServiceUnavailable,
 			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 	}
 	if record := requestRecordOf(r); record != nil {
@@ -79,7 +80,7 @@ func isListRead(r *http.Request) bool {
 // v1API serves /v1 behind checkRefusalCodes, so the check also judges the 503s the starting gate
 // and API auth write before a route runs.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return checkRefusalCodes(recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate))))
+	return checkRefusalCodes(auth.refusals.countUncaused(auth.logger, recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))))
 }
 
 // readyzHandler answers a probe, not a request it refuses, so its 503 names no code.

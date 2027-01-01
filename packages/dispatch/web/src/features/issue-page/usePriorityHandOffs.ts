@@ -1,7 +1,6 @@
+import type { Issue, IssueDetails, UpdateIssueInput } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefCallback, type RefObject, useRef } from "react";
-
-import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
 import { endedWithoutVerdict } from "../writes/keyed-write";

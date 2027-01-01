@@ -1,0 +1,25 @@
+{
+  "id": "20270101130000-dispatch-task-custody-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/workflowstore/task_custody.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_launches.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_release.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_custody.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/workflowstore/task_custody.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/workflowstore/task_custody.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/workflowstore/task_custody.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_launches.go",
+    "packages/envoy/internal/dispatch/workflowstore/task_release.go",
+    "packages/envoy/internal/dispatch/workflowstore/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "dd1a2751f1e545af3ffc8eccd087c94515834b0c"
+}

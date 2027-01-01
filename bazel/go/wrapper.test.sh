@@ -126,15 +126,26 @@ if [ "${1:-}" = -test.list ]; then
   exit 0
 fi
 printf 'shards=%s\n' "${TEST_TOTAL_SHARDS:-0}"
-filter=${TESTBRIDGE_TEST_ONLY:-}
+filter=${TESTBRIDGE_TEST_ONLY:-} skip=''
+case $filter in
+  -*) skip=${filter#-} filter='' ;;
+esac
 while [ "$#" -gt 0 ]; do
   case $1 in
     -test.run) shift; filter=$1 ;;
     -test.run=*) filter=${1#*=} ;;
+    -test.skip) shift; skip=$1 ;;
+    -test.skip=*) skip=${1#*=} ;;
   esac
   shift
 done
-if [ "$filter" = '^TestFirst$' ]; then
+case $filter in
+  '^TestFirst$') selected=1 ;;
+  '') selected=${FILTER_INNER_ALL:-0} ;;
+  *) selected=0 ;;
+esac
+[ "$skip" != '^TestFirst$' ] || selected=0
+if [ "$selected" = 1 ]; then
   printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
 fi >"$LEGION_GO_CASE_RECORD"
 printf '{"complete":true}\n' >>"$LEGION_GO_CASE_RECORD"
@@ -158,3 +169,55 @@ if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
+
+unsharded_wrapper() {
+  local outputs run_env=()
+  outputs=$(mktemp -d "$work/unsharded.XXXXXX")
+  mkdir "$outputs/casecap"
+  [[ -z ${bazel_shards:-} ]] || run_env+=(TEST_TOTAL_SHARDS="$bazel_shards" TEST_SHARD_INDEX=1)
+  [[ -z ${test_filter:-} ]] || run_env+=(TESTBRIDGE_TEST_ONLY="$test_filter")
+  [[ -z ${inner_all:-} ]] || run_env+=(FILTER_INNER_ALL=1)
+  env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
+    TEST_TMPDIR="$work" "${run_env[@]}" "$wrapper" "$work/filter-inner" "$@"
+}
+unsharded_fails() {
+  local want=$1
+  shift
+  if unsharded_wrapper "$@" >"$work/unsharded.out" 2>"$work/unsharded.err"; then
+    echo "an unsharded run passed that had to fail with: $want" >&2
+    exit 1
+  fi
+  grep -qxF "wrapper.sh: //fixture:go_test: $want" "$work/unsharded.err" ||
+    { echo "want '$want' in:" >&2; cat "$work/unsharded.err" >&2; exit 1; }
+}
+out=$(unsharded_wrapper -test.run '^TestFirst$') || { echo 'an unsharded run whose selector matched a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+out=$(unsharded_wrapper) || { echo 'an unsharded run that names no tests must keep passing with no case' >&2; exit 1; }
+[[ $out == shards=0 ]]
+if unsharded_wrapper -test.run '^TestFirst$' '-test.run=^TestDoesNotExist$' >"$work/unsharded.out" 2>"$work/unsharded.err"; then
+  echo 'an unsharded run whose selector matched no test passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/unsharded.err"
+out=$(bazel_shards=3 unsharded_wrapper '-test.run=^TestDoesNotExist$') || { echo 'a shard of shard_count that holds none of the named tests failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(test_filter='^TestFirst$' unsharded_wrapper) || { echo 'an unsharded run whose --test_filter matched a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+test_filter='^TestDoesNotExist$' unsharded_fails 'no tests matched filter ^TestDoesNotExist$'
+out=$(inner_all=1 unsharded_wrapper -test.skip '^TestOther$') || { echo 'an unsharded run whose -test.skip left a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+inner_all=1 unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+unsharded_fails 'no tests matched filter ^TestFirst$ and -test.skip ^TestFirst$' -test.run '^TestFirst$' '-test.skip=^TestFirst$'
+out=$(bazel_shards=3 test_filter='^TestDoesNotExist$' unsharded_wrapper) || { echo 'a shard of shard_count that holds none of the filtered tests failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(bazel_shards=3 inner_all=1 unsharded_wrapper -test.skip '^TestFirst$') || { echo 'a shard of shard_count whose tests -test.skip skips failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+out=$(inner_all=1 test_filter='-^TestOther$' unsharded_wrapper) || { echo 'an unsharded run whose skip-only --test_filter left a test failed' >&2; exit 1; }
+[[ $out == shards=0 ]]
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
+inner_all=1 test_filter='-^TestFirst$' unsharded_fails '--test_filter -^TestFirst$ skipped every test' '-test.run='
+test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ and --test_filter -^TestFirst$' -test.run '^TestFirst$'
+out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
+[[ $out == shards=3 ]]
+test_filter=',' unsharded_fails 'no tests matched filter ,'
