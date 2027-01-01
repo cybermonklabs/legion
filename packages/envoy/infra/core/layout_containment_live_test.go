@@ -367,17 +367,45 @@ func (c *rigCluster) urls() []string {
 
 func (c *rigCluster) awaitMetaLeader(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "one JetStream meta leader that every server follows", func() (int, bool) {
-		leaders := 0
+	testwait.Until(t, "one JetStream meta leader that every server follows, and that places streams on each", func() (int, bool) {
+		leaders, online := 0, 0
 		for _, s := range c.servers {
 			if !s.srv.JetStreamIsCurrent() {
 				return leaders, false
 			}
 			if s.srv.JetStreamIsLeader() {
 				leaders++
+				online = len(s.srv.JetStreamClusterPeers())
 			}
 		}
-		return leaders, leaders == 1
+		return leaders, leaders == 1 && online == len(c.servers)
+	})
+}
+
+// Each server answers a call that moves a reader's leader, and one that hasn't heard of the reader yet answers
+// that there is none, also where the reader's own server has made it.
+func (c *rigCluster) awaitWhatIsDecided(t *testing.T) {
+	t.Helper()
+	const meta = "_meta_"
+	read := func(s *rigServer) natsserver.RaftzGroup {
+		status := s.srv.Raftz(&natsserver.RaftzOptions{GroupFilter: meta})
+		require.NotNil(t, status)
+		for _, groups := range *status {
+			return groups[meta]
+		}
+		return natsserver.RaftzGroup{}
+	}
+	var decided uint64
+	for _, s := range c.servers {
+		decided = max(decided, read(s).Committed)
+	}
+	require.NotZero(t, decided)
+	testwait.Until(t, "each server has done what the servers decided", func() ([]uint64, bool) {
+		var done []uint64
+		for _, s := range c.servers {
+			done = append(done, read(s).Applied)
+		}
+		return done, slices.Min(done) >= decided
 	})
 }
 
