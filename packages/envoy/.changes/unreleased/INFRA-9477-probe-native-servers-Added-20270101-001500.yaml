@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `NATIVE_NATS_URLS` names the NATS servers that the delivery probe's session on the native path
+  dials, where the read service answers at other servers than the listener uses. The probe's other
+  sessions, its receipts and `role-send` stay on `NATS_URLS`, and with the setting empty, so does this
+  session. The probe refuses the setting without `ENVOY_PROBE_NATIVE_SESSION_ID` or with no server in
+  it, and a server on another machine without `ENVOY_ALLOW_REMOTE_NATS=1`, as for `NATS_URLS`.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-9477

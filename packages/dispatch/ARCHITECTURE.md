@@ -31,7 +31,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, the priorities and a project's documents.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
   A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
   The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
   After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
@@ -45,12 +45,13 @@ Each concern goes through one module (paths under `web/src/`):
   After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
   A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
   When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
-  All paged reads of a priority's issues in a tab share four page slots, which bounds what one tab asks of the server.
+  All paged reads of a priority's issues and of the documents' issue queries in a tab share four page slots, which bounds what one tab asks of the server.
   Each read of another list has four of its own, so that reads which get no answer hold up no later one.
 
 - Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
   It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
   An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
+  A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
@@ -68,11 +69,52 @@ Each concern goes through one module (paths under `web/src/`):
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
-  The alert of "Stop turn", the alert of a file's upload and the row of a broadcast read it through `endedWithoutVerdict` too.
+  The alert of "Stop turn", the alert of a file's upload, the row of a broadcast, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
+  Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
+  A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
+  A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
+  So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
+  An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
+  The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
+  The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
+  The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
-  The alerts of other features go by the last answer and by whether the reader stopped the write.
+  The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
+
+- A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
+  A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
+  `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
+  A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
+  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes on a document and a changed answer keep their row, since the row alone holds the words, and a request for changes on a question does not, since its note is still in the box.
+  Cancel of that request takes the row away in the same way (`takeAwayRefused`).
+  The dialog of a decline is the exception to both: it keeps the refusal that it sent again, so its words stay while the Retry is out, and a new decline takes the place of a row in doubt too, since the dialog holds the note and a question is declined once.
+  The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them.
+  `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
+  A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
+  A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
+  So neither place offers a write again that the other has made.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
+
+- What a page does for a kept refusal: drawing only shows, and what belongs once is tied to the answer, with a mark in the row that it was done (`Writes.once`), since a page draws a row again at each visit and after each reload.
+  The first card that draws the findings on the form of The Spec takes that mark and writes the note and the choice together (`takeFormFindings`), so what the person changes afterwards stays as they left it.
+  The same mark guards the new read of a question after a refusal that says the question or its answer is another one now (`READ_AGAIN_REFUSALS`), and a mark of its own guards the choice that is filled from the answer that was sent.
+  A new refusal of the row clears the first mark and keeps the second.
+  The box of Request changes on a document takes no mark: it has the findings as its first text at each opening.
+  The row also keeps which versions of the documents its press was about (`about`), written when the person presses and not again at a Retry, since a Retry under the same key can get the answer about the old versions.
+  A card and that box take the findings only where the page shows those versions; a place that shows others says nothing of them, unless the person pressed its Retry there (`keptOfVersions`), and Pending changes says them in either case.
+  The same holds for an Approve of the page itself whose document got a newer version while it was out: the place where the person pressed says the findings and fills nothing, and the row stays.
+  A row without versions, which an older build kept, says its message and fills no box.
+  Rows and drafts belong to one tab (`sessionStorage`), so two tabs that draw the same question have a row, a mark, a note and a choice each, and neither changes those of the other.
+
+- What a Retry of an old line may change when it is refused or stopped: that line, and what the page shows of the version that the line was sent for.
+  A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
+  So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).
+  A place that draws the line of one question or one document takes, of several, the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
+  A line keeps the time of its first press (`firstPressedAt`), also when a Retry on the page takes its place, so which one was made last stays the same after a Retry and after a reload (`byFirstPress`).
+  A list whose rows share one line, Unfollow on a question and Unsubscribe on an issue (`useListedWrite`), takes the one sent last.
+  A Retry that lands changes the page as any answer does.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
@@ -116,6 +158,13 @@ Each concern goes through one module (paths under `web/src/`):
 - Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines and its three views, as around the Agents page's list and the Conversation's turns.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
+
+- A long list on a page that scrolls: `components/RowWindow.tsx`, which mounts the rows on the screen and a few beyond them, reads the next page as the reader nears the end, and keeps mounted each row that its list names in `kept`.
+  A Board column names the card that has or last had the focus, so the keys go on from it far off the screen, and the dragged card, so it stays under the pointer while the page scrolls.
+  Lists that share one scroll, as the Board's columns do, give `sharedScroll` the place where they keep their rows' heights, and none of them then moves the page.
+  Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
+  The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
+  Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
@@ -176,6 +225,10 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+
+- The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
+  The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
+  A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
 
 - The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
 

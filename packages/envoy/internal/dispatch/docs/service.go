@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -92,8 +93,10 @@ type Deps struct {
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
+	BlockIndexBatch        int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
+	RoomSeal               envoybus.RoomSeal
 	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
@@ -138,14 +141,15 @@ type VersionedStore interface {
 
 // Service reads and writes the documents, and holds the rooms of those that are open.
 //
-// The readers of an open document's rendering share one build, by a flight of its own and not by
-// singleflight: a reader finds that no build runs and takes its snapshot in one view of the document,
-// and builds from it after that view. singleflight's Do would hold the view for the whole build, and
-// its DoChan would take the snapshot in a later view.
+// The readers of an open document's rendering share one build, by a flight of its own (residentRead)
+// and not by singleflight: a reader finds that no build runs and takes its snapshot in one view of
+// the document, and builds from it after that view. singleflight's Do would hold the view for the
+// whole build, and its DoChan would take the snapshot in a later view.
 type Service struct {
 	settleSeams
 	issueSeams
 	serviceSeams
+	blockIndexSeams
 	srv                 *roomServer
 	store               *store.Store
 	persistence         VersionedStore
@@ -167,6 +171,10 @@ type Service struct {
 	buildCommit         string
 	markingRule         int
 	blockIndexBound     int
+	blockBatchSize      int
+	blockPassRun        time.Duration
+	lockedReadBound     time.Duration
+	blockPasses         blockPasses
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
 	eventHorizon        *events.Horizon
@@ -218,6 +226,8 @@ type Service struct {
 	schemaSwitches      atomic.Uint64
 	residentBytes       atomic.Int64
 	metered             roomMetrics
+	blockIndexMetered   blockIndexMetrics
+	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
 	settlementWakeups   atomic.Uint64
@@ -231,6 +241,8 @@ type Service struct {
 	awarenessRelay      *awarenessRelay
 	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
+	roomSeal            envoybus.RoomSeal
+	unsealed            sync.Once
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
 	roomOwners          *roomowner.Owners
@@ -562,6 +574,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	blockBatchSize := deps.BlockIndexBatch
+	if blockBatchSize <= 0 {
+		blockBatchSize = defaultBlockBatchSize
+	}
 	readsBehind := int32(store.DocumentChecksPoolSize)
 	if deps.Store != nil {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
@@ -584,6 +600,9 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		blockBatchSize:    blockBatchSize,
+		blockPassRun:      defaultBlockPassRun,
+		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		writerWait:        coldReadTimeout + publishedLossTimeout,
@@ -616,10 +635,13 @@ func New(deps Deps) *Service {
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	service.blockIndexMetered.register(deps.Metrics)
+	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()
 	}
+	service.roomSeal = deps.RoomSeal
 	service.roomFaults = deps.roomFaults(deps.TestHooks)
 	service.roomBus = roombus.New(transport, processID, roombus.Options{
 		Faults: service.roomFaults, Metrics: deps.Metrics, Logger: deps.Logger, Clock: serviceClock,
@@ -1435,6 +1457,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	resolveInFlightRuns(inFlight, true)
 	inFlight = nil
 	ledger.publishSignals()
+	ledger.countLeftIndexes()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}

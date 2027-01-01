@@ -20,6 +20,7 @@ import (
 )
 
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
+	t.Parallel()
 	parent := testserver.NewTaskWorkflowRig(t)
 	project := core.LegionProjectOfForTest(parent.Issue.Key)
 	child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create a child that may cite its ancestor",
@@ -107,6 +108,7 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 }
 
 func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -210,6 +212,7 @@ func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.
 }
 
 func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})

@@ -56,7 +56,7 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after, nil)
+	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -137,15 +137,15 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-func compareVersions(before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
+func compareVersions(ctx context.Context, before, after versions.Stored, hooks comparisonHooks) (documents.ArtifactChanges, error) {
 	changes := documents.ArtifactChanges{Sections: []documents.ArtifactSectionChange{}, Blocks: []documents.ArtifactBlockChange{}}
 	if before.Text != after.Text {
-		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
-			earlier, err := readCutVersion(before, reads)
+		read, _, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) ([2]cutVersion, error) {
+			earlier, err := readCutVersion(before, hooks)
 			if err != nil {
 				return [2]cutVersion{}, err
 			}
-			later, err := readCutVersion(after, reads)
+			later, err := readCutVersion(after, hooks)
 			return [2]cutVersion{earlier, later}, err
 		})
 		if err != nil {
@@ -220,7 +220,7 @@ func keyRuns(earlier, later []cutUnit) {
 	}
 }
 
-func readCutVersion(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
+func readCutVersion(stored versions.Stored, hooks comparisonHooks) (cutVersion, error) {
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
 		return cutVersion{}, err
@@ -230,7 +230,7 @@ func readCutVersion(stored versions.Stored, reads func(bytes int)) (cutVersion, 
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text, reads)}, nil
+	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text, hooks)}, nil
 }
 
 func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUnit {
@@ -279,7 +279,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 	return units
 }
 
-func cutTypedBlocks(doc *pmdoc.Node, stored string, reads func(bytes int)) []cutBlock {
+func cutTypedBlocks(doc *pmdoc.Node, stored string, hooks comparisonHooks) []cutBlock {
 	var written *writtenIDs
 	var blocks []cutBlock
 	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
@@ -287,7 +287,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string, reads func(bytes int)) []cut
 			return true
 		}
 		if written == nil {
-			written = writtenIDsIn(stored, reads)
+			written = writtenIDsIn(stored, hooks)
 		}
 		if id := node.ID(); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
@@ -300,11 +300,11 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string, reads func(bytes int)) []cut
 type writtenIDs struct {
 	shortcuts []string
 	quoted    map[string]struct{}
-	reads     func(bytes int)
+	hooks     comparisonHooks
 }
 
-func writtenIDsIn(stored string, reads func(bytes int)) *writtenIDs {
-	written := &writtenIDs{quoted: map[string]struct{}{}, reads: reads}
+func writtenIDsIn(stored string, hooks comparisonHooks) *writtenIDs {
+	written := &writtenIDs{quoted: map[string]struct{}{}, hooks: hooks}
 	hash, value := -1, -1
 	shortcut := func(end int) {
 		if hash >= 0 && end > hash+1 {
@@ -314,10 +314,10 @@ func writtenIDsIn(stored string, reads func(bytes int)) *writtenIDs {
 	for at := 0; at < len(stored); at++ {
 		next := strings.IndexAny(stored[at:], `#"`)
 		if next < 0 {
-			written.readOf(len(stored) - at)
+			written.hooks.afterRead(len(stored) - at)
 			break
 		}
-		written.readOf(next + 1)
+		written.hooks.afterRead(next + 1)
 		at += next
 		if stored[at] == '#' {
 			shortcut(at)
@@ -325,11 +325,11 @@ func writtenIDsIn(stored string, reads func(bytes int)) *writtenIDs {
 			continue
 		}
 		if value >= 0 {
-			written.readOf(at - value)
+			written.hooks.afterRead(at - value)
 			written.quoted[stored[value:at]] = struct{}{}
 			value = -1
 		}
-		written.readOf(min(at, len("id=")))
+		written.hooks.afterRead(min(at, len("id=")))
 		if strings.HasSuffix(stored[:at], "id=") {
 			value = at + 1
 		}
@@ -346,24 +346,18 @@ func (written *writtenIDs) names(id string) bool {
 		if at == len(written.shortcuts) {
 			return false
 		}
-		written.readOf(len(shortcut))
+		written.hooks.afterRead(len(shortcut))
 		return strings.HasPrefix(written.shortcuts[at], shortcut)
 	}
 	quoted := strings.TrimSuffix(strings.TrimPrefix(spelled, `id="`), `"`)
-	written.readOf(len(quoted))
+	written.hooks.afterRead(len(quoted))
 	_, held := written.quoted[quoted]
 	return held
 }
 
 func (written *writtenIDs) compareWritten(a, b string) int {
-	written.readOf(min(len(a), len(b)))
+	written.hooks.afterRead(min(len(a), len(b)))
 	return strings.Compare(a, b)
-}
-
-func (written *writtenIDs) readOf(bytes int) {
-	if written.reads != nil {
-		written.reads(bytes)
-	}
 }
 
 func movedUnits(earlier, later []cutUnit) map[placeKey]struct{} {

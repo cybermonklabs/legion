@@ -37,12 +37,14 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
+	t.Parallel()
 	for _, waits := range []bool{true, false} {
 		name := "a current task is unfinished and another waits"
 		if !waits {
 			name = "control: every current task finished"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			const repo = mergewindowtest.Repo
 			current := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}
 			if waits {
@@ -111,6 +113,7 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 // Case 3: the owner withdraws the defect's fix with a reason while q runs: nothing of the next change
 // becomes ready, the reason is on the issue, and close holds no defect open.
 func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		fix, withdraw bool
@@ -120,6 +123,7 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 		{name: "case 3: the owner withdraws the fix with a reason", withdraw: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			p := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
 			q := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
 			x := nextChangeWork{head: strings.Repeat("c", 40), merge: strings.Repeat("d", 40), pull: apitest.SettlementPull + 2}
@@ -265,6 +269,7 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 // task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
 // while W has not run. It is ready once Y and W are delivered and no planned work is left.
 func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *testing.T) {
+	t.Parallel()
 	a := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
 	b := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
 	y := nextChangeWork{head: strings.Repeat("c", 40), merge: strings.Repeat("d", 40), pull: apitest.SettlementPull + 2}
@@ -543,6 +548,7 @@ func requireNoOpenDefect(t *testing.T, closing testserver.CloseRig, stage string
 }
 
 func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
+	t.Parallel()
 	f, defect := newRemedyCustodyFixture(t)
 	plan := selectRemedyCustodyPlan(t, f, defect, 2, map[string]any{"id": "b", "role": "reviewer"})
 	outside, team := testserver.ActiveTaskTeam(t, f.RouteTour)
@@ -620,6 +626,7 @@ func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {
 }
 
 func TestDefectRemedyCannotConfirmAfterAddingUnfinishedTask(t *testing.T) {
+	t.Parallel()
 	f, defect := newRemedyCustodyFixture(t)
 	originalPlan := selectRemedyCustodyPlan(t, f, defect, 2)
 	read := func(plan string) workflowstore.TaskWorkflow {

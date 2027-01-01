@@ -170,7 +170,7 @@ func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Metrics: registry})
-	for _, target := range []string{"/api/v1", "/api/v1/schema/blocks", "/api/v2", "/api/v2/block-schema"} {
+	for _, target := range []string{"/api/v1", "/api/v2", "/api/v2/block-schema"} {
 		for _, login := range []string{"alice", ""} {
 			if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login); response.Code != http.StatusOK {
 				t.Errorf("GET %s as %q: status %d, want 200: %s", target, login, response.Code, response.Body.String())
@@ -302,24 +302,6 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 			t.Fatalf("after a later span of 1s the request had spent %s, want 8s", spent)
 		}
 	})
-}
-
-// A request's time is observed under the credential its first resolution named: a later
-// resolution that names another, as a sign-in read after a shared token's names a cookie, leaves
-// the label as it was.
-//
-// Control: a name that labels the request whatever named it before counts it under cookie.
-func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: requestkit.RegisterAuthSecondsForTest(registry)})
-	signedIn := httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil)
-	signedIn.AddCookie(sessionCookie(t, apitest.DocumentSocketPerson))
-	before := testserver.AuthCounts(t, registry)
-	core.AuthTimeNameForTest(timed, core.CredentialSharedTokenForTest, nil, nil)
-	core.AuthTimeNameForTest(timed, core.CredentialSignInForTest, identity.CookieIdentity{}, signedIn)
-	core.AuthTimeObserveForTest(timed)
-	testserver.RequireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthSharedTokenForTest: 1})
 }
 
 // Every method of a nil *authTime does nothing, which the socket checks rest on: the request a

@@ -3,8 +3,6 @@ package requestkit
 import (
 	"net/http"
 
-	"strings"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -13,7 +11,7 @@ var issueTargetRows = map[string]string{"/issues/{key}/comments": http.MethodPos
 func MisplacedIssueTargets(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if route.TargetsPathIssue && !RowHeld(issueTargetRows, route.Method, strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))) {
+		if route.TargetsPathIssue && !RowHeld(issueTargetRows, route.RowAddress().Method, route.RowAddress().Pattern) {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}

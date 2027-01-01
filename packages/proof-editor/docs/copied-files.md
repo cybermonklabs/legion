@@ -406,6 +406,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 103. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
 
+104. `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
+    View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
+    A heading fold hides its paragraph's host until the heading opens again.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

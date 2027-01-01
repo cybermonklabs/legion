@@ -236,6 +236,7 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
     "com_github_aws_aws_sdk_go_v2_service_sns",
+    "com_github_aws_aws_sdk_go_v2_service_sqs",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -307,6 +308,7 @@ use_repo(
     "com_google_cloud_go_compute_metadata",
     "com_google_cloud_go_iam",
     "com_google_cloud_go_kms",
+    "com_google_cloud_go_pubsub_v2",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
     "dev_ate_go_substrate",
@@ -384,6 +386,8 @@ bun_install(
 )
 
 include("//bazel:archives.MODULE.bazel")
+
+include("//bazel/moto:moto.MODULE.bazel")
 
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
@@ -655,6 +659,10 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
@@ -691,6 +699,7 @@ use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",

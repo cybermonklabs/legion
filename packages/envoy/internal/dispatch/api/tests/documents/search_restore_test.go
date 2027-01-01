@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -43,6 +45,7 @@ type upkeepSource struct {
 	name     string
 	open     func(*testing.T) *store.Store
 	complete func(*testing.T, *store.Store, *docs.Service)
+	lacks    []int
 }
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
@@ -58,7 +61,45 @@ func openBefore(version int) func(*testing.T) *store.Store {
 	}
 }
 
+func openWithout(lacks []int) func(*testing.T) *store.Store {
+	return func(t *testing.T) *store.Store {
+		t.Helper()
+		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, lacks[0]))
+		embedded, err := store.EmbeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var later []int
+		for _, migration := range embedded {
+			if migration.Version > lacks[0] && !slices.Contains(lacks, migration.Version) {
+				later = append(later, migration.Version)
+			}
+		}
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, later); err != nil {
+			t.Fatalf("apply every migration above %d but %v: %v", lacks[0], lacks, err)
+		}
+		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
+			t.Fatalf("build the search indexes of the schema without %v: %v", lacks, err)
+		}
+		return earlier
+	}
+}
+
+func recordedOf(t *testing.T, db *store.Store, versions []int) []int {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `select version from schema_migrations where version = any($1) order by version`, versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return recorded
+}
+
 func upkeepSources() []upkeepSource {
+	contraction := []int{20261230232000}
 	return []upkeepSource{
 		{name: "expand", open: openCurrent},
 		{name: "contract", open: func(t *testing.T) *store.Store {
@@ -68,7 +109,7 @@ func upkeepSources() []upkeepSource {
 			}
 			return db
 		}},
-		{name: "contraction/before", open: openBefore(20261230232000)},
+		{name: "contraction/before", open: openWithout(contraction), lacks: contraction},
 		{name: "contraction/after", open: openCurrent, complete: completeUpkeepSwitch},
 	}
 }
@@ -85,8 +126,14 @@ func (s upkeepSource) serve(t *testing.T, embedder embed.Embedder) (*store.Store
 
 func (s upkeepSource) migrateCopy(t *testing.T, restored *store.Store) {
 	t.Helper()
+	if held := recordedOf(t, restored, s.lacks); len(held) != 0 {
+		t.Fatalf("the restored dump records %v, want a source that lacks %v", held, s.lacks)
+	}
 	if err := restored.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the restored copy: %v", err)
+	}
+	if applied := recordedOf(t, restored, s.lacks); !slices.Equal(applied, s.lacks) {
+		t.Fatalf("the migrated copy records %v, want the migrations %v that its source lacks", applied, s.lacks)
 	}
 }
 

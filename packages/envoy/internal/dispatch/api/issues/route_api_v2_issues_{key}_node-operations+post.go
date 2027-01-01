@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
+		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
 			"create {kind: requirement|check, text, under, after, serves, informed_by, fields}, text {node, text}, " +
 			"set {node, any of fields, serves and informed_by}, " +
@@ -68,15 +68,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
 			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
-			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
+			"restored, in one write. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
+			"ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +
+			"current answer of the ask under names. The branch is the head, what stands under it, and each ask and comment that " +
+			"responds to a row of the branch, with what stands under it; the read GET /api/v2/issues/{key}/tree?view=conversation names " +
+			"it on each row. A supersession is written proposed, also by a credential that holds approve, and settle is a person's " +
+			"agreement; there node takes op:N, the supersession that op N of the same write made. While its branch holds no " +
+			"requirement that is not gone it supersedes the branch without an agreement, and with one the requirements wait for it. " +
+			"settle, unsettle, delete and restore follow the rules above; text, set and move of one are 400 NODE_OPERATION_INPUT. A " +
+			"head takes one supersession that is not gone, and an answer that replaces a superseded one is a new head: a second create " +
+			"or restore is 409 SUPERSESSION_EXISTS. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
-			"changes a node appends one node.changed event of the issue naming each requirement and check it changed and each " +
+			"changes a node appends one node.changed event of the issue naming each requirement, check and supersession it changed and each " +
 			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
 			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
 			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
 			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
-			"the author session of each requirement and check it changed; a write that only moves asks and comments, and an " +
+			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Handler:  (&Server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
@@ -96,6 +105,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeSourceIneligible, Code: apicode.NodeNeedsSource},
 			conversationkit.AfterRefusal,
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
+			{Condition: apicode.NodeHeadSuperseded, Code: apicode.SupersessionExists},
 			{Condition: apicode.NodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
 			{Condition: apicode.NodeHeldNotProposed, Code: apicode.NodeNotProposed},
@@ -118,8 +128,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.writeNodeOperations)
+	if s.AnsweredUnderWriteSchema(w, r, s.writeNodeOperations) {
 		return
 	}
 	key := r.PathValue("key")
