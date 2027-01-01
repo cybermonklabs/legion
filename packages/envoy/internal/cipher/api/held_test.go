@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -43,12 +44,6 @@ func heldWords(person string) string {
 
 func refusedAccountWords(person string) string {
 	return "whether Dispatch holds " + person + " cannot be read: Dispatch refused the broker's own account"
-}
-
-type repoRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
 }
 
 type brokerAccount struct {
@@ -118,7 +113,7 @@ func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
 			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull})
 			var slow atomic.Bool
 			var asked atomic.Int32
-			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: repoRoundTripper(func(r *http.Request) (*http.Response, error) {
+			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if slow.Load() {
 					asked.Add(1)
 					answerIn := time.NewTimer(time.Second)

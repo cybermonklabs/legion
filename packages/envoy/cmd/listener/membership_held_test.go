@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *listenerClock) *brokerTokens {
@@ -51,12 +52,6 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *lis
 
 func listenerHeldText(person string) string {
 	return "Dispatch holds " + person + "'s credentials; they work again once Dispatch confirms them"
-}
-
-type edgeBrokerTransport func(*http.Request) (*http.Response, error)
-
-func (f edgeBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
 }
 
 func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
@@ -255,7 +250,7 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 	tokens := listenerBrokerTokensOver(t, f.Broker.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
 		o.Now, o.WaitArm = clock.Now, clock.WithTimeout
 		o.Account = listenerBrokerAccount(f.Broker.ListenerToken)
-		o.HTTP = &http.Client{Transport: edgeBrokerTransport(func(r *http.Request) (*http.Response, error) {
+		o.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			resp, err := http.DefaultTransport.RoundTrip(r)
 			if err == nil && first.CompareAndSwap(false, true) {
 				close(brokerAnswer)

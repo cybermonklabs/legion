@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const introspectionBatchPath = "/v1/oauth/introspect/batch"
@@ -101,7 +102,7 @@ func newBatchBroker(t *testing.T) *batchBroker {
 	dispatch.SetNotHeldUntil("carol@example.com", time.Now().Add(-time.Hour))
 	account := &brokerAccount{bearer: dispatch.Token}
 	clock := &gateClock{}
-	access := projectaccess.New(dispatch.URL, account, &http.Client{Transport: repoRoundTripper(func(r *http.Request) (*http.Response, error) {
+	access := projectaccess.New(dispatch.URL, account, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Query().Get("person") == "dave@example.com" {
 			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"code":"ACCESS_ACCOUNT_REQUIRED"}`))}, nil
 		}

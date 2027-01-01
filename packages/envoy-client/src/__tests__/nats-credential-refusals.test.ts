@@ -144,7 +144,7 @@ describe("keepNatsCredential with a refused live token", () => {
         "GET",
         "http://listener.test/"
       );
-      expect(headers.Authorization).toBe(`DPoP ${first}`);
+      expect(headers["Authorization"]).toBe(`DPoP ${first}`);
 
       for (let at = 0; at < 180; at += 1) {
         await second();

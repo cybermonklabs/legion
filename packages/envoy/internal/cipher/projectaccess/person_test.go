@@ -190,7 +190,7 @@ func TestHoldTimingScaleOnlyShortensThePersonTransportDeadline(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			started := time.Now()
 			clk := clocktest.New(started)
-			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path != row.path {
 					t.Errorf("Dispatch read %s, want %s", r.URL.Path, row.path)
 				}

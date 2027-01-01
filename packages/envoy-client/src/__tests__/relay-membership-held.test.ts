@@ -137,7 +137,7 @@ async function heldRelay(
         const headers = await credential.headers(...args);
         attempts.push({
           at: Date.now(),
-          token: (headers.Authorization ?? "").replace(/^DPoP /, ""),
+          token: (headers["Authorization"] ?? "").replace(/^DPoP /, ""),
         });
         if (releaseAtNextUpgrade) {
           releaseAtNextUpgrade = false;
