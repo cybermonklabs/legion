@@ -1250,7 +1250,7 @@ const (
 20261231191500
 20261231202300
 20261231234500`
-	fileRights = `-- rights.sql, version 2: the access rights on functions that a restore without them lost, from the 41 migration files with such statements that January's copy (server 93d02b75b0ad) counts as applied, in their order.
+	fileRights  = `-- rights.sql, version 2: the access rights on functions that a restore without them lost, from the 41 migration files with such statements that January's copy (server 93d02b75b0ad) counts as applied, in their order.
 -- psql -X -U dispatch -d dispatch -f rights.sql   (without ON_ERROR_STOP: a function that is gone gives 42883 and is passed over)
 -- It does not give back rights on tables or the default rights of later tables.
 -- from 20261218171509_priority_members_owner_rights.up.sql
@@ -1869,7 +1869,7 @@ revoke execute on function public.search_upkeep_truncated() from public;
 -- from 20261230165500_node_changed_event_keys.up.sql
 revoke all on function public.events_row_security_stamp() from public;
 `
-	fileRoles = `-- The roles that a Dispatch server's migrations make and then name. pg_dump writes no role, but the
+	fileRoles   = `-- The roles that a Dispatch server's migrations make and then name. pg_dump writes no role, but the
 -- dump's rows of schema_migrations say that the migration that made one has run, so no migration
 -- makes it again on the server that takes the dump. That server needs dispatch_app before the
 -- restore reaches a row policy, and dispatch_reader before a later migration grants to it.
@@ -1944,6 +1944,7 @@ func TestTryTheRightsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("TRY the server holds %d of the four roles at the start", held)
+	tryFreeRoles(t, admin, home, roles)
 	dropRoles()
 	do(admin, `create role rig login password 'rig' createrole createdb`)
 
@@ -2129,4 +2130,47 @@ func TestTryTheRightsFile(t *testing.T) {
 	do(admin, "drop database rights_d")
 	dropRoles()
 	do(admin, "drop role rig")
+}
+
+// tryFreeRoles takes away what the test server's other databases hang on the roles: this trial has the server to itself.
+func tryFreeRoles(t *testing.T, admin *pgx.Conn, home string, roles []string) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := admin.Query(ctx, `select distinct d.datname from pg_shdepend s
+		join pg_database d on d.oid = s.dbid or (s.dbid = 0 and s.classid = 'pg_database'::regclass and d.oid = s.objid)
+		where s.refclassid = 'pg_authid'::regclass and s.refobjid in (select oid from pg_roles where rolname = any($1)) and d.datname <> current_database()`, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("TRY databases of the test server that hang on the roles: %v", names)
+	for _, name := range names {
+		if name == "postgres" || name == "template1" {
+			u, err := url.Parse(home)
+			if err != nil {
+				t.Fatal("the server's address does not parse")
+			}
+			u.Path = "/" + name
+			conn, err := pgx.Connect(ctx, u.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range roles {
+				if _, err := conn.Exec(ctx, "drop owned by "+role+" cascade"); err != nil {
+					t.Logf("TRY %s: drop owned by %s: %v", name, role, err)
+				}
+			}
+			_ = conn.Close(ctx)
+			continue
+		}
+		quoted := pgx.Identifier{name}.Sanitize()
+		for _, sql := range []string{"alter database " + quoted + " is_template false", "drop database " + quoted + " with (force)"} {
+			if _, err := admin.Exec(ctx, sql); err != nil {
+				t.Fatalf("TRY %s: %v", sql, err)
+			}
+		}
+	}
 }

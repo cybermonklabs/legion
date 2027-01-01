@@ -53,6 +53,7 @@ func TestTryTheRightsStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close(ctx) }()
+	tryFreeRoles(t, admin, home, []string{"dispatch_open", "dispatch_app", "dispatch_row_limited", "dispatch_reader"})
 	for _, role := range []string{"dispatch_open", "dispatch_app", "dispatch_row_limited", "dispatch_reader"} {
 		if _, err := admin.Exec(ctx, "drop role if exists "+role); err != nil {
 			t.Fatalf("TRY the server's roles are in use: %v", err)
