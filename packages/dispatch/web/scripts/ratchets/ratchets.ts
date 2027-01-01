@@ -94,11 +94,13 @@ interface Keyed {
   size?: number;
 }
 
-// The base tree to read, the text that names it, and the registry directories it holds.
+// The base tree to read, the text that names it, the registry directories it holds, and whether
+// the base holds this command (a base that does not is older than this rule).
 interface BaseTree {
   readonly tree: string;
   readonly label: string;
   readonly registry: ReadonlySet<string>;
+  readonly holdsCommand: boolean;
 }
 
 function messageOf(error: unknown): string {
@@ -308,7 +310,7 @@ export function judge(
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
   console.log(`base: ${base.label}`);
-  if (!existsSync(join(base.tree, COMMAND))) {
+  if (!base.holdsCommand) {
     console.log(
       `ratchets: PASS, compared no baseline: the base holds no ${COMMAND}, so this rule is younger than the base`
     );
@@ -339,11 +341,11 @@ async function againstCommit(head: string, ref: string, readers: readonly Ratche
     await git(["worktree", "add", "--detach", tree, commit], head);
     added = true;
     const registry = await registryAtCommit(head, commit);
-    return await compare(
-      head,
-      { tree, label: `${ref} = ${commit}, checked out at ${tree}`, registry },
-      readers
-    );
+    // From the commit, not the worktree: a sparse checkout leaves tracked files out of it.
+    const holdsCommand =
+      (await git(["ls-tree", "--name-only", commit, "--", COMMAND], head)).trim() !== "";
+    const label = `${ref} = ${commit}, checked out at ${tree}`;
+    return await compare(head, { tree, label, registry, holdsCommand }, readers);
   } finally {
     try {
       if (added) await git(["worktree", "remove", "--force", tree], head);
@@ -386,7 +388,12 @@ async function againstChangeBase(head: string, readers: readonly RatchetReader[]
       );
     }
     const label = `the change base snapshot ${archive}, unpacked at ${tree}`;
-    return await compare(head, { tree, label, registry: registryInTree(tree) }, readers);
+    const holdsCommand = existsSync(join(tree, COMMAND));
+    return await compare(
+      head,
+      { tree, label, registry: registryInTree(tree), holdsCommand },
+      readers
+    );
   } finally {
     rmSync(tree, { recursive: true, force: true });
   }

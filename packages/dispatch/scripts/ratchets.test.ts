@@ -209,6 +209,17 @@ describe("the ratchets command against a commit", () => {
     );
   });
 
+  test("a sparse checkout that leaves the command out still compares with a base commit that holds it", () => {
+    const root = repository({ [ENTRIES]: entries(ONE) });
+    git(root, "sparse-checkout", "set", "--no-cone", "/*", `!/${RATCHETS}`);
+    const { status, output } = staged(root, { [ENTRIES]: entries(ONE, { ...ONE, key: "b" }) });
+    expect(status).toBe(1);
+    expect(output).not.toContain(YOUNGER);
+    expect(output).toContain(
+      "fail (count above the base): zz-probe | zz | INFRA-1: base 1, head 2"
+    );
+  });
+
   test("a staged registry directory is a move, so a new key passes", () => {
     const root = repository({ [ENTRIES]: entries(ONE) });
     const { status, output } = staged(root, {
