@@ -207,7 +207,7 @@ const (
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
+	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_thread_target.go)"
 	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
 	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
 		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
