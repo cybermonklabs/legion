@@ -69,7 +69,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
-		printCommandOutput(stderr, "migrate: %v\n", err)
+		printCommandOutput(stderr, "migrate: %s\n", withPostgresHint(err))
 		return 1
 	}
 	return 0

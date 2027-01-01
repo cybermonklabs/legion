@@ -400,6 +400,39 @@ func unrecordRepeatableMigration(t *testing.T, db *store.Store) string {
 	return "migration " + repeatableMigration
 }
 
+func TestACommandThatMigratesPrintsTheHintOfARefusal(t *testing.T) {
+	t.Parallel()
+	const hint = "Take the widgets out of the table first."
+	for _, row := range []struct {
+		name, refuses string
+		pending       bool
+		command       []string
+	}{
+		{"migrate at a migration", "schema_migrations", true, []string{"migrate"}},
+		{"migrate at a release pass", "release_pass_receipts", false, []string{"migrate"}},
+		{"another command at a migration", "schema_migrations", true, []string{"project-owner", "REL", "owner@example.com"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			if row.pending {
+				unrecordRepeatableMigration(t, db)
+			}
+			migrateSQL(t, db, `
+				create function refuse_with_a_hint() returns trigger language plpgsql as $$
+				begin
+					raise exception 'the table holds widgets' using hint = '`+hint+`';
+				end $$;
+				create trigger refuse_with_a_hint before insert on `+row.refuses+`
+					for each row execute function refuse_with_a_hint()`)
+			output := releaseResult(t, stepEnvironment(t, db), 1, "the table holds widgets", row.command...)
+			if !strings.Contains(output, "\nhint: "+hint+"\n") {
+				t.Errorf("the refusal reached the operator without its hint:\n%s", output)
+			}
+		})
+	}
+}
+
 func linesWaitingForTheStep(p *dispatchProcess) []string {
 	var lines []string
 	for line := range strings.Lines(p.Output.String()) {

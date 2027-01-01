@@ -273,15 +273,15 @@ func explainMigrateError(err error) error {
 	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
-				"against this database for the first time - not something retrying the migration fixes)",
+				"run as the cluster's master role, must install the vector extension before `envoy-dispatch "+
+				"migrate` first runs on this database - not something retrying the migration fixes)",
 			err,
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
 				"yet: dispatch_reader, dispatch_app, dispatch_open or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
-				"master role, must make all four before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"master role, must make all four before `envoy-dispatch migrate` runs - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
@@ -289,12 +289,20 @@ func explainMigrateError(err error) error {
 		return fmt.Errorf(
 			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
 				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
-				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before `envoy-dispatch migrate` runs again - not something retrying "+
 				"the migration fixes)",
 			err,
 		)
 	}
 	return err
+}
+
+func withPostgresHint(err error) string {
+	refusal := store.ReadSQLState(err).PgError()
+	if refusal == nil || refusal.Hint == "" {
+		return err.Error()
+	}
+	return err.Error() + "\nhint: " + refusal.Hint
 }
 
 const dashboardPublishTimeout = 60 * time.Second
