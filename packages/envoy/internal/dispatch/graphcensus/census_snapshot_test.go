@@ -71,7 +71,7 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	now := time.Now().UTC()
 	parent := func(address, toKind, toID string) graphstore.Tuple {
 		return graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.TuplePartOf,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkPartOf,
 			ToKind: toKind, ToID: toID, At: now, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 	}

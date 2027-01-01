@@ -29,7 +29,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			actor: model.Actor{Kind: "user", ID: "authored-relation"},
 			held: func(login, thing string, actor model.Actor, event int64) Tuple {
 				return Tuple{
-					FromKind: "comment", FromID: thing, Kind: TupleAuthoredBy, ToKind: KindPerson, ToID: login,
+					FromKind: "comment", FromID: thing, Kind: LinkAuthoredBy, ToKind: KindPerson, ToID: login,
 					At: peopleLockAt, Who: actor, SourceEvent: event, Asserted: true,
 				}
 			},
@@ -39,7 +39,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			actor: model.Actor{Kind: "user", ID: "Authored-Value"},
 			held: func(login, _ string, actor model.Actor, event int64) Tuple {
 				return Tuple{
-					FromKind: KindPerson, FromID: login, Kind: TupleRecordedAs, ToKind: KindValue, ToID: actor.ID,
+					FromKind: KindPerson, FromID: login, Attribute: TupleRecordedAs, ToKind: KindValue, ToID: actor.ID,
 					At: peopleLockAt, Who: actor, SourceEvent: event, Asserted: true,
 				}
 			},
@@ -65,7 +65,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 			behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, "QueueAuthored")
 			if behindTuple || !behindNode {
 				t.Errorf("QueueAuthored waits on the transaction holding %s (%v) rather than on the one holding its author's node %s/%s (%v): it appended a tuple before it wrote the node the tuple is about",
-					arm.name, behindTuple, node.Kind, node.ID, behindNode)
+					arm.name, behindTuple, node.Type.Kind(), node.ID, behindNode)
 			}
 			releaseNode()
 			requireQueued(t, tupleHolder, conn, done, "QueueAuthored past its author's node")
@@ -87,7 +87,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		})
 		node := PersonNode(login, actor, peopleLockAt, second)
 		tuple := Tuple{
-			FromKind: "comment", FromID: "GRAPH-1/authored-second", Kind: TupleAuthoredBy, ToKind: KindPerson, ToID: login,
+			FromKind: "comment", FromID: "GRAPH-1/authored-second", Kind: LinkAuthoredBy, ToKind: KindPerson, ToID: login,
 			At: peopleLockAt, Who: actor, SourceEvent: second, Asserted: true,
 		}
 
@@ -104,7 +104,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, "QueueAuthored of a known author")
 		if behindNode || !behindTuple {
 			t.Errorf("QueueAuthored of an author the store holds waits on the transaction holding the author's row %s/%s (%v) rather than on the one holding its tuple (%v): the node arm upserts `do nothing`, which locks no row that is already there",
-				node.Kind, node.ID, behindNode, behindTuple)
+				node.Type.Kind(), node.ID, behindNode, behindTuple)
 		}
 		releaseTuple()
 		requireCommitted(t, done, "QueueAuthored of a known author while another transaction holds the author's row")
@@ -127,7 +127,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		requireCommitted(t, done, "the settle of a new session")
 
 		requirePeopleRows(t, database, node, 1, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
 			SourceEvent: receipt, Asserted: true,
 		}, 1)
 	})
@@ -137,7 +137,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		const receipt = int64(9400102)
 		node := SessionNode("reached-attributes", who, peopleLockAt, receipt)
 		visibility := Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeVisibility, ToKind: KindValue, ToID: node.Visibility,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeVisibility, ToKind: KindValue, ToID: node.Visibility,
 			At: peopleLockAt, Who: who, SourceEvent: receipt, Asserted: true,
 		}
 		nodeHolder, releaseNode := beginHolder(t, ctx, database)
@@ -149,7 +149,7 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, "the settle")
 		if behindTuple || !behindNode {
 			t.Errorf("the settle waits on the transaction holding its session's visibility (%v) rather than on the one holding its node %s/%s (%v): it appended a base attribute before it wrote the node the attribute is about",
-				behindTuple, node.Kind, node.ID, behindNode)
+				behindTuple, node.Type.Kind(), node.ID, behindNode)
 		}
 		releaseNode()
 		requireQueued(t, tupleHolder, conn, done, "the settle past its session's node")
@@ -173,11 +173,11 @@ func TestAuthoredAndReachedTakeTheStoreLockOrder(t *testing.T) {
 		release()
 
 		requirePeopleRows(t, database, node, 1, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
 			SourceEvent: first, Asserted: true,
 		}, 1)
 		requirePeopleRows(t, database, node, 1, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeVisibility, ToKind: KindValue, ToID: VisibilityProject,
 			SourceEvent: second, Asserted: true,
 		}, 0)
 	})
@@ -241,12 +241,12 @@ func requirePeopleRows(t *testing.T, database *store.Store, node Node, nodes int
 		select (select count(*) from graph_nodes where kind = $1 and id = $2),
 		       (select count(*) from graph_tuples
 		        where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $6 and to_id = $7 and source_event = $8)`,
-		node.Kind, node.ID, tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.SourceEvent,
+		node.Type.Kind(), node.ID, tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.SourceEvent,
 	).Scan(&gotNodes, &gotTuples); err != nil {
 		t.Fatalf("read back what the write left: %v", err)
 	}
 	if gotNodes != nodes || gotTuples != tuples {
 		t.Errorf("the write left %d rows of node %s/%s and %d of its %s tuple to %s/%s under event %d, want %d and %d",
-			gotNodes, node.Kind, node.ID, gotTuples, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.SourceEvent, nodes, tuples)
+			gotNodes, node.Type.Kind(), node.ID, gotTuples, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.SourceEvent, nodes, tuples)
 	}
 }
