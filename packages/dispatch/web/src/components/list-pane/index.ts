@@ -1,3 +1,4 @@
+export { DrawnRecords } from "./drawn-records";
 export type {
   HoldInput,
   ListAddress,

@@ -95,11 +95,8 @@ export function holdRows<Row extends ListRow>({
   mode: InboxMode;
   ownSend: Pick<OwnSendHold<Row>, "hasNewerPress" | "holdPastRead" | "leaving" | "reviewLanded">;
   paneSelection: PaneSelection<Row>;
-  presented: RefObject<readonly PlacedRow<Row>[]>;
-  presentedBands: RefObject<{
-    readonly layout: string | undefined;
-    readonly query: string | undefined;
-  }>;
+  presented: readonly PlacedRow<Row>[];
+  presentedBands: { readonly layout: string | undefined; readonly query: string | undefined };
   repliesOut: ReadonlySet<string>;
   snoozing: ReadonlySet<string>;
   takeLanded: (id: string) => boolean;
@@ -143,7 +140,7 @@ export function holdRows<Row extends ListRow>({
     section: filter.section,
     show: filter.show,
   });
-  const sameQuery = presentedBands.current.query === listQuery;
+  const sameQuery = presentedBands.query === listQuery;
   // A row an approval's Request changes has reviewed is no row to hold for the hand either, as a
   // row the reader answered is not (`ownSend.reviewLanded`).
   const matchesWords = matchesWordsOf(words);
@@ -155,7 +152,7 @@ export function holdRows<Row extends ListRow>({
     ownRemoval ||
     !(sameQuery || byId.has(handId))
       ? undefined
-      : presented.current.find(
+      : presented.find(
           (placed) => idOf(placed.row) === handId && (heldUnderWords || matchesWords(placed.row))
         );
   // A snooze out, from the row or the bar, keeps its listed row in its band until the write
@@ -174,7 +171,7 @@ export function holdRows<Row extends ListRow>({
   // whether the row moved to another band or dropped from the list. The band stays even
   // when no other row is left in it, so the held row and its focused control stay drawn.
   const layout = done ? "done" : groupBy;
-  const sameLayout = presentedBands.current.layout === layout;
+  const sameLayout = presentedBands.layout === layout;
   const held: PlacedRow<Row>[] = [];
   const keptBands = new Set<string>();
   // The Reply rows this list last drew whose reply is out, by id. The anchor is told they are
@@ -185,7 +182,7 @@ export function holdRows<Row extends ListRow>({
   // theirs: the page says they left, and they draw no control that needs the row listed, as for
   // a row the reading column keeps (`subjectLeft`).
   let cardsLeft: Set<string> | undefined;
-  for (const placed of presented.current) {
+  for (const placed of presented) {
     const id = idOf(placed.row);
     const listed = byId.get(id);
     // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand

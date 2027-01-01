@@ -63,7 +63,7 @@ function Column({
     paneScroller: () => null,
     paneSelection,
     phoneBarFocus: refs.phoneBarFocus,
-    presented: { current: [] },
+    presented: () => [],
     queryClient,
     readerTook: () => false,
     regionRef: refs.region,

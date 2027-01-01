@@ -39,6 +39,7 @@ import {
 import { ListFrame } from "../../components/list/ListFrame";
 import {
   BAR_STEPS_LIST_WIDTH,
+  DrawnRecords,
   type ListAddress,
   ListPane,
   type ListPaneState,
@@ -1288,20 +1289,14 @@ function InboxBody({
   /** Below 1280 px, whether the row the reader was reading left their Inbox on its own -
    *  withdrawn, resolved, answered elsewhere - so the list they are back at says so. */
   const [rowLeft, setRowLeft] = useState(false);
-  /** The rows the reader can see, in the order they see them, as this list last rendered them:
-   *  what the motion hold is read against, what the selection steps through, and the rows a
-   *  write out may keep. Written on every render below, and read before that as the record of
-   *  the render before. */
-  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
-  /** The bands this list drew at its last render, in order, with their headings, the layout it
-   *  drew them under - the grouping, or the Dismissed view - and the query that listed them
-   *  (`listQuery`): the band a write out keeps its row in is drawn from this once no other row
-   *  the list holds is in it, and only under that same layout. Written on every render below. */
-  const presentedBands = useRef<{
-    readonly headings: readonly Omit<InboxGroup, "rows">[];
-    readonly layout: string | undefined;
-    readonly query: string | undefined;
-  }>({ headings: [], layout: undefined, query: undefined });
+  /** What this list drew at its last commit (`DrawnRecords`): the rows the reader can see, in the
+   *  order they see them - what the motion hold is read against, what the selection steps
+   *  through, and the rows a write out may keep - and the bands it drew them in. Each commit that
+   *  draws the list writes it (`placeBands` below says what); the next render reads it back. */
+  const [drawnRecords] = useState(() => new DrawnRecords<InboxListRow>());
+  /** The rows this list drew at the commit under way, or at the last one, for its effects and
+   *  handlers. */
+  const presented = (): readonly PlacedRow<InboxListRow>[] => drawnRecords.committed().presented;
   /** The row under the reader's hand the list held at its last render, by id, and the typed
    *  words it was held under (`searchWords`, joined): it stays held while the reader's words are
    *  those, whatever the server does to the text they search. Written on every render below. */
@@ -1386,7 +1381,7 @@ function InboxBody({
   /** The issue of the row as this list draws it, or the Inbox lists it now. */
   const issueOfRow = (id: string): string | undefined => {
     const row =
-      presented.current.find((placed) => rowId(placed.row) === id)?.row ??
+      presented().find((placed) => rowId(placed.row) === id)?.row ??
       candidates.find((candidate) => rowId(candidate) === id);
     return row === undefined ? undefined : rowIssueKey(row);
   };
@@ -1567,7 +1562,7 @@ function InboxBody({
     // The Dismissed order includes every loaded row, not only its drawn window.
     order: () => {
       const order: string[] = [];
-      for (const { row } of presented.current) {
+      for (const { row } of presented()) {
         const id = rowId(row);
         if (byId.has(id)) order.push(id);
       }
@@ -1602,8 +1597,8 @@ function InboxBody({
     if (ended) setWritesEnded((count) => count + 1);
   };
   const dismissedRowIndex = useCallback(
-    (id: string) => presented.current.findIndex(({ row }) => rowId(row) === id),
-    []
+    (id: string) => drawnRecords.committed().presented.findIndex(({ row }) => rowId(row) === id),
+    [drawnRecords]
   );
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
@@ -1856,7 +1851,7 @@ function InboxBody({
     for (const id of handOnsOutBefore.current) {
       if (takeLanded(id)) takenHere.current.add(id);
     }
-    const drawsRow = (id: string) => presented.current.some(({ row }) => rowId(row) === id);
+    const drawsRow = (id: string) => presented().some(({ row }) => rowId(row) === id);
     const listsRow = (id: string) => adoptedInbox === inbox.data && byId.has(id);
     for (const id of takenHere.current) {
       if (!drawsRow(id) || listsRow(id)) takenHere.current.delete(id);
@@ -1864,8 +1859,7 @@ function InboxBody({
     const shownIssue = list.paneId === undefined ? undefined : issueOfRow(list.paneId);
     for (const issueKey of prioritizedHere.current) {
       const drawn =
-        shownIssue === issueKey ||
-        presented.current.some(({ row }) => rowIssueKey(row) === issueKey);
+        shownIssue === issueKey || presented().some(({ row }) => rowIssueKey(row) === issueKey);
       const listed =
         adoptedInbox === inbox.data && shown.some((row) => rowIssueKey(row) === issueKey);
       if (!drawn || listed) prioritizedHere.current.delete(issueKey);
@@ -2376,7 +2370,7 @@ function InboxBody({
     composing,
     dismissRows,
     documentAddress: (row: InboxListRow) => rowDocumentAddress(row, undefined),
-    drawn: presented,
+    drawn: drawnRecords,
     facts: inboxRowFacts,
     handle,
     hold: {
@@ -2387,7 +2381,6 @@ function InboxBody({
       groupBy,
       heldUnder,
       leavingNow,
-      presentedBands,
       repliesOut,
       takeLanded,
       words,
@@ -3198,20 +3191,27 @@ function InboxBody({
 
   const placeBands = (list: InboxListPane): Placement<InboxListRow, DrawnBands | undefined> => {
     if (listEmpty(list)) {
-      presented.current = [];
-      presentedBands.current = { headings: [], layout: list.layout, query: list.listQuery };
-      return { bands: undefined, drawn: [], listed: [] };
+      return {
+        bands: undefined,
+        drawn: [],
+        listed: [],
+        record: {
+          bands: { headings: [], layout: list.layout, query: list.listQuery },
+          presented: [],
+        },
+      };
     }
+    const before = list.drawnBefore;
     // Each held row is drawn in the band the reader saw it in, after the row it then followed.
     // A band a write keeps its row in, or the hand keeps a moved or dropped row in, stays where
     // it stood even when no other row is left (`keptBands`). An empty band has nothing to head.
     const heldById = new Map(list.held.map((placed) => [rowId(placed.row), placed]));
-    const drawn = withHeldBands(bands, list.keptBands, presentedBands.current.headings)
+    const drawn = withHeldBands(bands, list.keptBands, before.bands.headings)
       .map((band) => {
         const banded = withHeld(
           band.rows.filter((row) => !heldById.has(rowId(row))),
           list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
-          presented.current
+          before.presented
         );
         return { band: { ...band, rows: banded }, rows: drawnIn(band.key, banded) };
       })
@@ -3219,14 +3219,10 @@ function InboxBody({
     /** Which turn band a row is drawn in: a held row's is the one the reader saw it in. */
     const sectionDrawn = (row: InboxListRow): InboxSection =>
       heldById.get(rowId(row))?.section ?? sectionOf(row, place) ?? "human";
-    presented.current = drawn.flatMap(({ band, rows: visible }) =>
-      visible.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
+    const presentedNow: readonly PlacedRow<InboxListRow>[] = drawn.flatMap(
+      ({ band, rows: visible }) =>
+        visible.map((row) => ({ group: band.key, row, section: sectionDrawn(row) }))
     );
-    presentedBands.current = {
-      headings: drawn.map(({ band }) => ({ key: band.key, label: band.label })),
-      layout: list.layout,
-      query: list.listQuery,
-    };
     // Every row the bands hold, a folded one's included: `?item=` naming a row the reader deferred
     // opens that band rather than being read as an address this list cannot answer.
     const listedRows: PlacedRow<InboxListRow>[] = drawn.flatMap(({ band }) =>
@@ -3236,12 +3232,24 @@ function InboxBody({
     // never sits above "ask 1 of 2", and a twin folded away leaves the row on screen with the
     // short name rather than a count of something the reader cannot see.
     const ordinals = askOrdinals(
-      presented.current.flatMap(({ row }) => (row.kind === "ask" ? [row.ask] : []))
+      presentedNow.flatMap(({ row }) => (row.kind === "ask" ? [row.ask] : []))
     );
     return {
       bands: { drawn, ordinals, sectionDrawn },
-      drawn: presented.current,
+      drawn: presentedNow,
       listed: listedRows,
+      // The bands this list draws, in order, with their headings, the layout it draws them under
+      // - the grouping, or the Dismissed view - and the query that listed them (`listQuery`): the
+      // band a write out keeps its row in is drawn from this once no other row the list holds is
+      // in it, and only under that same layout.
+      record: {
+        bands: {
+          headings: drawn.map(({ band }) => ({ key: band.key, label: band.label })),
+          layout: list.layout,
+          query: list.listQuery,
+        },
+        presented: presentedNow,
+      },
     };
   };
 

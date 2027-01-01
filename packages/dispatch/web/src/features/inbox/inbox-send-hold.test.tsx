@@ -43,7 +43,6 @@ import type {
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
-import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { loadDraftParties } from "../refs/draft-party-reader";
@@ -84,11 +83,10 @@ function OwnSendHold({
   viewStop?: () => HTMLElement | null;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
     inInbox: () => true,
-    presented,
+    presented: () => [],
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
     retained: () => subject,
@@ -1180,11 +1178,10 @@ function KeptHostInbox({
   subject: InboxListRow;
 }): ReactNode {
   const [, setReleased] = useState(0);
-  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
     inInbox: () => true,
-    presented,
+    presented: () => [],
     readsAdopted: true,
     release: () => setReleased((count) => count + 1),
     retained: () => subject,

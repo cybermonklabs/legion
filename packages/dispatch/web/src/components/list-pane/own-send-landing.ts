@@ -1,7 +1,6 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   type Context,
-  type RefObject,
   useContext,
   useInsertionEffect,
   useLayoutEffect,
@@ -122,7 +121,7 @@ export function useInboxOwnSend<Row extends ListRow>({
 }: {
   idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
-  presented: RefObject<readonly PlacedRow<Row>[]>;
+  presented: () => readonly PlacedRow<Row>[];
   readsAdopted: boolean;
   release: () => void;
   retained: () => Row | undefined;
@@ -249,7 +248,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     const subjectRow = inboxRowOf(subject);
     if (
       (subjectRow?.kind === "ask" && subjectRow.ask.id === id) ||
-      presented.current.some(({ row }) => idOf(row) === id)
+      presented().some(({ row }) => idOf(row) === id)
     ) {
       rows.push(id);
     }
@@ -261,7 +260,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     if (
       answered(subject) ||
       threads.some(answered) ||
-      presented.current.some(({ row }) => answered(row))
+      presented().some(({ row }) => answered(row))
     ) {
       if (!rows.includes(id)) rows.push(id);
       const reply = askReplyRow(id);
@@ -314,7 +313,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     };
     const row = matches(subject)
       ? subject
-      : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
+      : (threads.find(matches) ?? presented().find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
     markSent(idOf(row), readBack, false, undefined, outcome.send.focus ?? null);
     release();

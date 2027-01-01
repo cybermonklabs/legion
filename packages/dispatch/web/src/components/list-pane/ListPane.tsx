@@ -20,6 +20,12 @@ import type { InboxDismissRow } from "../../features/inbox/useInboxDismiss";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
+import {
+  type DrawnRecord,
+  DrawnRecordCommit,
+  type DrawnRecords,
+  useDrawnRecord,
+} from "./drawn-records";
 import { holdRows } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame } from "./ListPaneFrame";
@@ -76,10 +82,6 @@ export interface HoldInput<Row extends ListRow> {
   readonly filter: InboxRoute;
   readonly groupBy: NonNullable<InboxRoute["group"]>;
   readonly heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
-  readonly presentedBands: RefObject<{
-    readonly layout: string | undefined;
-    readonly query: string | undefined;
-  }>;
   readonly leavingNow: (id: string) => boolean;
   readonly repliesOut: ReadonlySet<string>;
   readonly takeLanded: (id: string) => boolean;
@@ -91,6 +93,8 @@ export interface Placement<Row extends ListRow, Bands> {
   readonly bands: Bands;
   readonly drawn: readonly PlacedRow<Row>[];
   readonly listed: readonly PlacedRow<Row>[];
+  /** What this render draws, which its commit writes into the list's record (`drawn`). */
+  readonly record: Partial<DrawnRecord<Row>>;
 }
 
 export type RowWindow = DismissedWindowHandle;
@@ -130,6 +134,8 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly cardScope: KeymapScope;
   readonly columns: boolean;
   readonly dismissThread: (named: InboxDismissRow, keyTarget?: EventTarget | null) => void;
+  /** What the list drew at its last commit, as this render reads it. */
+  readonly drawnBefore: DrawnRecord<Row>;
   readonly focusInList: () => boolean;
   readonly focusInPane: () => boolean;
   readonly focusedRow: () => HTMLElement | null;
@@ -197,7 +203,9 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly composing: boolean;
   readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
   readonly documentAddress: (row: Row) => string | undefined;
-  readonly drawn: RefObject<readonly PlacedRow<Row>[]>;
+  /** The record of what the list drew at each commit: written by the commit, read back by the
+   *  next render, and by effects and handlers after it. */
+  readonly drawn: DrawnRecords<Row>;
   readonly facts: (row: Row) => RowFacts;
   readonly handle: RefObject<ListPaneState<Row> | null>;
   readonly idOf: (row: Row) => string;
@@ -284,6 +292,10 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   waiting,
 }: ListPaneProps<Row, Bands>): ReactNode {
   const { list: listRef, listScroller } = refs;
+  const drawnBefore = useDrawnRecord(drawn);
+  /** The rows the list drew at the commit under way, or at the last one, for its effects and
+   *  handlers. */
+  const presented = (): readonly PlacedRow<Row>[] => drawn.committed().presented;
   const queryClient = useQueryClient();
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(split);
   /** This list's own part of the page, with its rows and the reading view: the bar's hand-off
@@ -386,7 +398,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     ownSendLanded: (id) => ownSend.landed(id),
     ownSendHeld: (row) => ownSend.held(row),
     pane: split,
-    presented: drawn,
+    presented,
     region: regionRef,
     replyUnderWay: (row) => acts.replyUnderWay(row, list),
     rowsReady: ready,
@@ -396,7 +408,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const ownSend: OwnSendHold<Row> = useInboxOwnSend({
     idOf,
     inInbox: stillListed,
-    presented: drawn,
+    presented,
     readsAdopted,
     release,
     retained: paneSelection.retained,
@@ -508,7 +520,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     paneScroller,
     paneSelection,
     phoneBarFocus,
-    presented: drawn,
+    presented,
     queryClient,
     readerTook,
     regionRef,
@@ -581,7 +593,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
    *  names and the bar's order read this list. */
   const listedRowIds = (): string[] =>
     windowed
-      ? drawn.current.map(({ row }) => idOf(row))
+      ? presented().map(({ row }) => idOf(row))
       : rows().map((row) => row.dataset.inboxRow ?? "");
   const list: ListPaneState<Row> = {
     ...paneSelection,
@@ -594,6 +606,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     cardsLeft: undefined,
     columns,
     dismissThread,
+    drawnBefore,
     focusInList,
     focusInPane,
     focusedRow,
@@ -709,12 +722,17 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     takeHandOff: paneSelection.takeHandOff,
   });
   const phoneItem = usePhoneItem(
-    (delta) => paneSelection.neighbour(delta) !== undefined,
+    (delta) => paneSelection.neighbour(delta, undefined, drawnBefore.presented) !== undefined,
     move,
     paneScroller
   );
   useLayoutEffect(() => {
     handle.current = list;
+  });
+  // What this commit drew becomes what the next render reads, once React has checked the record
+  // this render read (`useDrawnRecord`, above) against the store.
+  useEffect(() => {
+    drawn.publish();
   });
 
   // Two columns from the split width, the reading column to the right of the list, each scrolling in
@@ -792,8 +810,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     mode,
     ownSend,
     paneSelection,
-    presented: drawn,
-    presentedBands: hold.presentedBands,
+    presented: drawnBefore.presented,
+    presentedBands: drawnBefore.bands,
     repliesOut: hold.repliesOut,
     snoozing: acts.snoozing,
     takeLanded: hold.takeLanded,
@@ -808,13 +826,14 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   list.listQuery = listQuery;
   list.replying = replying;
   const placed = place(list);
-  list.subject = paneSelection.showing(placed.listed);
+  list.subject = paneSelection.showing(placed.listed, placed.drawn);
   return (
     <>
       {columns ? null : head?.(list)}
       {frame(listContent(list, placed), true)}
       {answerFocusBefore}
       {searchFocusBefore}
+      <DrawnRecordCommit record={placed.record} records={drawn} />
     </>
   );
 }

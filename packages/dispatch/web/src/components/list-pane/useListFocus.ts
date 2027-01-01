@@ -92,7 +92,7 @@ export function useListFocus<Row extends ListRow>({
   paneScroller: () => HTMLElement | null;
   paneSelection: PaneSelection<Row>;
   phoneBarFocus: RefObject<PhoneBarFocus | null>;
-  presented: RefObject<readonly PlacedRow<Row>[]>;
+  presented: () => readonly PlacedRow<Row>[];
   queryClient: QueryClient;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
@@ -110,7 +110,7 @@ export function useListFocus<Row extends ListRow>({
     }
     const handle = dismissedWindow.current;
     if (handle === null) return;
-    const placed = presented.current;
+    const placed = presented();
     const currentId = handle.focusTarget() ?? current?.dataset.inboxRow ?? handle.windowedOrigin();
     const at = currentId === undefined ? -1 : dismissedRowIndex(currentId);
     const next = roveIndex(placed.length, at, delta);
@@ -508,7 +508,7 @@ export function useListFocus<Row extends ListRow>({
   const lostFocusStop = (): HTMLElement | null | undefined => {
     const stop = paneScroller();
     const lost = focusLost();
-    if (stop === null && lost && mode === "columns" && presented.current.length > 0) {
+    if (stop === null && lost && mode === "columns" && presented().length > 0) {
       return undefined;
     }
     return lost ? stop : null;
