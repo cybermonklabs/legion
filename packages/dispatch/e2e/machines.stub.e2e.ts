@@ -1,8 +1,8 @@
 /** @stack stub
  *  The machine pages draw server, window and pane layouts from a fixed session roster. The
- *  list row and the read-only row use one machine, and the other six rows use a roster with
- *  several machines. The rows that test pane state, drawing age and the `iphone` project stay
- *  on the real stack in `machines.e2e.ts`.
+ *  read-only row uses one machine, and the other rows use a roster with several machines. The
+ *  rows that test pane state, drawing age and the `iphone` project stay on the real stack in
+ *  `machines.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";
 
@@ -201,36 +201,51 @@ const test = fixtured(endpoints, () => {
   return { agentSessions: sessions.map(agentSession) };
 });
 
+const MACHINE_COUNTS = [
+  [CLUSTER_HOST, "2 sessions · 0 in a pane"],
+  [UNDRAWN_HOST, "5 sessions · 5 in a pane"],
+  [SHARED_NAME_HOST, "2 sessions · 2 in a pane"],
+  [WIDTH_HOST, "8 sessions · 8 in a pane"],
+  [REPEATED_HOST, "4 sessions · 4 in a pane"],
+  ["some-devbox", "1 session · 0 in a pane"],
+] as const;
+
 const oneMachine = fixtured(endpoints, () => ({
   agentSessions: drawnMachineSessions(Date.now()).map(agentSession),
 }));
 
-test.describe("@machines-draw", () => {
-  oneMachine(
-    "the machines list names the machine with its session count and how many of those are in a pane",
-    async ({ page }) => {
+test.describe("@machines-in-agents", () => {
+  test("/machines opens Agents grouped by machine at 1440 and 390 px, each machine with its two counts and a link to its page, and a search opens the machine with the match", async ({
+    page,
+  }) => {
+    const machines = page.getByTestId("agents-machine-heading");
+    const fold = (machine: string, counts: string) =>
+      page.getByRole("button", { exact: true, name: `${machine} ${counts}` });
+    for (const viewport of [
+      { height: 900, width: 1440 },
+      { height: 844, width: 390 },
+    ]) {
+      await page.setViewportSize(viewport);
       await page.goto("/machines");
-      await expect(page.locator('[data-testid="machines-page"]')).toBeVisible();
+      await expect(page).toHaveURL(/\/agents\?by=machine$/);
+      await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+      await expect(machines.getByRole("link")).toHaveText(MACHINE_COUNTS.map(([name]) => name));
+      for (const [name, counts] of MACHINE_COUNTS) {
+        await expect(fold(name, counts)).toHaveAttribute("aria-expanded", "false");
+      }
+      await expect(page.locator("[data-agent-row]")).toHaveCount(0);
 
-      const rows = page.locator('[data-testid="machine-row"]');
-      await expect(rows).toHaveCount(1);
-      const row = rows.first();
-      await expect(row).toHaveAttribute("data-machine", DRAW_HOST);
-      await expect(row).toHaveAttribute("data-sessions", "7");
-      await expect(row).toHaveAttribute("data-in-tmux", "6");
-      await expect(row).toContainText("7 sessions · 6 in a pane");
-      await expect(row.getByRole("link", { name: DRAW_HOST })).toHaveAttribute(
-        "href",
-        `/machines/${DRAW_HOST}`
-      );
+      await page.getByRole("searchbox", { name: "Search agents" }).fill("runner one");
+      const matched = fold(CLUSTER_HOST, "2 sessions · 0 in a pane · 1 matching");
+      await expect(matched).toHaveAttribute("aria-expanded", "true");
+      await expect(machines).toHaveCount(1);
+      await expect(page.locator("[data-agent-row]")).toHaveCount(1);
+      await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeVisible();
 
-      await row.getByRole("link", { name: DRAW_HOST }).click();
-      await expect(page.locator('[data-testid="machine-page"]')).toHaveAttribute(
-        "data-machine",
-        DRAW_HOST
-      );
+      await machines.getByRole("link", { exact: true, name: CLUSTER_HOST }).click();
+      await expect(page.getByTestId("machine-page")).toHaveAttribute("data-machine", CLUSTER_HOST);
     }
-  );
+  });
 });
 
 test.describe("@machines-honesty", () => {
@@ -289,7 +304,7 @@ function recordRequests(page: Page): Recorded[] {
   return made;
 }
 
-const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
+const APP_PAGE_PATH = /^\/machines\/[^/]+$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 

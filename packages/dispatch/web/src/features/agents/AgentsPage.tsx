@@ -113,8 +113,10 @@ import {
   groupAgents,
 } from "./agent-groups";
 import {
+  AGENT_GROUPINGS,
   type AgentFilters,
   filterOptions,
+  isNarrowed,
   matchesFilters,
   searchWords,
   useAgentFilters,
@@ -128,17 +130,20 @@ import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { agentReplyTo } from "./exchange-delivery";
 import {
+  AGENT_LIST_ITEM_SELECTOR,
   AGENT_LIST_SELECTOR,
   AGENT_ROW_SELECTOR,
   foldToggleOf,
   leaveAgentComposer,
+  listItemKey,
   useAgentsKeymap,
 } from "./keyboard";
-import { type ListSection, stateSections } from "./logic/agent-sections";
+import { type ListSection, machineSections, stateSections } from "./logic/agent-sections";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
+import { MachineHeading } from "./ui/MachineHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
 import { useAgentPods } from "./useAgentPods";
 
@@ -1005,6 +1010,7 @@ function AgentFilterBar({
   const { machines, roles } = filterOptions(agents, filters.machines, filters.roles);
   /** Whether the one **Filter** panel stands open. */
   const [filterOpen, setFilterOpen] = useState(false);
+  const [viewOpen, setViewOpen] = useState(false);
   /** Which of its three controls has its popover open: one at a time, and none once it shuts. */
   const filterPanel = useNestedPanels<OpenFilter>(filterOpen);
   /** The page's refusal of the reader's last pick in the machine or the role list, in words, and
@@ -1065,6 +1071,24 @@ function AgentFilterBar({
     <ControlRow
       chips={chosen}
       className="mb-3"
+      display={{
+        label: "View",
+        onOpenChange: setViewOpen,
+        open: viewOpen,
+        sections: [
+          {
+            id: "group",
+            label: "Group by",
+            onChange: (next) =>
+              onFilters({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
+            options: [
+              { label: "State", value: "state" },
+              { label: "Machine", value: "machine" },
+            ],
+            value: filters.grouping,
+          },
+        ],
+      }}
       keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
@@ -1128,7 +1152,7 @@ function AgentFilterBar({
  * focus it held goes to the select-all checkbox before it while the reader can see it
  * (`useFocusPlace`). While no row matches, that checkbox is disabled and the header holds no
  * other control, so the header's own hand-off walks back over the main content to the nearest
- * control before the header that the reader can see and that takes no typed text: the Filter
+ * control before the header that the reader can see and that takes no typed text: the View
  * button. The header arms its own hand-off at a press inside it (`armOnPress`).
  */
 function SelectionHeader({
@@ -1201,15 +1225,19 @@ type SectionFolds = Readonly<Record<string, boolean>>;
  *  every drawn row then replaces it with what it measured. */
 const ROW_ESTIMATE_PX = 44;
 
-/** A drawn item of the windowed list, which is what `useListWindow` measures. */
-const LIST_ITEM_SELECTOR = "[data-row-key]";
-
 /** The row `sessionID` draws, drawn or kept hidden, inside `list`. */
 function rowNode(list: HTMLElement | null, sessionID: string): HTMLElement | null {
   return (
     [...(list?.querySelectorAll<HTMLElement>(AGENT_ROW_SELECTOR) ?? [])].find(
       (node) => node.dataset.agentRow === sessionID
     ) ?? null
+  );
+}
+
+function listItemNode(list: HTMLElement | null, key: string): HTMLElement | null {
+  const item = list?.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+  return (
+    item?.querySelector<HTMLElement>(`${AGENT_ROW_SELECTOR}, [data-agent-fold] button`) ?? null
   );
 }
 
@@ -1251,7 +1279,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
    *  once per render and handed to both the measuring and the observer, rather than twice. */
   const drawnItems = useCallback(
     (): readonly HTMLElement[] => [
-      ...(containerRef.current?.querySelectorAll<HTMLElement>(LIST_ITEM_SELECTOR) ?? []),
+      ...(containerRef.current?.querySelectorAll<HTMLElement>(AGENT_LIST_ITEM_SELECTOR) ?? []),
     ],
     []
   );
@@ -1404,7 +1432,7 @@ class RecipientPressAnchor extends Component<{ children: ReactNode }, object, nu
  * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
  * is untouched by it.
  *
- * The box is a list, and each drawn item - a group's heading or a session's card - is one of its
+ * The box is a list, and each drawn item - a section's heading or a session's card - is one of its
  * items that says how many the whole list holds (`aria-setsize`) and its own place among them
  * (`aria-posinset`), so a screen reader hears the whole list and where it is in it rather than
  * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
@@ -1527,9 +1555,9 @@ function useGroupingHold(out: boolean): boolean {
 
 /**
  * The Agents page. Its groups, top to bottom, each on a line of its own: Header (the heading,
- * then one line of the description, Broadcasts and Machines, which wraps one item at a time), the
+ * then one line of the description and Broadcasts, which wraps one item at a time), the
  * list's state (refilling, or a refresh that failed), Filter (`AgentFilterBar`), Selection
- * (`SelectionHeader`), the list (one `AgentRow` per session, in its groups, drawn in a window),
+ * (`SelectionHeader`), the list (one `AgentRow` per session, in its sections, drawn in a window),
  * Foot (the sends, then the composer, `BroadcastComposer`) and the ended agents with replies.
  * Each lays out its own entries; the Foot sticks to the bottom of the screen. Which rows the
  * reader opened, and whose roles they opened past "+N", are the page's, since a row the window
@@ -1590,10 +1618,10 @@ export function AgentsPage(): ReactNode {
   const needsYouBySession = tallies.waitingOnYou;
   const waitingOnAgentBySession = tallies.waitingOnAgent;
   const issueKeysBySession = tallies.issueKeys;
-  // The whole narrowing is the page's address, owned by `agent-search.ts`: the free-text query
-  // (`?q=`), the groups (`?group=`), the machines (`?machine=`) and the roles (`?role=`), each
-  // absent until the reader picks something. A link in from the machines page of
-  // dispatch://INFRA-883 names one machine in `?machine=`, which is this filter with that one
+  // The grouping and the whole narrowing are the page's address, owned by `agent-search.ts`: the
+  // grouping (`?by=`), the free-text query (`?q=`), the groups (`?group=`), the machines
+  // (`?machine=`) and the roles (`?role=`), each absent until the reader picks something. A
+  // machine's page links here with its own name in `?machine=`, which is this filter with that one
   // host ticked, and `/agents?role=<token>` is the page a `dispatch://role/<token>` reference
   // opens, which is that filter with one role ticked.
   const [filters, setFilters] = useAgentFilters();
@@ -1638,7 +1666,9 @@ export function AgentsPage(): ReactNode {
   const words = searchWords(filters.search);
   const matches = (agent: Agent, group: AgentGroup) =>
     matchesFilters(agent, group, filters, words, issueKeysBySession.get(agent.session_id) ?? []);
-  const sections = stateSections(grouped, matches);
+  const byMachine = filters.grouping === "machine";
+  const narrowed = isNarrowed(filters);
+  const sections = byMachine ? machineSections(grouped, matches) : stateSections(grouped, matches);
   // The rows the filters match, in the order the page shows them - section by section. Select-all
   // ticks this set in order and the composer names the selection in tick order, so a set ordered
   // any other way (the registry's own, say) would name the recipients in an order the reader
@@ -1674,13 +1704,14 @@ export function AgentsPage(): ReactNode {
       return updated;
     });
   };
-  // Every group is open on every load and collapses only while this page stays mounted. A
-  // search opens them all, since searching is how a reader finds a session they cannot see:
-  // while a query is present the groups read `searchFolds`, reset to open each time a search
+  // On every load each state is open and each machine is closed, so that every machine fits on
+  // one screen; a fold the reader makes lasts while this page stays mounted. A search opens every
+  // section, and by machine a filter does too, since that is how a reader finds a session they
+  // cannot see: meanwhile the sections read `searchFolds`, reset to open each time a search
   // starts, and clearing the query hands them back to the reader's own state, untouched by the
   // search.
   const [folds, setFolds] = useState<SectionFolds>({});
-  const searching = search.trim() !== "";
+  const searching = byMachine ? narrowed : search.trim() !== "";
   const [searchFolds, setSearchFolds] = useState<SectionFolds>({});
   const [wasSearching, setWasSearching] = useState(searching);
   if (searching !== wasSearching) {
@@ -1688,7 +1719,7 @@ export function AgentsPage(): ReactNode {
     if (searching) setSearchFolds({});
   }
   const shown = searching ? searchFolds : folds;
-  const isOpen = (section: ListSection) => shown[section.id] ?? true;
+  const isOpen = (section: ListSection) => shown[section.id] ?? (!byMachine || searching);
   const toggleSection = (section: ListSection) => {
     const open = !isOpen(section);
     const set = searching ? setSearchFolds : setFolds;
@@ -1714,22 +1745,24 @@ export function AgentsPage(): ReactNode {
       );
     }
   };
-  /** The row that holds keyboard focus, which the window draws however far it has scrolled: a
-   *  row unmounted under the reader drops focus to the document body, which silently turns off
+  /** The list item that holds keyboard focus, which the window draws however far it has scrolled:
+   *  an item unmounted under the reader drops focus to the document body, which silently turns off
    *  every binding that acts on the row in hand (`keyboard.ts`). */
-  const [focusedRow, setFocusedRow] = useState<string | null>(null);
-  /** The row `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
-   *  object each ask, so the ask renders and the focus lands even when the row it names is the
-   *  one `focusedRow` already holds - a focus inside that row named it, and a focus outside the
+  const [focusedItem, setFocusedItem] = useState<string | null>(null);
+  /** The item `j` or `k` last asked for, until the render that draws it puts focus there: a fresh
+   *  object each ask, so the ask renders and the focus lands even when the item it names is the
+   *  one `focusedItem` already holds - a focus inside that item named it, and a focus outside the
    *  list since left the name standing. */
-  const [focusAsked, setFocusAsked] = useState<{ readonly sessionID: string } | null>(null);
+  const [focusAsked, setFocusAsked] = useState<{ readonly key: string } | null>(null);
   // One list, keyed by session, with each section's heading as an item between the rows - the
   // Inbox's pattern (`Inbox.tsx`) - of which the window draws a part. A row that moves from one
   // section to another moves within the one parent, so React moves its node instead of remounting
   // it: nothing a row holds is ever handed from one instance to another. One flat array, not one
   // per section: each array in the children is a slot of its own, and a row changing slots would
   // remount.
-  const items: ListItem[] = sections.flatMap((section) => [
+  const drawnSections =
+    byMachine && narrowed ? sections.filter(({ matching }) => matching.length > 0) : sections;
+  const items: ListItem[] = drawnSections.flatMap((section) => [
     { key: `group:${section.id}`, kind: "heading" as const, section },
     ...(isOpen(section) ? section.matching : []).map((agent) => ({
       agent,
@@ -1739,28 +1772,27 @@ export function AgentsPage(): ReactNode {
     })),
   ]);
   const kept = new Set(openedRows);
-  if (focusedRow !== null) kept.add(focusedRow);
+  if (focusedItem !== null) kept.add(focusedItem);
   useAgentsKeymap(
     {
-      focusRow: (sessionID) => {
-        setFocusedRow(sessionID);
-        setFocusAsked({ sessionID });
+      focusItem: (key) => {
+        setFocusedItem(key);
+        setFocusAsked({ key });
       },
-      items: items.map((item) =>
-        item.kind === "heading"
-          ? { group: item.section.id, kind: "fold" as const }
-          : { id: item.key, kind: "row" as const }
-      ),
+      items: items.map((item) => ({
+        key: item.key,
+        stop: item.kind === "row" || (byMachine && !isOpen(item.section)),
+      })),
     },
     searchInputRef
   );
-  // A layout effect, so the frame that paints the row the keys moved to already has focus on it.
-  // The row is drawn because `kept` holds it, and it stays drawn because `focusedRow` does.
+  // A layout effect, so the frame that paints the item the keys moved to already has focus on it.
+  // The item is drawn because `kept` holds it, and it stays drawn because `focusedItem` does.
   useLayoutEffect(() => {
     if (focusAsked === null) return;
-    const row = rowNode(listRef.current, focusAsked.sessionID);
-    if (row !== null) placeInView(row, { block: "nearest" });
-    row?.focus();
+    const node = listItemNode(listRef.current, focusAsked.key);
+    if (node !== null) placeInView(node, { block: "nearest" });
+    node?.focus();
   }, [focusAsked]);
   // A layout effect, so the frame the move paints already has focus where the row went.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `pinned` is the trigger, not a read
@@ -1835,19 +1867,28 @@ export function AgentsPage(): ReactNode {
       ))
   );
   // A heading or a row, which the windowed box draws at the place it measured for it.
-  const renderItem = (item: ListItem) =>
-    item.kind === "heading" ? (
-      <GroupHeading
-        agents={item.section.matching}
-        counted={groupingAnswered}
-        expanded={isOpen(item.section)}
-        group={item.section.group}
-        onToggle={() => toggleSection(item.section)}
-        selected={selected}
+  const renderItem = (item: ListItem) => {
+    if (item.kind === "row") return agentRow(item.agent, item.section, false);
+    const { heading, id, matching } = item.section;
+    const fold = { expanded: isOpen(item.section), onToggle: () => toggleSection(item.section) };
+    return heading.kind === "machine" ? (
+      <MachineHeading
+        {...fold}
+        machine={heading.machine}
+        matching={narrowed ? matching.length : undefined}
+        needsYou={heading.needsYou}
+        section={id}
       />
     ) : (
-      agentRow(item.agent, item.section, false)
+      <GroupHeading
+        {...fold}
+        agents={matching}
+        counted={groupingAnswered}
+        group={heading.group}
+        selected={selected}
+      />
     );
+  };
 
   // The skeleton holds until a first read of the list settles (`useAgentRows`) and while the
   // reads that group its rows hold it (`groupingHeld`, from `useGroupingHold`): a poll that is out
@@ -1863,11 +1904,7 @@ export function AgentsPage(): ReactNode {
   return (
     <section
       aria-label="Agents"
-      onFocus={(event) =>
-        setFocusedRow(
-          closestMatching(event.target, AGENT_ROW_SELECTOR)?.dataset.agentRow ?? focusedRow
-        )
-      }
+      onFocus={(event) => setFocusedItem(listItemKey(event.target) ?? focusedItem)}
       ref={listRef}
     >
       <PageHeader title="Agents">
@@ -1875,9 +1912,6 @@ export function AgentsPage(): ReactNode {
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
             Broadcasts
-          </Link>
-          <Link className={`${linkText} ${linkHoverText}`} to="/machines">
-            Machines
           </Link>
         </p>
       </PageHeader>
