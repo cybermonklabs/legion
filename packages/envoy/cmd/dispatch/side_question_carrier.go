@@ -19,10 +19,10 @@ Run after a way back to an earlier release, with the Dispatch API's DATABASE_URL
 ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE. It sends each side question this release
 owes, whose send failed for want of the routine route, on the send route of the earlier release's
 listener before the question's intent day ends, to the writer and with the text this release kept, even
-where the earlier release's sweep settled it. It prints one line per question: delivered, kept, owed
-(no listener of an earlier release took it; it stays owed) or unsent (the listener refused it for good).
-Exit 0: every question it found was delivered. Exit 3: a question was kept, stays owed or was refused;
-run it again for an owed one. Exit 1: the database could not be read or written. Exit 2: usage.
+where the earlier release's sweep settled it. It prints one line per question: delivered, kept or owed
+(the send failed, whatever the earlier release's listener answered; the question stays owed).
+Exit 0: every question it found was delivered. Exit 3: a question was kept or stays owed; run it
+again for an owed one. Exit 1: the database could not be read or written. Exit 2: usage.
 `
 
 func carrySideQuestions(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
