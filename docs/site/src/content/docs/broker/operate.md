@@ -418,12 +418,14 @@ for ended pods and lets it in.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
-new link of it, the operator's end of a pod or an account (below), or the loss of a project, of which
-Dispatch tells the broker. A token that ends for another reason, a credential and a sign-in leave their
-connections until their logins end. The cut is in force once every broker process of the
+new link of it, the operator's end of a pod or an account (below), the loss of a project, of which
+Dispatch tells the broker, or the revocation of a token, a machine login, a person's sign-in or an
+agent's binding. A machine login that a new one replaces ends in the same way: its sessions lose their
+connections at once and come back with a new token. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
-can say too early that the old path has ended.
+can say too early that the old path has ended. A right that an older broker revoked is not among them
+either: its connections stay until their logins end, 10 minutes at most.
 
 - **A server that gives no answer** keeps each end open, however long that is, since nobody knows which
   connections it holds. The connections there end within 10 seconds once it goes on. Until then a server
@@ -431,8 +433,9 @@ can say too early that the old path has ended.
   out of `BROKER_NATS_SERVER_NAMES` and start every broker again: it then holds no end open.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
-  `account_ended` or `access_lost`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two brokers can find the same
-  connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
+  `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
+  `binding_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
 - **The same login looks for a session that asks for another list of projects.** It then ends no
@@ -442,11 +445,12 @@ can say too early that the old path has ended.
   one line says so,
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
-- **The tokens that a lost project ends stand in the broker's own database.** While that database does not
-  answer, their connections stay, the other ends are cut as before, and the look does not count as done, so
-  the alert on a cut that does not look fires ([What to alert on](#what-to-alert-on)). One line says so,
-  `broker: the tokens that ended with a loss of access could not be read or written down for the cut of their NATS connections, …`,
-  and one that they are cut again.
+- **The tokens that a lost project ends and the rights that are revoked stand in the broker's own
+  database.** While that database does not answer, their connections stay, the other ends are cut as
+  before, and the look does not count as done, so the alert on a cut that does not look fires ([What to alert on](#what-to-alert-on)). One line says so,
+  `broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, …`,
+  and one that they are cut again,
+  `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
@@ -472,8 +476,8 @@ the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the m
 `try_again` with `Retry-After`. There is no request that lets an ended pod in again. Delete the pod,
 and the one that replaces it has another uid.
 
-**What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
-login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
+**What stays, and what a restore must keep.** The ends of pods, accounts, credentials and
+bindings stay for ever, in the login's own tables. The end of a path or a token is deleted a day after its connections were cut. A restore of the
 broker's database must not take the login's tables back, or an ended pod is let in again. Where
 `BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's
@@ -4305,7 +4309,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the held-name `invalid_grant` response, which names the holder by its kind alone (a pod's holder as a Kubernetes service account's pods), and no name or token changes. |
 | `broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At INFO, once for each such trade after it commits: a machine's own trade whose token names no person and no project, with a DPoP proof signed with the key of `holder`'s own live session enrollment `enrollment` of the name, was answered a token under it, though `holder` holds the name and the trade decided `principal`. A person's agent box trading its machine's identity under its session's name writes this line at each renewal of its token. The name stays `holder`'s, and the token names `principal` and its fleet, and is held at every introspection to the Dispatch hold of `holder` or, where `holder` is a machine, of the person it acts for ([Concepts](/legion/broker/concepts/#requests-and-grants)). The key alone is the credential: `principal` may be any listed machine whose entry names no person, so a line whose `principal` is not the box's own machine names a key used from elsewhere. |
 | `broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds session=<session> holder=<principal> person=<email> principal=<principal> enrollment=<id>` | At WARN: a machine's trade proved with the key of `holder`'s live session enrollment `enrollment` of the name asked to write under it while Dispatch holds `person`: the person who is `holder`, or the one that `holder`, a machine, acts for. The rule was not offered, so the trade met the ordinary claim, which refuses a live name with the held-name `invalid_grant` naming the holder by its kind alone. A trade without that key asks Dispatch nothing and writes no line. It stops once Dispatch serves the person again, or once the box stops trading. |
-| `broker: a token request asked for the word member and gets none, so its session counts as limited session=<session> reason=<reason>` | At INFO, once for each such trade: the token request carried `envoy_member=true`, and the broker cannot say whether the session's person is a full or a limited member. So the token's rights are without the word, and the session gets what a limited member's gets. `reason` is one of three: the token is an actor's, whose renewal cannot ask for the word; the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for; or the broker has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain (`BROKER_SIGNIN_DOMAIN`). For the second, list that machine again in `BROKER_VM_SERVICES`, and in `BROKER_VM_EXCHANGE_ACCOUNTS` where it acts for a person. The line is also written where the trade is refused afterwards for another reason. |
+| `broker: a token request asked for the word member and gets none, so its session counts as limited session=<session> reason=<reason>` | At INFO, once for each such trade: the token request carried `envoy_member=true`, and the broker cannot say whether the session's person is a full or a limited member. So the token's rights are without the word, and the session gets what a limited member's gets. `reason` is one of three: the token is an actor's, whose renewal cannot ask for the word; the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for; or the broker has neither `BROKER_PROJECT_ACCESS_URL` nor a Workspace domain (`BROKER_SIGNIN_DOMAIN`). For the second, list that machine again in `BROKER_VM_SERVICES`, and in `BROKER_VM_EXCHANGE_ACCOUNTS` where it acts for a person. |
 | `broker: the assignee of a Legion pod's issue could not be read; its request is listed for everyone issue=… enrollment=… error=… bound_reached=…` | At WARN, once for a Legion worker pod's request for a shared secret whose issue's assignee the broker could not read. A read can fail because the issue is private, the broker could not read the requester, or Dispatch refused the request or took longer than three seconds (`bound_reached=true`). Use `envoy-broker judge-dispatch-check` with a public fixture to check the credential and Dispatch connection. |
 | `an approver's list leaves out a row whose project Dispatch could not be asked about; it is listed again once Dispatch answers list=<pending or grants> record=… grant=… error=…` | At WARN: a reader's own Inbox or Settings list left out a row of a private project, or one whose reason names an issue, because Dispatch did not answer whether the reader may see it (`grant` appears on the grants list only), or because the broker's own read of it panicked (the ERROR line below). The row is listed again once Dispatch answers. Written at most once every 30 seconds for each row, however often the list is read. |
 | `requests: a read of whose request this is panicked, and the row it was read for fails closed error=… stack=…` | At ERROR: a read of whether a person may see a request or a grant panicked, a defect in the broker. The read's row fails closed: a list leaves it out, with the WARN line above, or the one below for a request whose responsible person is someone else, and goes on; a decision or a record's page answers as though Dispatch could not be asked. `stack` is the stack of the goroutine that panicked; report the line with it. |

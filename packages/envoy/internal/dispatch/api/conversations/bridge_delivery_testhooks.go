@@ -24,8 +24,6 @@ func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {
 	return &PreparedDelivery{resolvedDelivery: resolved}
 }
 
-const PossiblySentSupersededTextForTest = possiblySentSupersededText
-
 func PreparedDeliveryDeadlineForTest(v *PreparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = PreparedDelivery
@@ -43,10 +41,6 @@ var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 func UndeliverableAttemptCauseForTest(v *UndeliverableAttempt) string { return v.cause }
 
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
-
-const UndeliverableMentionGoneForTest = undeliverableMentionGone
-
-const UntriedSupersededTextForTest = untriedSupersededText
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

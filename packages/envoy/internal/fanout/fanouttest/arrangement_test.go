@@ -57,8 +57,20 @@ func TestTheNamesOfASetsSessionsAndSoTheirSlicesStayFixed(t *testing.T) {
 	for _, a := range Arrangements {
 		sets[a.Name] = a.Sets
 	}
-	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
+	if want := map[string]int{"smoke": 1, "busiest-15m": 10, "busiest-15m-one-set": 1, "busiest-2m": 16, "burst": 10, "burst-2306": 10, "one-session": 1, "one-session-fast": 1, "day": 1}; !maps.Equal(sets, want) {
 		t.Errorf("the arrangements have the sets %v, want %v", sets, want)
+	}
+}
+
+func TestTheWindowAsOneSetIsTheTenSetsWindowWithItsOwnBars(t *testing.T) {
+	ten, err := ArrangementOf("busiest-15m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ten
+	want.Name, want.Sets, want.ReadBar, want.JudgeQuiet, want.OldBlocks = "busiest-15m-one-set", 1, 0, true, true
+	if one, err := ArrangementOf(want.Name); err != nil || one != want {
+		t.Errorf("the window as one set is %+v, %v; want %+v", one, err, want)
 	}
 }
 

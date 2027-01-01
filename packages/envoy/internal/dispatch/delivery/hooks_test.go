@@ -14,12 +14,12 @@ func setBeforeCommit(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
 	tuning.beforeCommit.Store(hook)
 }
 
-func setAfterFetch(_ testing.TB, tuning *ciIntakeTuning, hook *func(context.Context, int, error)) {
-	tuning.afterFetch.Store(hook)
-}
-
 func setFetched(_ testing.TB, tuning *ciIntakeTuning, hook *func(int)) {
 	tuning.fetched.Store(hook)
+}
+
+func setAfterFetch(_ testing.TB, tuning *ciIntakeTuning, hook *func(context.Context, int, error)) {
+	tuning.afterFetch.Store(hook)
 }
 
 func setWatched(_ testing.TB, tuning *ciIntakeTuning, hook *func()) {

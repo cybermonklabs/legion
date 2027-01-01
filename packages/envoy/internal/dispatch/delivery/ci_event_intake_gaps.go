@@ -25,23 +25,23 @@ const (
 )
 
 type ciStreamReading struct {
-	firstSeq, lastSeq   uint64
-	firstTime, lastTime time.Time
-	epoch               int64
-	delivered           uint64
-	ackFloor            uint64
-	metadataOnly        bool
-	consumerCreated     int64
-	now                 time.Time
-	ruleNow             time.Time
-	maxAge              time.Duration
-	quiet               bool
-	oldest              time.Time
-	oldestFound         bool
-	answer              bus.NotificationStreamState
-	oldEnd, wentBack    bool
-	sameLeader          bool
-	newIdentity         bool
+	firstSeq, lastSeq uint64
+	epoch             int64
+	delivered         uint64
+	ackFloor          uint64
+	metadataOnly      bool
+	consumerCreated   int64
+	now               time.Time
+	ruleNow           time.Time
+	maxAge            time.Duration
+	quiet             bool
+	oldest            time.Time
+	oldestFound       bool
+	handBackLost      bool
+	answer            bus.NotificationStreamState
+	oldEnd, wentBack  bool
+	sameLeader        bool
+	newIdentity       bool
 }
 
 type ciPosition struct {
@@ -102,7 +102,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq && !reading.handBackLost {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {

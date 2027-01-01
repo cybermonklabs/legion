@@ -39,7 +39,7 @@ go_library(
         "going_routes.go",
         "going_run_header.go",
         "going_run_stream.go",
-        "going_tools_adapter.go",
+        "going_tools_adapter_testhooks.go",
         "handler_errors.go",
         "issue_queries.go",
         "route_api_v1_going_capability+get.go",

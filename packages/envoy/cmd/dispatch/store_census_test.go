@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -134,45 +132,6 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
-}
-
-func baseBuild(t *testing.T) string {
-	t.Helper()
-	return baseBuildOf(t, testbaseline.Commit(t), testbaseline.Variable)
-}
-
-func baseBuildOf(t *testing.T, commit, variable string) string {
-	t.Helper()
-	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
-	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
-	archive := exec.Command("git", "-C", root, "archive", commit)
-	extract := exec.Command("tar", "-x", "-C", source)
-	pipe, err := archive.StdoutPipe()
-	if err != nil {
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	var problems strings.Builder
-	archive.Stderr = &problems
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, err)
-	}
-	if err := archive.Start(); err != nil {
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	if err := archive.Wait(); err != nil {
-		t.Fatalf("read the tree of %s: %v\n%s", commit, err, problems.String())
-	}
-	if err := extract.Wait(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, err)
-	}
-	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
-	command.Dir = filepath.Join(source, "packages", "envoy")
-	command.Target = "./cmd/dispatch"
-	command.Env = os.Environ()
-	binary := cmdtest.BuildCommand(t, command)
-	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
-	return binary
 }
 
 func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) {

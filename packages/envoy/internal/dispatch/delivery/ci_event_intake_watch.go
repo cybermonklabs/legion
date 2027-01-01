@@ -60,6 +60,10 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 				"start_seq", finding.position.fetchedSeq+1)
 		}
 	}
+	if was.consumerCreated != checked.consumerCreated {
+		c.open.clear()
+	}
+	c.open.checked(checked, consumer)
 	if c.replayer == nil {
 		return checked, nil
 	}
@@ -68,9 +72,6 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	} else if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
-	}
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
 		c.metrics.gapMessages.Add(int64(gap.count))
@@ -82,7 +83,7 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
 		}
 	}
-	c.metrics.lag.Set(int64(consumer.NumPending))
+	c.metrics.lag.set(consumer)
 	oldest := int64(0)
 	if !checked.quiet && !finding.position.behindSince.IsZero() {
 		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))
@@ -125,11 +126,12 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		return ciStreamReading{}, consumer, fmt.Errorf("stream %s changed during its position watch", c.stream)
 	}
 	reading := ciStreamReading{
-		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
+		firstSeq: after.FirstSeq, lastSeq: after.LastSeq,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
-		sameLeader: stream.Leader.Is(after.Leader) && after.LastSeq >= stream.LastSeq,
-		quiet:      consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		sameLeader:   stream.Leader.Is(after.Leader) && after.LastSeq >= stream.LastSeq,
+		quiet:        consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		handBackLost: c.open.lostBefore(after.FirstSeq, messages),
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

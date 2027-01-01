@@ -28,12 +28,12 @@ func setBeforeCommit(t testing.TB, _ *ciIntakeTuning, _ *func() error) {
 	t.Fatal(needsHooks)
 }
 
-func setAfterFetch(t testing.TB, _ *ciIntakeTuning, _ *func(context.Context, int, error)) {
+func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
 	t.Helper()
 	t.Fatal(needsHooks)
 }
 
-func setFetched(t testing.TB, _ *ciIntakeTuning, _ *func(int)) {
+func setAfterFetch(t testing.TB, _ *ciIntakeTuning, _ *func(context.Context, int, error)) {
 	t.Helper()
 	t.Fatal(needsHooks)
 }
