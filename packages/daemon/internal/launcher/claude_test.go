@@ -730,6 +730,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	transcript := func(t *testing.T, seeded bool) *keptFile {
 		t.Helper()
 		f := &keptFile{path: filepath.Join(realTempDir(t), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
+		k.root = filepath.Dir(f.path)
 		if seeded {
 			if err := ompsessions.Replace(ctx, conn, f.path, ompsessions.Absent, []byte(row), time.Now()); err != nil {
 				t.Fatal(err)
@@ -2049,31 +2050,18 @@ func directorySyncs(t *testing.T, file string) *[]string {
 	return &synced
 }
 
-func wantSyncs(t *testing.T, leaf, before, after string) []string {
-	t.Helper()
-	var want []string
-	for dir, above := leaf, filepath.Dir(leaf); above != dir; dir, above = above, filepath.Dir(above) {
-		var held, holder syscall.Stat_t
-		if err := errors.Join(syscall.Lstat(dir, &held), syscall.Lstat(above, &holder)); err != nil {
-			t.Fatal(err)
-		}
-		if held.Dev != holder.Dev {
-			break
-		}
-		want = append(want, fmt.Sprintf("%s, with %q", above, before))
-	}
-	return append(want, fmt.Sprintf("%s, with %q", leaf, after))
-}
+func syncOf(dir, body string) string { return fmt.Sprintf("%s, with %q", dir, body) }
 
 func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
-	dir := realTempDir(t)
+	root := realTempDir(t)
+	dir := filepath.Join(root, agentConfigDir)
 	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
 	write(t, path, "{\"older\":1}\n", time.Now())
 	synced := directorySyncs(t, path)
-	if err := writeRestored(path, []byte("{\"row\":1}\n"), []byte("{\"rest\":1}\n"), true); err != nil {
+	if err := writeRestored(path, []byte("{\"row\":1}\n"), []byte("{\"rest\":1}\n"), root); err != nil {
 		t.Fatal(err)
 	}
-	want := wantSyncs(t, dir, "{\"older\":1}\n", "{\"row\":1}\n{\"rest\":1}\n")
+	want := []string{syncOf(root, "{\"older\":1}\n"), syncOf(dir, "{\"row\":1}\n{\"rest\":1}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the restore synced %q, want %q", *synced, want)
 	}
@@ -2090,7 +2078,7 @@ func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	restored := writeRestored(path, []byte("{\"row\":1}\n"), nil, true)
+	restored := writeRestored(path, []byte("{\"row\":1}\n"), nil, dir)
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -2104,39 +2092,86 @@ func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
 }
 
 func TestARestoreSyncsTheDirectoryAboveEachDirectoryItMakes(t *testing.T) {
-	project := filepath.Join(realTempDir(t), "projects", "-legion-workspaces-legion-220")
+	root := realTempDir(t)
+	projects := filepath.Join(root, "projects")
+	project := filepath.Join(projects, "-legion-workspaces-legion-220")
 	path := filepath.Join(project, claudeSession+".jsonl")
 	synced := directorySyncs(t, path)
-	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, true); err != nil {
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err != nil {
 		t.Fatal(err)
 	}
-	want := wantSyncs(t, project, "no file", "{\"n\":1}\n")
+	want := []string{syncOf(projects, "no file"), syncOf(root, "no file"), syncOf(project, "{\"n\":1}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the restore synced %q, want %q", *synced, want)
 	}
 }
 
 func TestARestoreRetriedAfterAFailedSyncSyncsEachDirectoryAboveItsFile(t *testing.T) {
-	projects := filepath.Join(realTempDir(t), "projects")
+	root := realTempDir(t)
+	projects := filepath.Join(root, "projects")
 	project := filepath.Join(projects, "-legion-workspaces-legion-220")
 	path := filepath.Join(project, claudeSession+".jsonl")
 	fsync := syncDirectory
 	t.Cleanup(func() { syncDirectory = fsync })
 	syncDirectory = func(*os.File) error { return errors.New("the disk refused the sync") }
-	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, true); err == nil {
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err == nil {
 		t.Fatal("a restore whose sync failed went on")
 	}
-	if _, err := os.Stat(projects); err != nil {
-		t.Fatalf("a restore whose sync failed left no %s: %v", projects, err)
+	if _, err := os.Stat(project); err != nil {
+		t.Fatalf("a restore whose sync failed left no %s: %v", project, err)
 	}
 	syncDirectory = fsync
 	synced := directorySyncs(t, path)
-	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, true); err != nil {
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err != nil {
 		t.Fatal(err)
 	}
-	want := wantSyncs(t, project, "no file", "{\"n\":1}\n")
+	want := []string{syncOf(projects, "no file"), syncOf(root, "no file"), syncOf(project, "{\"n\":1}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the second restore synced %q, want %q", *synced, want)
+	}
+}
+
+func TestARestoreOpensNoDirectoryAboveItsRoot(t *testing.T) {
+	above := realTempDir(t)
+	root := filepath.Join(above, "state")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(above, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(above, 0o700) })
+	config := filepath.Join(root, agentConfigDir)
+	path := filepath.Join(config, "envoy-host-records-"+claudeSession+".ndjson")
+	synced := directorySyncs(t, path)
+	err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root)
+	want := []string{syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
+	if err != nil || !slices.Equal(*synced, want) {
+		t.Errorf("a restore below a root whose own directory it may only search answered %v and synced %q, want no error and %q", err, *synced, want)
+	}
+}
+
+func TestARestoreRefusesAFileOutsideItsRootAndSyncsNothing(t *testing.T) {
+	root := filepath.Join(realTempDir(t), "state")
+	path := filepath.Join(realTempDir(t), agentConfigDir, claudeSession+".jsonl")
+	synced := directorySyncs(t, path)
+	err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root)
+	if _, there := os.Stat(path); err == nil || len(*synced) != 0 || !errors.Is(there, os.ErrNotExist) {
+		t.Errorf("a restore of %s with the root %s answered %v, synced %q and left %v, want a refusal, no sync and no file", path, root, err, *synced, there)
+	}
+}
+
+func TestARestoreWithoutAClaimSyncsTheStateHomeThatHoldsItsConfigDirectory(t *testing.T) {
+	r := newRunKeeperRig(t)
+	transcript := r.file(claudeSession)
+	r.seed(transcript, "{\"n\":1}\n")
+	synced := directorySyncs(t, transcript)
+	r.keeper(claudeSession)
+	config := filepath.Join(r.state, agentConfigDir)
+	projects := filepath.Join(config, "projects")
+	want := []string{syncOf(projects, "no file"), syncOf(config, "no file"), syncOf(r.state, "no file"), syncOf(filepath.Dir(transcript), "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
 	}
 }
 
@@ -2145,10 +2180,12 @@ func TestARestoreWithoutAClaimSyncsTheDirectoryOfAFileThatAlreadyHoldsItsRow(t *
 	c := keeperRigWithOwnership(t, dsnFile, false)
 	c.seed(c.transcript, "{\"n\":1}\n")
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.env = append(c.env, "XDG_STATE_HOME="+realTempDir(t))
 	synced := directorySyncs(t, c.transcript)
 	c.open(c.resumed())
 	dir := filepath.Dir(c.transcript)
-	want := wantSyncs(t, dir, "{\"n\":1}\n", "{\"n\":1}\n")
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "{\"n\":1}\n"), syncOf(filepath.Dir(projects), "{\"n\":1}\n"), syncOf(dir, "{\"n\":1}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the start synced %q, want %q", *synced, want)
 	}
@@ -2181,7 +2218,8 @@ func TestARestoreWithoutAClaimSyncsTheDirectoryOfALocalFileThatWins(t *testing.T
 	synced := directorySyncs(t, c.transcript)
 	c.open(c.resumed())
 	dir := filepath.Dir(c.transcript)
-	want := wantSyncs(t, dir, "{\"n\":2}\n", "{\"n\":2}\n")
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "{\"n\":2}\n"), syncOf(filepath.Dir(projects), "{\"n\":2}\n"), syncOf(dir, "{\"n\":2}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the second start synced %q, want %q", *synced, want)
 	}

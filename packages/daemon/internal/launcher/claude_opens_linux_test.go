@@ -5,11 +5,23 @@ package launcher
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 )
+
+const restoreUnderSlashEnv = "LEGION_LAUNCHER_TEST_RESTORE_UNDER_SLASH"
+
+func init() {
+	helperChildVariables = append(helperChildVariables, restoreUnderSlashEnv)
+}
 
 func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) {
 	t.Parallel()
@@ -45,4 +57,63 @@ func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) 
 			t.Errorf("the check of %d rows opened the transcript %d times, want 2: before the table's bytes are read and after", rows, opens)
 		}
 	}
+}
+
+func TestARestoreWhereEveryDirectoryIsOnTheDeviceOfSlashSyncsUpToItsRootAndNoFurther(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestRestoreUnderSlashHelper")...)
+	helper.Env = append(os.Environ(), restoreUnderSlashEnv+"="+realTempDir(t))
+	helper.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		GidMappingsEnableSetgroups: false,
+	}
+	said, err := helper.CombinedOutput()
+	want := fmt.Sprintf("helper one device=true restore=<nil> synced=%q\n",
+		[]string{"/state/claude/projects", "/state/claude", "/state", "/state/claude/projects/-legion-workspaces-legion-220"})
+	if err != nil || !strings.Contains(string(said), want) {
+		t.Errorf("the restore below / of its own answered %v:\n%s\nwant the line\n%s", err, said, want)
+	}
+}
+
+func TestRestoreUnderSlashHelper(t *testing.T) {
+	t.Parallel()
+	top := os.Getenv(restoreUnderSlashEnv)
+	if top == "" {
+		return
+	}
+	fail := func(err error) {
+		fmt.Println("helper error:", err)
+		os.Exit(2)
+	}
+	if err := syscall.Chroot(top); err != nil {
+		fail(err)
+	}
+	if err := os.Chdir("/"); err != nil {
+		fail(err)
+	}
+	if err := os.Mkdir("/state", 0o700); err != nil {
+		fail(err)
+	}
+	var slash, state syscall.Stat_t
+	if err := syscall.Lstat("/", &slash); err != nil {
+		fail(err)
+	}
+	if err := syscall.Lstat("/state", &state); err != nil {
+		fail(err)
+	}
+	var synced []string
+	syncDirectory = func(directory *os.File) error {
+		synced = append(synced, directory.Name())
+		return directory.Sync()
+	}
+	path := filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
+	restored := writeRestored(path, []byte("{\"n\":1}\n"), nil, "/state")
+	fmt.Printf("helper one device=%t restore=%v synced=%q\n", slash.Dev == state.Dev, restored, synced)
+	os.Exit(0)
 }
