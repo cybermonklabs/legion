@@ -424,6 +424,9 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 			if s.Rule == "" || s.Set == nil || !*s.Set {
 				t.Errorf("%s records %s with the rule %q and set %v, want its rule and set true", j.Name, s.Name, s.Rule, s.Set)
 			}
+			if s.Name == "DISPATCH_VERSION_PASS" && s.Rule != "the value given with -version-pass" {
+				t.Errorf("%s's version pass stands on the rule %q, want the flag that gave it: the campaign reads no value of production's", j.Name, s.Rule)
+			}
 			if j.Shape == "prod-32" && s.Name == "DISPATCH_MEANING_GRAPH_BUILD_MEMORY" && (!strings.Contains(s.Rule, "212992") || !strings.Contains(s.Rule, "70997")) {
 				t.Errorf("%s's graph build memory rule %q names neither db-custom-32-212992's 212992 MiB nor its shared_buffers' 70997 MiB", j.Name, s.Rule)
 			}

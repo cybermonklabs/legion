@@ -234,7 +234,7 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	record = maps.Clone(record)
 	record["sql_proxy"] = proxy
 	if record["production_settings"] = r.settings; r.settings == nil {
-		record["production_settings"] = []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": "off", "rule": "production's", "set": true}}
+		record["production_settings"] = []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": "off", "rule": "the value given with -version-pass", "set": true}}
 	}
 	if !r.noRecord {
 		write(shapeRunRecordFile, record)

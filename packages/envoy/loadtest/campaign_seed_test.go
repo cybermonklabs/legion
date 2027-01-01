@@ -90,8 +90,8 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 	}
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
-			if pass, ok := r.Record.versionPass(); !ok || pass.Value != "off" || pass.Set == nil || !*pass.Set || r.NotCounted != "" {
-				t.Errorf("the seed run %s records the version pass %+v and is not counted for %q, want its value and that its servers took it", r.Dir, pass, r.NotCounted)
+			if pass, ok := r.Record.versionPass(); !ok || pass.Value != "off" || pass.Rule != "the value given with -version-pass, for a dry run" || pass.Set == nil || !*pass.Set || r.NotCounted != "" {
+				t.Errorf("the seed run %s records the version pass %+v and is not counted for %q, want its value, that a dry run was given it and that its servers took it", r.Dir, pass, r.NotCounted)
 			}
 			if !strings.Contains(r.WindowFrom, shapeSeedCopyBound) {
 				t.Errorf("the seed run %s's window is judged from %q, want its copy known as the seed's", r.Dir, r.WindowFrom)

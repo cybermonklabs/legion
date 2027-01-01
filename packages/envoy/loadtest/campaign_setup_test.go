@@ -421,8 +421,8 @@ func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
 func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
-	why := "the head carries no pass indexes yet"
-	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count", "-neighbour-releases"), "-rehearsal", why)
+	why, passWhy := "the head carries no pass indexes yet", "no server packs a version, whatever production does"
+	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count", "-neighbour-releases"), "-rehearsal", why, "-version-pass-reason", passWhy)
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the rehearsal ended with %v; it printed:\n%s", err, &tc.out)
 	}
@@ -440,6 +440,10 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 			if slices.Contains(tc.cluster.jobs[j.Name].args, flag) {
 				t.Errorf("the rehearsal's run %s takes %s: %v", j.Name, flag, tc.cluster.jobs[j.Name].args)
 			}
+		}
+		rec, _, err := readStepFile[shapeRunRecord](filepath.Join(j.Dir, shapeRunRecordFile), "run", "a run's record", false)
+		if pass, _ := rec.versionPass(); err != nil || pass.Value != "off" || pass.Rule != "the value given with -version-pass: "+passWhy {
+			t.Errorf("the rehearsal's run %s records the version pass %+v (%v), want off for the reason given, %q", j.Name, pass, err, passWhy)
 		}
 	}
 	if runs == 0 || len(tc.tools.reports) == 0 {
@@ -679,6 +683,27 @@ func TestCampaignPlansEachLaterStepWithItsOwnWarmUp(t *testing.T) {
 		if got := c.laterSteps(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst, Headroom: true}); got != tc.want {
 			t.Errorf("%s's steps after its window, %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s, are planned at %s, want %s",
 				tc.shape, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup, got, tc.want)
+		}
+	}
+}
+
+func TestCampaignRecordsWhereItsVersionPassValueComesFrom(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		config campaignConfig
+		want   string
+	}{
+		{campaignConfig{}, "the value given with -version-pass"},
+		{campaignConfig{DryRun: true}, "the value given with -version-pass, for a dry run"},
+		{campaignConfig{DryRun: true, Rehearsal: "a first try"}, "the value given with -version-pass, for a rehearsal: a first try"},
+		{campaignConfig{VersionPassReason: "the plan names it"}, "the value given with -version-pass: the plan names it"},
+		{campaignConfig{DryRun: true, Rehearsal: "a first try", VersionPassReason: "the plan names it"}, "the value given with -version-pass: the plan names it"},
+	} {
+		tc.config.VersionPass = "off"
+		c := &campaign{st: &campaignState{Config: tc.config}}
+		if got := c.versionPass(); got.Value != "off" || got.Rule != tc.want {
+			t.Errorf("a campaign (dry run %t, rehearsal %q, reason %q) records the version pass %q by the rule %q, want off by %q",
+				tc.config.DryRun, tc.config.Rehearsal, tc.config.VersionPassReason, got.Value, got.Rule, tc.want)
 		}
 	}
 }

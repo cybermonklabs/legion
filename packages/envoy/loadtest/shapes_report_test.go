@@ -2379,7 +2379,7 @@ func TestShapesReportCountsAShapesRunsOnlyOnTheCampaignsServerCommit(t *testing.
 
 func TestShapesReportCountsNoRunWithoutItsVersionPass(t *testing.T) {
 	setting := func(value string, set bool) []map[string]any {
-		return []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": value, "rule": "production's", "set": set, "why": "the build lists no DISPATCH_VERSION_PASS"}}
+		return []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": value, "rule": "the value given with -version-pass", "set": set, "why": "the build lists no DISPATCH_VERSION_PASS"}}
 	}
 	run := func(dump, copyID, kind string, settings []map[string]any) testRun {
 		r := on(shared("a", 3000, passingLines()), dump, copyID, kind, 1)
@@ -2410,7 +2410,7 @@ func TestShapesReportCountsNoRunWithoutItsVersionPass(t *testing.T) {
 	}
 	control := run(testDump2, "copy-2", "control", setting("off", false))
 	control.shape = "base"
-	early := []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": "off", "rule": "production's"}}
+	early := []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": "off", "rule": "the value given with -version-pass"}}
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, nil, run(testDump2, "copy-2", "first", early), control)
 	if len(sum.Controls) != 1 || sum.Controls[0].NotCounted != "" {

@@ -75,10 +75,6 @@ func (r shapeRunRecord) versionPass() (campaignSetting, bool) {
 	return r.ProductionSettings[i], true
 }
 
-// versionPassUnknown is why a run does not show that its servers ran the version pass as production's
-// do. The base's build may be older than the setting, and such a build runs no pass. A run judged at
-// the end of its measured step has no shape.json yet, so the value it was started with stands until
-// that record says that its build did not take it.
 func (r shapeRunRecord) versionPassUnknown() string {
 	pass, ok := r.versionPass()
 	switch {
@@ -3513,7 +3509,8 @@ differs is refused, since a setting changed during a campaign makes a new shape 
 its own. A shape's runs count together only on the campaign's server commit, the last run's on the
 head's build (any but kind control): a run of another commit counts for nothing (not_counted).
 So does a run whose run.json holds no value of DISPATCH_VERSION_PASS in production_settings, or one
-that shape.json says its build did not take: its versions were written otherwise than production's. A
+that shape.json says its build did not take: its versions may have been written otherwise than the
+campaign's -version-pass asks. A
 control (kind control or control-delay) is judged as any run is and counts in no shape.
 The recall check: each -recall is cluster.sh recall's recall.json for one copy (as run.json's copy
 names it) on one dump, with the server_commit it ran on and that commit's depths; the run at the
