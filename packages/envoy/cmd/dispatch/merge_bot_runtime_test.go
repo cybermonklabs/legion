@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -502,11 +501,16 @@ type runtimeLanded struct {
 	Journal      int64
 }
 
+// awaitLanded waits until each member of staging is merged and confirmed and the landing ended.
+// The reads use the test's own context, so the status in the deadline failure is what the
+// database held when the limit passed (reads on a context that expired with the limit failed
+// and named no landed member, even where GitHub had merged one, as in live run
+// 20270101T044405Z-a012b044ae03-3eae).
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
 	limit := h.bound(time.Minute)
-	ctx, cancel := context.WithTimeout(h.t.Context(), limit)
-	defer cancel()
+	until := time.Now().Add(limit)
+	ctx := h.t.Context()
 	var landed []runtimeLanded
 	testwait.Until(h.t, "every tested head to merge and the landing to end landed", func() (withOutput[string], bool) {
 		landed = nil
@@ -527,7 +531,7 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		}
 		complete := err == nil && ended && len(landed) == len(staging.Members)
 		status := fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
-		if !complete && ctx.Err() != nil {
+		if !complete && time.Now().After(until) {
 			h.t.Fatalf("landing deadline of %s expired for %s: %s", limit, staging.ID, status)
 		}
 		return readWith(status, h.process.Output), complete
