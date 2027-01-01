@@ -17,7 +17,7 @@ type CommentCreate struct {
 	ReplyToBlock *string      `json:"reply_to_block,omitempty" nullable:"true"`
 	Quote        *string      `json:"quote,omitempty" nullable:"true"`
 	Occurrence   *int         `json:"occurrence,omitempty" nullable:"true"`
-	AskID        *string      `json:"ask_id,omitempty" nullable:"true" description:"The id of an ask of the issue that the comment replies to, in that ask's own thread. The reply does not answer the ask, which stays open."`
+	AskID        *string      `json:"ask_id,omitempty" nullable:"true" description:"The ask of the issue that the comment replies to, in that ask's own thread: words that reply on, to or under an ask, such as 'reply on the ask about the window', give it. The reply does not answer the ask, which stays open."`
 	Mentions     []struct {
 		Target string `json:"target" required:"true"`
 	} `json:"mentions,omitempty" nullable:"true"`

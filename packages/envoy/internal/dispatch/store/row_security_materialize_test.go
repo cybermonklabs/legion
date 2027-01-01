@@ -169,8 +169,8 @@ func matchGoingRunStamps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []struct{ path, stamps string }{
-		{"migrations/20261229180313_going_auto_review.up.sql", up},
-		{"migrations/20261229180313_going_auto_review.down.sql", down},
+		{"migrations/20261231170000_going_auto_review.up.sql", up},
+		{"migrations/20261231170000_going_auto_review.down.sql", down},
 	} {
 		written, _, found := strings.Cut(heldMigration(t, file.path), "create or replace function public."+goingRunRecords[0]+"_row_security_stamp()")
 		if !found {
@@ -179,9 +179,15 @@ func matchGoingRunStamps(t *testing.T) {
 		matchContentMigration(t, file.path, written+file.stamps)
 	}
 	functions := heldMigration(t, "migrations/20261229080210_content_row_security_functions.up.sql")
+	settled := heldMigration(t, "migrations/20261231060000_one_plan.up.sql")
 	for _, name := range goingRunRecords {
-		if put, made := stampFunction(down, name), stampFunction(functions, name); put == "" || put != made {
-			t.Errorf("the down file of 20261229180313 puts back another %s_row_security_stamp than 20261229080210 makes", name)
+		stamp := name + "_row_security_stamp()"
+		put, made := stampFunction(down, name), stampFunction(functions, name)
+		if put == "" || strings.Replace(put, onePlanSettings, "", 1) != made {
+			t.Errorf("the down file of 20261231170000 puts back another %s than 20261229080210 makes", stamp)
+		}
+		if !strings.Contains(put, onePlanSettings) || !strings.Contains(settled, "alter function public."+stamp+onePlanSettings+";") {
+			t.Errorf("the down file of 20261231170000 puts %s back without the settings that 20261231060000_one_plan gives it", stamp)
 		}
 	}
 }
@@ -268,7 +274,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if (migration.Version < 20261229080223 || migration.Version > 20261229080225) && migration.Version != 20261229180313 || migration.DownName == "" {
+		if (migration.Version < 20261229080223 || migration.Version > 20261229080225) && migration.Version != 20261231170000 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {

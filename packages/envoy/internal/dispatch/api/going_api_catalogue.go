@@ -164,6 +164,7 @@ func goingAPIOperations(
 		Count:         route.Going.Count,
 		Words:         route.Going.Words,
 		Example:       route.Going.Example,
+		Lead:          route.Going.Lead,
 		Same:          goingAPIName(route.Going.Same),
 		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,

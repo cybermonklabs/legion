@@ -17,6 +17,7 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     onOpen: () => undefined,
     phase: "review",
     plan,
+    pressedEarly: false,
     readable: true,
     reject: () => undefined,
     ticks: {},
@@ -25,6 +26,8 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     ...shape,
   };
 }
+
+const EARLY = "New changes came into view. Press Approve again.";
 
 const REVERSED = { field: "priority", message: "reversed", ok: true };
 
@@ -106,7 +109,7 @@ test("the page bar approves the plan", async () => {
   expect(approved).toBe(1);
 });
 
-test("the page bar refuses Approve until the plan can be read", async () => {
+test("the page bar refuses Approve until the plan can be read, and passes a press on to the run, which decides", async () => {
   let approved = 0;
   const plan = changePlan([planRow(0)]);
   show(
@@ -121,8 +124,16 @@ test("the page bar refuses Approve until the plan can be read", async () => {
   );
   const button = screen.getByRole("button", { name: /Approve/u });
   expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(screen.queryByText(EARLY)).toBeNull();
   await userEvent.setup().click(button);
-  expect(approved).toBe(0);
+  expect(approved).toBe(1);
+});
+
+test("after a press inside the wait the page bar says beside Approve that new changes came into view", () => {
+  const plan = changePlan([planRow(0)]);
+  show(<PagePlanBar model={barModel(plan, { pressedEarly: true, readable: false })} />);
+  expect(screen.getByTestId("going-page-bar")).toHaveTextContent(EARLY);
+  expect(screen.getByRole("button", { name: /Approve/u })).toHaveAccessibleDescription(EARLY);
 });
 
 test("the page bar says the changes are being made", () => {

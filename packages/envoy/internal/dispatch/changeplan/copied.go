@@ -14,6 +14,7 @@ import (
 const (
 	copiedOption = "copied:option"
 	copiedRest   = "copied:rest"
+	copiedWhole  = "copied:whole:"
 )
 
 func (f *filler) copiedOut(fields []field) ([]field, map[string]bool) {
@@ -85,6 +86,12 @@ func (f *filler) copyRecord(held map[string]bool, fields []field, found answers)
 		for number, label := range labels {
 			key := fmt.Sprintf("option:%d", number+1)
 			byOption[key], options[key] = label, fmt.Sprintf("Option %d of %d: “%s”.", number+1, len(labels), label)
+			if first, after, long := optionParts(label); long && rest >= 0 {
+				questions[fmt.Sprintf("%s%d", copiedWhole, number+1)] = noul("%sThe assistant is to make this call: %s%s Its option %d is “%s”. "+
+					"Does `request` say all of it, in its words or in what they mean, and not only its first word “%s”: does it also say “%s”? "+
+					"Answer no when `request` gives only “%s”, or terms of its own in place of “%s”.",
+					askedOn, summary(f.operation), about, number+1, label, first, after, first, after)
+			}
 		}
 		questions[copiedOption] = choice(options, "%sThe assistant is to make this call: %s%s Its options, in the order the ask lists them, are %s. "+
 			"Which of them does `request` choose for its member `%s`? Words that name an option loosely choose it: by its place (\"the second one\"), "+
@@ -100,7 +107,8 @@ func (f *filler) copyRecord(held map[string]bool, fields []field, found answers)
 		return err
 	}
 	label := ""
-	if value, chosen := byOption[got.pick(copiedOption)]; chosen && chosenLikelihood(got[copiedOption]) > likely {
+	picked := got.pick(copiedOption)
+	if value, chosen := byOption[picked]; chosen && chosenLikelihood(got[copiedOption]) > likely && !ownInPlace(got, picked) {
 		label = value
 		f.body[copied.Options] = []any{label}
 	}
@@ -114,6 +122,19 @@ func (f *filler) copyRecord(held map[string]bool, fields []field, found answers)
 		found["touch:"+copied.Rest] = agentloop.Decision{Noul: 1}
 	}
 	return nil
+}
+
+func ownInPlace(got answers, option string) bool {
+	whole, asked := got[copiedWhole+strings.TrimPrefix(option, "option:")]
+	return asked && got[copiedRest].Noul > clearly && whole.Noul <= likely
+}
+
+func optionParts(label string) (first, after string, long bool) {
+	words := strings.Fields(label)
+	if len(words) < 2 {
+		return "", "", false
+	}
+	return strings.Trim(words[0], ",.;:"), strings.Trim(strings.TrimSpace(label)[len(words[0]):], " ,.;:"), true
 }
 
 func quotedAll(labels []string) string {

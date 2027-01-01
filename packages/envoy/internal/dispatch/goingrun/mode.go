@@ -32,7 +32,7 @@ func shapeOf(mode string) int {
 // SavedMode is the approval mode login saved for new conversations, ModeAsk where they saved none.
 func SavedMode(ctx context.Context, q store.Queryer, login string) (string, error) {
 	var mode string
-	err := q.QueryRow(ctx, `select mode from user_going_settings where login = $1`, login).Scan(&mode)
+	err := q.QueryRow(ctx, `select coalesce(going_mode, 'ask') from people where email = $1`, login).Scan(&mode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ModeAsk, nil
 	}
@@ -44,7 +44,9 @@ func SaveMode(ctx context.Context, tx pgx.Tx, login, mode string) error {
 	if !KnownMode(mode) {
 		return errors.New("unknown approval mode")
 	}
-	_, err := tx.Exec(ctx, `insert into user_going_settings (login, mode) values ($1, $2)
-		on conflict (login) do update set mode = excluded.mode, updated_at = now()`, login, mode)
+	saved, err := store.ExecLockWaitTag(ctx, tx, `update people set going_mode = $2 where email = $1`, login, mode)
+	if err == nil && saved.RowsAffected() != 1 {
+		err = errors.New("no person has this sign-in name")
+	}
 	return err
 }

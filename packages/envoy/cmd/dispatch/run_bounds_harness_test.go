@@ -412,7 +412,7 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 			return true
 		default:
 		}
-		addr, listening := pprofListeningAddress(server.output.String())
+		addr, listening := pprofListeningAddress(dispatchlog.ServerLines(server.output.String()))
 		if listening {
 			s.profiler = addr
 		}

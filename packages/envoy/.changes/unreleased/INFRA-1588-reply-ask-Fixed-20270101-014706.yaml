@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The ask_id member of a comment now says that words which reply on, to or under an ask give it. The command bar read "reply on the cert ask that …" as a comment with no ask about half the time; it now replies in the ask's own thread.
+time: 2027-01-01T01:47:06.000000000Z
+custom:
+  Issue: INFRA-1588

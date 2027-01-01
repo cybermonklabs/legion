@@ -140,6 +140,7 @@ type hit struct {
 	ID      string `json:"id"`
 	Snippet string `json:"snippet"`
 	Href    string `json:"href"`
+	subject bool
 }
 
 type answer struct {
@@ -416,7 +417,8 @@ func (a *answer) readFirst(ctx context.Context) error {
 
 // searchSubject searches Dispatch for the title of the one issue the question is about, where the
 // question's words do not hold it, so that what other issues say of its subject reaches the answer.
-// The hits on other issues come before those of the question's own words.
+// The hits on other issues come before those of the question's own words, and take none of their
+// places: readHits keeps and ranks the hits of each search on their own.
 func (a *answer) searchSubject(ctx context.Context, key string) error {
 	label, path, wanted := a.subjectSearch(key)
 	if !wanted {
@@ -433,6 +435,7 @@ func (a *answer) searchSubject(ctx context.Context, key string) error {
 	var first []hit
 	for _, found := range found.Items {
 		if owner := found.issue(); owner != "" && owner != key && !seen[found.Kind+" "+found.ID] && len(first) < subjectHits {
+			found.subject = true
 			first = append(first, found)
 		}
 	}
@@ -456,12 +459,17 @@ func (a *answer) subjectSearch(key string) (label, path string, wanted bool) {
 		"/api/v2/search-results?" + query(map[string]string{"q": searched, "limit": strconv.Itoa(searchLimit)}), true
 }
 
-// readAhead makes side by side the first reads of the threads of the one issue a question is about,
-// and the search for its subject, so that the search adds no time of its own to the answer. Each get
-// of one of their paths that follows takes its read.
+// readAhead makes side by side the reads that a question about one issue makes of it in any case:
+// the first pages of its threads, its sub-issues, its documents, the issues it blocks, and the
+// search for its subject, so that none of them waits for another. Each get of one of their paths
+// that follows takes its read.
 func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) error {
-	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key)}
-	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead)}
+	childrenLabel, childrenPath := childrenOf(issue.Key)
+	blocksLabel, blocksPath := blocksOf(issue.Key)
+	labels := []string{threadLabel("comments", issue.Key), threadLabel("asks", issue.Key), threadLabel("messages", issue.Key),
+		childrenLabel, documentsLabel(issue.Key), blocksLabel}
+	paths := []string{threadPage(path+"/comments", commentsRead), threadPage(path+"/asks", asksRead), threadPage(path+"/messages", messagesRead),
+		childrenPath, path + "/artifacts", blocksPath}
 	if label, searched, wanted := a.subjectSearch(issue.Key); wanted {
 		labels, paths = append([]string{label}, labels...), append([]string{searched}, paths...)
 	}
@@ -479,6 +487,16 @@ func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) er
 }
 
 func threadLabel(noun, key string) string { return "Read the " + noun + " of " + key }
+
+func documentsLabel(key string) string { return "Read the documents of " + key }
+
+func childrenOf(key string) (label, path string) {
+	return "Read the sub-issues of " + key, "/api/v2/issues?" + query(map[string]string{"parent": key, "limit": strconv.Itoa(childrenRead)})
+}
+
+func blocksOf(key string) (label, path string) {
+	return "Read the issues that " + key + " blocks", "/api/v2/issues/" + escapedPath(key) + "?include=blocks"
+}
 
 // threadPage is the first page of a thread, which newestOf reads first.
 func threadPage(path string, limit int) string {
@@ -1181,7 +1199,8 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) e
 		Items []issueRead `json:"items"`
 		Total int         `json:"total"`
 	}
-	_, found, err := a.get(ctx, "Read the sub-issues of "+issue.Key, "/api/v2/issues?"+query(map[string]string{"parent": issue.Key, "limit": strconv.Itoa(childrenRead)}), &children)
+	label, path := childrenOf(issue.Key)
+	_, found, err := a.get(ctx, label, path, &children)
 	if err != nil || !found || len(children.Items) == 0 {
 		return err
 	}
@@ -1256,7 +1275,7 @@ func (a *answer) childrenFact(parent string, total int, children []issueRead) st
 
 func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {
 	var artifacts list[artifactRead]
-	_, found, err := a.get(ctx, "Read the documents of "+issue.Key, path+"/artifacts", &artifacts)
+	_, found, err := a.get(ctx, documentsLabel(issue.Key), path+"/artifacts", &artifacts)
 	if err != nil || !found {
 		return err
 	}
@@ -1368,8 +1387,6 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 
 var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".log", ".sql", ".go", ".ts", ".tsx", ".js", ".py", ".sh", ".html", ".css", ".xml", ".ini", ".conf", ".rs", ".proto"}
 
-// skipFile says why a file is not read as text: a picture, a name that is no text file,
-// or a body too large for the answer.
 // linesOf says what the whole lines of a file's read part are: how many there are, and the few
 // different lines they are, or the first and the last of them. Where Dispatch read only a part of the
 // file, it says that the rest was not read.
@@ -1403,6 +1420,7 @@ func linesOf(content string, read int, cut bool) string {
 	return said
 }
 
+// skipFile says why a file is not read as text: a picture, or a name that is no text file.
 func skipFile(artifact artifactRead) (string, bool) {
 	if artifact.Kind == "doc" {
 		return "", false
@@ -1445,7 +1463,8 @@ func (a *answer) readBlockers(ctx context.Context, issue issueRead) error {
 	var held struct {
 		Blocks []string `json:"blocks"`
 	}
-	if _, found, err := a.get(ctx, "Read the issues that "+issue.Key+" blocks", "/api/v2/issues/"+escapedPath(issue.Key)+"?include=blocks", &held); err != nil || !found {
+	label, path := blocksOf(issue.Key)
+	if _, found, err := a.get(ctx, label, path, &held); err != nil || !found {
 		return err
 	}
 	if len(held.Blocks) == 0 {
@@ -1481,17 +1500,17 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 	if err != nil {
 		return err
 	}
-	kept, threads := 0, map[string]bool{}
+	kept, threadsOf, threads := map[bool]int{}, map[bool]int{}, map[string]bool{}
 	for _, found := range a.hits {
-		if kept == hitsKept {
-			break
+		if kept[found.subject] == hitsKept {
+			continue
 		}
 		owner := found.issue()
 		snippet := snippetWords(found.Snippet)
 		if owner != "" && slices.Contains(targets, owner) && (found.Kind == "issue" || a.holds(snippet)) {
 			continue
 		}
-		kept++
+		kept[found.subject]++
 		switch {
 		case found.Kind == "issue" && issues[owner].Key != "":
 			a.citeIssue(issues[owner], "issue "+issues[owner].line())
@@ -1500,8 +1519,9 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
 			thread := owner + " " + found.Kind
-			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && len(threads) < hitThreadsRead {
+			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && threadsOf[found.subject] < hitThreadsRead {
 				threads[thread] = true
+				threadsOf[found.subject]++
 				if err := a.readThread(ctx, found.Kind, issueRead{Key: owner, Title: found.Owner.Title}); err != nil {
 					return err
 				}
@@ -1512,7 +1532,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 					fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
 			}
 		case found.Kind == "document":
-			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
+			if err := a.readHitDocument(ctx, found, snippet, kept[found.subject] <= 2 || a.hitAnswers(found)); err != nil {
 				return err
 			}
 		}
@@ -1525,7 +1545,7 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
 	var keys []string
 	for _, found := range a.hits {
-		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept+subjectHits {
 			keys = append(keys, owner)
 		}
 	}

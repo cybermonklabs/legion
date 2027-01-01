@@ -6,6 +6,7 @@ go_library(
         "arguments.go",
         "beside.go",
         "calls.go",
+        "carry.go",
         "execution_store.go",
         "kept.go",
         "observation_values.go",
@@ -33,6 +34,7 @@ go_test(
     srcs = [
         "argument_edges_test.go",
         "calls_test.go",
+        "carry_test.go",
         "kept_test.go",
         "named_test.go",
         "plan_test.go",

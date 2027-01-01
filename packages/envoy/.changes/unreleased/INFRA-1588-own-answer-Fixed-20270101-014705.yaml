@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar answer to an ask no longer selects an option that the words only begin with. When the person's own words take the place of the rest of the option, as "Yes, but only on weekdays; keep 02:00 on weekends." for "Yes, start at 03:00", the answer is their words alone. Words that say the option whole, such as "yes start at 03:00, but only on weekdays", still select it beside their words.
+time: 2027-01-01T01:47:05.000000000Z
+custom:
+  Issue: INFRA-1588

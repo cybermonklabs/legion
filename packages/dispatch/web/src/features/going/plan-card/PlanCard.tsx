@@ -62,7 +62,7 @@ import { PlainText } from "../../refs/plain-text";
 import { issueSummaryQuery } from "../../refs/reference-target";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
-import { AnswerBlock } from "../blocks/AnswerBlock";
+import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
@@ -111,6 +111,7 @@ import {
   madeChange,
   madeCounts,
   notMadeSentence,
+  PRESSED_EARLY,
   READING_AGAIN,
   type Reversal,
   resultWords,
@@ -168,6 +169,7 @@ export interface RunModel {
   readonly note: string | undefined;
   readonly phase: RunPhase;
   readonly plan: ChangePlan | undefined;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reading: boolean;
   readonly answer: string | undefined;
@@ -1081,6 +1083,11 @@ function PlanRowItem({
           {changedWords(view)}
         </span>
       ) : null}
+      {row.outcome_unknown === true && row.state === "waiting" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {MARKS.unknown.words}
+        </span>
+      ) : null}
       {row.review?.outcome === "passed" && row.state === "done" ? (
         <span className={`ml-2 ${QUIET_CHIP}`} data-plan-review="passed">
           Ran · passed review
@@ -1239,6 +1246,13 @@ function PlanRowItem({
         {row.reason === undefined || row.state === "waiting" ? null : (
           <p className={`text-xs ${failed ? dangerText : textMutedOnSurfaceMuted}`}>{row.reason}</p>
         )}
+        {failed && row.retry !== true && model.replaced !== true ? (
+          <span>
+            <Button data-plan-instead="" onClick={model.toBox} variant="link">
+              Say what to do instead
+            </Button>
+          </span>
+        ) : null}
         {undoneInPart.map((message) => (
           <p className={`text-xs ${textMutedOnSurface}`} key={message}>
             {message}
@@ -1296,30 +1310,35 @@ function PlanFoot({
 }): ReactNode {
   const foot = useRef<HTMLDivElement>(null);
   useFootRoom(foot, now);
+  const earlyId = useId();
   const busy = model.busy !== undefined;
   const notMade = notMadeSentence(rows, plan);
   const words = approveWords(rows, model.ticks);
   const sent = rows.some((row) => row.class === "send" && row.state === "done");
   let body: ReactNode;
   switch (model.phase) {
-    case "review":
+    case "review": {
+      const early = model.pressedEarly;
+      const refused =
+        busy && model.busy !== "approve"
+          ? "Dispatch is answering."
+          : (approveHeld(rows, model.ticks, model.edits, model.values) ??
+            (model.readable
+              ? undefined
+              : model.reading
+                ? READING_AGAIN
+                : early
+                  ? { id: earlyId, words: PRESSED_EARLY }
+                  : "Read the plan first."));
       body = (
         <>
           <Button
             data-plan-approve=""
             enterKey={model.enterApproves}
             onClick={model.approve}
+            onClickCapture={refused === undefined ? undefined : model.approve}
             pending={busy && model.busy === "approve"}
-            refused={
-              busy && model.busy !== "approve"
-                ? "Dispatch is answering."
-                : (approveHeld(rows, model.ticks, model.edits, model.values) ??
-                  (model.readable
-                    ? undefined
-                    : model.reading
-                      ? READING_AGAIN
-                      : "Read the plan first."))
-            }
+            refused={refused}
             variant="primary"
           >
             {words}
@@ -1333,9 +1352,18 @@ function PlanFoot({
           >
             Discard
           </Button>
+          <span
+            aria-live="polite"
+            className={`min-w-0 text-xs ${inlineWarningText}`}
+            data-plan-early=""
+            id={earlyId}
+          >
+            {early ? PRESSED_EARLY : null}
+          </span>
         </>
       );
       break;
+    }
     case "landing":
       body = model.waitsForChanges ? (
         <span className={textSecondaryOnSurface}>{APPROVAL_KEPT}</span>
@@ -1351,16 +1379,23 @@ function PlanFoot({
       break;
     default: {
       const { undo } = model;
+      const result = resultWords(plan);
+      const saidAbove =
+        undo === undefined &&
+        plan.state !== "rejected" &&
+        model.failure?.text.includes(result) === true;
       body = (
         <>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={textPrimaryOnSurface}>
-              {undo !== undefined
-                ? undoneWords(rows, plan, undo)
-                : plan.state === "rejected"
-                  ? `${resultWords(plan)}. You discarded the rest.`
-                  : resultWords(plan)}
-            </span>
+            {saidAbove ? null : (
+              <span className={textPrimaryOnSurface}>
+                {undo !== undefined
+                  ? undoneWords(rows, plan, undo)
+                  : plan.state === "rejected"
+                    ? `${result}. You discarded the rest.`
+                    : result}
+              </span>
+            )}
             {notMade === undefined || undo !== undefined ? null : (
               <span className={`text-xs ${dangerText}`} data-plan-not-made="">
                 {notMade}
@@ -1852,11 +1887,8 @@ function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
-function RunBlocks({ blocks }: { readonly blocks: readonly GoingBlockData[] }): ReactNode {
-  return blocks.map((block, at) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: an answer's blocks carry no id and never reorder.
-    <AnswerBlock block={block} key={`${at}-${block.kind}`} />
-  ));
+function RunBlocks({ model }: { readonly model: RunModel }): ReactNode {
+  return <AnswerBlocks asOf={model.endedAt} blocks={model.blocks} />;
 }
 
 function SpokenStatus({ model }: { readonly model: RunModel }): ReactNode {
@@ -1927,7 +1959,7 @@ export function TurnView({
       <RequestHeading corrections={model.corrections} words={model.words} />
       {replaced ? <p className={`self-start ${QUIET_CHIP}`}>Replaced</p> : null}
       <Steps model={model} />
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
@@ -2103,7 +2135,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
           {PLAN_MOVED_WORDS}
         </p>
       ) : null}
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||

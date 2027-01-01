@@ -178,3 +178,32 @@ func TestTheFirstLineGivesTheDocumentPageAfterTheWords(t *testing.T) {
 		t.Errorf("the first line's state is %s, want the page after the words: a page before them weakens the other questions of the decision", state)
 	}
 }
+
+func TestTheFirstLineNamesTheIssueOfItsPageAfterTheWords(t *testing.T) {
+	t.Parallel()
+	for _, request := range []Request{
+		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"},
+		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9/children", Issue: "DEMO-9", Project: "DEMO"},
+	} {
+		ask := AskLine(request)
+		if issue := ask.State["this_issue"]; issue != "DEMO-9" {
+			t.Errorf("on %s the first line's state names the issue %v, want DEMO-9: words such as this or it mean the issue of the page", request.Path, issue)
+		}
+		state, err := json.Marshal(ask.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if words, issue := strings.Index(string(state), `"request":`), strings.Index(string(state), `"this_issue":`); words < 0 || issue < words {
+			t.Errorf("on %s the first line's state is %s, want the issue after the words", request.Path, state)
+		}
+	}
+	for _, request := range []Request{
+		{Words: "make this depend on DEMO-3", Path: "/projects/DEMO", Project: "DEMO"},
+		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"},
+		{Words: "make this depend on DEMO-3", Path: "/"},
+	} {
+		if issue, held := AskLine(request).State["this_issue"]; held {
+			t.Errorf("on %s the first line's state names the issue %v, want none: the page shows no issue, or a document whose page words name it", request.Path, issue)
+		}
+	}
+}

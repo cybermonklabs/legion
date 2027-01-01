@@ -138,6 +138,10 @@ type GoingGrantEndedForTest = GoingGrantEnded
 
 const GoingGrantSessionEndedForTest = goingGrantSessionEnded
 
+const GoingGrantMembershipEndedForTest = goingGrantMembershipEnded
+
+const GoingGrantTokenRevokedForTest = goingGrantTokenRevoked
+
 const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
@@ -293,6 +297,8 @@ func GoingAgentResponseBodyForTest(v *goingAgentResponse) *bytes.Buffer { return
 const GoingBoundContinueForTest = goingBoundContinue
 
 const GoingGrantIAPForTest = goingGrantIAP
+
+const GoingGrantTokenForTest = goingGrantToken
 
 func GoingWorkerErrorForTest(call, run string, err error) *apirefusal.AgentRefusal {
 	return (&Server{}).GoingWorkerError(call, run, err)

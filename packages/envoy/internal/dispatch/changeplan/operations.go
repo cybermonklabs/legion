@@ -287,7 +287,7 @@ func (c chooser) offered(operation goingapi.Operation) string {
 	}
 	said := described(operation) + picksSaid(operation)
 	if operation.Row != "" {
-		said = rowHead(c.catalogue, operation) + ". " + said
+		said = cmp.Or(operation.Lead, rowHead(c.catalogue, operation)) + ". " + said
 	}
 	if other, same := c.catalogue.Named(operation.Same); same && len(operation.Beyond) != 0 {
 		said = rowHead(c.catalogue, operation) + " " + oneOf(beyondWords(operation)) + ". Only for those: “" + rowHead(c.catalogue, other) +

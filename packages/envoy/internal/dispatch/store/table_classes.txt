@@ -435,7 +435,6 @@ user_agent_state owned content
 user_agent_thread_dismissed owned content
 user_ask_snooze project content
 user_document_reads owned content
-user_going_settings none issues
 user_issue_state project content
 user_sessions none issues
 user_threads project content

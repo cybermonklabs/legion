@@ -253,6 +253,9 @@ func failReason(record tryRecord) string {
 	if len(record.AskedByNobody) > 0 {
 		add("asked for by nobody: %s", strings.Join(record.AskedByNobody, "; "))
 	}
+	if record.Unquestioned != "" {
+		add("no question: %s", record.Unquestioned)
+	}
 	if !record.Kind.Changes() && record.Answer == "" {
 		add("no answer")
 	}

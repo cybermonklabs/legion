@@ -547,6 +547,7 @@ var GoingEndWords = map[string]string{
 	apicode.AgentCallRefused.FrameName():      "Dispatch refused a call this run made",
 	apicode.AgentGrantEnded.FrameName():       "this run no longer holds the credential it acts with",
 	apicode.AgentWriteNotApproved.FrameName(): "a change this run would write is no longer approved",
+	apicode.AgentTooLarge.FrameName():         "a call of this run was too large to send or to answer",
 	goingModelCallTime:                        "the model did not answer in time",
 	goingModelRefused:                         "the model refused to plan this change",
 	goingModelContentFilter:                   "the model's content filter stopped this change",

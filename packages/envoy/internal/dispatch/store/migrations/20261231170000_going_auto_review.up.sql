@@ -1,16 +1,28 @@
-alter table going_plan_rows drop column review;
-update going_plans set approver_kind = null where approver_kind = 'auto_review';
+-- Auto-review approves the rows its judgment passes: the plan's approver is auto_review, with no
+-- sign-in generation. The old check already proves the existing rows satisfy the widened one.
 alter table going_plans drop constraint going_plans_approver_check;
 alter table going_plans add constraint going_plans_approver_check check (
-    (approver_kind is null or approver_kind in ('sign_in', 'iap', 'header')) and
+    (approver_kind is null or approver_kind in ('sign_in', 'iap', 'header', 'auto_review')) and
     ((approver_kind is not distinct from 'sign_in') =
       (approver_generation is not null and approver_expires_at is not null))
   ) not valid;
 
--- Puts back the stamps of a run's steps, events and plans as 20261229080210 made them, ready from shape 2 on.
--- store.RowSecurityGoingAutoReviewDownSQL renders them.
+-- How Auto-review judged each row of a plan in that mode: passed or waits, and why.
+alter table going_plan_rows add column review jsonb;
+
+do $$
+begin
+    if exists (select 1 from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (review) on public.going_plan_rows to dispatch_reader;
+    end if;
+end
+$$;
+
+-- An Auto-review run has shape 2, the shape that 20261229080210 named as the first whose run row notes its sources.
+-- No server notes them yet, so the stamps of a run's steps, events and plans take the keys that they copy from it as
+-- ready only from store.GoingRunShapeWithSources (3) on. store.RowSecurityGoingAutoReviewSQL renders them; no trigger changes.
 create or replace function public.going_run_steps_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.going_run_steps%rowtype;
   k record;
@@ -33,7 +45,7 @@ if (t.run_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.run_id is distinct from old.run_id) then
     perform 1 from public.going_runs p where (p.id = t.run_id) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 2), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 3), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_exists, source_fact_3_required, source_fact_3_parties, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
 end if;
 end if;
@@ -67,7 +79,7 @@ end
 $$;
 revoke all on function public.going_run_steps_row_security_stamp() from public;
 create or replace function public.going_run_events_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.going_run_events%rowtype;
   k record;
@@ -97,7 +109,7 @@ if (t.run_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.run_id is distinct from old.run_id) then
     perform 1 from public.going_runs p where (p.id = t.run_id) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 2), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 3), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_6.present, false), source_home_6.project, source_home_6.owner, source_home_6.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_4_exists, source_fact_5_required, source_fact_5_parties, source_fact_6_present, source_fact_6_project, source_fact_6_owner, source_fact_6_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_6 on true;
 end if;
 end if;
@@ -156,7 +168,7 @@ end
 $$;
 revoke all on function public.going_run_events_row_security_stamp() from public;
 create or replace function public.going_plans_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.going_plans%rowtype;
   k record;
@@ -179,7 +191,7 @@ if (t.run_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.run_id is distinct from old.run_id) then
     perform 1 from public.going_runs p where (p.id = t.run_id) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 2), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.owner, p.parties, p.project_key, p.shape, p.target_owner_required, p.target_parties, p.target_project_keys from public.going_runs p where (p.id = t.run_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.project_key is null and p.owner is null) or p.target_project_keys is null), exists (select from source_rows p where p.shape >= 3), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_exists, source_fact_3_required, source_fact_3_parties, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
 end if;
 end if;

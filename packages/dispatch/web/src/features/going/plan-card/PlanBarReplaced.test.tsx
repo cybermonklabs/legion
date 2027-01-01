@@ -7,9 +7,11 @@ import {
   ASKED,
   type Bar,
   flush,
+  give,
   openBar,
   planSeen,
   runOf,
+  runView,
   showPlan,
   startRun,
   threeRows,
@@ -165,6 +167,24 @@ test("a run that made a change before new words stopped it keeps its Undo, and i
     expect(within(old).getByRole("button", { name: "Undo" })).toBeDefined();
     const heading = screen.getByTestId("plan-run").querySelector("[data-plan-turn]");
     expect(heading?.querySelector("h2")?.textContent).toBe("and DEMO-17 too");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a stopped turn whose words ended inside a mark draws them closed, with no raw marks", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", {
+      text: "It waits for an answer about **how the column order is",
+    });
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    const words = runView().querySelector<HTMLElement>("[data-plan-words]");
+    expect(words?.textContent).toContain("It waits for an answer about how the column order is");
+    expect(words?.textContent).not.toContain("**");
+    expect(words?.querySelector("strong")?.textContent).toBe("how the column order is");
   } finally {
     bar.restore();
   }
