@@ -130,11 +130,9 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
-// asksShadow is the asks table at a cut. The record of an ask's attachments (attached_*) is the one of
-// the cut only where no edit came after the cut, since each edit writes the record anew, even one that
-// keeps the question, and where it was written for the question of the cut (asks.QuestionSHA256),
-// since an earlier build's edit writes the question and leaves the record. Elsewhere the five columns
-// are null: no record is known for the cut.
+// asksShadow is the asks table at a cut. The record of an ask's attachments (attached_*) holds at
+// the cut only where it was written for the question of the cut (asks.QuestionSHA256): an edit after
+// the cut writes another record, and an earlier build's edit leaves one that no longer fits.
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -192,11 +190,7 @@ func asksShadow(cut string) string {
 		order by ev.id desc limit 1
 	) s
 	cross join lateral (
-		select a.attached_question_sha256 = encode(sha256(convert_to(` + question + `, 'UTF8')), 'hex')
-			and not exists (
-				select from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.edited' and ev.created_at > ` + cut + `
-			) as held
+		select a.attached_question_sha256 = encode(sha256(convert_to(` + question + `, 'UTF8')), 'hex') as held
 	) atc`
 }
 

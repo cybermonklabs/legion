@@ -75,9 +75,8 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 
 // scanKnown reads what knownStatement selects. The record of an ask's attachments holds only for the
 // question that it was written for: a build without the record that edits the ask, during a rolling
-// release or after a rollback, writes the question and leaves the record as it was, and the trigger
-// asks_attached_question sets the record to null. Where attached_question_sha256 is null or names
-// another question, as in a row written with that trigger off, the ask reads as one with no record,
+// release or after a rollback, writes the question and leaves the record as it was. Where
+// attached_question_sha256 is null or names another question, the ask reads as one with no record,
 // and its next edit infers what it attached from the question.
 func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
