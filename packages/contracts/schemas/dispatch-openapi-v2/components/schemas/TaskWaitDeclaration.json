@@ -12,6 +12,10 @@
       "minimum": 1,
       "type": "integer"
     },
+    "own_job": {
+      "description": "Whether the agent waits for a background job of its own in its pod. Absent: not known.",
+      "type": "boolean"
+    },
     "session": {
       "type": "string"
     },

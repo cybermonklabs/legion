@@ -1,0 +1,22 @@
+# nats-catchup-own-record-by-the-storage-logins-alone: the service's own record goes on while no heartbeat can arrive, so each session looks gone after 300 seconds.
+# package: ./internal/catchup/
+# must fail: TestNoSessionLooksGoneWhileOneSetOfServersIsStopped/where_the_mail_is
+# must fail: TestWhileTheServersOfTheMailAreAwayTheServiceHearsNobody
+--- a/packages/envoy/internal/catchup/record.go
++++ b/packages/envoy/internal/catchup/record.go
+@@ -142,13 +142,10 @@
+ }
+ 
+ func (s *Service) takesHeartbeats(ctx context.Context) error {
+-	if err := s.attend(ctx); err != nil {
+-		return err
++	if !s.standing().store.IsConnected() {
++		return errAway
+ 	}
+ 	now := s.clock.Now()
+-	if left := s.attendance.enoughIn(now); left > 0 {
+-		return heldBack{left, errAway}
+-	}
+ 	s.mu.Lock()
+ 	failed, storedAt := s.failure, s.presenceStoredAt
+ 	s.mu.Unlock()

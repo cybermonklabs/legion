@@ -39,13 +39,13 @@ func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.C
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 
-	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment)
+	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}
@@ -425,7 +425,7 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (w passingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(envoybustest.BatchOutcome) {
 		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
 			w.hold.passed.Store(true)

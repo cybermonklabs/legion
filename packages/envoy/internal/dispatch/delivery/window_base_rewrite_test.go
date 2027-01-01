@@ -1,0 +1,42 @@
+package delivery
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// A push moves the base as a confirmed rewrite where its event says it was forced, or where it
+// creates or deletes the branch. Only a changed tip whose push names no force flag is a move the
+// window cannot judge, and an ordinary push that names its flag moves no base.
+//
+// Fails where a push that creates or deletes the branch with no force flag counts as uncertain.
+func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
+	t.Parallel()
+	zero := strings.Repeat("0", 40)
+	for _, row := range []struct {
+		name, before, after, forced string
+		moved, uncertain            bool
+	}{
+		{name: "a force push", before: "base", after: "base-2", forced: "true", moved: true},
+		{name: "an ordinary push", before: "base", after: "base-2", forced: "false"},
+		{name: "a changed tip with no force flag", before: "base", after: "base-2", moved: true, uncertain: true},
+		{name: "a branch created with no force flag", before: zero, after: "base-2", moved: true},
+		{name: "a branch deleted with no force flag", before: "base", after: zero, moved: true},
+		{name: "a branch created by a push that says it was not forced", before: zero, after: "base-2", forced: "false", moved: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := map[string]string{"ref": "refs/heads/main", "before": row.before, "after": row.after}
+			if row.forced != "" {
+				p[contracts.GithubPushForcedField] = row.forced
+			}
+			_, moved := windowPushMovesBase(p)
+			if uncertain := moved && windowPushMoveUncertain(p); moved != row.moved || uncertain != row.uncertain {
+				t.Errorf("a push from %s to %s with force flag %q moves the base %t (uncertain %t); want %t (uncertain %t)",
+					row.before, row.after, row.forced, moved, uncertain, row.moved, row.uncertain)
+			}
+		})
+	}
+}

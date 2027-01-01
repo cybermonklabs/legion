@@ -32,11 +32,11 @@ export const builtSchemaVersion: number = shippedSchema.version;
 export const newerSchemaVersion = builtSchemaVersion + 1;
 
 export async function installedSchema(process?: DispatchProcess): Promise<BlockSchema> {
-  const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
+  const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
     headers: process === undefined ? {} : pinnedTo(process),
   });
   if (!response.ok) {
-    throw new Error(`GET /api/v1/schema/blocks answered ${response.status}`);
+    throw new Error(`GET /api/v2/block-schema answered ${response.status}`);
   }
   return (await response.json()) as BlockSchema;
 }
@@ -163,15 +163,13 @@ function throwFailures(results: readonly PromiseSettledResult<unknown>[]): void 
   if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join("\n"));
 }
 
-async function setCreateStaged(on: boolean, imageLinksOnly = false): Promise<void> {
+async function setCreateStaged(on: boolean): Promise<void> {
   const path = "/api/v1/artifacts/_test/create-staged";
   const processes = harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const);
   throwFailures(
     await Promise.allSettled(
       processes.map(async (process) => {
-        const { body, status } = await processHook(process, "PUT", path, {
-          body: { image_links_only: imageLinksOnly, on },
-        });
+        const { body, status } = await processHook(process, "PUT", path, { body: { on } });
         if (status !== 204) {
           throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
         }
@@ -185,10 +183,6 @@ export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): P
   const switchOff = () => setCreateStaged(false);
   throwFailures(await Promise.allSettled([acted, acted.then(switchOff, switchOff)]));
   return acted;
-}
-
-export async function createImageLinks(on: boolean): Promise<void> {
-  await setCreateStaged(on, true);
 }
 
 export async function stageType(): Promise<void> {

@@ -165,14 +165,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 		return 0, 0, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(added)) {
-		if _, err := tx.Exec(ctx, `
-			update public.artifact_version_forms f set task_run_starts = null
-			from artifact_versions v
-			where v.artifact_id = $1 and f.version_id = v.id and f.task_run_starts is not null`,
-			id); err != nil {
-			return 0, 0, fmt.Errorf("clear the task run starts of loaded document %s: %w", id, err)
-		}
-		if err := store.FillTaskRunStartsOfDocument(ctx, tx, id); err != nil {
+		if err := storeLoadedTaskRunStarts(ctx, tx, id); err != nil {
 			return 0, 0, fmt.Errorf("record task run starts of loaded document %s: %w", id, err)
 		}
 	}
@@ -182,25 +175,82 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 	return statements, versions, nil
 }
 
+func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	rows, err := tx.Query(ctx, `select number from artifact_versions where artifact_id = $1 order by number`, artifactID)
+	if err != nil {
+		return err
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	previous, starts := 0, map[string]int{}
+	for _, number := range numbers {
+		version, err := dispatchversions.Text(ctx, tx, artifactID, number)
+		if err != nil {
+			return fmt.Errorf("read version %d: %w", number, err)
+		}
+		if number != previous+1 {
+			starts = map[string]int{}
+		}
+		previous = number
+		var stored any
+		if ids, err := loadedTaskIDs(version); err != nil {
+			starts = map[string]int{}
+		} else {
+			starts, err = dispatchversions.TaskRunStartsForWrite(ctx, tx, artifactID, number, ids, &starts)
+			if err != nil {
+				return fmt.Errorf("compute the value of version %d: %w", number, err)
+			}
+			stored = starts
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into public.artifact_version_forms (version_id, task_run_starts)
+			select id, $3::jsonb from artifact_versions where artifact_id = $1 and number = $2
+			on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`,
+			artifactID, number, stored); err != nil {
+			return fmt.Errorf("store the value of version %d: %w", number, err)
+		}
+	}
+	return nil
+}
+
+func loadedTaskIDs(version dispatchversions.Stored) ([]string, error) {
+	if err := version.Admit(); err != nil {
+		return nil, err
+	}
+	if !strings.Contains(version.Text, dispatchversions.PlanTaskBlockType) {
+		_, err := pmdoc.VersionSource(version.Text)
+		return nil, err
+	}
+	return dispatchversions.StoredPlanTaskIDs(version.Text)
+}
+
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
-	if errors.As(err, &answered) {
+	var control *store.TransactionControlError
+	var setting *store.TextSettingError
+	if errors.As(err, &answered) || errors.As(err, &control) || errors.As(err, &setting) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
 }
 
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
-	connection := tx.Conn().PgConn()
-	if _, err := connection.ExecParams(ctx, "explain (analyze false) "+sql, nil, nil, nil, nil).Close(); err != nil {
+	run := func(sql string) (pgconn.CommandTag, error) {
+		rows, err := tx.Query(ctx, sql, pgx.QueryExecModeExec)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		rows.Close()
+		return rows.CommandTag(), rows.Err()
+	}
+	if _, err := run("explain (analyze false) " + sql); err != nil {
 		return fmt.Errorf("its explain failed, so it did not run: %w", stepFailed(err))
 	}
-	tag, err := connection.ExecParams(ctx, sql, nil, nil, nil, nil).Close()
+	tag, err := run(sql)
 	if err != nil {
 		return stepFailed(err)
-	}
-	if connection.TxStatus() != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
-		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
 	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)

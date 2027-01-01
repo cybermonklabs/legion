@@ -11,7 +11,6 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
-	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -253,7 +252,6 @@ type replayReq struct {
 	File      *replayFile
 	Person    string
 	Produces  []replayProduce
-	Tolerate  int
 	ReadsBase bool
 }
 
@@ -741,8 +739,13 @@ func keyParams(key string) map[string]replayArg {
 	return map[string]replayArg{"key": refArg(issueRef(key))}
 }
 
+const (
+	documentRead = "/api/v2/artifacts/{id}?include=text"
+	firstPage    = "limit=200&offset=0"
+)
+
 func getIssue(key string) *replayReq {
-	return &replayReq{Method: "GET", Path: "/api/v1/issues/{key}", Params: keyParams(key)}
+	return &replayReq{Method: "GET", Path: "/api/v2/issues/{key}", Params: keyParams(key)}
 }
 
 func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*replayAction, string, error) {
@@ -760,7 +763,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			pl.p.Counts.DeletedBodies[ev.Type]++
 		}
 		body := withActor(map[string]any{"body": loggedBody(c.Body, c.DeletedAt)}, actor)
-		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/comments", Params: keyParams(key), Body: body, Person: person,
+		post := &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/comments", Params: keyParams(key), Body: body, Person: person,
 			Produces: []replayProduce{{Ref: replayRef{idComment, c.ID}, Field: "id"}}}
 		switch {
 		case c.ReplyTo != nil:
@@ -852,8 +855,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			act.Kind = rkUpload
 			read := map[string]replayArg{"id": refArg(replayRef{idArtifact, v.ArtifactID})}
 			act.Stages = [][]*replayReq{
-				{{Method: "GET", Path: "/api/v1/artifacts/{id}/text", Params: read, ReadsBase: true}},
-				{{Method: "POST", Path: "/api/v1/issues/{key}/artifacts", Params: keyParams(key), Person: person,
+				{{Method: "GET", Path: documentRead, Params: read, ReadsBase: true}},
+				{{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person,
 					Body: withActor(map[string]any{"name": v.Name, "content": next, "summary": summary,
 						"precondition": map[string]any{"document": replayDocToken{}}}, actor)}},
 			}
@@ -866,7 +869,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				act.Kind = rkEditUnnamed
 			}
 			act.EditDiff, act.EditSub, act.text = fromDiff, !fromDiff, next
-			act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "POST", Path: "/api/v1/artifacts/{id}/edits",
+			act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "POST", Path: "/api/v2/artifacts/{id}/edits",
 				Params: map[string]replayArg{"id": refArg(replayRef{idArtifact, v.ArtifactID})}, Person: person, Body: body}}}
 		}
 		d.text, d.size = next, size
@@ -909,15 +912,17 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			body["status"] = nullIfEmpty(cur["status"])
 		}
 		withActor(body, actor)
+		read := getIssue(key)
 		switch {
 		case strings.HasPrefix(ev.Actor.ID, replayDaemonPrefix):
 			act.Kind = rkDaemon
+			read.Path += "?exclude=artifacts"
 		case statusChanged && ev.Actor.Kind == "session":
 			act.Kind = rkStatus
 		default:
 			act.Kind = rkFields
 		}
-		act.Stages = [][]*replayReq{{getIssue(key)}, {{Method: "PATCH", Path: "/api/v1/issues/{key}", Params: keyParams(key), Person: person, Body: body}}}
+		act.Stages = [][]*replayReq{{read}, {{Method: "PATCH", Path: "/api/v2/issues/{key}", Params: keyParams(key), Person: person, Body: body}}}
 		pl.snap[key] = cur
 		var c rpClaimed
 		if json.Unmarshal(ev.Payload, &c) == nil {
@@ -961,10 +966,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		project := map[string]replayArg{"project": {Lit: url.PathEscape(pl.p.Project)}}
 		act.Stages = [][]*replayReq{
-			{{Method: "POST", Path: "/api/v1/issues", Body: body, Person: person, Produces: []replayProduce{
+			{{Method: "POST", Path: "/api/v2/issues", Body: body, Person: person, Produces: []replayProduce{
 				{Ref: issueRef(key), Field: "key"}, {Ref: replayRef{idArtifact, docID}, Field: "primary_artifact_id"}}}},
-			{{Method: "GET", Path: "/api/v1/projects/{project}/architecture-sources", Params: project, Tolerate: http.StatusNotFound}},
-			{{Method: "GET", Path: "/api/v1/projects/{project}/architecture-source", Params: project}},
+			{{Method: "GET", Path: "/api/v2/projects/{project}/architecture-sources?" + firstPage, Params: project}},
 		}
 		act.Doc = docID
 		pl.docs[docID] = &rpDoc{text: spec, size: size}
@@ -993,7 +997,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			}
 			mime = a.Versions[0].MIME
 		}
-		produce := []replayProduce{{Ref: replayRef{idArtifact, a.ID}, Field: "id"}}
+		produce := []replayProduce{{Ref: replayRef{idArtifact, a.ID}, Field: "artifact.id"}}
 		act.Doc = a.ID
 		if a.Kind != "doc" {
 			act.Kind = rkFileCreate
@@ -1015,7 +1019,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if summary != "" {
 			body["summary"] = summary
 		}
-		act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v1/issues/{key}/artifacts", Params: keyParams(key), Person: person, Body: body, Produces: produce}}}
+		act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person, Body: body, Produces: produce}}}
 		pl.docs[a.ID] = &rpDoc{text: text, size: size}
 		pl.issueDocs[key] = append(pl.issueDocs[key], a.ID)
 		pl.bornAt[a.ID] = offset
@@ -1025,11 +1029,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			return nil, "", err
 		}
 		act.Kind = rkResolve
-		r := &replayReq{Method: "POST", Path: "/api/v1/comments/{id}/resolve", Params: map[string]replayArg{"id": refArg(replayRef{idComment, c.ID})}, Person: person}
-		if actor != nil {
-			r.Body = map[string]any{"actor": actor}
-		}
-		act.Stages = [][]*replayReq{{r}}
+		act.Stages = [][]*replayReq{{{Method: "PUT", Path: "/api/v2/comments/{id}/state", Params: map[string]replayArg{"id": refArg(replayRef{idComment, c.ID})},
+			Person: person, Body: withActor(map[string]any{"state": "resolved"}, actor)}}}
 		act.Doc = pl.threadDoc[c.ID]
 	case evCommentDeleted:
 		c, err := decodePayload[rpComment](ev)
@@ -1037,7 +1038,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			return nil, "", err
 		}
 		act.Kind = rkCommentDelete
-		r := &replayReq{Method: "DELETE", Path: "/api/v1/comments/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idComment, c.ID})}, Person: person}
+		r := &replayReq{Method: "DELETE", Path: "/api/v2/comments/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idComment, c.ID})}, Person: person}
 		if actor != nil {
 			r.Body = map[string]any{"actor": actor}
 		}
@@ -1048,7 +1049,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err != nil {
 			return nil, "", err
 		}
-		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
+		post := &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/messages", Params: keyParams(key), Person: person,
 			Body: withActor(map[string]any{"body": loggedBody(m.Body, m.DeletedAt)}, actor)}
 		if m.DeletedAt != nil {
 			pl.p.Counts.DeletedBodies[ev.Type]++
@@ -1057,7 +1058,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		if strings.HasPrefix(ev.Actor.ID, replayDaemonPrefix) {
 			act.Kind = rkDaemonMessage
-			act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v1/issues/{key}/events?order=desc&limit=200", Params: keyParams(key)}}, {post}}
+			act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v2/issues/{key}/events?sort=-seq&limit=200", Params: keyParams(key)}}, {post}}
 		} else {
 			act.Kind = rkMessage
 			act.Stages = [][]*replayReq{{post}}
@@ -1071,7 +1072,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			return nil, "unseeded_message:" + ev.Type, nil
 		}
 		act.Kind = rkMessageDelete
-		r := &replayReq{Method: "DELETE", Path: "/api/v1/messages/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idMessage, m.ID})}, Person: person}
+		r := &replayReq{Method: "DELETE", Path: "/api/v2/messages/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idMessage, m.ID})}, Person: person}
 		if actor != nil {
 			r.Body = map[string]any{"actor": actor}
 		}
@@ -1097,12 +1098,12 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				body["anchor"] = map[string]any{"artifact": replayRef{idArtifact, a.Anchor.ArtifactID}, "quote": a.Anchor.Quote}
 				act.Doc = a.Anchor.ArtifactID
 			}
-			act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v1/issues/{key}/asks", Params: keyParams(key), Person: person, Body: body,
+			act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v2/issues/{key}/asks", Params: keyParams(key), Person: person, Body: body,
 				Produces: []replayProduce{{Ref: replayRef{idAsk, a.ID}, Field: "id"}}}}}
 		case evAskAnswered:
 			act.Kind = rkAskAnswer
 			who := ev.Actor.ID
-			body := map[string]any{"selected": []string{}, "expected_edited_at": replayPrevEditedAt{}}
+			body := map[string]any{"state": "answered", "selected": []string{}, "expected_edited_at": replayPrevEditedAt{}}
 			if a.Answer != nil {
 				who = a.Answer.User
 				if a.Answer.Selected != nil {
@@ -1113,17 +1114,17 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				}
 			}
 			act.Stages = [][]*replayReq{
-				{{Method: "GET", Path: "/api/v1/asks/{id}", Params: askParams, Person: who}},
-				{{Method: "POST", Path: "/api/v1/asks/{id}/answer", Params: askParams, Person: who, Body: body}},
+				{{Method: "GET", Path: "/api/v2/asks/{id}", Params: askParams, Person: who}},
+				{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who, Body: body}},
 			}
 			act.Doc = pl.askDoc[a.ID]
 		default:
 			act.Kind = rkAskResolve
 			body := map[string]any{}
 			if a.Resolution != nil {
-				body["kind"], body["reason"] = a.Resolution.Kind, a.Resolution.Reason
+				body["state"], body["reason"] = a.Resolution.Kind, a.Resolution.Reason
 			}
-			act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v1/asks/{id}/resolve", Params: askParams, Person: person, Body: withActor(body, actor)}}}
+			act.Stages = [][]*replayReq{{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: person, Body: withActor(body, actor)}}}
 			act.Doc = pl.askDoc[a.ID]
 		}
 	case evIssueClaimed:
@@ -1138,7 +1139,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			pl.claim[key] = &c.Claim.Actor
 		}
 		cp, ca := actorFor(claimer)
-		act.Stages = [][]*replayReq{{{Method: "POST", Path: "/api/v1/issues/{key}/claim", Params: keyParams(key), Person: cp, Body: withActor(map[string]any{}, ca)}}}
+		act.Stages = [][]*replayReq{{{Method: "PUT", Path: "/api/v2/issues/{key}/claim", Params: keyParams(key), Person: cp, Body: withActor(map[string]any{}, ca)}}}
 	default:
 		return nil, "unhandled:" + ev.Type, nil
 	}
@@ -1159,7 +1160,7 @@ func fileUpload(key, name string, mime *string, seed string, size int, actor map
 	if mime != nil && *mime != "" {
 		m = *mime
 	}
-	return &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/artifacts", Params: keyParams(key), Person: person, Produces: produce,
+	return &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/artifacts", Params: keyParams(key), Person: person, Produces: produce,
 		File: &replayFile{Name: replayFileName(name), MIME: m, Seed: seed, Size: size, Actor: actor}}
 }
 
@@ -1280,8 +1281,8 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 		if doc := pick(pl.issueDocs[key], "docread"); doc != "" {
 			withDoc := map[string]replayArg{"key": params["key"], "id": refArg(replayRef{idArtifact, doc})}
 			act.Stages = [][]*replayReq{{getIssue(key)}, {
-				{Method: "GET", Path: "/api/v1/artifacts/{id}/text", Params: withDoc},
-				{Method: "GET", Path: "/api/v1/issues/{key}/comments?artifact={id}", Params: withDoc},
+				{Method: "GET", Path: documentRead, Params: withDoc},
+				{Method: "GET", Path: "/api/v2/issues/{key}/comments?artifact={id}&" + firstPage, Params: withDoc},
 			}}
 			return act
 		}
@@ -1290,27 +1291,39 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 			cref := replayRef{idComment, c}
 			uri := map[string]replayArg{"comment_ref": {Ref: new(issueRef(key)), Sub: &cref, URI: true}}
 			act.Stages = [][]*replayReq{
-				{{Method: "GET", Path: "/api/v1/comments/{id}", Params: map[string]replayArg{"id": refArg(cref)}}},
-				{{Method: "GET", Path: "/api/v1/references?to={comment_ref}", Params: uri}, {Method: "GET", Path: "/api/v1/references?from={comment_ref}", Params: uri}},
+				{{Method: "GET", Path: "/api/v2/comments/{id}", Params: map[string]replayArg{"id": refArg(cref)}}},
+				{{Method: "GET", Path: "/api/v2/references?to={comment_ref}&" + firstPage, Params: uri},
+					{Method: "GET", Path: "/api/v2/references?from={comment_ref}&" + firstPage, Params: uri}},
 			}
 			return act
 		}
 	case rkSearch:
 		h := replayHash(pl.o.rngSeed, "search", eid, strconv.Itoa(j))
 		q := words[h%uint64(len(words))] + "+" + words[(h>>20)%uint64(len(words))]
-		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v1/search?q={q}&project={project}&limit=20&offset=0",
+		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v2/search-results?q={q}&project={project}&limit=20&offset=0",
 			Params: map[string]replayArg{"q": {Lit: q}, "project": {Lit: url.QueryEscape(pl.p.Project)}}}}}
 		return act
 	}
 	act.Kind = rkRead
-	last := []*replayReq{{Method: "GET", Path: "/api/v1/references?to={key_ref}", Params: issueURI}, {Method: "GET", Path: "/api/v1/references?from={key_ref}", Params: issueURI}}
-	if c := pl.claim[key]; c != nil && c.Kind == "session" {
-		last = append(last, &replayReq{Method: "GET", Path: "/api/v1/agents"})
-	}
+	read := getIssue(key)
+	read.Path += "?include=open_asks,progress,reach"
+	last := []*replayReq{{Method: "GET", Path: "/api/v2/references?to={key_ref}&" + firstPage, Params: issueURI},
+		{Method: "GET", Path: "/api/v2/references?from={key_ref}&" + firstPage, Params: issueURI}}
 	act.Stages = [][]*replayReq{
-		{getIssue(key), {Method: "GET", Path: "/api/v1/issues/{key}/references", Params: params}},
-		{{Method: "GET", Path: "/api/v1/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
+		{read, {Method: "GET", Path: "/api/v2/issues/{key}/references?relation=links&" + firstPage, Params: params},
+			{Method: "GET", Path: "/api/v2/issues/{key}/references?relation=linked_from&" + firstPage, Params: params}},
+		{{Method: "GET", Path: "/api/v2/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
 		last,
+	}
+	if c := pl.claim[key]; c != nil && c.Kind == "session" {
+		for offset := 0; offset < pl.o.roster; offset += listPageRows {
+			page := &replayReq{Method: "GET", Path: fmt.Sprintf("/api/v2/agents?limit=%d&offset=%d", listPageRows, offset)}
+			if offset == 0 {
+				act.Stages[2] = append(act.Stages[2], page)
+				continue
+			}
+			act.Stages = append(act.Stages, []*replayReq{page})
+		}
 	}
 	return act
 }

@@ -158,8 +158,7 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 	if err != nil {
 		t.Fatal(err)
 	}
-	reference := contracts.GitHubCICopyReference(copied, receipt)
-	data, err := json.Marshal(reference)
+	reference, err := contracts.GitHubCICopyReference(copied, receipt, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +167,20 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 		return steps, fmt.Errorf("no durable of the session followed %s within %s", reference.Topic, eventSettle)
 	}
 	seen := len(s.Output.String())
-	if err := errors.Join(conn.Publish(reference.Topic, data), conn.Flush()); err != nil {
-		return steps, fmt.Errorf("publish the reference %s: %w", reference.Topic, err)
+	// The relay withholds a reference only with a message before it. That message is another session's here: nobody answers
+	// this session's frames, so the relay would wait on its receipt and never come to the reference.
+	beside := receipt
+	beside.Topic = contracts.LegacyAgentSubject("storeaudit-beside")
+	for _, item := range []contracts.Envelope{beside, reference} {
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(conn.Publish(item.Topic, data), conn.Flush()); err != nil {
+			return steps, fmt.Errorf("publish %s: %w", item.Topic, err)
+		}
 	}
-	steps = append(steps, "published the reference "+reference.Topic)
+	steps = append(steps, "published another session's message and the reference "+reference.Topic)
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
 		return strings.Contains(s.Output.String()[seen:], `"subject":"`+reference.Topic+`"`)
 	}) {
@@ -333,7 +342,7 @@ func outboxSettled(t testing.TB, database, issue string) (string, error) {
 	var attempts int
 	var failure string
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
-		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
+		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from event_delivery where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
 			t.Fatalf("read the outbox's attempts of %s's comment event: %v", issue, err)
 		}
 		return published

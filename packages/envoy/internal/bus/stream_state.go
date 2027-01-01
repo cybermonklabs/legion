@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -13,8 +14,17 @@ import (
 
 type sessionStreamState struct {
 	id                string
+	created           time.Time
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
+	copies            int
+	epoch             int64
+	at                time.Time
+	stored            *storedTimes
+}
+
+func (s sessionStreamState) answer() NotificationStreamState {
+	return NotificationStreamState{FirstSeq: s.firstSeq, LastSeq: s.lastSeq, Epoch: s.epoch, Now: s.at, Replicas: s.copies}
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -27,6 +37,10 @@ func (s sessionStreamState) streamID() (string, error) {
 const sessionStreamReadWait = 5 * time.Second
 
 const sessionStreamReadOverlap = 250 * time.Millisecond
+
+// StreamPresenceWait is the longest that SessionConsumers.StreamPresence waits for the stream's state on a Client whose
+// request wait is the default one.
+const StreamPresenceWait = sessionStreamReadOverlap + sessionStreamReadWait
 
 type streamRead struct {
 	client *Client
@@ -90,20 +104,50 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
 	if read.err == nil {
-		read.state = s.trailed(read.state)
+		read.state = s.afterStreamReadForTest(read.state)
+		read.state.stored = &storedTimes{}
 	}
 	close(read.done)
 }
 
-func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
-	s.streamMu.Lock()
-	until, by := s.trailUntil, s.trailBy
-	s.streamMu.Unlock()
-	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
-		return state
+type storedTimes struct {
+	mu    sync.Mutex
+	reads map[uint64]*storedTime
+}
+
+type storedTime struct {
+	done chan struct{}
+	at   time.Time
+	err  error
+}
+
+func (s *SessionConsumers) storedAt(times *storedTimes) func(context.Context, uint64) (time.Time, error) {
+	return func(ctx context.Context, seq uint64) (time.Time, error) {
+		times.mu.Lock()
+		read, joined := times.reads[seq]
+		if !joined {
+			read = &storedTime{done: make(chan struct{})}
+			if times.reads == nil {
+				times.reads = map[uint64]*storedTime{}
+			}
+			times.reads[seq] = read
+			go s.readStoredTime(read, seq)
+		}
+		times.mu.Unlock()
+		select {
+		case <-read.done:
+			return read.at, read.err
+		case <-ctx.Done():
+			return time.Time{}, namedOn(ctx, s.client.Connection(), ctx.Err())
+		}
 	}
-	state.lastSeq -= min(by, state.lastSeq)
-	return state
+}
+
+func (s *SessionConsumers) readStoredTime(read *storedTime, seq uint64) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
+	defer cancel()
+	read.at, read.err = s.client.MessageStoredAt(ctx, seq)
+	close(read.done)
 }
 
 func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
@@ -121,8 +165,12 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
-		Config struct {
+		Created time.Time `json:"created"`
+		At      time.Time `json:"ts"`
+		Config  struct {
+			Name     string            `json:"name"`
 			Metadata map[string]string `json:"metadata"`
+			Copies   int               `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq   uint64 `json:"first_seq"`
@@ -137,12 +185,61 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 	if response.Error != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
+	if err := RefuseOtherStream(Stream, response.Config.Name); err != nil {
+		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
+	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],
+		created:    response.Created,
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
+		copies:     response.Config.Copies,
+		epoch:      StreamEpoch(response.Created),
+		at:         response.At,
 	}, nil
+}
+
+// OnItsStream reads the stream once more for a start whose consumer the restart created, or kept and
+// found made again by another process: the restart read the stream before that, and it can have been
+// replaced meanwhile. A consumer is created by the stream's name, so it stands on the stream that is
+// there, and the start takes that stream's facts. A stream that is newer than the consumer is not the
+// consumer's, and a read that fails tells nothing, so both leave the start as it is.
+//
+// A created start is an UnconfirmedCreateError where one more restart serves the session better. Where
+// the consumer starts past the end of another stream than it names, it passes over that stream's
+// messages and has given none to anyone, and the next restart makes it again at the first of them.
+// Where the start names no stream, or the stream has no identity, nothing says whose sequences the
+// start holds.
+func (c *Client) OnItsStream(ctx context.Context, start SessionConsumerStart) (SessionConsumerStart, error) {
+	refused := func(cause error) (SessionConsumerStart, error) {
+		return SessionConsumerStart{}, &UnconfirmedCreateError{Start: start, cause: cause}
+	}
+	switch {
+	case !start.Created && !start.MadeAgain:
+		return start, nil
+	case start.Created && start.StreamID == "":
+		return refused(fmt.Errorf("%w: it names none", ErrStreamUnconfirmed))
+	}
+	state, err := c.readStreamState(ctx)
+	switch {
+	case err != nil:
+		return start, nil
+	case start.Created && state.id == "":
+		return refused(ErrNoStreamID)
+	case state.id == "" || state.id == start.StreamID || !state.created.Before(start.CreatedAt):
+		return start, nil
+	case start.Created && start.StartSeq > state.lastSeq+1:
+		return refused(fmt.Errorf("%w: it names %q, and the stream is %q", ErrStreamUnconfirmed, start.StreamID, state.id))
+	}
+	start.StreamID, start.FirstSeq, start.LastSeq = state.id, state.firstSeq, state.lastSeq
+	start.Gap, start.readFloor, start.LostDelivered, start.HandedOut = start.StartSeq < state.firstSeq, start.AckFloor, 0, 0
+	if start.Created {
+		start.PriorDelivered, start.Position = start.AckFloor, SessionPosition{}
+	} else {
+		start.Position.StreamID = state.id
+	}
+	return start, nil
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -25,7 +26,7 @@ func resultGrant(hash string, expires time.Time) oauthstore.MintedGrant {
 }
 
 func TestAnExpiredResultGrantIsSwept(t *testing.T) {
-	ctx := context.Background()
+	ctx := accesscount.Track(context.Background())
 	s, pool := newStore(t)
 	grants := s.ResultGrants()
 	live, ended := resultGrant("live-hash", time.Now().Add(time.Hour)), resultGrant("ended-hash", time.Now().Add(-time.Second))

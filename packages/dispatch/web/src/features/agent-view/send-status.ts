@@ -2,22 +2,23 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Message, MessageDelivery } from "../../api/types";
+import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
-  acceptedAttemptFailure,
-  acceptedParts,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
   keptForRole,
-  queuedAttemptParts,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
+import { attemptParts } from "../conversation/delivery-headline";
 import type { DispatchMarks } from "./dispatch-marks";
 
 const THIS_SESSION = "this session";
 
 const SESSION_CLOCK_MARGIN_MS = 60_000;
+
+const UNACCEPTED_LINE_AFTER_MS = 30_000;
 
 export interface SendStatusContext {
   readonly listed: boolean | undefined;
@@ -28,26 +29,39 @@ export interface SendStatusContext {
   readonly watched: boolean;
 }
 
-function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
-  return (source.deliveries ?? [])
-    .filter((tried) => tried.session_id === sessionId || tried.session_id === "")
-    .at(-1);
+interface UnacceptedWait {
+  readonly end: number;
+  readonly start: number | undefined;
 }
 
-export function queuedLineEnd(source: Message, sessionId: string): number | undefined {
-  const latest = latestAttempt(source, sessionId);
+function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWait | undefined {
   if (
-    latest === undefined ||
     latest.withdrawn_at != null ||
     latest.accepted_as === "user_turn" ||
-    latest.state !== "queued"
+    latest.state === "failed"
   ) {
     return undefined;
   }
   const opened = Date.parse(latest.created_at);
   if (!Number.isFinite(opened)) return undefined;
   const kept = keptForRole(source.target, latest.session_id);
-  return opened + (kept ? KEPT_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS);
+  const acceptable =
+    source.author.kind === "user" &&
+    latest.delivery !== "btw" &&
+    latest.duplicate !== true &&
+    latest.reply_id == null;
+  if (latest.state !== "queued" && !acceptable) return undefined;
+  return {
+    end: opened + (kept ? KEPT_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS),
+    start: acceptable && !kept ? opened + UNACCEPTED_LINE_AFTER_MS : undefined,
+  };
+}
+
+export function sendStatusTimes(source: Message, sessionId: string): readonly number[] {
+  const latest = latestAttempt(source, sessionId);
+  const wait = latest === undefined ? undefined : unacceptedWait(source, latest);
+  if (wait === undefined) return [];
+  return wait.start === undefined ? [wait.end] : [wait.start, wait.end];
 }
 
 function rowsReachBack(rowsSince: number | undefined, source: Message): boolean {
@@ -62,28 +76,36 @@ export function sendStatusMarks(
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined || latest.withdrawn_at != null) return {};
-  if (latest.accepted_as !== "user_turn") {
-    const end = queuedLineEnd(source, sessionId);
-    if (end === undefined || listed !== false || now >= end) return {};
-    const kept = keptForRole(source.target, latest.session_id);
-    const recipient = kept ? (source.target ?? THIS_SESSION) : THIS_SESSION;
-    return { sendStatus: queuedAttemptParts(recipient, kept).join("") };
+  if (latest.state === "failed") {
+    const failed = failedSend(source, latest);
+    return failed === undefined ? {} : { sendStatus: failed };
   }
-  const failure = acceptedAttemptFailure(latest);
-  if (failure !== undefined) return { sendStatus: failure };
+  const seen = watched || rowsReachBack(rowsSince, source);
+  const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
+  if (attempt === undefined) return {};
+  const knownMode = deliveryMode(latest.delivery) !== undefined;
+  const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+  const words = attemptParts(attempt, recipient).join("");
+  const taken = attempt.acceptedAs === "user_turn";
+  if (!taken) {
+    const wait = unacceptedWait(source, latest);
+    if (wait === undefined || now >= wait.end) return {};
+    if (attempt.state === "queued" && listed === false) return { sendStatus: words };
+    if (!seen || !knownMode || wait.start === undefined || now < wait.start) return {};
+    const state = attempt.state === "pending" ? "pending" : "sent";
+    const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
+    return { sendStatus: waiting.join("") };
+  }
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
-  const seen = watched || rowsReachBack(rowsSince, source);
   if (listed === false) {
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
       : { sendStatus: unknownReadFact };
   }
-  if (!seen) return {};
-  const mode = deliveryMode(latest.delivery);
-  return mode === undefined ? {} : { sendStatus: acceptedParts(THIS_SESSION, mode).join("") };
+  return seen && knownMode ? { sendStatus: words } : {};
 }

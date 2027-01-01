@@ -3,7 +3,7 @@
 # must fail: TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn/a_StatefulSet_of_before
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -158,7 +158,7 @@
+@@ -177,7 +177,7 @@
  
  func controls(hub *appsv1.StatefulSet, pod *corev1.Pod) bool {
  	owner := metav1.GetControllerOf(pod)
@@ -11,4 +11,4 @@
 +	return owner != nil && owner.Kind == "StatefulSet" && owner.Name == hub.Name
  }
  
- func statefulSetOf(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {
+ type reader struct {

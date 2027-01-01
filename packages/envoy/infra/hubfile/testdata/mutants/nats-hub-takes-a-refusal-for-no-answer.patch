@@ -1,0 +1,14 @@
+# nats-hub-takes-a-refusal-for-no-answer: a request that the Kubernetes API refuses counts as one without an answer, so a deploy without a right waits for it until its time is over.
+# package: ./infra/internal/kubeclient/
+# must fail: TestARequestWithoutAWholeAnswerIsUnanswered
+--- a/packages/envoy/infra/internal/kubeclient/client.go
++++ b/packages/envoy/infra/internal/kubeclient/client.go
+@@ -40,7 +40,7 @@
+ // WithoutAddress is err, which a request to the Kubernetes API gave, without the address of that request,
+ // which can hold a credential.
+ func WithoutAddress(err error) error {
+-	if err == nil || errors.As(err, new(apierrors.APIStatus)) {
++	if err == nil || errors.As(err, new(apierrors.APIStatus)) && false {
+ 		return err
+ 	}
+ 	var request *url.Error

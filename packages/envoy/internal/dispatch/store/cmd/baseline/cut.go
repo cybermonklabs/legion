@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,8 +29,7 @@ type cutInputs struct {
 	repo          string
 	from, release string
 	cut, version  int
-	guards        []guard
-	dumped        []guard
+	lists         declarations
 }
 
 func baselineName(version int) string {
@@ -89,24 +89,28 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	makers, others, last, roles := byPlace(source, in.cut, in.guards)
-	making, err := guardStatements(source, in.cut, makers)
+	whole, err := wholeSet(ctx, in.repo, source, filepath.Join(scratch, "whole"))
 	if err != nil {
 		return "", err
 	}
-	guarded, err := guardStatements(source, in.cut, others)
+	makers, others, last, roles := byPlace(whole, in.cut, in.lists.guards)
+	making, err := guardStatements(whole, in.cut, makers)
 	if err != nil {
 		return "", err
 	}
-	judging, err := guardStatements(source, in.cut, last)
+	guarded, err := guardStatements(whole, in.cut, others)
 	if err != nil {
 		return "", err
 	}
-	dumped, err := guardStatements(source, in.cut, in.dumped)
+	judging, err := guardStatements(whole, in.cut, last)
 	if err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, judging, dumped), roles); err != nil {
+	if _, err := guardStatements(whole, in.cut, in.lists.dumped); err != nil {
+		return "", err
+	}
+	revokes, err := decidedRevokes(whole, in.cut, in.lists.all(), roles)
+	if err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")
@@ -202,11 +206,10 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(objects)
 	text.WriteString(data)
 	text.WriteString(laterObjects)
-	for _, statement := range guarded {
+	for _, statement := range slices.Concat(guarded, revokes) {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(rights)
-	text.WriteString(laterRights)
+	text.WriteString(joinedRights(rights + laterRights))
 	for _, statement := range judging {
 		text.WriteString(statement + ";\n")
 	}
@@ -235,8 +238,14 @@ func commitOfMain(ctx context.Context, repo, what, commit string) (string, error
 }
 
 func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Migration, error) {
-	if !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
+	newest, baselined := pgmigrate.NewestBaseline(source)
+	if !coversVersion(newest, cut) && !slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version == cut }) {
 		return nil, fmt.Errorf("the cut %d is no ordinary file's version in the source commit's set", cut)
+	}
+	if baselined {
+		if covered := slices.Max(coveredVersions(newest)); cut < covered {
+			return nil, fmt.Errorf("the cut %d is below %d, the highest version that the newest baseline %s covers", cut, covered, newest.Name)
+		}
 	}
 	if highest := source[len(source)-1].Version; version <= highest {
 		return nil, fmt.Errorf("the version %d is not above %d, the highest version of the source commit's set", version, highest)
@@ -246,7 +255,7 @@ func replayedFiles(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.
 	} else if _, err := time.Parse("20060102150405", timestamp); err != nil {
 		return nil, errors.New("the version must be a valid 14-digit UTC timestamp (YYYYMMDDHHMMSS)")
 	}
-	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Version > cut }), nil
+	return slices.DeleteFunc(slices.Clone(source), func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Version > cut }), nil
 }
 
 func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error {
@@ -278,7 +287,7 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 		return fmt.Errorf("open a store on a replay's database: %w", err)
 	}
 	defer opened.Pool.Close()
-	if err := opened.MigrateSet(ctx, files); err != nil {
+	if err := migrateSet(ctx, opened, files, nil); err != nil {
 		return fmt.Errorf("replay the files through the cut: %w", err)
 	}
 	return nil
@@ -630,4 +639,17 @@ func refuseHeldObjects(ctx context.Context, databaseURL string) error {
 		return fmt.Errorf("a replay's database holds what no file it replays made, which its dump would carry into the baseline: %s", strings.Join(held, ", "))
 	}
 	return nil
+}
+
+// migrateSet applies files with opened's runner. applied holds, by version, the text that a database
+// recorded where it is not the text of files.
+func migrateSet(ctx context.Context, opened *store.Store, files fs.FS, applied map[int]string) error {
+	_, err := opened.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) {
+		set, err := pgmigrate.LoadBuilt(files, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
+	}, pgmigrate.Through(math.MaxInt))
+	return err
 }
