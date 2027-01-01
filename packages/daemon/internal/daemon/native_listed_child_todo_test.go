@@ -38,7 +38,8 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	t.Helper()
 	fields["parent"], fields["rank"], fields["labels"] = writeRoot, "B", []string{}
 	todo := nativeStatusMove(writeChild, 2, mover, "todo", fields)
-	w, _, _ := writeBoard(t, "todo", 2, []json.RawMessage{todo}, nil)
+	w, board, _ := writeBoard(t, "todo", 2, []json.RawMessage{todo}, nil)
+	board.issues = map[string]dispatch.Issue{writeRoot: board.listed[0].Issue()}
 	parent := writeRoot
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
 		Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "B",
