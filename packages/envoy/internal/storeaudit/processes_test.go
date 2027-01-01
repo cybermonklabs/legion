@@ -59,6 +59,8 @@ var startStores = []string{
 	"KV_envoy_interests", "KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions",
 }
 
+var reducedGrantStores = append([]string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}, startStores...)
+
 var loweredAges = map[string]time.Duration{
 	"KV_envoy_merge_state": time.Hour,
 	"KV_envoy_sessions":    90 * time.Minute,
@@ -113,7 +115,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	const settingLine = "the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)"
 	p := process{
 		name: name, binary: listenerBinary,
-		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
+		kind: "dispatch-listener", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
 		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
@@ -129,7 +131,6 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 		makes:    "KV_envoy_dpop_proofs",
 	}
 	if noConsumerGrant {
-		p.kind = "dispatch-listener"
 		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
 		p.floor = 7
 		p.success, p.refused = []string{registryOpened, settingLine}, nil
