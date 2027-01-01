@@ -5,14 +5,18 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -144,5 +148,71 @@ func TestAnAgentsFailedStartAndLostProcessReachDispatchAsItsIssuesRecord(t *test
 	}
 	if dropped := loggedLines(t, logs.String(), "outbox role failure record refused by Dispatch and dropped"); len(dropped) != 1 {
 		t.Fatalf("logged %d drops, want one warning for the refused record: %s", len(dropped), logs.String())
+	}
+}
+
+func TestTaskFailureOutboxKeepsRecordsTheReceiverCannotResolve(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-2"
+	const task = "LEGION-2/plan-md#work@1"
+	for _, tc := range []struct {
+		name, binding string
+		refusal       *dispatch.Error
+	}{
+		{"older receiver", "bffac2bb-c323-4a20-ae8d-01a4dec92194", &dispatch.Error{
+			Status: http.StatusBadRequest, Code: "INVALID_BODY",
+			Message: `task "LEGION-2/plan-md#work@1" is no task: a task is lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes. Nothing was recorded.`,
+		}},
+		{"ambiguous older outbox row", "", &dispatch.Error{
+			Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "the task needs its launch binding",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, w := providerErrorsRig(t)
+			clock := microClock()
+			failure := record.RoleFailure{
+				Kind: "start_failed", Role: claim.RoleImplementer, Task: task, TaskBinding: tc.binding,
+				Cause: "launch_refused", Launch: 1, At: clock.Now(),
+			}
+			row, err := record.NewOutboxRow(issue, failure, clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return w.records.Enqueue(ctx, tx, row)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			client := &roleFailureDispatch{outboxDispatch: &outboxDispatch{}, answer: func(n int) error {
+				if n == 0 || tc.binding == "" {
+					return tc.refusal
+				}
+				return nil
+			}}
+			logs := &syncBuffer{}
+			for i := range 2 {
+				runner := &outbox{pool: pool, dispatchProject: "LEGION", records: w.records, dispatch: client,
+					log: slog.New(slog.NewJSONHandler(logs, nil)), now: clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				posts := client.received()
+				if len(posts) != i+1 || posts[i].Failure.Task != task || posts[i].Failure.TaskBinding != tc.binding {
+					t.Fatalf("attempt %d did not replay the original task and binding: %+v", i+1, posts)
+				}
+				want := 1
+				if i == 1 && tc.binding != "" {
+					want = 0
+				}
+				if got := outboxRowsOf(t, pool, issue); got != want {
+					t.Fatalf("after attempt %d, got %d pending records; want %d", i+1, got, want)
+				}
+				clock.advance(2 * fault.BackoffMost)
+			}
+			if strings.Contains(logs.String(), "role failure record refused by Dispatch and dropped") ||
+				!strings.Contains(logs.String(), tc.refusal.Code) {
+				t.Fatalf("the refusal was not reported as a pending failure:\n%s", logs.String())
+			}
+		})
 	}
 }

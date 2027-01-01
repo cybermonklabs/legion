@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -32,22 +33,23 @@ const roleFailureCausePattern = `^[a-z][a-z0-9_]{0,63}$`
 const roleFailureDetailMax = 2000
 
 var (
-	roleFailureCause = regexp.MustCompile(roleFailureCausePattern)
-	roleFailureTask  = regexp.MustCompile(contracts.StepTaskPattern)
+	roleFailureCause     = regexp.MustCompile(roleFailureCausePattern)
+	roleFailureShortTask = regexp.MustCompile(contracts.StepTaskPattern)
 )
 
 // roleFailureInput is the body of POST /api/v2/issues/{key}/role-failures: one failure of an agent of
 // one of the issue's roles, as the issue's Legion daemon saw it.
 type roleFailureInput struct {
-	Kind    string       `json:"kind" required:"true" enum:"start_failed,process_lost"`
-	Role    string       `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Task    string       `json:"task" pattern:"^[a-z0-9][a-z0-9-]{0,63}$"`
-	Session string       `json:"session" maxLength:"256"`
-	Cause   string       `json:"cause" required:"true" pattern:"^[a-z][a-z0-9_]{0,63}$"`
-	Detail  string       `json:"detail" maxLength:"2000"`
-	Launch  int64        `json:"launch" required:"true" minimum:"1"`
-	At      time.Time    `json:"at" required:"true"`
-	Actor   *model.Actor `json:"actor"`
+	Kind        string       `json:"kind" required:"true" enum:"start_failed,process_lost"`
+	Role        string       `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Task        string       `json:"task"`
+	TaskBinding string       `json:"task_binding,omitempty" format:"uuid"`
+	Session     string       `json:"session" maxLength:"256"`
+	Cause       string       `json:"cause" required:"true" pattern:"^[a-z][a-z0-9_]{0,63}$"`
+	Detail      string       `json:"detail" maxLength:"2000"`
+	Launch      int64        `json:"launch" required:"true" minimum:"1"`
+	At          time.Time    `json:"at" required:"true"`
+	Actor       *model.Actor `json:"actor"`
 }
 
 // roleFailureRecorded is the answer of POST /api/v2/issues/{key}/role-failures: the issue event that
@@ -68,8 +70,10 @@ func roleFailureRefusal(key string, input roleFailureInput) string {
 		return fmt.Sprintf("kind %q is no kind of an agent failure: send %s", input.Kind, strings.Join(model.RoleFailureKinds, " or "))
 	case !legionclaim.IsRole(input.Role):
 		return fmt.Sprintf("role %q is no role of an issue: a role is a name of %s other than controller", input.Role, legionclaim.RolePattern)
-	case input.Task != "" && !roleFailureTask.MatchString(input.Task):
-		return fmt.Sprintf("task %q is no task: a task is %s", input.Task, contracts.StepTaskRule)
+	case strings.ContainsRune(input.Task, 0):
+		return "task contains a NUL character"
+	case input.TaskBinding != "" && input.Task == "":
+		return "task_binding requires the workflow slot key in task"
 	case input.Session != "" && (!text.IsSessionID(input.Session) || len(input.Session) > maxRoleHolderSessionBytes):
 		return fmt.Sprintf("session %q is no session id: a session id is at most %d bytes, and it holds no whitespace, no control character and none of / ? # < > \" ' ` [ ] |",
 			input.Session, maxRoleHolderSessionBytes)
@@ -85,17 +89,89 @@ func roleFailureRefusal(key string, input roleFailureInput) string {
 	return ""
 }
 
+type roleFailureTask struct {
+	value, ownBinding string
+	outside           bool
+}
+
+type roleFailureLaunch struct {
+	Binding string
+	Outside bool
+}
+
+const roleFailureLaunches = `
+	from workflow_run_launches l
+	join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
+	where l.kind = 'task' and a.task_key = $2 and a.team_project = $3
+		and coalesce(nullif(a.task->>'team_issue', ''), a.issue_key) = $1`
+
+func (launch roleFailureLaunch) record(task string) roleFailureTask {
+	if launch.Outside {
+		return roleFailureTask{value: "urn:uuid:" + launch.Binding, outside: true}
+	}
+	return roleFailureTask{value: task, ownBinding: launch.Binding}
+}
+
+func roleFailureTaskRecord(ctx context.Context, tx pgx.Tx, issue, project string, input roleFailureInput) (roleFailureTask, error) {
+	var launch roleFailureLaunch
+	if input.TaskBinding != "" {
+		binding, err := uuid.Parse(input.TaskBinding)
+		if err != nil || binding == uuid.Nil {
+			return roleFailureTask{}, core.Errorf(apicode.InvalidBody, "task_binding must be a nonzero UUID")
+		}
+		err = tx.QueryRow(ctx, `select l.binding_id::text, a.issue_key <> $1`+roleFailureLaunches+` and l.binding_id = $4`,
+			issue, input.Task, project, binding).Scan(&launch.Binding, &launch.Outside)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return roleFailureTask{}, core.Errorf(apicode.InvalidBody, "task_binding does not prove this task for this issue's team. Nothing was recorded.")
+		}
+		if err != nil {
+			return roleFailureTask{}, err
+		}
+		return launch.record(input.Task), nil
+	}
+	if input.Task == "" || roleFailureShortTask.MatchString(input.Task) {
+		return roleFailureTask{value: input.Task}, nil
+	}
+	var local bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from workflow_task_slots where issue_key = $1 and task_key = $2
+	)`, issue, input.Task).Scan(&local); err != nil {
+		return roleFailureTask{}, err
+	}
+	rows, err := tx.Query(ctx, `select l.binding_id::text, a.issue_key <> $1`+roleFailureLaunches+` limit 2`,
+		issue, input.Task, project)
+	if err != nil {
+		return roleFailureTask{}, err
+	}
+	launches, err := pgx.CollectRows(rows, pgx.RowToStructByPos[roleFailureLaunch])
+	if err != nil {
+		return roleFailureTask{}, err
+	}
+	switch {
+	case len(launches) == 1 && (!local || !launches[0].Outside):
+		return launches[0].record(input.Task), nil
+	case len(launches) > 0:
+		return roleFailureTask{}, core.Errorf(apicode.RunReportConflict, "task needs its launch binding: more than one task or launch could have failed. Nothing was recorded.")
+	case local:
+		return roleFailureTask{value: input.Task}, nil
+	default:
+		return roleFailureTask{}, core.Errorf(apicode.InvalidBody, "task is neither a short task id nor a retained workflow slot of this issue or its team. Nothing was recorded.")
+	}
+}
+
 // storedRoleFailure reads the issue.role_failed event of issue that holds the failure of role and
 // task at launch of kind, with found false where the issue holds none.
-func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failure model.IssueRoleFailedEventPayload) (roleFailureRecorded, bool, error) {
+func storedRoleFailure(ctx context.Context, q core.Queryer, issue, binding string, failure model.IssueRoleFailedEventPayload) (roleFailureRecorded, bool, error) {
 	recorded := roleFailureRecorded{Issue: issue}
 	var payload []byte
 	err := q.QueryRow(ctx, `
 		select id, seq, created_at, payload from events
 		where issue_key = $1 and type = $2 and payload->>'kind' = $3 and payload->>'role' = $4
 			and coalesce(payload->>'task', '') = $5 and (payload->>'launch')::bigint = $6
+			and ($7 = '' or exists (select 1 from workflow_run_launches
+				where binding_id = nullif($7, '')::uuid and events.id = any(role_failure_event_ids)))
 		order by seq limit 1
-	`, issue, model.IssueRoleFailedEventType, failure.Kind, failure.Role, failure.Task, failure.Launch).
+	`, issue, model.IssueRoleFailedEventType, failure.Kind, failure.Role, failure.Task, failure.Launch, binding).
 		Scan(&recorded.EventID, &recorded.Seq, &recorded.CreatedAt, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return roleFailureRecorded{}, false, nil
@@ -109,10 +185,8 @@ func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failur
 	return recorded, true, nil
 }
 
-// recordRoleFailure appends one issue.role_failed on the issue for the failure its daemon sent,
-// under the issue's owner lock, and answers 201 with it. A failure of the same role, task, launch and
-// kind that the issue already holds appends nothing and answers 200 with the event that holds it,
-// so a daemon that sends a failure again, after a lost answer or a restart, records it once.
+// recordRoleFailure appends an issue.role_failed event or returns the existing receipt. The
+// issue's owner lock covers both the event and its association with a local workflow launch.
 func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -128,9 +202,9 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, refusal+". Nothing was recorded.")
 		return
 	}
-	var issue string
+	var issue, project string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, `select i.key from issues i where i.key = $1`, &issue)
+		return lockFoundIssueAndRead(ctx, tx, key, `select i.key, i.project_key from issues i where i.key = $1`, &issue, &project)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
@@ -141,11 +215,20 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	failure := model.IssueRoleFailedEventPayload{
-		Key: issue, Kind: input.Kind, Role: input.Role, Task: input.Task, Session: input.Session,
-		Cause: input.Cause, Detail: input.Detail, Launch: input.Launch, At: input.At.UTC(),
+	task, err := roleFailureTaskRecord(r.Context(), tx, issue, project, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	stored, found, err := storedRoleFailure(r.Context(), tx, issue, failure)
+	detail := input.Detail
+	if task.outside {
+		detail = ""
+	}
+	failure := model.IssueRoleFailedEventPayload{
+		Key: issue, Kind: input.Kind, Role: input.Role, Task: task.value, Session: input.Session,
+		Cause: input.Cause, Detail: detail, Launch: input.Launch, At: input.At.UTC(),
+	}
+	stored, found, err := storedRoleFailure(r.Context(), tx, issue, task.ownBinding, failure)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -159,6 +242,14 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if task.ownBinding != "" {
+		if _, err := tx.Exec(r.Context(), `update workflow_run_launches
+			set role_failure_event_ids = array_append(role_failure_event_ids, $2::bigint)
+			where binding_id = $1::uuid`, task.ownBinding, event.ID); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)

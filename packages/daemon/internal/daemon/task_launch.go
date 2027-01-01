@@ -1450,7 +1450,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if productionInPod && !outsideTask {
 		startBinding = launch.BindingID
 	}
-	starting := withTaskLaunch(ctx, launchSpec)
+	starting := supervise.WithFailureTaskLaunch(withTaskLaunch(ctx, launchSpec), launch.TaskLaunch, launch.TaskLaunchProof)
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, startBinding, prepare)
 	} else {
