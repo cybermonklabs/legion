@@ -59,6 +59,14 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
   from document_blocks d join artifacts a on a.id = d.artifact_id
   where d.node_kind is null
   union all
+  -- `offset 0` keeps the test a probe of the node's primary key for each row, whatever the statistics say.
+  select 'block', d.node_address, 'part_of', 'artifact', a.ref_key, d.created_at, null, null
+  from document_blocks d join artifacts a on a.id = d.artifact_id
+  where d.node_kind = 'block' and exists (
+    select 1 from graph_nodes node
+    where node.kind = d.node_kind and node.id = d.node_address and node.state <> 'gone'
+    offset 0)
+  union all
   select 'comment_block', b.node_id, 'part_of', 'comment', b.comment_id::text, b.created_at, null, null
   from comment_blocks b where b.position is not null
   union all
@@ -102,7 +110,7 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
     select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
            tuple.from_kind,
            tuple.from_id,
-           case when tuple.kind = 'in_document' then 'part_of' else tuple.kind end as kind,
+           tuple.kind,
            tuple.to_kind,
            tuple.to_id,
            tuple.at as created_at,
@@ -114,8 +122,7 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
                and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
                     or (tuple.kind in ('part_of', 'authored_by')
                         and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))) then 'store'
-             when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
-             when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
+             when tuple.from_kind = 'block' and tuple.kind <> 'part_of' and tuple.kind <> 'in_document' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
              when tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by') then 'ask'
              when tuple.from_kind = 'ask' and tuple.kind = 'followed_by' then 'ask_follower'
@@ -127,8 +134,7 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
             and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
                  or (tuple.kind in ('part_of', 'authored_by')
                      and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
-           or (tuple.from_kind = 'block' and tuple.kind = 'in_document')
-           or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
+           or (tuple.from_kind = 'block' and tuple.kind <> 'part_of' and tuple.kind <> 'in_document')
            or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
            or (tuple.from_kind = 'ask' and tuple.kind in ('anchored_to', 'owned_by'))
            or (tuple.from_kind = 'ask' and tuple.kind = 'followed_by')
@@ -141,13 +147,8 @@ create or replace view public.graph_edges (from_kind, from_id, kind, to_kind, to
          or block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id))
     and case edge.projects
           when 'store' then true
-          when 'block' then exists (
-            select 1 from document_blocks projected
-            where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
-            offset 0)
           -- By the tuple's source alone, with the kind and the target tested on the rows read
-          -- (20261218043224's header; refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource
-          -- holds its plan).
+          -- (refs' TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource holds its plan).
           when 'block_ref' then exists (
             select 1 from (
               select projected.kind, projected.to_kind, projected.to_id from block_refs projected

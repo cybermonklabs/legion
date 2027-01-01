@@ -26,7 +26,7 @@ import (
 // answer for) and the SQL every author-private read binds (AuthorIsSQL, which states the same
 // test over a stored author). A run's owner is no question of it: the stream and a write made for
 // a run hold the run to the credential that asked it, through NamesCredential and
-// model.Actor.SameCredential (api's goingRunIsTheCallers).
+// model.Actor.SameCredential (api's GoingRunIsTheCallers).
 func ProvesAuthor(actor model.Actor) bool {
 	_, proved := provedAuthor(actor)
 	return proved
@@ -235,7 +235,7 @@ func AuthorCredentialIsSQL(column, param string) string {
 
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
 // a workload. It is the test a run's owner is held to beside model.Actor.SameCredential (api's
-// goingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
+// GoingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
 // shared bearer's empty author names none, so SameCredential's reading of two such authors as one
 // credential reaches nobody's run. It is no test of the one rule (ProvesAuthor): a run is read by
 // the credential that asked it, whatever that credential's record proves.

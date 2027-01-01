@@ -187,6 +187,7 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
+	labelWatchUnplaced     = "session_watch_unplaced"
 )
 
 func credentialKind(req Request) string {
@@ -258,6 +259,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatch()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -289,12 +292,16 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.ProofFrontierOwner(entry.Projects)
 	case config.NATSOSSVFind:
 		return natsgrant.OSSVFindOwner()
+	case config.NATSSessionWatch:
+		return natsgrant.SessionWatchOwner()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:
 		return natsgrant.FanoutOwner()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStoreOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -516,7 +523,7 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && !natsgrant.IsTopology(d.Grant) {
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
@@ -766,6 +773,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		deps.StreamsOperatorMade = false
 	}
 	decision := serviceDecision(*entry, req.User, grant, layout)
+	if watchUnplaced(entry.Kind, decision) {
+		return Decision{}, refuse(labelWatchUnplaced, watchUnplacedReason)
+	}
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
 }
@@ -795,6 +805,12 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	decision := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
+}
+
+const watchUnplacedReason = "session_watch_unplaced: the session watch is admitted only where its server's layout step places it in CLIENTS"
+
+func watchUnplaced(kind config.NATSServiceKind, decision Decision) bool {
+	return kind == config.NATSSessionWatch && decision.Account != natslayout.ClientsAccount
 }
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {

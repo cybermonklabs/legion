@@ -38,6 +38,8 @@ type graphEdgesArm struct {
 
 const movedArmsDeletedBy = "the child that moves issues and their documents"
 
+const membershipArmFate = "a block's part_of its document for a row that carries its node, which the row itself states; it stays"
+
 var graphEdgesArms = []graphEdgesArm{
 	{relation: "refs", fate: "a mention of any node from an item; no child has moved it"},
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
@@ -52,6 +54,7 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "issue_component_members", fate: "affects; no child has moved it"},
 	{relation: "block_refs", projects: "block_ref", fate: "a block's links; the store answers them for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "document_blocks", projects: "block", fate: "a block's part_of its document; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
+	{relation: "document_blocks", fate: membershipArmFate},
 	{relation: "comment_blocks", fate: "a comment block's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "message_blocks", fate: "a message block's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
 	{relation: "ask_blocks", fate: "an ask part's part_of; the child that moves the inbox, the messages and the read state writes an item's blocks"},
@@ -103,17 +106,20 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // with the one declared above, so no arm over a source column can be added anywhere in this branch
 // without this test naming it, and the list is printed with the child that deletes each arm that
 // remains. Each of the two arms over a moved kind is held to its `node_kind is null` test and to
-// the child that deletes it, and the tuple arm to its join to each of the projection tables;
+// the child that deletes it, and the tuple arm to its join to each projection table it reads;
 // no arm may read a table that decides the switch by kind.
 //
 // Every reading reads the whole view, the previous release's view over the same rows, and each of
-// the two arms and the tuple arm on their own. The whole view must equal the previous release's,
+// the two arms, the arm over the document_blocks rows that carry their node and the tuple arm on
+// their own. The whole view must equal the previous release's,
 // row for row with each row's time and causing write. Each row of a moved kind the previous
 // release reads goes to exactly one arm, decided by its own projection row: the two arms answer
-// exactly the rows whose row carries no node, and the tuple arm exactly those whose row carries it,
-// so it answers no edge whose row is gone or names no node. Beside them the tuple arm answers each
-// document that a comment quotes or belongs to, since each comment has its node, and the
-// relations of its class `store`, which the store holds with no projection row behind them, which no arm of the previous release answers: one tuple of each such kind, and a part_of
+// exactly the rows whose row carries no node. Of those whose row carries it, the arm over
+// document_blocks answers exactly a block's part_of its document, and the tuple arm exactly the
+// rest, so neither answers an edge whose row is gone or names no node. Beside them the tuple arm
+// answers each document that a comment quotes or belongs to, since each comment has its node, and
+// the relations of its class `store`, which the store holds with no projection row behind them and
+// which no arm of the previous release answers: one tuple of each such kind, and a part_of
 // out of a lens, which the fixture states, and in every reading exactly those, from the tuple arm
 // alone. Every reading counts as well: for every node kind its arm table declares,
 // refs.BacklinkCounts must answer what the previous release's count statement answers over that
@@ -122,9 +128,9 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 //
 // The readings, in order. Before the backfill, one document's rows name no node beside documents
 // the index wrote, and each of the two arms answers rows of its own. After the backfill every row
-// is stamped, the two arms answer nothing and the tuple arm answers every row, and the whole view
-// is the reading before it. A block reference then written as the previous release writes it, naming
-// no node, comes from its old arm. Then the rollback: a stamped block row and a stamped block
+// is stamped, the two arms answer nothing and the two other arms answer every row, and the whole
+// view is the reading before it. A block reference then written as the previous release writes it,
+// naming no node, comes from its old arm. Then the rollback: a stamped block row and a stamped block
 // reference deleted with no retraction, as a build of the previous release deletes them, answer from
 // no arm; a second stamped block row and block reference deleted and written again naming no node
 // answer once each, from the old arm. The store census then reports a difference for each of the two
@@ -148,13 +154,13 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 			armRelations(read), want)
 	}
 	moved := movedArms(t, read, 2)
-	tuple := tupleArm(t, read)
+	membership, tuple := membershipArm(t, read), tupleArm(t, read)
 	createPreviousGraphEdges(t, database)
 
 	fixture := seedGraphEdgeFixture(t, database, service)
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
 	requireTheIndexStampedTheOtherDocuments(t, database)
-	before := readEachArm(t, database, "before the backfill", moved, tuple, fixture.stored)
+	before := readEachArm(t, database, "before the backfill", moved, membership, tuple, fixture.stored)
 	if stamped, _ := splitStoreClass(before.tuple); len(stamped) == 0 {
 		t.Errorf("the tuple arm answers no row before the backfill, so its comparison with the stamped rows proves nothing")
 	}
@@ -179,7 +185,7 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 			t.Fatalf("the backfill left %s with rows that name no node: %#v", kind.Kind, kind)
 		}
 	}
-	after := readEachArm(t, database, "after the backfill", moved, tuple, fixture.stored)
+	after := readEachArm(t, database, "after the backfill", moved, membership, tuple, fixture.stored)
 	stored := after.view
 	for index, arm := range moved {
 		if rows := after.arms[index]; len(rows) != 0 {
@@ -200,20 +206,20 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 			t.Errorf("the %s backlink counts before the backfill are empty, so their comparison proves nothing", kind)
 		}
 	}
-	requireTheTupleArmRendersTheList(t, after.tuple, graphstore.TupleFollowedBy, "from_ask", graphstore.TupleDecidedBy)
+	requireTheTupleArmRendersTheList(t, slices.Concat(after.membership, after.tuple), graphstore.TupleFollowedBy, "from_ask", graphstore.TupleDecidedBy)
 
 	written := writeAsThePreviousRelease(t, database, fixture)
-	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, tuple, fixture.stored)
+	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, membership, tuple, fixture.stored)
 	for _, edge := range written {
 		requireAnsweredOnceByItsOldArm(t, "a row the previous release wrote", beside, moved, edge)
 	}
 
 	deleted, rewritten := rollBackAsThePreviousRelease(t, database)
-	rolledBack := readEachArm(t, database, "after the rollback", moved, tuple, fixture.stored)
+	rolledBack := readEachArm(t, database, "after the rollback", moved, membership, tuple, fixture.stored)
 	for _, edge := range deleted {
-		if view, arms, tupled := rolledBack.answering(edge); view != 0 || tupled != 0 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("after the rollback the view answers the deleted row %s %d times (the two arms %v, the tuple arm %d), want no arm: a build of the previous release deleted it",
-				edge, view, arms, tupled)
+		if view, arms, marked := rolledBack.answering(edge); view != 0 || marked != 0 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
+			t.Errorf("after the rollback the view answers the deleted row %s %d times (the two arms %v, the arms of a row that carries its node %d), want no arm: a build of the previous release deleted it",
+				edge, view, arms, marked)
 		}
 	}
 	for _, edge := range rewritten {
@@ -265,12 +271,17 @@ func movedArms(t *testing.T, read []graphEdgesArm, want int) []movedArm {
 }
 
 var tupleJoins = map[string]*regexp.Regexp{
-	"document_blocks": regexp.MustCompile(`FROM document_blocks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"block_refs": regexp.MustCompile(`FROM \( SELECT (\w+)\.kind, (\w+)\.to_kind, (\w+)\.to_id FROM block_refs (\w+)` +
 		` WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id OFFSET 0\) (\w+)` +
 		` WHERE (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"asks":     regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
+}
+
+func membershipArm(t *testing.T, read []graphEdgesArm) movedArm {
+	t.Helper()
+	index := slices.IndexFunc(graphEdgesArms, func(arm graphEdgesArm) bool { return arm.fate == membershipArmFate })
+	return movedArm{place: index + 1, graphEdgesArm: read[index]}
 }
 
 func tupleArm(t *testing.T, read []graphEdgesArm) movedArm {
@@ -319,11 +330,12 @@ func createPreviousGraphEdges(t *testing.T, database *store.Store) {
 type graphEdgesReading struct {
 	view, previous []graphEdgeRow
 	arms           [][]graphEdgeRow
+	membership     []graphEdgeRow
 	tuple          []graphEdgeRow
 	counts         map[string]map[string]int
 }
 
-func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tuple int) {
+func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, marked int) {
 	count := func(rows []graphEdgeRow) int {
 		n := 0
 		for _, row := range rows {
@@ -337,16 +349,17 @@ func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tupl
 	for index, rows := range r.arms {
 		arms[index] = count(rows)
 	}
-	return count(r.view), arms, count(r.tuple)
+	return count(r.view), arms, count(r.membership) + count(r.tuple)
 }
 
-func readEachArm(t *testing.T, database *store.Store, stage string, moved []movedArm, tuple movedArm, stored []graphEdgeRow) graphEdgesReading {
+func readEachArm(t *testing.T, database *store.Store, stage string, moved []movedArm, membership, tuple movedArm, stored []graphEdgeRow) graphEdgesReading {
 	t.Helper()
 	reading := graphEdgesReading{
-		view:     graphEdgeRows(t, database, "graph_edges"),
-		previous: graphEdgeRows(t, database, previousGraphEdges),
-		arms:     make([][]graphEdgeRow, len(moved)),
-		tuple:    armAnswers(t, database, tuple),
+		view:       graphEdgeRows(t, database, "graph_edges"),
+		previous:   graphEdgeRows(t, database, previousGraphEdges),
+		arms:       make([][]graphEdgeRow, len(moved)),
+		membership: armAnswers(t, database, membership),
+		tuple:      armAnswers(t, database, tuple),
 	}
 	view, viewStored := splitStoreClass(reading.view)
 	tupled, tupleStored := splitStoreClass(reading.tuple)
@@ -355,7 +368,7 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (graph_tuples), the store class", stage, tuple.place),
 		"the tuple arm answers it", tupleStored, "the fixture states it", stored)
 	unmarked := make([][]graphEdgeRow, len(moved))
-	var marked []graphEdgeRow
+	var members, marked []graphEdgeRow
 	for _, row := range reading.previous {
 		index, ok := movedArmOf(moved, row)
 		if !ok {
@@ -364,10 +377,13 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 			}
 			continue
 		}
-		if carriesItsNode(t, database, moved[index], row) {
-			marked = append(marked, row)
-		} else {
+		switch {
+		case !carriesItsNode(t, database, moved[index], row):
 			unmarked[index] = append(unmarked[index], row)
+		case moved[index].projects == "block":
+			members = append(members, row)
+		default:
+			marked = append(marked, row)
 		}
 	}
 	for index, arm := range moved {
@@ -375,6 +391,8 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 		requireSameEdges(t, fmt.Sprintf("%s, arm %d (%s: %s)", stage, arm.place, arm.relation, arm.fate),
 			"the arm answers it", reading.arms[index], "the previous release reads it from a row of the arm's table that carries no node", unmarked[index])
 	}
+	requireSameEdges(t, fmt.Sprintf("%s, arm %d (%s: %s)", stage, membership.place, membership.relation, membershipArmFate),
+		"the arm answers it", reading.membership, "the previous release reads it from a block's row that carries its node", members)
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (graph_tuples)", stage, tuple.place),
 		"the tuple arm answers it", tupled, "the previous release reads it from a row that carries its node", marked)
 	reading.counts = requireBacklinkCountsAsThePreviousRelease(t, database, stage)
@@ -444,10 +462,10 @@ func requireAnsweredOnceByItsOldArm(t *testing.T, what string, reading graphEdge
 	if !ok {
 		t.Fatalf("%s, %s, is of no kind a moved arm carries", what, edge)
 	}
-	view, arms, tupled := reading.answering(edge)
-	if view != 1 || arms[index] != 1 || tupled != 0 {
-		t.Errorf("%s, %s, is answered %d times by the view, %d by arm %d (%s) and %d by the tuple arm; want once, from that arm alone",
-			what, edge, view, arms[index], moved[index].place, moved[index].relation, tupled)
+	view, arms, marked := reading.answering(edge)
+	if view != 1 || arms[index] != 1 || marked != 0 {
+		t.Errorf("%s, %s, is answered %d times by the view, %d by arm %d (%s) and %d by the arms of a row that carries its node; want once, from that arm alone",
+			what, edge, view, arms[index], moved[index].place, moved[index].relation, marked)
 	}
 }
 

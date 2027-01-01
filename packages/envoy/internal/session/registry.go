@@ -92,11 +92,12 @@ type SessionEntry struct {
 	// had none, before it sets BrokerToken there: the AdmissionToken of that registration. It counts
 	// only while it equals AdmissionToken, since a listener of an earlier build copies a field that it
 	// does not know into the entry of the next registration.
-	KeylessAdmission string           `json:"keyless_admission,omitempty"`
-	RepositoryGap    string           `json:"repository_gap,omitempty"`
-	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
-	ConfirmsGap      bool             `json:"confirms_gap,omitempty"`
-	EndDoubt         string           `json:"end_doubt,omitempty"`
+	KeylessAdmission   string           `json:"keyless_admission,omitempty"`
+	ElsewhereAdmission string           `json:"elsewhere_admission,omitempty"`
+	RepositoryGap      string           `json:"repository_gap,omitempty"`
+	ToldResumeGap      *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConfirmsGap        bool             `json:"confirms_gap,omitempty"`
+	EndDoubt           string           `json:"end_doubt,omitempty"`
 
 	RefusedProjects   []string `json:"refused_projects,omitempty"`
 	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
@@ -1650,6 +1651,26 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 		return SessionEntry{}, read, false, nil
 	}
 	return entry, read, true, nil
+}
+
+// ServedElsewhere reports whether the session's program has named another path than the listener's since
+// the registration that wrote the entry. An older build copies a mark that it does not know into the entry
+// of the next registration, so the mark counts only for the registration that it names.
+func (e SessionEntry) ServedElsewhere() bool {
+	return e.AdmissionToken != "" && e.ElsewhereAdmission == e.AdmissionToken
+}
+
+// MarkServedElsewhere says on sessionID's entry, and so to every listener, that the session's program has
+// named another path since the registration of admission. It changes no entry of a later registration.
+func (r *SessionRegistry) MarkServedElsewhere(ctx context.Context, sessionID, admission string, sent bus.Sent) error {
+	_, err := r.rewriteStoredEntry(ctx, sessionID, "mark that another path serves it", nil, func(entry *SessionEntry) bool {
+		if entry.AdmissionToken != admission || entry.ServedElsewhere() {
+			return false
+		}
+		entry.ElsewhereAdmission = admission
+		return true
+	}, sent)
+	return err
 }
 
 func (r *SessionRegistry) SetRepositoryGap(ctx context.Context, sessionID, mark string, sent bus.Sent) error {
