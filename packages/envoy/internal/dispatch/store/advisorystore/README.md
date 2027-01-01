@@ -51,7 +51,7 @@ The change that `KnownCycles` names in `RemovedBy` removes the cycle at the boar
 A write that takes one owner after another takes the project whose event it appends last, as `putThreadRead` takes its thread's owner and then the project's.
 A project document's upload, rename and removal take `project-artifacts` before `owner-lock/artifact` (`docs.LockProjectArtifacts`, then the document's owner lock), so no taker makes the reverse edge that would let two writes wait on each other.
 A document write takes its owner lock, then the document service's in-memory writer slot (`docs.JoinWrite`), then `project-copies` and `document-room`.
-Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `markInboxReadThreads`, `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
+Most writers take their row locks and row writes, the owner row's among them, only in their write phase, after every advisory lock; some do not, such as `delivery.UpsertPullRequestHead` and the delivery-attempt routes.
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
