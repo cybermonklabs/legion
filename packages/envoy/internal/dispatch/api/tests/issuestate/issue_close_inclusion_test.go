@@ -298,6 +298,25 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 }
 
+// TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns closes in one request: that request itself learns that the
+// merge includes the reported commit, and the only pass is of a build after the merge.
+func TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns(t *testing.T) {
+	t.Parallel()
+	const check, later = "c-later", "5d4bfa2f0e3c5d8f6a7b8c9d0e1f2a3b4c5d6e7f"
+	rig := newInclusionCloseRigWithCompare(t, func(base, head string) (int, string) {
+		if base == "main" || base == apitest.NearHeadCommit && head == apitest.HeadCommit || base == later && head == apitest.MergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+	rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", later)
+	rig.requireDelivered(t, attempt, false)
+	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+	rig.requireDelivered(t, attempt, true)
+}
+
 func TestAVerifiedCloseDoesNotReuseAnotherPullRequestsInclusion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
