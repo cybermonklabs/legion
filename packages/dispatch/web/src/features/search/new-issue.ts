@@ -39,7 +39,8 @@ export interface Filing {
   readonly busy: boolean;
   // Undefined while a filing is on its way: a second press files nothing.
   readonly send: (
-    write: Omit<NewIssueWrite, "key">
+    write: Omit<NewIssueWrite, "key">,
+    key?: string
   ) => Promise<{ readonly id: string }> | undefined;
 }
 
@@ -50,10 +51,10 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
   const kept = useRef<{ readonly body: string; readonly key: string } | undefined>(undefined);
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
-  const send = (write: Omit<NewIssueWrite, "key">) => {
+  const send = (write: Omit<NewIssueWrite, "key">, given?: string) => {
     if (flying.current) return undefined;
     const body = JSON.stringify([write.context, write.login, write.mode, write.words]);
-    const key = kept.current?.body === body ? kept.current.key : newSendKey();
+    const key = given ?? (kept.current?.body === body ? kept.current.key : newSendKey());
     kept.current = { body, key };
     flying.current = true;
     setBusy(true);
