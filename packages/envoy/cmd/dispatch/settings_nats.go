@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -13,6 +14,12 @@ var natsSettings = declareSettingGroup(settingGroup{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
 			Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
+		{Name: config.NativeNATSURLsVariable, Required: "no",
+			Description: "Comma-separated URLs, in the form of `NATS_URLS`, of a second set of NATS servers: the one that native agents connect to." +
+				" Dispatch's live view of an agent then listens and asks on both sets; every other connection stays on `NATS_URLS` alone." +
+				" The second set takes the same login, `ENVOY_NATS_SOCKS5_PROXY` and `ENVOY_ALLOW_REMOTE_NATS`." +
+				" Unset, the live view has the one connection to `NATS_URLS`; set but empty or malformed, it refuses startup, naming the position of the rejected URL." +
+				" Dispatch starts while the second set is down or refuses the login, and keeps trying it in the background."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
 				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
