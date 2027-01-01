@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -468,7 +469,7 @@ func (a *AgentListener) carryOutCall(
 	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
 	if guard != nil && guard.lost.Load() {
-		if guard.passed.Load() {
+		if guard.passedInAWrite() {
 			return a.finishUnknownCall(ctx, request, landing)
 		}
 		if !call.Keyed {
@@ -545,8 +546,10 @@ func (a *AgentListener) carryOutCall(
 }
 
 type goingWordsGuard struct {
-	check        store.BeforeCommit
-	lost, passed atomic.Bool
+	check   store.BeforeCommit
+	lost    atomic.Bool
+	passing sync.Mutex
+	passed  []*store.Attempt
 }
 
 func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWordsGuard {
@@ -570,8 +573,16 @@ func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run 
 		g.lost.Store(true)
 		return core.Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
 	}
-	g.passed.Store(true)
+	g.passing.Lock()
+	defer g.passing.Unlock()
+	g.passed = append(g.passed, store.AttemptFrom(ctx))
 	return nil
+}
+
+func (g *goingWordsGuard) passedInAWrite() bool {
+	g.passing.Lock()
+	defer g.passing.Unlock()
+	return slices.ContainsFunc(g.passed, func(attempt *store.Attempt) bool { return attempt == nil || len(attempt.Durable()) != 0 })
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

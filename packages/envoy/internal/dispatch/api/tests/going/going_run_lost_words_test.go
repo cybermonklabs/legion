@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -351,7 +352,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 			return read(t, w, "/api/v2/issues/"+ferry.key)
 		}},
 	} {
-		for _, loss := range []string{"", "before the call", "inside the write"} {
+		for _, loss := range []string{"", "before the call", "inside the write", "between two attempts of the write"} {
 			loses := loss != ""
 			t.Run(fmt.Sprintf("%s, VAULT lost %s", tc.name, cmp.Or(loss, "never")), func(t *testing.T) {
 				t.Parallel()
@@ -394,6 +395,25 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					})
 					writes.Put(leaving)
 				}
+				armed := make(chan func() []core.WriteAttemptTraceForTest, 1)
+				if loss == "between two attempts of the write" {
+					apitest.ExpectConflict(t)
+					(*api.ServerConflictHookForTest(w.Server)) = &core.WriteConflictHookForTest{}
+					(*api.ServerWriteAttemptWaitForTest(w.Server)) = func() time.Duration {
+						(*api.ServerWriteAttemptWaitForTest(w.Server)) = nil
+						w.LeaveVault(t, source)
+						return 0
+					}
+					writes := testserver.GoingWritesOf(w.Server)
+					canonical, first, conflicting := writes.Handler(), new(atomic.Bool), http.NewServeMux()
+					conflicting.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+						if first.CompareAndSwap(false, true) {
+							armed <- testserver.RefuseCommits(w.Server, r.Method+" "+r.URL.Path, 1)
+						}
+						canonical.ServeHTTP(rw, r)
+					})
+					writes.Put(conflicting)
+				}
 				step := 1
 				for _, saved := range claimed.History {
 					step = max(step, saved.Step+1)
@@ -410,10 +430,20 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				} else if got := w.ReadPlan(t, path).Rows[0]; got.State != "done" {
 					t.Errorf("the row is %s with the reason %q (the call answered %v), want done", got.State, got.Reason, refusal)
 				}
-				if loss == "inside the write" {
-					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
+				if loss == "inside the write" || loss == "between two attempts of the write" {
+					requireNoHandlerFailure(t, "after alice lost VAULT "+loss, logged)
 					if !slices.Equal(written(), []string{planChanged}) {
-						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
+						t.Errorf("after alice lost VAULT %s, the write answered %v, want %s", loss, written(), planChanged)
+					}
+				}
+				if loss == "between two attempts of the write" {
+					select {
+					case attempts := <-armed:
+						if ran := attempts(); len(ran) != 2 || ran[0].CaseID == "" || ran[1].CaseID != "" {
+							t.Errorf("the write ran %+v, want a first attempt that met the armed conflict and a second that did not", ran)
+						}
+					default:
+						t.Error("the write never reached its route")
 					}
 				}
 				if loses {
