@@ -60,12 +60,14 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 		}
 		return c.refused(err, msg)
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return confirmFlushed(ctx, c.ownFlushClock(), conn, msg.Subject, before, deadline)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
 	c.beforeConfirmedPublishForTest(requestCtx)
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		return publishUnder(requestCtx, watch.conn, msg)
+	})
 	if errors.Is(err, errHeldStateUnread) {
 		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
@@ -104,12 +106,12 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func confirmFlushed(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
-		return errWindowElapsed(subject)
+		return maybeSent{errWindowElapsed(subject)}
 	}
-	if err := c.flushWithin(ctx, conn, remaining); err != nil {
+	if err := flushWithin(ctx, timeouts, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
 	err := confirmPublished(ctx, conn, subject, before)
@@ -117,10 +119,6 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 		c.noteDenialReadBeforeItsReport(denied)
 	}
 	return err
-}
-
-func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
 }
 
 type flushFailed struct {
@@ -134,22 +132,31 @@ func (e flushFailed) Error() string {
 
 func (e flushFailed) Unwrap() error { return e.err }
 
-func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	var flushClock clock.Clock
-	if c != nil {
-		flushClock = c.windowClock
-	}
-	if flushClock == nil {
-		if ctx.Done() == nil {
-			return conn.FlushTimeout(timeout)
-		}
-		flushClock = c.ownClock()
-	}
-	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
+func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, timeout time.Duration) error {
+	flushing, cancel := clock.WithShownTimeout(timeouts, ctx, timeout)
 	defer cancel()
-	err := conn.FlushWithContext(flushing)
+	err := flushUnder(flushing, conn)
 	if errors.Is(err, context.DeadlineExceeded) && (ctx.Err() == nil || errors.Is(context.Cause(ctx), nats.ErrTimeout)) {
 		return nats.ErrTimeout
+	}
+	return err
+}
+
+func flushUnder(ctx context.Context, conn *nats.Conn) error {
+	// nats.go's flush waits for its connection lock once more after ctx has ended, and a reconnect
+	// holds that lock through its dial and its handshake.
+	err, answered := readWithin(ctx, func() error { return conn.FlushWithContext(ctx) })
+	if !answered {
+		return ctx.Err()
+	}
+	return err
+}
+
+func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
+	if !answered {
+		// The publish that is left behind can still go out once nats.go's connection lock is free.
+		return flushFailed{subject: msg.Subject, err: ctx.Err()}
 	}
 	return err
 }

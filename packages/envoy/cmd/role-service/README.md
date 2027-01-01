@@ -38,7 +38,7 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
-  The same entry lets a daemon ask who holds a role of its project.
+  The same entry lets a daemon ask who holds a role of its project, and the service answers it ([Calls of a role's holder](#calls-of-a-roles-holder)).
   Where a listener serves the role, a daemon's hand-over stores no new copy of its message.
   If nobody holds that role live, the answer is `refused` unless the listener already keeps that message from a try by its own route.
   That repeat is answered `stored` with the kept copy's event id.
@@ -194,7 +194,8 @@ The service refuses, before it hands anything over and also while every place fo
 
 - a source that the caller may not state (error `403`): a Dispatch states `dispatch`, and every other caller `agent`.
   So no agent writes to a role as a person or as another publisher.
-  An envelope's member counts under its exact name alone: `Source` beside `source` states nothing;
+  An envelope's member counts under its exact name alone.
+  One that states it under a second name too, as `Source` beside `source`, is refused with error `400`, or with `403` where its exact `source` is one that the caller may not state;
 
 - an `authority` that is missing, cannot be read, is longer than 16 KiB, is not the one text of what it holds, lacks a member, has a member that this release does not know, or does not fit the subject, a daemon's row or a Dispatch's one scope (`refused`, `forbidden_caller`).
   The caller may repeat such a send once the setup or a program is corrected, while the errors above say that the message itself is wrong.
@@ -218,6 +219,11 @@ The caller's inbox beside that prefix is refused too, because what reads it may 
 Where this service serves the role, it stores the message and answers `delivered`, with the holder, if an agent that runs holds the role and may see it, and else `stored`.
 Four sends are kept only for a holder that runs: a `connected_only` one, a daemon's, an operator's that names no session to tell of its end, and an unnamed sender's.
 To anyone else they are `refused`, as a listener refuses them, but a daemon's is `stored` for an agent that is suspended.
+
+A message can ask in its payload to be given to the agent in one mode (`delivery.mode`: `aside`, `btw` or `steer`).
+Where the role's holder does not take that mode, or the mode cannot be read, the send is `refused` with `forbidden_mode` and nothing is stored.
+What the holder takes stands in its presence record (`capabilities`), so this holds for a silent holder too, as long as its record is there.
+Where nobody holds the role, or no record says what its holder takes, the mode decides nothing here, and the agent that reads the message decides.
 
 Where a listener serves the role, its answer becomes the send's answer:
 
@@ -379,7 +385,7 @@ One line has none: a listener that answers `role_pass_unavailable` has not prove
 | `refused`, `forbidden_caller` | The caller's `authority` is at fault, the caller has no right to send at all, as with a read-only or an approve-only scope, or a listener sent for nobody or for a caller for which it may not send, such as Dispatch. The log's `error`, where there is one, names the member at fault, says that the authority is not this caller's, or says `a listener does not make this call for such a caller`. | Without an `error`: give the caller the right to send, if it should have it. With `a listener does not make this call for such a caller`: look at the program of the listener that `caller` names. No right is missing. With another `error`: correct the row of a daemon in `ENVOY_ROLE_TRUSTED_SCOPES`, or bring the caller's program and this service to releases that know the same members. |
 | `refused`, `topic_not_in_project` | The caller may send, but not to this project. | Name this project in the caller's token or entry, if it should send there. |
 | `refused`, `sender_mismatch` | A session named another session as the source. | Look at that session's program. |
-| `refused`, `forbidden_mode` | The holder does not take the message's delivery mode. | Nothing here. |
+| `refused`, `forbidden_mode` | The holder does not take the delivery mode that the message asks for, or that mode cannot be read. | Nothing here. |
 | `refused`, `too_large` | The message does not fit. | Nothing here. The caller sends less. |
 | `refused`, `key_taken` | Another sender's message has this id. | Nothing here. The caller uses a new id. |
 
@@ -408,6 +414,10 @@ A send that the service turned away before that writes one line `role send refus
 Where a listener sends for nobody or for a caller for which it may not send, `caller_kind` is `listener`, `caller` is that listener, and the `error` says `a listener does not make this call for such a caller` with the kind that it named, or with what is wrong about the daemon that it named.
 A `read` to which no listener gave an answer that can be read writes one line `no listener said who holds a role`, with `role`, `project`, `caller_kind`, `caller` and a `reason`: `no_listener`, `no_answer`, `no_connection` or `unreadable_answer`.
 No line holds an envelope, a token or a value of an `authority` other than the caller's kind and name, and, for a daemon that a listener named wrongly, its scope and its project.
+
+The lines with an `event` are those of Envoy's event log (`docs/architecture.md`, "Event lines"), which each server of Envoy writes in one form.
+This service writes `envoy.mark` at its start and then every 60 seconds, and `envoy.jetstream_api_error` for each request that JetStream refuses.
+A request can be refused with nothing wrong, such as the read of a message that ended just before.
 
 ## Stop
 

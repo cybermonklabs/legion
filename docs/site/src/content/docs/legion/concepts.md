@@ -69,9 +69,8 @@ repository a command names, and `git` reaches the same bundle through a credenti
 picks a directory the same way, so a command naming an owner the bundle holds no directory for is
 refused there, not merely discouraged. The one exception is a `gh` read the wrapper knows (a
 command such as `pr list` typed by its full name with each value its own word, a `gh api` GET,
-or a `gh api graphql -f query=…` in the one form
-[the deployment guide](https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#what-a-panes-gh-git-and-jj-are)
-lists, whose query holds neither the word `mutation` nor `subscription`, in any case) that names
+or a `gh api graphql -f query=…` in the one form,
+whose query holds neither the word `mutation` nor `subscription`, in any case) that names
 only such owners, names no repository a configured
 rename moves, and reads no `github.com` remote of the working directory: it runs with
 `GH_CONFIG_DIR`'s token, which GitHub lets read public data and the repositories that token names
@@ -222,7 +221,7 @@ Use an explicit `joiner` task to combine multiple unmerged inputs and resolve co
 By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
 A document that holds one keeps it, and takes it on its other tasks too.
 Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
-The next release takes them by default.
+A later release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 

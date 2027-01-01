@@ -304,7 +304,8 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
 	}
 	subscribed := s.subjectInterests(envoy, selected)
-	viewer, limited := RestrictedPersonViewer(ctx)
+	viewer, unread := s.RequestViewer(ctx)
+	limited := unread != nil || !viewer.Open
 	answer.Known = err == nil && !limited
 	var gathered []gatheredRecipient
 	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
@@ -777,9 +778,13 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
-		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`
-			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+`
+		rows, err := s.Deps.Store.Pool.Query(ctx, MessageThreadCTE+`, asked as materialized (
+				select root.*, `+access.RecordedPersonSQL("lower(root.author->>'id')")+` as asker
+				from messages root join thread on thread.id = root.id
+				where `+rootFilter+`
+			)
+			select lower(asked.author->>'id') from asked join messages reply on reply.id = $1
+			where `+inboxsql.ReplyFound("asked", "reply", "asked.asker")+`
 		`, post.ID)
 		if err != nil {
 			return err

@@ -18,8 +18,11 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
+A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+One's own marks must pass the rule above first, whoever repeats them.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
@@ -135,7 +138,7 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
-They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.

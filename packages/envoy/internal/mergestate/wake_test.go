@@ -12,8 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -710,6 +714,103 @@ func TestTheWriteWatchRecoversItsLastDroppedDelivery(t *testing.T) {
 	if client.Connection() != conn || !conn.IsConnected() {
 		t.Fatal("the connection changed during the replay")
 	}
+}
+
+type movedClient struct {
+	*bus.Client
+	moved atomic.Bool
+}
+
+func (c *movedClient) Connection() *nats.Conn {
+	if c.moved.Load() {
+		return nil
+	}
+	return c.Client.Connection()
+}
+
+// The write watch's stop deletes the consumer that nats.go made for the watch, a CONSUMER.DELETE.
+// A delete that the server answers with an error code, here 10014 for a consumer it lost, writes
+// that answer's line, as watchWrites; a delete the server makes writes none. The watch ends at a
+// change of connection and not at the end of its context, since nats.go deletes the consumer
+// itself at that end, and the stop could find it gone or its subscription closed. The lost
+// consumer is held lost (docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md).
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestTheWriteWatchsStopWritesALineOnlyForADeleteTheServerRefused(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		lost      bool
+		wantLines []eventlinetest.APIError
+	}{
+		{"a delete the server refused", true, []eventlinetest.APIError{{Family: "CONSUMER.DELETE", Caller: "watchWrites", Code: 10014}}},
+		{"a delete the server made", false, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			url := testnats.URL(t)
+			client := &movedClient{Client: bustest.HeldClient(t, url)}
+			ctx := testwait.Context(t)
+			if err := Open(ctx, client, 1); err != nil {
+				t.Fatal(err)
+			}
+			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+			changed, attached, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() { ended <- watchWrites(ctx, client, changed, sync.OnceFunc(func() { close(attached) })) }()
+			stopWatch := sync.OnceFunc(func() {
+				client.moved.Store(true)
+				close(changed)
+			})
+			watchEnded := false
+			t.Cleanup(func() {
+				stopWatch()
+				if !watchEnded {
+					testwait.ReceiveInCleanup(t, "the write watch to end at the new connection", ended)
+				}
+			})
+			testwait.Receive(t, "the merge-state write watch to attach", attached)
+
+			admin := testnats.Connect(t, url)
+			stream := "KV_" + bus.MergeStateBucket
+			consumers := mergeStateConsumers(t, ctx, admin, stream)
+			if len(consumers) != 1 {
+				t.Fatalf("the merge-state stream holds the consumers %q, want the watch's one", consumers)
+			}
+			var hold *testnats.ConsumerHold
+			if row.lost {
+				hold = testnats.HoldConsumerLost(t, admin, stream, consumers[0])
+			}
+			stopWatch()
+			err := testwait.Receive(t, "the write watch to end at the new connection", ended)
+			watchEnded = true
+			if err != nil {
+				t.Fatalf("the write watch ended with %v, want nil at a new connection", err)
+			}
+			if hold != nil && hold.Replaced(t) {
+				t.Logf("nats.go replaced the held consumer before the stop: the stop met the replacement, so the row requires no line of the loss")
+				return
+			}
+			if got := lines.APIErrors(t); !slices.Equal(got, row.wantLines) {
+				t.Fatalf("the write watch's stop wrote the API error lines %v, want %v", got, row.wantLines)
+			}
+			if !row.lost {
+				if left := mergeStateConsumers(t, ctx, admin, stream); len(left) != 0 {
+					t.Fatalf("the merge-state stream holds the consumers %q after the stop, want none", left)
+				}
+			}
+		})
+	}
+}
+
+func mergeStateConsumers(t *testing.T, ctx context.Context, conn *nats.Conn, stream string) []string {
+	t.Helper()
+	infos, err := bus.ListConsumers(ctx, conn, stream)
+	if err != nil {
+		t.Fatalf("list the consumers of %s: %v", stream, err)
+	}
+	names := make([]string, 0, len(infos))
+	for _, info := range infos {
+		names = append(names, info.Name)
+	}
+	return names
 }
 
 func readOne(b Bucket, p PullRequest) (Record, error) {

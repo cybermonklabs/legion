@@ -29,6 +29,10 @@
       "minimum": 0,
       "type": "integer"
     },
+    "notice": {
+      "description": "What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task.",
+      "type": "string"
+    },
     "pull_request": {
       "$ref": "#/components/schemas/ResultPullRequest"
     },

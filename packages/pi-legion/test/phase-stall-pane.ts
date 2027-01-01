@@ -1,38 +1,30 @@
 import { afterEach, expect } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { roleTopic } from "@legion/contracts";
 import { LEGION_PHASES, type LegionOwed, type LegionPhase } from "@legion/contracts/legion-api";
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
   type Block,
   type Cleanup,
-  deleteRelayCapturingStreams,
   isSelfCheck,
   type LegionPane,
   type LegionPaneOptions,
   type LegionPaneProgress,
   messageStream,
-  natsConnection,
   ompNatsGuard,
   type PaneStep,
-  type RelayConnection,
   type Reply,
   type Request,
-  roleLaneEnvelope,
   runLegionPane,
-  sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, span, timeLeft } from "@legion/test-fixtures/wait";
-import { headers } from "@nats-io/nats-core";
-import { connect } from "@nats-io/transport-node";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
+import { roleCards } from "./role-card";
 
 export const QUICK_LIMITS = {
   LEGION_STALL_REMINDER_MS: "600000",
@@ -49,7 +41,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => readonly AskRead[];
+  readonly askReads: () => AskReads;
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -81,11 +73,9 @@ export const READY_ROUTE = "/legion/v1/claims/ready";
 export const REGISTER_ROUTE = "/legion/v1/claims/register";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
-type AskReadKind = "arming" | "turn-end" | "self-check";
-
-interface AskRead {
-  readonly gap: number;
-  readonly kind: AskReadKind;
+interface AskReads {
+  readonly whole: number;
+  readonly selfCheckGaps: readonly number[];
 }
 
 interface Walked {
@@ -125,22 +115,18 @@ function recordedWith<Kept>(
   return new Map(recorded.map((request, index) => [request, kept[index]]));
 }
 
-function askReadKinds(
+function askReadsOf(
   requests: readonly Request[],
   turns: readonly Request[],
   queries: readonly URLSearchParams[]
-): AskRead[] {
+): AskReads {
   const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
-  return turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE).map(
-    ({ request, turnsBefore }) => ({
-      gap: turnsBefore,
-      kind: queryOf.get(request)?.has("since")
-        ? "self-check"
-        : turnsBefore === 0
-          ? "arming"
-          : "turn-end",
-    })
-  );
+  const reads = turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE);
+  const selfChecks = reads.filter(({ request }) => queryOf.get(request)?.has("since"));
+  return {
+    whole: reads.length - selfChecks.length,
+    selfCheckGaps: selfChecks.map(({ turnsBefore }) => turnsBefore),
+  };
 }
 
 type OwedGap = { readonly turnEnd?: LegionOwed | "reported, no read" } & (
@@ -435,16 +421,6 @@ interface StallScene {
 
 type StallStep = (scene: StallScene) => Promise<void>;
 
-function sessionOf(requests: readonly Request[]): string {
-  const named = requests
-    .filter((request) => request.path === "/v1/interests/subscribe")
-    .map((request) => request.body.session_id)
-    .filter((id): id is string => typeof id === "string" && id !== "")
-    .at(-1);
-  if (named === undefined) throw new Error("the pane has not registered with the listener");
-  return named;
-}
-
 export const COLD_PANE_GUARD_MS = 300_000;
 
 /**
@@ -526,7 +502,7 @@ export function legionToolDescription(request: Request): string {
 interface PaneOptions
   extends Pick<
     LegionPaneOptions,
-    "legion" | "settledWhen" | "selfCheck" | "onFrame" | "env" | "answer"
+    "legion" | "settledWhen" | "selfCheck" | "config" | "onFrame" | "env" | "answer"
   > {
   readonly openAsks?: number;
   readonly openAskQuestions?: readonly string[];
@@ -597,33 +573,7 @@ async function stallPane(
         })
     );
   };
-  let connection: RelayConnection | undefined;
-  let relayed = 0;
-  const topic = roleTopic(`legion-stall-stall-2-${role}`);
-  const roleMessage = async (requests: readonly Request[], summary: string): Promise<void> => {
-    if (connection === undefined) {
-      const opened = await natsConnection(
-        connect,
-        run.nats,
-        `the role message ${JSON.stringify(summary)}`
-      );
-      cleanup.push(() => opened.close());
-      await deleteRelayCapturingStreams(opened);
-      connection = opened;
-    }
-    relayed += 1;
-    const sessionID = sessionOf(requests);
-    await sendRelayFrame({
-      connection,
-      newHeaders: headers,
-      sessionID,
-      subject: `notifications.agent.${sessionID}`,
-      seq: relayed,
-      payload: new TextEncoder().encode(
-        roleLaneEnvelope(topic, summary, `stall-${relayed}-${randomUUID()}`)
-      ),
-    });
-  };
+  const roleMessage = roleCards(cleanup, run.nats, `legion-stall-stall-2-${role}`);
   const stepsOf = (
     prompt: string | readonly (string | StallStep)[]
   ): string | readonly (string | PaneStep)[] =>
@@ -650,6 +600,7 @@ async function stallPane(
       settledWhen: options.settledWhen,
       ...(held.length === 0 ? {} : { standinIdleTimeout: 0 }),
       selfCheck: options.selfCheck,
+      config: options.config,
       onFrame: options.onFrame,
       env: {
         ...PANE_IDENTITY,
@@ -762,7 +713,7 @@ async function stallPane(
     pushedTip,
     roundReport: roundReport(),
     owedAnswers: () => [...owedAnswers],
-    askReads: () => askReadKinds(pane.requests, pane.turns(), askQueries),
+    askReads: () => askReadsOf(pane.requests, pane.turns(), askQueries),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
     resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),

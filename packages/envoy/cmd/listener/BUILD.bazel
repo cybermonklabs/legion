@@ -21,6 +21,8 @@ _MISSING_STORE_LINE = [
 ]
 
 # keep
+_LOSS_HTTP = ["TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds"]
+
 _NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
 
 # keep
@@ -53,6 +55,7 @@ _DISPATCH_ROLE_ROUTE = [
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
+    "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct",
     "TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffOfASendPastTheBoundIsRefused",
@@ -65,6 +68,8 @@ _FANOUT_SIZE = [
 
 # keep
 _FANOUT_VISIBILITY = [
+    "TestADoubledFieldOnARolesSubjectReachesNoRole",
+    "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress",
     "TestAFollowedWakeForSlackNeedsNoPrivateList",
     "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList",
     "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes",
@@ -77,6 +82,8 @@ _FANOUT_VISIBILITY = [
     "TestStoredFrameDoorPaths",
     "TestTheDurablePathRefusesAnAgentSubjectMessageThatNamesARole",
     "TestTheExpiryWalkOwesNoForgedStoredFrame",
+    "TestTheExpiryWalkReadsACICopyByItsExactKeys",
+    "TestTheReadersBehindTheDoorTakeExactKeys",
     "TestTheRelayLoopRefusesForgedStoredFrames",
     "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
 ]
@@ -127,6 +134,7 @@ _ROLE_PASS_LIFETIME = [
     "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
     "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
     "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestARefusalHandledAfterTheConfirmationEndsTheHandOvers",
     "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
     "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
     "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
@@ -890,7 +898,6 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/dispatch-frame-property.json",
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
     "//packages/contracts:fixtures/envoy-native/source-session.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
@@ -1061,6 +1068,7 @@ go_test(
         "edge_record_renewal_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
+        "edge_repository_outage_hooks_test.go",
         "edge_repository_outage_test.go",
         "edge_republished_confirm_test.go",
         "edge_rig_test.go",
@@ -1120,7 +1128,6 @@ go_test(
         "form_origin_test.go",
         "forward_may_have_stored_test.go",
         "forward_origin_test.go",
-        "frame_delivery_mode_test.go",
         "frame_log_test.go",
         "full_stream_answer_test.go",
         "gap_notice_live_test.go",
@@ -1133,6 +1140,7 @@ go_test(
         "health_monitor_terminal_recovery_test.go",
         "healthz_close_ping_test.go",
         "healthz_first_readiness_test.go",
+        "healthz_hook_stall_hooks_test.go",
         "healthz_hook_stall_test.go",
         "healthz_incomplete_read_test.go",
         "healthz_jetstream_stall_test.go",
@@ -1202,6 +1210,11 @@ go_test(
         "lease_start_rule_test.go",
         "lease_test.go",
         "left_out_cache_test.go",
+        "legacy_move_judged_test.go",
+        "legacy_move_known_outage_test.go",
+        "legacy_move_outage_test.go",
+        "legacy_move_record_gone_test.go",
+        "legacy_move_refusal_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
         "legion_agents_test.go",
@@ -1218,6 +1231,7 @@ go_test(
         "lock_held_loss_test.go",
         "log_text_test.go",
         "lookup_refusal_fields_test.go",
+        "loss_http_test.go",
         "lost_reply_cursor_test.go",
         "lost_reply_keep_test.go",
         "lost_reply_lists_test.go",
@@ -1227,6 +1241,7 @@ go_test(
         "main_hooks_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
+        "marker_gate_hooks_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
@@ -1288,6 +1303,7 @@ go_test(
         "origin_room_test.go",
         "origin_size_test.go",
         "other_sender_repeat_test.go",
+        "ownership_transition_live_hooks_test.go",
         "ownership_transition_live_test.go",
         "per_session_form_readers_test.go",
         "per_session_forms_test.go",
@@ -1379,10 +1395,13 @@ go_test(
         "registration_key_test.go",
         "registration_known_record_hooks_test.go",
         "registration_known_record_test.go",
+        "registration_leaderless_hooks_test.go",
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
         "registration_memory_test.go",
+        "registration_refusals_hooks_test.go",
+        "registration_refusals_live_hooks_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_answered_test.go",
@@ -1401,6 +1420,7 @@ go_test(
         "relay_notice_two_cuts_test.go",
         "relay_ownership_test.go",
         "relay_probe_receipt_test.go",
+        "relay_receipt_hooks_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",
         "relay_scope_header_test.go",
@@ -1591,26 +1611,32 @@ go_test(
         "server_change_test.go",
         "session_consumer_clean_stop_test.go",
         "session_consumer_deployed_subjects_test.go",
+        "session_consumer_filter_fence_hooks_test.go",
         "session_consumer_filter_fence_test.go",
         "session_consumer_finished_delete_test.go",
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
         "session_consumer_restore_test.go",
+        "session_consumer_sweep_hooks_test.go",
         "session_consumer_sweep_test.go",
         "session_consumer_unanswered_registration_test.go",
         "session_copy_test.go",
         "session_delivery_drain_test.go",
+        "session_delivery_hooks_test.go",
         "session_delivery_late_test.go",
         "session_delivery_test.go",
+        "session_deregister_hooks_test.go",
         "session_deregister_test.go",
         "session_filter_held_counter_test.go",
+        "session_filter_held_hooks_test.go",
         "session_filter_held_test.go",
         "session_filter_left_out_test.go",
         "session_filter_narrowed_test.go",
         "session_filter_reduction_test.go",
         "session_fresh_grant_test.go",
         "session_fresh_malformed_test.go",
+        "session_fresh_paths_hooks_test.go",
         "session_fresh_paths_test.go",
         "session_ids_query_test.go",
         "session_members_test.go",
@@ -1619,8 +1645,11 @@ go_test(
         "session_presence_rig_test.go",
         "session_presence_test.go",
         "session_read_fault_test.go",
+        "session_relay_backoff_hooks_test.go",
         "session_relay_backoff_test.go",
+        "session_relay_hooks_test.go",
         "session_relay_lapsed_record_test.go",
+        "session_relay_own_request_hooks_test.go",
         "session_relay_own_request_test.go",
         "session_relay_reconnect_hooks_test.go",
         "session_relay_reconnect_test.go",
@@ -1630,6 +1659,7 @@ go_test(
         "session_relay_reply_session_test.go",
         "session_relay_restart_hooks_test.go",
         "session_relay_restart_test.go",
+        "session_relay_resume_hooks_test.go",
         "session_relay_resume_test.go",
         "session_relay_stop_test.go",
         "session_relay_test.go",
@@ -1725,7 +1755,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _LOSS_HTTP + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1791,6 +1821,7 @@ go_test(
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
@@ -2378,6 +2409,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_HTTP),
+    ],
+    deadline = 60,
+    services = ["postgres_dispatch"],
+)
+
+# keep
+go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
@@ -2512,6 +2557,14 @@ _FANOUT_CONTROLS = [
     ("no_handoff_measure", "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn", "want it refused as too large with nothing stored"),
     ("no_send_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/send_to_a_stopped_agent", "finished-body refusal: status"),
     ("no_resolve_handoff_measure", "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn/limit_true", "a hand-off past the finished body, limit on"),
+    ("no_send_first_measure", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/no_room_for_the_origin_header", "the resolve of the same send to"),
+    ("no_send_source_rule", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_sender", "the route answers a send to"),
+    ("no_send_publisher_source", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_publisher_named_as_its_source_with_the_source_check_off", "the route answers a send to"),
+    ("no_send_task_subagent", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_task_subagent_as_the_sender_of_a_message_of_Dispatch", "the route answers a send to"),
+    ("no_resolve_subagent_target", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_task_subagent_as_the_target", "the resolve of the same send to"),
+    ("no_resolve_blank_sender", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_blank_sender", "the resolve of the same send to"),
+    ("no_resolve_project_rule", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_project_that_is_no_key", "the resolve of the same send to"),
+    ("no_resolve_role_mark", "TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct/a_role_that_no_claim_can_name", "the resolve of the same send to"),
     ("no_role_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/role_marked_send_to_a_finished_role", "finished-body refusal: status"),
     ("no_kept_send_measure", "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody", "kept for its next holder: status 202, want 413"),
     ("no_kept_widths", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status"),
@@ -2541,6 +2594,7 @@ _FANOUT_CONTROLS = [
     ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),
     ("no_expiry_comparison", "TestTheExpiryWalkOwesNoForgedStoredFrame", "expiry stored-frame door keeps only the genuine frame:"),
     ("no_stored_copy_comparison", "TestAStoredDuplicateRefusesForgedFrames/agent_names_role", "stored duplicate door: got"),
+    ("late_refusal_untold", "TestARefusalHandledAfterTheConfirmationEndsTheHandOvers/once_the_listener_has_taken_the_answer", "the listener to say that it takes no hand-over"),
     ("loose_envelope_read", "TestADoubledTopicWakesNoSessionThatTheSubjectDoesNotAddress/publisher_names_team", "doubled topic: a message stored on"),
 ]
 
