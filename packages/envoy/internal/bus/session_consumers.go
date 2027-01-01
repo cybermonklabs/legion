@@ -977,13 +977,6 @@ func (s *SessionConsumers) makeAgain(ctx context.Context, sessionID, name string
 		handed.last = max(handed.last, before.last)
 		if standing.Created.Equal(read.Created) {
 			read.At = standing.TimeStamp
-			// A consumer passes over the messages of a topic that it does not follow, and its floor with them.
-			// From a consumer that another process made under this restart, the restart's update can have
-			// taken such a topic.
-			byFloor := cause == recreateWaitingRequest || cause == recreateFilterChanged
-			if byFloor && !start.pastEnd && followsAll(info.Config, filters) && followsAll(standing.Config, filters) {
-				start.seq = max(start.seq, ackFloor(standing)+1)
-			}
 		} else {
 			handed.waits = handed.waits || before.waits
 		}
@@ -1920,12 +1913,6 @@ func subjectCoveredByFilters(subject []string, filters [][]string) bool {
 	return true
 }
 
-func followsAll(config jetstream.ConsumerConfig, filters []string) bool {
-	return !slices.ContainsFunc(filters, func(filter string) bool {
-		return filter != config.FilterSubject && !slices.Contains(config.FilterSubjects, filter)
-	})
-}
-
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
 	if s.fresh != nil {
 		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters)
@@ -2281,10 +2268,11 @@ func (s *SessionConsumers) StartUnderWay(sessionID string) (SessionConsumerStart
 	return sent.start, underWay
 }
 
-// LossTold records that a registration of sessionID was answered 200 while the create of its consumer
-// is under way. Where that create starts after a loss (Clamped), the answer tells the session of the
-// loss, or the session's record keeps it for a later notice. So where the create is lost, the one that
-// replaces it does not answer Clamped for that loss. A refused registration tells the session nothing.
+// LossTold records that the answer 200 to a registration of sessionID has left while the create of its
+// consumer is under way. Where that create starts after a loss (Clamped), the answer tells the session
+// of the loss, or the session's record keeps it for a later notice. So where the create is lost, the
+// one that replaces it does not answer Clamped for that loss. A refusal tells the session nothing, and
+// neither does an answer that did not leave.
 func (s *SessionConsumers) LossTold(sessionID string) {
 	name, ok := SessionConsumerName(sessionID)
 	if !ok || s == nil {

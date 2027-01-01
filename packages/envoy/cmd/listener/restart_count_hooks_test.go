@@ -131,12 +131,12 @@ func restartUpdateRows() []restartRow {
 			requireNow(t, r, other)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
-			r.makesElsewhere(t, r.goneAtItsDelete(t), 0)
+			r.makesElsewhere(t, r.goneBeforeItsDelete(t), 0)
 			r.starts(t)
 			requireNow(t, r, lost)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and nobody makes it", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
-			gone := r.goneAtItsDelete(t)
+			gone := r.goneBeforeItsDelete(t)
 			_, missed := storeAs(t, r.relayRig, landedCreateSession, "missed-")
 			r.createsAfterFloor(t, gone, missed)
 			requireNow(t, r, lost)
@@ -1341,7 +1341,7 @@ func TestASessionLeavesTheGaugeOnceARestartFindsItsConsumer(t *testing.T) {
 	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
 }
 
-func (r *restartRig) goneAtItsDelete(t *testing.T) *jetstream.ConsumerInfo {
+func (r *restartRig) goneBeforeItsDelete(t *testing.T) *jetstream.ConsumerInfo {
 	t.Helper()
 	r.follows(t, heldAdded)
 	r.starts(t)
@@ -1352,13 +1352,15 @@ func (r *restartRig) goneAtItsDelete(t *testing.T) *jetstream.ConsumerInfo {
 	consumers.SetUpdateFault(func(string) error {
 		consumers.SetUpdateFault(nil)
 		r.vanishes(t)
-		consumers.SetDeleteSendFault(func(string) error { return bus.ErrRequestLostWithConnection })
+		consumers.SetInfoFault(func(string) error {
+			consumers.SetInfoFault(nil)
+			return bus.ErrRequestLostWithConnection
+		})
 		return nil
 	})
 	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
 		t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
 	}
-	consumers.SetDeleteSendFault(nil)
 	return gone
 }
 

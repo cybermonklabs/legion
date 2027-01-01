@@ -230,7 +230,7 @@ func TestARegistrationsSlowCreateIsKnownBeforeItLands(t *testing.T) {
 	want := []countedRestart{{reason: consumerRestartLost, from: byRegistration}}
 	info := r.info(t)
 	let, landed := r.registersSlowly(t, func(hold func()) {
-		r.createThen(t, info.Config, info.AckFloor.Stream+1, info.Config.FilterSubjects, func() error { hold(); return answerLost() })
+		r.createThen(t, info.Config, 1, info.Config.FilterSubjects, func() error { hold(); return answerLost() })
 	})
 	free := r.deps.consumers.locks.lock(landedCreateSession)
 	restarted := make(chan landedRestart, 1)

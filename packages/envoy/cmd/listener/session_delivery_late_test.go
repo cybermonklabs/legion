@@ -197,6 +197,13 @@ type unansweredCreateRig struct {
 	let           func()
 	release       chan struct{}
 	landed        chan string
+	clientGone    bool
+}
+
+type goneClient struct{ *httptest.ResponseRecorder }
+
+func (goneClient) Write([]byte) (int, error) {
+	return 0, errors.New("the client closed its connection")
 }
 
 func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
@@ -235,7 +242,11 @@ func (r *unansweredCreateRig) registerUnanswered(ctx context.Context, t *testing
 	answers := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
-		r.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", registration).WithContext(ctx))
+		var client http.ResponseWriter = recorder
+		if r.clientGone {
+			client = goneClient{recorder}
+		}
+		r.mux.ServeHTTP(client, postJSON("/v1/interests/subscribe", registration).WithContext(ctx))
 		answers <- recorder
 	}()
 	testwait.Until(t, "the create of "+r.sessionID+" to be sent", func() (int, bool) {
@@ -386,14 +397,15 @@ func TestARelaySendsALostCreateAgainAtTheStartThatTheSessionWasTold(t *testing.T
 func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, sessionID             string
-		confirms, confirmed, refuse bool
-		answerTells, frameTells     bool
+		name, sessionID                         string
+		confirms, confirmed, refuse, clientGone bool
+		answerTells, frameTells                 bool
 	}{
 		{name: "the session's record tells a client that confirms gaps", sessionID: "ses_gap_by_record", confirms: true, frameTells: true},
 		{name: "the answer tells a client that confirmed the same front before", sessionID: "ses_gap_by_answer", confirms: true, confirmed: true, answerTells: true},
 		{name: "the answer tells a client that confirms no gap", sessionID: "ses_gap_unconfirmed", answerTells: true},
 		{name: "the next consumer's start tells a client whose registration was refused", sessionID: "ses_gap_refused", confirms: true, refuse: true, frameTells: true},
+		{name: "the next consumer's start tells a client that confirms no gap and whose answer did not leave", sessionID: "ses_gap_unsent", clientGone: true, frameTells: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -414,13 +426,19 @@ func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
 			if row.refuse {
 				r.deps.consumers.beforeAnswer = cancel
 			}
+			r.clientGone = row.clientGone
 
 			answered := r.registerUnanswered(ctx, t, gapRegistration(t, r.sessionID, "epoch-2", row.confirms, &listenerwire.SubscribeResume{StreamID: streamID, Seq: &past}))
-			if row.refuse {
+			switch {
+			case row.refuse:
 				if answered.Code == http.StatusOK {
 					t.Fatalf("control: the registration whose record could not be written answered 200 %s, want a refusal", answered.Body)
 				}
-			} else {
+			case row.clientGone:
+				if answered.Code != http.StatusOK || answered.Body.Len() > 0 {
+					t.Fatalf("control: the registration whose client has gone answered %d %s, want an accepted one that sent nothing", answered.Code, answered.Body)
+				}
+			default:
 				requireAnswerGap(t, decodeSubscribed(t, "the registration past the stream's end", answered), row.answerTells)
 			}
 			if start, underWay := r.deps.consumers.consumers.StartUnderWay(r.sessionID); !underWay || !start.Clamped {
@@ -445,8 +463,11 @@ func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
 			}
 			next()
 			var want []session.ExpiryKey
-			if row.frameTells {
+			switch {
+			case row.frameTells && row.confirms:
 				want = []session.ExpiryKey{front}
+			case row.frameTells:
+				want = []session.ExpiryKey{{}}
 			}
 			if told := gapKeys(t, frames); !slices.Equal(told, want) {
 				t.Fatalf("%d frames tell %s of the gaps %v, want %v", len(frames), r.sessionID, told, want)

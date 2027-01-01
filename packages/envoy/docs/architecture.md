@@ -228,8 +228,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
   In the fixed naming mode a restart deletes only the consumer that it read: it reads the consumer a second time right before its delete, and where another call made it again meanwhile, it deletes nothing and starts over from the new one.
   Where that read fails, the restart fails too and deletes nothing.
-  Where it finds the consumer of the first read, the new one starts after what is confirmed by then.
-  A consumer passes over the messages of a topic that it does not follow, and its floor with them, so the new one starts after the earlier floor in two cases: where the restart adds a topic, and where its update answered with a consumer that another process had made meanwhile, since that update can have taken a topic from it.
+  Where it finds the consumer of the first read, the new one starts after the floor of that first read, so what the session confirmed between the two reads is delivered again.
+  The later floor can lie past a message that the session never got: a consumer passes over the messages of a topic that it does not follow, and its floor with them, and another listener can take a topic from it and give it back between the two reads.
   The server deletes by name alone, so a session that stops and returns through another listener after that second read can still lose its new consumer to the delete.
   So between its delete and its create the restart reads the session's record at the bucket's leader, and where a registration came after its last read of the consumer, it creates the consumer no later than the start that the record names (`sessionRelays.owedSince`).
   A registration that writes its record after that read confirms its consumer after the restart's delete, and a consumer that starts later than the record's start is then made again at that start (`sessionDelivery.confirmRegistered`, `bus.SessionConsumers.EnsureNoLater`).
@@ -2461,7 +2461,7 @@ Where it starts no later than the create, the session gets its messages from it 
 The listener makes no such consumer again until 60 s after the create was sent, since that would send a second create beside the first.
 A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
 That look sends the create again, at the start that the lost one carried or at an earlier one that a failed restart had left, so the session needs no new registration and gets every message from the start that it was told.
-Where the lost create started after a loss of messages and no registration was answered 200 while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
+Where the lost create started after a loss of messages and no answer 200 to a registration left while it was under way, a message of the new consumer tells the session of the gap (`bus.SessionConsumers.LossTold`).
 A registration that asks for an earlier start than the create's is answered with its own start.
 Before the relay delivers from the consumer that it finds, it compares the consumer's start with the one in the session's record, and makes the consumer again where the record promises an earlier one (`bus.SessionConsumers.SetPromised`).
 A create that was cut off with its connection after it was sent is held to the same 60 s, and so is one whose time ended while it was written; one that never left the listener is not.
