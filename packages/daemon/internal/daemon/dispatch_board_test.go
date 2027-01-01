@@ -82,6 +82,8 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	// people holds, per issue, the fields of the people of its workflow that the board serves in place of its own.
+	people map[string]map[string]any
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -2156,10 +2158,15 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 		"tasks": []any{}, "attempts": b.stepAttemptsLocked(key), "failure_rounds": []any{}, "checks": []any{},
 		"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 		"approval": map[string]any{"required": false, "approved": true, "cited": []any{}, "revision": revision},
-		"people": map[string]any{
+		"people": peopleOf(map[string]any{
 			"status":    map[string]any{"value": issue.status, "issue_revision": revision, "changed": statusSourceOf(events, issue.status)},
 			"approvals": []any{}, "asks": []any{}, "waits": []any{}, "notices": []any{},
-		},
+		}, b.people[key]),
 		"asks": []any{}, "opening_pull_request": nil,
 	}, true
+}
+
+func peopleOf(served, shown map[string]any) map[string]any {
+	maps.Copy(served, shown)
+	return served
 }

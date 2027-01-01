@@ -147,18 +147,25 @@ func (d *ranOutDispatch) stored() (messages, comments []ranOutRequest) {
 	return append([]ranOutRequest(nil), d.messages...), append([]ranOutRequest(nil), d.comments...)
 }
 
-// ranOutQuestionsServed holds, for each issue message path, the idempotency keys of the ran-out questions that
-// servedRanOutQuestion answered. Each rig's project key is its own, so a path names one test's root.
+// ranOutQuestionsServed holds, for each issue message path, the idempotency keys and the bodies of the ran-out
+// questions that servedRanOutQuestion answered. Each rig's project key is its own, so a path names one test's root.
 var ranOutQuestionsServed = struct {
 	sync.Mutex
-	keys map[string][]string
-}{keys: map[string][]string{}}
+	keys, bodies map[string][]string
+}{keys: map[string][]string{}, bodies: map[string][]string{}}
 
 // ranOutQuestionsTo answers the idempotency keys of the ran-out questions served on path, one for each request.
 func ranOutQuestionsTo(path string) []string {
 	ranOutQuestionsServed.Lock()
 	defer ranOutQuestionsServed.Unlock()
 	return append([]string(nil), ranOutQuestionsServed.keys[path]...)
+}
+
+// ranOutQuestionBodiesTo answers the bodies of the ran-out questions served on path, one for each request.
+func ranOutQuestionBodiesTo(path string) []string {
+	ranOutQuestionsServed.Lock()
+	defer ranOutQuestionsServed.Unlock()
+	return append([]string(nil), ranOutQuestionsServed.bodies[path]...)
 }
 
 // servedRanOutQuestion answers a root architect's ran-out question as Dispatch does once it notified the root's
@@ -186,6 +193,7 @@ func servedRanOutQuestion(t *testing.T, w http.ResponseWriter, r *http.Request) 
 	key := r.Header.Get(dispatch.IdempotencyKeyHeader)
 	ranOutQuestionsServed.Lock()
 	ranOutQuestionsServed.keys[r.URL.Path] = append(ranOutQuestionsServed.keys[r.URL.Path], key)
+	ranOutQuestionsServed.bodies[r.URL.Path] = append(ranOutQuestionsServed.bodies[r.URL.Path], payload.Body)
 	ranOutQuestionsServed.Unlock()
 	w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 	w.Header().Set("Content-Type", "application/json")
