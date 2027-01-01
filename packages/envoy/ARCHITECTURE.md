@@ -1991,6 +1991,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
   The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A link that says who wrote, answered, decided, kept or removed an item, or whose agent a session is, asks for no right on that person: whoever reads the item or the agent reads this there.
+  Every other link to a person is for that person.
   A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
   Every other row goes the full way, which finds the locks of the short way held in the same order.
   A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
@@ -2387,9 +2389,6 @@ The four share one module, which pins their dependency versions, and one image; 
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
-  A results or checks read may omit an observed head's store after 100 ms of lock waiting; a result or status write may omit it after 1 s.
-  Its head stores share that budget across the evidence, repository, head, owner and item locks and across restarted attempts.
-  A plan save cannot omit its head or binding, so neither plan route takes this optional-store budget.
 
 - A close of a Verification that nobody approved, where the close does not write that document itself, starts from the block index and only takes results away.
   Where the document is what its latest version holds and that version is indexed, each check keeps its row.

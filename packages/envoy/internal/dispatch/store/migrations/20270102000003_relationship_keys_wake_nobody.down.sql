@@ -31,3 +31,4 @@ $$;
 create or replace trigger graph_tuples_question_revisions_changed after update on public.graph_tuples
   for each row when (((old.kind = 'copied_from' and old.to_kind = 'ask') or (new.kind = 'copied_from' and new.to_kind = 'ask')))
   execute function public.graph_tuples_question_revisions();
+delete from public.schema_migrations where version = 20270102000003;

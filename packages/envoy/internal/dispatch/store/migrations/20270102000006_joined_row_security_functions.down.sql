@@ -1,4 +1,115 @@
 set local lock_timeout = '500ms';
+create or replace function public.dispatch_lock_going_inputs(
+  input_request_id uuid, source_kinds text[], source_ids text[], comment_ids uuid[], message_ids uuid[])
+returns void
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $going_inputs$
+declare
+  lock_input_session_id text;
+begin
+  for lock_input_session_id in
+    select distinct named.id from (
+select (t.item_id)::text as id from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t where t.kind = 'session' and t.item_id is not null
+    ) named where named.id is not null order by named.id
+  loop
+    perform 1 from public.agent_sessions named where named.id = lock_input_session_id for key share;
+    if not found then
+      perform pg_advisory_xact_lock_shared(1397052243, hashtext(lock_input_session_id));
+    end if;
+  end loop;
+  perform 1 from "public"."agent_sessions" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."agent_sessions" p on ((p.id = t.item_id)) where ((t.kind = 'session'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."artifacts" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."artifacts" p on ((p.id::text = t.item_id)) where ((t.kind = 'document'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."asks" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."asks" p on ((p.id::text = t.item_id)) where ((t.kind = 'ask'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."comments" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."comments" p on ((p.id::text = t.item_id)) where ((t.kind = 'comment'))
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."comments" p on ((p.id = t.comment_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."messages" p
+  join (
+    select distinct "created_at", "id" from (
+select p."created_at", p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."messages" p on ((p.id::text = t.item_id)) where ((t.kind = 'message'))
+union all
+select p."created_at", p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."messages" p on ((p.id = t.message_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("created_at", "id")
+  order by p."created_at", p."id"
+  for key share of p;
+  perform 1 from "public"."going_requests" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+end;
+$going_inputs$;
+revoke all on function public.dispatch_lock_going_inputs(uuid, text[], text[], uuid[], uuid[]) from public, dispatch_row_limited;
+grant execute on function public.dispatch_lock_going_inputs(uuid, text[], text[], uuid[], uuid[]) to dispatch_app;
 drop function public.workflow_tuples_row_security_propagate();
 drop function public.workflow_nodes_row_security_propagate();
 drop function public.pull_request_items_row_security_propagate();
@@ -3876,37 +3987,6 @@ return new;
 end
 $$;
 revoke all on function public.events_row_security_stamp() from public;
-create or replace function public.embedding_issue_sources_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
-declare
-  t public.embedding_issue_sources%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
-
-begin
-if tg_op = 'UPDATE' then replacing := (new.key is distinct from old.key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
-t := new;
-t := new;
-if (true) or (tg_op = 'INSERT' or replacing) then
-if (t.key) is not null then
-  if tg_op = 'INSERT' or replacing then
-    perform 1 from public.issues p where (p.key = t.key) order by p.key for key share;
-  end if;
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
-end if;
-end if;
-select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.key is not null) and not source_0_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-new.project_key := k.key_project_key;
-return new;
-end
-$$;
-revoke all on function public.embedding_issue_sources_row_security_stamp() from public;
 create or replace function public.deploys_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare

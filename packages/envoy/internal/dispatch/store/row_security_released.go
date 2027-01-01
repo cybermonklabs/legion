@@ -2,9 +2,6 @@
 
 package store
 
-// releasedRegistry is the registry as the migrations below joinedFunctions render it: no graph or delivery relation has a
-// stamp, and no row takes the lock on a name that it holds. Go runs init functions in the order of the files' names, so
-// the one below copies the registry before configureRepositoryItems changes it.
 var releasedRegistry RowSecurityList
 
 func init() { releasedRegistry = beforeRelationships(RowSecurityClasses) }

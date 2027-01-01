@@ -13,7 +13,6 @@ const (
 	joinedRowSecurity = "20270102000007_joined_row_security"
 )
 
-// joinedOnePlanTables are the tables whose stamps the joined stage makes, each with onePlanSettings from its first file on.
 var joinedOnePlanTables = []string{
 	"ask_block_refs",
 	"block_refs",
@@ -205,7 +204,8 @@ create or replace trigger pull_request_event_window_checks_version
 var propagatedFirstHere = []string{"delivery_runs", "issues"}
 
 // RowSecurityJoinedMigrations renders each function and trigger of the registry that the migrations before them make in
-// another form, or not at all. Each Down restores that form. releasedRegistry gives delivery_runs and issues a
+// another form, or not at all. Each Down restores that form. Those migrations render from releasedRegistry, in which no graph
+// or delivery relation has a stamp and no row takes the lock on a name that it holds. It gives delivery_runs and issues a
 // propagation, and no migration before these installs one, so it counts as absent. The lock function of the going requests
 // stands as the content stage installed it.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {

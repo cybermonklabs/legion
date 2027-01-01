@@ -84,6 +84,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
 		TestKeyFillsFinishBlocksAndDearestRowsProject8,
+		TestKeyFillsFinishBlocksAndDearestRowsProject9,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -222,6 +223,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }

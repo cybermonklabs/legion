@@ -678,12 +678,8 @@ func itemLinked(kind, id string) from {
 
 func withSecondProjects(edges from) from { return slices.Concat(edges, secondProjectsOf(edges)) }
 
-// personLinkKinds are the relations that name a person without asking for that person as the link's owner. Each says who
-// wrote, answered, decided, kept or removed the item that it starts at, or whose agent that is, and whoever reads the item
-// or the agent reads this there. A relation that is not in the list asks for the person.
 var personLinkKinds = []string{"alias_of", "answered_by", "authored_by", "decided_by", "kept_by", "removed_by"}
 
-// personLinkSQL is true of a link of the relation kind to an end of toKind where personLinkKinds lets it name the person there.
 func personLinkSQL(kind, toKind string) string {
 	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(personLinkKinds))
 }
