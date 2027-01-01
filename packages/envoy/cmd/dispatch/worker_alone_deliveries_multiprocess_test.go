@@ -395,10 +395,10 @@ func (r *workerAloneRig) checkGitHubReads() {
 func (r *workerAloneRig) checkRedeliveryGate() {
 	r.waitSQL(`select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
-		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
+		where a.application_name = $1 and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
 		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
-	)`, "worker-alone", earlierSweepLease, advisorystore.LeaseNamespace)
+	)`, sessionName(r.t, r.p, "worker-alone/dispatch-leases"), earlierSweepLease, advisorystore.LeaseNamespace)
 }
 
 func (r *workerAloneRig) seedCI() {
