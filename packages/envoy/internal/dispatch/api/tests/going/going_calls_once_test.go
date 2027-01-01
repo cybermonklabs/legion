@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type askedCalls struct {
@@ -141,5 +144,92 @@ func TestARunOfTheBarDecidesEachQuestionOnceAndPlansBeforeItAnswers(t *testing.T
 				t.Logf("%s, %s: %d decisions:\n%s", level, tc.name, len(calls), shownCalls(calls))
 			})
 		}
+	}
+}
+
+// TestARunTakesOnlyTheFirstLineItsOwnReaderRead: the command bar reads the first line of the words
+// with one credential, and a run of the same words on the same page starts with another or the same.
+// The run takes the line's answers, and asks the line's decision no more, only where the line is its
+// reader's as a run is its asker's: the person at their own sign-in takes what they read at any sign-in
+// of theirs, behind a front door too, and a personal token takes only what it read itself. Another
+// person, another token, the person's token after their sign-in or their sign-in after a token ask the
+// decision again.
+func TestARunTakesOnlyTheFirstLineItsOwnReaderRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reads, asks string
+		front, takes      bool
+	}{
+		{name: "the same sign-in", reads: "sign-in", asks: "sign-in", takes: true},
+		{name: "another sign-in of the person", reads: "sign-in", asks: "another sign-in", takes: true},
+		{name: "behind the front door", reads: "sign-in", asks: "sign-in", front: true, takes: true},
+		{name: "the same personal token", reads: "token", asks: "token", takes: true},
+		{name: "a personal token after the sign-in", reads: "sign-in", asks: "token"},
+		{name: "the sign-in after a personal token", reads: "token", asks: "sign-in"},
+		{name: "another personal token", reads: "token", asks: "another token"},
+		{name: "another person", reads: "sign-in", asks: "bob"},
+		{name: "another person behind the front door", reads: "sign-in", asks: "bob", front: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var w testserver.CommandWitness
+			if tc.front {
+				w = testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
+			} else {
+				w = testserver.NewCommandWitness(t)
+			}
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+			words := "close " + issue
+			var asked askedCalls
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Seen: asked.seen,
+				Picks: map[string]string{"status:" + issue: "done", "wants": question.LineDo}}, "")
+			tokens := map[string]string{}
+			send := func(who, method, path string, body any) *httptest.ResponseRecorder {
+				t.Helper()
+				switch who {
+				case "sign-in":
+					return apitest.DispatchRequest(t, w.Alice, method, path, body, "")
+				case "another sign-in":
+					again, _ := signInAgain(t, w, apitest.CommandWitnessAlice)
+					return apitest.DispatchRequest(t, again, method, path, body, "")
+				case "bob":
+					return apitest.DispatchRequest(t, w.Bob, method, path, body, "")
+				}
+				if tokens[who] == "" {
+					tokens[who] = apitest.MintPersonalToken(t, w.Alice, "", "command bar "+who, nil).Token
+				}
+				return apitest.AgentRequest(t, w.Handler, method, path, body, tokens[who])
+			}
+			page := &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}
+			res := send(tc.reads, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: words, Context: page})
+			apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
+			if line := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res); line.Line != question.LineDo || !line.Decided {
+				t.Fatalf("the first line is %+v, want do, decided", line)
+			}
+			res = send(tc.asks, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: question.LineDo, Level: "fast", Context: page})
+			apitest.RequireCommandStatus(t, "start the run", res, http.StatusCreated)
+			run := apitest.DecodeBody[struct{ ID string }](t, res).ID
+			state := testwait.Until(t, "the run to plan", func() (string, bool) {
+				var state string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				return state, state == "waiting" || goingrun.Ended(state)
+			})
+			calls, _ := asked.all()
+			lines := 0
+			for _, call := range calls {
+				if slices.Contains(call, "wants") {
+					lines++
+				}
+			}
+			t.Logf("the run is %s after %d decisions, %d of them the first line's:\n%s", state, len(calls), lines, shownCalls(calls))
+			if state != "waiting" {
+				t.Fatalf("the run is %s, want it waiting with its plan", state)
+			}
+			if want := map[bool]int{true: 1, false: 2}[tc.takes]; lines != want {
+				t.Fatalf("a line read at %s and a run asked at %s asked the first line's decision %d times, want %d", tc.reads, tc.asks, lines, want)
+			}
+		})
 	}
 }

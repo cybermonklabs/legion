@@ -102,8 +102,8 @@ func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSetti
 	return &v.Hooks.NewIssueOverride
 }
 
-var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
-	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, arg1, arg2)
+var ServerReadFirstLineForTest = func(apiMoveServer *server, arg0 context.Context, reader model.Actor, arg1 changeplan.Decide, arg2 changeplan.Request) apigoing.GoingLineForTest {
+	return apigoing.ServerReadFirstLineForTest(&apigoing.Server{Server: apiMoveServer.Server}, arg0, reader, arg1, arg2)
 }
 
 var ServerReadGoingRequestForTest = func(apiMoveServer *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
