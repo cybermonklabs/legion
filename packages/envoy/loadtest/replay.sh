@@ -180,8 +180,9 @@ cmd_replay_seed() {
   mkdir -p -- "$out"
   out=$(cd -- "$out" && pwd -P)
   need_stack
+  need_postgres
   local p
-  for p in postgres nats listener; do
+  for p in nats listener; do
     running "$p" || die "$p is not running; stack.sh start first"
   done
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"

@@ -1481,7 +1481,7 @@ func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
 	return cmd
 }
 
-func TestTheRenderKeepsOnlyTheTimedJobsApart(t *testing.T) {
+func TestTheRenderKeepsOnlyTheLocalSSDJobsApart(t *testing.T) {
 	apart := map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
 		"topologyKey":       "kubernetes.io/hostname",
 		"namespaceSelector": map[string]any{},
@@ -1489,7 +1489,7 @@ func TestTheRenderKeepsOnlyTheTimedJobsApart(t *testing.T) {
 	}}}}
 	for _, c := range []struct {
 		mode, side string
-		timed      bool
+		localSSD   bool
 	}{
 		{"load", "head", true},
 		{"v2-tenfold", "head", true},
@@ -1525,7 +1525,7 @@ func TestTheRenderKeepsOnlyTheTimedJobsApart(t *testing.T) {
 				t.Fatalf("the rendered Job has %d containers, want 1:\n%s", len(job.Spec.Template.Spec.Containers), rendered)
 			}
 			var want map[string]any
-			if c.timed {
+			if c.localSSD {
 				want = apart
 			}
 			if got := job.Spec.Template.Spec.Affinity; !reflect.DeepEqual(got, want) {

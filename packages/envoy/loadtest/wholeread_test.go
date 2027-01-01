@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -532,6 +534,76 @@ func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
 			refused := strings.Contains(string(output), "issue-list-run: render: ISSUE_LIST_") && cmd.ProcessState.ExitCode() == 2
 			if refused != (c.refusal != "") || !strings.Contains(string(output), c.refusal) {
 				t.Fatalf("render exited %d saying %.300q, want the refusal %q", cmd.ProcessState.ExitCode(), output, c.refusal)
+			}
+		})
+	}
+}
+
+func TestTheV1CountsTakeThePrivateProjectAndTheTokenForms(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile(heapOnlyScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	if !found {
+		t.Fatal("cannot load the harness functions")
+	}
+	const (
+		forms = `{"form":"v1-page-50","identity":"token"}` + "\n" + `{"form":"v1-all","identity":"app:person-0"}` + "\n" + `{"form":"v1-done","identity":"token"}`
+		corps = `{"largest_project":"P01","projects":[{"key":"P01","issues":9},{"key":"P02","issues":1},{"key":"P03","issues":0}],"parent_of_20":"P01-5","pinned_by":"person-0","priorities":[{"id":"a"},{"id":"b"}]%s}`
+	)
+	private := fmt.Sprintf(corps, `,"private_project":"P02"`)
+	for _, c := range []struct {
+		name, side, profile, corpus, forms string
+		given, refused                     string
+	}{
+		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", ""},
+		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", ""},
+		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", ""},
+		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project"},
+		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			work := t.TempDir()
+			for name, body := range map[string]string{
+				"issue-list-corpus.json": c.corpus, "forms.jsonl": c.forms, "stack.json": `{"ports":{"listener":1}}`,
+				"run.sh": definitions + `
+mode=v1-tenfold profile=$TEST_PROFILE side=$TEST_SIDE out=$LOADTEST_ROOT/out lt=$LOADTEST_ROOT
+stack_json=$LOADTEST_ROOT/stack.json scheduled_forms=$LOADTEST_ROOT/forms.jsonl
+v2_listener_roster() { echo '{"reached":[],"held":[]}' >"$out/totals/roster-$1.json"; }
+upload() { :; }
+stop_test_pg() { :; }
+copy_logs() { :; }
+stack_psql() { printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"; }
+v1_counts
+`,
+			} {
+				if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
+			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side)
+			output, err := cmd.CombinedOutput()
+			if c.refused != "" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 4 || !strings.Contains(string(output), c.refused) {
+					t.Fatalf("v1_counts ended with %v, want exit 4 naming %q:\n%s", err, c.refused, output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("v1_counts: %v\n%s", err, output)
+			}
+			for _, database := range []string{"dispatch_seed", "dispatch"} {
+				given, err := os.ReadFile(filepath.Join(work, "given-"+database))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.ReplaceAll(string(given), "-v\n", ""); !strings.Contains(got, "\n"+c.given) {
+					t.Errorf("the counts of %s were given\n%s\nwant among them\n%s", database, got, c.given)
+				}
 			}
 		})
 	}

@@ -449,7 +449,7 @@
 #                           state a reading of issues with no update and no refusal (v2-start-state);
 #                           else empty
 #   ISSUE_LIST_V1_PART      v1-tenfold alone: 1, 2 or 3, the one part to run; else empty, for all three;
-#                           in turn; the base side takes 1 alone
+#                           the base side takes 1 alone
 #   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, tenfold where empty; tenth seeds a tenth of
 #                           production's issues, to try the harness
 #   ISSUE_LIST_NODE         the node the pod runs on (the downward API's spec.nodeName), which run.txt names
@@ -916,10 +916,12 @@ on_exit() {
 
 
 
+copy_to_bucket() { gcloud storage cp --quiet "$1" "$bucket/$(basename -- "$1")" >/dev/null; }
+
 upload() {
   local f
   for f in "$@"; do
-    gcloud storage cp --quiet "$f" "$bucket/$(basename -- "$f")" >/dev/null || fail "could not copy $f to $bucket"
+    copy_to_bucket "$f" || fail "could not copy $f to $bucket"
   done
 }
 
@@ -1817,14 +1819,14 @@ load_setup() {
 v1_pool=51
 step_set_aside=""
 keep_step() {
+  local lost=0
   if [ -f "$step/dispatch.log" ]; then
-    gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
-    upload "$out/dispatch.log.gz"
+    { gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz" && copy_to_bucket "$out/dispatch.log.gz"; } || lost=1
   fi
   if [ -d "$step" ]; then
-    tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists
-    upload "$out/step.tgz"
+    { tar -C "$LOADTEST_ROOT/runs" --exclude=issue-lists/dispatch.log -czf "$out/step.tgz" issue-lists && copy_to_bucket "$out/step.tgz"; } || lost=1
   fi
+  return "$lost"
 }
 
 load_step() {
@@ -1843,7 +1845,7 @@ load_step() {
       disk_watch_stop
       [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
       upload "$out/step.log"
-      keep_step
+      keep_step || note "the failed step's files were not all kept (dispatch.log.gz, step.tgz)"
       fail "run-step.sh failed (step.log)"
     }
   disk_watch_stop
@@ -1852,7 +1854,7 @@ load_step() {
   grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
   step_set_aside=$(sed -nE 's/.*(IS SET ASIDE.*)/The step \1/p' "$out/step.log" | tail -n 1)
   grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
-  keep_step
+  keep_step || fail "the step's files were not all kept (dispatch.log.gz, step.tgz)"
   for f in TABLES.md summary.json meta.json run.log; do
     [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
   done
@@ -3746,19 +3748,24 @@ heap_only_judge() {
 }
 
 v1_counts() {
-  local dir=$out/totals pair db checks token_forms=""
+  local dir=$out/totals pair db checks private token_forms=""
   local -a vars=()
   mkdir -p -- "$dir"
   listener_port=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
   v2_listener_roster before
-  [ "$side" = base ] || token_forms=$(awk '$3 == "token" { print $2 }' "$lt/routes-INFRA-7548-v1-tenfold.txt" | paste -sd, -)
+  private=$(jq -r '.private_project // ""' "$LOADTEST_ROOT/issue-list-corpus.json")
+  [ -n "$private" ] || [ "$profile" != tenfold ] || fail "the corpus of the profile tenfold names no private project (issue-list-corpus.json)"
+  if [ "$side" = head ]; then
+    token_forms=$(jq -rs 'map(select(.identity == "token") | .form) | join(",")' "$scheduled_forms")
+    [ -n "$token_forms" ] || fail "the mix has no form that carries a token ($(basename -- "$scheduled_forms"))"
+  fi
   while IFS= read -r pair; do
     vars+=(-v "$pair")
   done < <(
     jq -r '"big_project=\(.largest_project)", "smallest_project=\(.projects | map(select(.issues > 0)) | last | .key)", "parent=\(.parent_of_20)", "pinned_by=\(.pinned_by)",
-      "priorities={\(.priorities | map(.id) | join(","))}", "private_project=\(.private_project // "")"' "$LOADTEST_ROOT/issue-list-corpus.json"
+      "priorities={\(.priorities | map(.id) | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
     jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$dir/roster-before.json"
-    printf 'token_forms={%s}\n' "$token_forms"
+    printf 'private_project=%s\ntoken_forms={%s}\n' "$private" "$token_forms"
   )
   ((${#vars[@]} == 18)) || fail "the corpus, the roster and the mix gave ${#vars[@]} of the counts' 18 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
   for db in dispatch_seed dispatch; do

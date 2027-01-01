@@ -758,7 +758,8 @@ case_postgres_locks() (
   pid_of() { echo 123; }
   export LOADTEST_REPLAY_ISSUE=LT-1
   for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch cmd_restart_dispatch \
-    'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json"; do
+    'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json" \
+    "cmd_replay_seed --bundle $ROOT"; do
     # shellcheck disable=SC2086 # One word for each argument of the command.
     if ($command) 2>"$ROOT/notes"; then fail "$command took a Postgres that still ran with the lock limit of a seed"; fi
     grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail "$command did not refuse a Postgres at 256 locks: $(<"$ROOT/notes")"
