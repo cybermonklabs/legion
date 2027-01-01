@@ -4,7 +4,7 @@ import type { LedgerState } from "../src/delivery-ledger";
 import type { HostRecord } from "../src/host/records";
 import { followsAfter } from "../src/host/saved-follows";
 import { seededDraw } from "./harness-scheduler";
-import type { Arrival, ListenerRow } from "./listener-model";
+import type { Arrival, ListenerOp, ListenerRow } from "./listener-model";
 
 export type Invariant =
   | "followed-survives"
@@ -29,7 +29,13 @@ export type ScheduleEntry =
       readonly saved: LedgerState | undefined;
     }
   | {
-      readonly kind: "visit" | "claim";
+      readonly kind: "visit";
+      readonly process: string;
+      readonly outcome: StepOutcome;
+      readonly saved?: LedgerState | undefined;
+    }
+  | {
+      readonly kind: "claim";
       readonly process: string;
       readonly outcome: StepOutcome;
     }
@@ -121,9 +127,24 @@ export interface ExploreRun {
   readonly close: () => Promise<void>;
 }
 
+export interface TakingCall {
+  readonly op: ListenerOp;
+  readonly hasTopic: boolean | undefined;
+}
+
+export interface Taking {
+  readonly process: string;
+  readonly follower: string;
+  readonly ranAtFollow: boolean;
+  readonly runsAtEnd: boolean;
+  readonly standing: Settled;
+  readonly calls: readonly TakingCall[];
+}
+
 export interface Kept extends Finding {
   readonly sequence: readonly string[];
   readonly drained: boolean;
+  readonly takings: readonly Taking[];
 }
 
 export interface Exploration {
@@ -163,6 +184,8 @@ type Life = {
 type Report = (finding: Finding) => void;
 
 const KEPT = 5;
+
+const TAKING_CALLS = 3;
 
 const CLOCK_ALLOWANCE_MS = 2_000;
 
@@ -465,6 +488,24 @@ function lastApplied(
     );
 }
 
+function tookAfter(
+  log: readonly Arrival[],
+  follow: Placed,
+  topic: string,
+  removal: Arrival
+): boolean {
+  return (
+    removal.index >= follow.calls ||
+    log.some(
+      (arrival) =>
+        arrival.op === "subscribe" &&
+        arrival.index >= follow.calls &&
+        names(arrival, topic) &&
+        (arrival.appliedAt ?? Number.POSITIVE_INFINITY) < (removal.appliedAt ?? 0)
+    )
+  );
+}
+
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
   for (const entry of unsettled(schedule)) {
@@ -648,16 +689,7 @@ function followedSurvives(observation: Observation, report: Report): void {
     if (intent?.intent !== "followed" || holds(row?.topics, topic)) continue;
     const follow = intent.by;
     const removal = lastApplied(log, "unsubscribe", topic);
-    const tookIt =
-      removal !== undefined &&
-      (removal.index >= follow.calls ||
-        log.some(
-          (arrival) =>
-            arrival.op === "subscribe" &&
-            arrival.index >= follow.calls &&
-            names(arrival, topic) &&
-            (arrival.appliedAt ?? Number.POSITIVE_INFINITY) < (removal.appliedAt ?? 0)
-        ));
+    const tookIt = removal !== undefined && tookAfter(log, follow, topic, removal);
     if (
       tookIt &&
       (concurrent(removal.process, follow.process) || undoneByOther(removal.process, topic)) &&
@@ -712,10 +744,9 @@ function debtApplied(observation: Observation, report: Report): void {
   }
 }
 
-export function judge(observation: Observation): readonly Finding[] {
-  const found: Finding[] = [];
+function ofItsSession(observation: Observation): Observation {
   const { session: judged } = observation;
-  const own = {
+  return {
     ...observation,
     schedule: observation.schedule.map((entry) =>
       isAct(entry) && (entry.session ?? judged) !== judged
@@ -724,6 +755,96 @@ export function judge(observation: Observation): readonly Finding[] {
     ),
     log: observation.log.filter(({ session }) => session === judged),
   };
+}
+
+function takenOff(log: readonly Arrival[], topic: string): readonly Arrival[] {
+  let isOn = false;
+  return log
+    .filter((arrival) => arrival.appliedAt !== undefined && names(arrival, topic))
+    .sort((one, other) => (one.appliedAt ?? 0) - (other.appliedAt ?? 0))
+    .filter(({ op }) => {
+      const wasOn = isOn;
+      isOn = op === "subscribe";
+      return wasOn && !isOn;
+    });
+}
+
+function standingOf(
+  observation: Observation,
+  process: string,
+  topic: string,
+  until: number
+): Settled {
+  const { schedule } = observation;
+  const from = schedule.findIndex((entry) => entry.kind === "start" && entry.process === process);
+  const seen: ScheduleEntry[] = [];
+  schedule.forEach((entry, position) => {
+    if (position >= from && entry.process !== process) return;
+    if (entry.kind !== "removal" || entry.process !== process || entry.message === undefined) {
+      seen.push(entry);
+      return;
+    }
+    const { topics, storedAt } = entry.message;
+    seen.push({ ...entry, topics: removable(seen, topics, storedAt, entry.session) });
+  });
+  const { acts, settledAs } = reading({ ...observation, schedule: seen });
+  let standing: Settled;
+  seen.forEach((entry, position) => {
+    if (entry.process !== process) return;
+    if (entry.kind === "start" || entry.kind === "visit") {
+      const isListRead =
+        entry.outcome === "done" && (position === 0 || entry.saved?.rowTaken === true);
+      if (!isListRead) standing = "pending";
+      else if (holds(entry.saved?.topics, topic)) standing = "followed";
+      return;
+    }
+    const act = acts.find((each) => each.position === position);
+    if (act === undefined || act.calls > until || !holds(act.topics, topic)) return;
+    standing = settledAs(act, topic) ?? standing;
+  });
+  return standing;
+}
+
+function hasTopic({ op, topics, body, end }: Arrival, topic: string): boolean {
+  if (op !== "read") return holds(topics, topic);
+  if (end !== "answered" || typeof body !== "object" || body === null) return false;
+  return (
+    "topics" in body &&
+    Array.isArray(body.topics) &&
+    body.topics.some((each) => typeof each === "string" && topicIdentity(each) === topic)
+  );
+}
+
+function takingsOf(observation: Observation, { invariant, topic }: Finding): readonly Taking[] {
+  if (invariant !== "followed-survives" || topic === undefined) return [];
+  const own = ofItsSession(observation);
+  const { acts, lives, settledAs } = reading(own);
+  const follow = intentOf(acts, topic, settledAs)?.by;
+  if (follow === undefined) return [];
+  return takenOff(own.log, topic)
+    .filter((removal) => tookAfter(own.log, follow, topic, removal))
+    .map(({ process, index }) => {
+      const { from, until } = lives.get(process) ?? { from: Number.NaN, until: Number.NaN };
+      return {
+        process,
+        follower: follow.process,
+        ranAtFollow: from < follow.position && follow.position < until,
+        runsAtEnd: until === Number.POSITIVE_INFINITY,
+        standing: standingOf(own, process, topic, index),
+        calls: observation.log
+          .filter((arrival) => arrival.process === process && arrival.index <= index)
+          .slice(-TAKING_CALLS)
+          .map((arrival) => ({
+            op: arrival.op,
+            hasTopic: arrival.session === own.session ? hasTopic(arrival, topic) : undefined,
+          })),
+      };
+    });
+}
+
+export function judge(observation: Observation): readonly Finding[] {
+  const found: Finding[] = [];
+  const own = ofItsSession(observation);
   for (const check of [actsSettle, stepsSucceed, followCounts]) {
     check(observation, (finding) => found.push(finding));
   }
@@ -747,12 +868,15 @@ async function playRun(
 ): Promise<readonly Kept[]> {
   const sequence: string[] = [];
   const seen = new Map<string, Kept>();
-  const keep = (finding: Finding, drained: boolean): void => {
+  const keep = (finding: Finding, drained: boolean, takings: readonly Taking[] = []): void => {
     const key = `${finding.invariant}\u0000${finding.topic ?? finding.read}`;
-    if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained });
+    if (!seen.has(key)) seen.set(key, { ...finding, sequence: [...sequence], drained, takings });
   };
   const judged = async (drained: boolean) => {
-    for (const finding of judge(await run.observe(drained))) keep(finding, drained);
+    const observation = await run.observe(drained);
+    for (const finding of judge(observation)) {
+      keep(finding, drained, takingsOf(observation, finding));
+    }
   };
   try {
     for (let depth = 0; depth < length; depth += 1) {
