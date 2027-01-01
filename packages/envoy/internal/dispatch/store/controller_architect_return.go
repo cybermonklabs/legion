@@ -25,13 +25,11 @@ func (g *ControllerDeliveryGate) ArchitectDeliveryDisposition(ctx context.Contex
 
 func readArchitectDisposition(ctx context.Context, db Queryer, request bus.ControllerArchitectReturnRequest, copy bus.ControllerArchitectCopy) (bus.ControllerArchitectDispositionAnswer, error) {
 	var answer bus.ControllerArchitectDispositionAnswer
-	err := db.QueryRow(ctx, `select exists (
-			select from public.outbox_architect_returns
-			where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4
-		), exists (
-			select from public.outbox_architect_acceptances
-			where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5
-		)`, request.StreamID, request.Sequence, copy.EventID, copy.Subject, copy.MessageID).Scan(&answer.Returned, &answer.Accepted)
+	err := db.QueryRow(ctx, `
+		select coalesce(bool_or(returned_at is not null), false), coalesce(bool_or(accepted_at is not null and message_id = $5), false)
+		from public.outbox_architect_returns
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4
+	`, request.StreamID, request.Sequence, copy.EventID, copy.Subject, copy.MessageID).Scan(&answer.Returned, &answer.Accepted)
 	return answer, err
 }
 
@@ -71,11 +69,11 @@ func (g *ControllerDeliveryGate) ReturnArchitectDelivery(ctx context.Context, cl
 			}
 		}
 		_, err = tx.Exec(ctx, `
-			insert into public.outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, retry_reason)
-			values ($1, $2, $3, $4, $5, $6)
+			insert into public.outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, retry_reason, returned_at)
+			values ($1, $2, $3, $4, $5, $6, now())
 			on conflict (stream_id, stream_sequence) do update
 			set handover = excluded.handover, retry_reason = excluded.retry_reason, processed_at = null
-			where not outbox_architect_returns.handover
+			where outbox_architect_returns.accepted_at is null and not outbox_architect_returns.handover
 			  and (excluded.handover or (outbox_architect_returns.retry_reason is null and excluded.retry_reason is not null))
 		`, request.StreamID, request.Sequence, copy.EventID, copy.Subject, request.Handover, retryReason)
 		return err
@@ -103,8 +101,8 @@ func (g *ControllerDeliveryGate) AcceptArchitectDelivery(ctx context.Context, cl
 			return nil
 		}
 		_, err = tx.Exec(ctx, `
-			insert into public.outbox_architect_acceptances (stream_id, stream_sequence, event_id, subject, message_id)
-			values ($1, $2, $3, $4, $5) on conflict (stream_id, stream_sequence) do nothing
+			insert into public.outbox_architect_returns (stream_id, stream_sequence, event_id, subject, message_id, accepted_at)
+			values ($1, $2, $3, $4, $5, now()) on conflict (stream_id, stream_sequence) do nothing
 		`, request.StreamID, request.Sequence, copy.EventID, copy.Subject, copy.MessageID)
 		return err
 	})

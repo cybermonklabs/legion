@@ -16,7 +16,7 @@ const reopenArchitectReturnsSQL = `
 	), pending as (
 		select stream_id, stream_sequence, event_id, subject
 		from public.outbox_architect_returns
-		where processed_at is null and exists (select 1 from held)
+		where processed_at is null and returned_at is not null and exists (select 1 from held)
 		order by returned_at, stream_id, stream_sequence
 		limit $3
 	), returned_subjects as (
@@ -68,12 +68,11 @@ const reopenArchitectReturnsSQL = `
 func architectCustodyReady(ctx context.Context, db store.Queryer) (bool, error) {
 	var ready bool
 	err := db.QueryRow(ctx, `select to_regclass('public.outbox_architect_returns') is not null
-		and to_regclass('public.outbox_architect_acceptances') is not null
-		and exists (
-			select from pg_catalog.pg_attribute
+		and (
+			select count(*) from pg_catalog.pg_attribute
 			where attrelid = to_regclass('public.outbox_architect_returns')
-			  and attname = 'retry_reason' and not attisdropped
-		)`).Scan(&ready)
+			  and attname in ('retry_reason', 'accepted_at', 'message_id') and not attisdropped
+		) = 3`).Scan(&ready)
 	return ready, err
 }
 

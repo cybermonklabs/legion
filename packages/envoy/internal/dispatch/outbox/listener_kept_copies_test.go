@@ -1031,8 +1031,8 @@ func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
 	require.NoError(t, gate.AcceptArchitectDelivery(ctx, rig.client, accept))
 	var accepted int
 	require.NoError(t, rig.database.Pool.QueryRow(ctx, `
-		select count(*) from outbox_architect_acceptances
-		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5
+		select count(*) from outbox_architect_returns
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5 and accepted_at is not null
 	`, streamID, fresh.Sequence, fact.ID, subject, fresh.MsgID).Scan(&accepted))
 	require.Equal(t, 1, accepted)
 	settled, err := gate.ArchitectDeliveryDisposition(ctx, rig.client, accept)

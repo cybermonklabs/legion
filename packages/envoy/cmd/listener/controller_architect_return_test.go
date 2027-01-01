@@ -264,7 +264,7 @@ func TestAWithheldArchitectCopyReturnsBeforeItsBrokerAcknowledgement(t *testing.
 			var returned int
 			require.NoError(t, database.Pool.QueryRow(ctx, `
 				select count(*) from outbox_architect_returns
-				where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4
+				where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and returned_at is not null
 			`, streamID, seq, fact, item.Topic).Scan(&returned))
 			require.Equal(t, 1, returned, "Dispatch must own the exact withheld copy before acknowledgement (ACKs %d, NAKs %d)", ack.Requests(), nak.Requests())
 			testwait.Receive(t, "the architect return's broker acknowledgement", ack.Held())
@@ -609,8 +609,8 @@ func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
 	require.Equal(t, accepted, retained.Sequence)
 	var witnessed int
 	require.NoError(t, database.Pool.QueryRow(ctx, `
-		select count(*) from outbox_architect_acceptances
-		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5
+		select count(*) from outbox_architect_returns
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5 and accepted_at is not null
 	`, streamID, accepted, acceptedEvent, retained.Subject, retained.MsgID).Scan(&witnessed))
 	require.Equal(t, 1, witnessed, "the exact acceptance must be durable before sending the broker acknowledgement")
 	disposition, err := bus.ControllerDeliveryRequest[bus.ControllerArchitectDispositionAnswer](ctx, client, bus.ControllerDeliveryArchitectDispositionOperation,
@@ -661,6 +661,132 @@ func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Equal(t, []uint64{unread, undelivered}, returnedSequences, "a dead predecessor's unaccepted copies must return, skipping the exact acceptance at %d", accepted)
 	require.Equal(t, []int64{unreadEvent, newEvent}, returnedEvents, "handover must recover both forms of unread custody without reopening %d", acceptedEvent)
+}
+
+func TestAnArchitectCopyEndsReturnedOrAcceptedAndNeverBoth(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const recipient = "ses_return_or_accept"
+	database := migratedDispatchDatabase(t)
+	_, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('TT-1', 'TT', 1, 'An issue with an architect', '{"kind":"user","id":"alice"}', 'U');
+	`)
+	require.NoError(t, err)
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	client := relayRigClient(t, testnats.URL(t), bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+	serveArchitectReturnControllerDelivery(t, client, gate, func(ctx context.Context, request bus.ControllerArchitectReturnRequest) error {
+		return gate.ReturnArchitectDelivery(ctx, client, request)
+	})
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	storeCopy := func(body string) bus.ControllerArchitectReturnRequest {
+		t.Helper()
+		fact, item := appendArchitectReturnFact(t, database, recipient, body)
+		_, err := client.PublishAutomaticEnvelope(ctx, recipient, item.Topic, item, item.EventID, bus.Keep{})
+		require.NoError(t, err)
+		markArchitectFixturePublished(t, database, fact, item.Topic)
+		stored, err := client.LastStoredMessage(ctx, item.Topic)
+		require.NoError(t, err)
+		require.NotEmpty(t, stored.MsgID)
+		return bus.ControllerArchitectReturnRequest{SessionID: recipient, StreamID: streamID, Sequence: stored.Sequence, MessageID: stored.MsgID}
+	}
+	type copyEnd struct {
+		Rows               int
+		Returned, Accepted bool
+		MessageID          string
+	}
+	readEnd := func(copy bus.ControllerArchitectReturnRequest) copyEnd {
+		t.Helper()
+		var end copyEnd
+		require.NoError(t, database.Pool.QueryRow(ctx, `
+			select count(*), coalesce(bool_or(returned_at is not null), false), coalesce(bool_or(accepted_at is not null), false),
+				coalesce(string_agg(message_id, ','), '')
+			from outbox_architect_returns where stream_id = $1 and stream_sequence = $2
+		`, copy.StreamID, copy.Sequence).Scan(&end.Rows, &end.Returned, &end.Accepted, &end.MessageID))
+		return end
+	}
+	disposition := func(copy bus.ControllerArchitectReturnRequest) bus.ControllerArchitectDispositionAnswer {
+		t.Helper()
+		answer, err := gate.ArchitectDeliveryDisposition(ctx, client, copy)
+		require.NoError(t, err)
+		return answer
+	}
+
+	acceptedFirst := storeCopy("Accepted before any return")
+	require.NoError(t, gate.AcceptArchitectDelivery(ctx, client, acceptedFirst))
+	privacyReturn, handoverReturn := acceptedFirst, acceptedFirst
+	privacyReturn.PrivacyDenied, handoverReturn.Handover = true, true
+	require.NoError(t, gate.ReturnArchitectDelivery(ctx, client, privacyReturn))
+	require.NoError(t, gate.ReturnArchitectDelivery(ctx, client, handoverReturn))
+	wantAccepted := copyEnd{Rows: 1, Accepted: true, MessageID: acceptedFirst.MessageID}
+	require.Equal(t, wantAccepted, readEnd(acceptedFirst), "a return after the acceptance must leave the accepted copy as it was")
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Accepted: true}, disposition(acceptedFirst))
+
+	returnedFirst := storeCopy("Returned before any acceptance")
+	privacyReturn = returnedFirst
+	privacyReturn.PrivacyDenied = true
+	require.NoError(t, gate.ReturnArchitectDelivery(ctx, client, privacyReturn))
+	require.ErrorIs(t, gate.AcceptArchitectDelivery(ctx, client, returnedFirst), dispatchstore.ErrControllerArchitectAlreadyReturned)
+	wantReturned := copyEnd{Rows: 1, Returned: true}
+	require.Equal(t, wantReturned, readEnd(returnedFirst), "an acceptance after the return must leave the returned copy as it was")
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Returned: true}, disposition(returnedFirst))
+
+	endConstraints := []string{"outbox_architect_returns_accepted", "outbox_architect_returns_one_end", "outbox_architect_returns_returned"}
+	for _, write := range []struct {
+		name, statement string
+		copy            bus.ControllerArchitectReturnRequest
+	}{
+		{"the returned row accepted", `update outbox_architect_returns set accepted_at = now(), message_id = 'forged', retry_reason = null
+			where stream_id = $1 and stream_sequence = $2`, returnedFirst},
+		{"the accepted row returned", `update outbox_architect_returns set returned_at = now() where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the accepted row given a return time by an upsert", `insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at)
+			select stream_id, stream_sequence, event_id, subject, now() from outbox_architect_returns where stream_id = $1 and stream_sequence = $2
+			on conflict (stream_id, stream_sequence) do update set returned_at = excluded.returned_at`, acceptedFirst},
+		{"the accepted row handed over by the return's upsert without its guard", `insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, retry_reason, returned_at)
+			select stream_id, stream_sequence, event_id, subject, true, null, now() from outbox_architect_returns where stream_id = $1 and stream_sequence = $2
+			on conflict (stream_id, stream_sequence) do update
+			set handover = excluded.handover, retry_reason = excluded.retry_reason, processed_at = null
+			where not outbox_architect_returns.handover
+			  and (excluded.handover or (outbox_architect_returns.retry_reason is null and excluded.retry_reason is not null))`, acceptedFirst},
+		{"the accepted row owed a reoffer by the return's upsert without its guard", `insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, handover, retry_reason, returned_at)
+			select stream_id, stream_sequence, event_id, subject, false, 'scope', now() from outbox_architect_returns where stream_id = $1 and stream_sequence = $2
+			on conflict (stream_id, stream_sequence) do update
+			set handover = excluded.handover, retry_reason = excluded.retry_reason, processed_at = null
+			where not outbox_architect_returns.handover
+			  and (excluded.handover or (outbox_architect_returns.retry_reason is null and excluded.retry_reason is not null))`, acceptedFirst},
+		{"a new row returned and accepted", `insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at, accepted_at, message_id)
+			select stream_id, stream_sequence + 100, event_id, subject, now(), now(), 'forged' from outbox_architect_returns where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"a new row neither returned nor accepted", `insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject)
+			select stream_id, stream_sequence + 100, event_id, subject from outbox_architect_returns where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the accepted row handed over", `update outbox_architect_returns set handover = true where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the accepted row owed a reoffer", `update outbox_architect_returns set retry_reason = 'scope' where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the accepted row processed", `update outbox_architect_returns set processed_at = now() where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the accepted row without its message", `update outbox_architect_returns set message_id = null where stream_id = $1 and stream_sequence = $2`, acceptedFirst},
+		{"the returned row with a message", `update outbox_architect_returns set message_id = 'forged' where stream_id = $1 and stream_sequence = $2`, returnedFirst},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, write.statement, write.copy.StreamID, write.copy.Sequence)
+			state := dispatchstore.ReadSQLState(err)
+			if !state.Is("23514") {
+				t.Fatalf("%s was not refused by a check constraint: %v", write.name, err)
+			}
+			require.Contains(t, endConstraints, state.PgError().ConstraintName)
+			t.Logf("%s is refused by %s", write.name, state.PgError().ConstraintName)
+		})
+	}
+	require.Equal(t, wantAccepted, readEnd(acceptedFirst))
+	require.Equal(t, wantReturned, readEnd(returnedFirst))
 }
 
 func newArchitectReturnRelayFixture(t *testing.T) (*dispatchstore.Store, *dispatchstore.ControllerDeliveryGate, *relayRig, *testnats.Proxy) {

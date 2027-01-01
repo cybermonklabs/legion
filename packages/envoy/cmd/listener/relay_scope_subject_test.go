@@ -271,8 +271,8 @@ func TestAnEdgeSocketReturnsTheArchitectCopyOutsideItsOwnScope(t *testing.T) {
 			var returned, accepted int
 			require.NoError(t, database.Pool.QueryRow(ctx, `
 				select
-					(select count(*) from outbox_architect_returns where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4),
-					(select count(*) from outbox_architect_acceptances where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4)
+					(select count(*) from outbox_architect_returns where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and returned_at is not null),
+					(select count(*) from outbox_architect_returns where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and accepted_at is not null)
 			`, registered.Delivery.StreamID, stored.Sequence, fact, item.Topic).Scan(&returned, &accepted))
 			require.Zero(t, accepted, "a socket privacy refusal does not establish host acceptance")
 			if row.refuse {
