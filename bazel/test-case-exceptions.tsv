@@ -23726,7 +23726,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceFallsBackFromAFirstBaseThatHoldsNoDirectory"]	300	-
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceFallsBackFromAFirstBaseTooLongAndRemovesTheDirectoryItMadeThere"]	300	-
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceMakesItsDirectoryUnderTMPDIR"]	300	-
-//packages/envoy/internal/topology/realhub:realhub_test	go	["TestGoogleTopologyApplyAndReceiverOnARealHub"]	300	-
+//packages/envoy/internal/topology/realhub:realhub_test	go	["TestGoogleTopologyApplyOnARealHub"]	300	["//packages/envoy/internal/topology/realhub:realhub_test","go",["TestGoogleTopologyApplyAndReceiverOnARealHub"]]
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestTopologyCommandsOnARealHub"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestThePresenceBucketIsTenTimesTheLiveInstancesAtTheirMaximum"]	300	-

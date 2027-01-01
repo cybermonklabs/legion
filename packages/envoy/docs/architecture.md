@@ -3,17 +3,16 @@
 ## Transport
 
 ```text
-GitHub webhook  --\
-Slack events    ---+--> NATS ── JetStream ──> listener ──> session wake / cold resume
-Agent messages  --/       |
-                            +── core NATS role lane ──> listener arbitration ──> current role holder
+GitHub and Slack webhook ──> intake receiver ──> cloud queues ──> listener webhook handlers
+Agent messages ────────────> NATS ── JetStream ──────────────────> listener ──> session wake / cold resume
+                              |
+                              +── core NATS role lane ────────> listener arbitration ──> current role holder
 ```
 
 The standalone `cmd/intake-receiver` is the public storage boundary for GitHub and Slack webhooks.
-It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies above 512 KiB in `envoy_intake_bodies` before publishing their receipts.
-`internal/intake/delivery` is the shared receipt codec and `internal/intake/bodies` owns whole-body puts and two-purge deletes.
-`topology.Intake` declares the stores and processor route durables. Receiver startup checks those values through `internal/intake/stores` but creates nothing.
-The listener's existing webhook routes remain available until ingress moves to the receiver.
+It verifies signatures and stores the original body, selected headers and arrival time in the cloud queue before it acknowledges delivery.
+The listener reads CI events and other events independently, then signs each stored delivery with its current secret before passing it to the existing webhook handler.
+Both the queued and direct HTTP routes share handled delivery IDs when queue reading is enabled.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
 ## Core pieces
@@ -2525,7 +2524,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
 | `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane`, `role_service` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
-| `envoy.jetstream_api_error` | all four | `family`, `code`, `caller` |
+| `envoy.jetstream_api_error` | listener, Dispatch, role service, daemon | `family`, `code`, `caller` |
 
 ### Delivery outcomes
 
@@ -2702,7 +2701,7 @@ A route can have lines from more than one pass, so a count counts each pair of e
 
 ### JetStream API errors
 
-Each site in the listener, Dispatch, the intake receiver, the role service or the daemon that handles a JetStream API answer writes one `envoy.jetstream_api_error` line for an answer that carries an error code a server sent.
+Each site in the listener, Dispatch, the role service or the daemon that handles a JetStream API answer writes one `envoy.jetstream_api_error` line for an answer that carries an error code a server sent.
 It writes it through `eventline.APIError`, which takes the caller's name, the API family and the answer, or through `eventline.APIErrorCode`, with the code the caller decoded from a raw request's answer.
 `family` is the request's subject after `$JS.API.` up to its stream or consumer name (`CONSUMER.INFO`, `STREAM.MSG.GET`), `code` the error code (10014 for a missing consumer) and `caller` the function that handled the answer, as `census -jsapi` names it ("The tools that check the lines", below).
 A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `KeyValue.StreamGone`'s reads.
@@ -2737,7 +2736,7 @@ Log Analytics is not enabled on that bucket, as read on 2026-12-21, so the measu
 That is more than one mark and process-record interval on each side, so a kept mark or record after the day bounds each lifetime's tail at the day's end, and the last one before the day shows a loss at its start.
 The measurement runs the query files over the copy, and does not page the entries out through `entries.list`, which allows 60 requests a minute for a project and is not meant for reads of this size.
 It makes such a copy of the empty-instance count's day too, where that day is not the measured day ("Census records", below).
-The measurement reads the production deployment alone, where the intake receiver is not deployed, so the listener's webhook lines are the ones read there.
+The measurement reads the production deployment alone.
 
 ### Volume
 
