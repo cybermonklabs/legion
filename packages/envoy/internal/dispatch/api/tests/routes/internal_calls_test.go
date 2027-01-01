@@ -60,13 +60,13 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/issues/{issue}/workflow"}
 		}},
 		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
-			row.Versions, row.Pattern = core.OnlyInternal, ""
+			row.Versions, row.Pattern = routing.OnlyInternal, ""
 		}},
 		{"a row with cases at an address that names no program", workflow, "GET /api/internal/made-up-workflows/{key} names no program", func(row *core.RouteRow) {
 			entry := *row
-			entry.Versions, entry.Internal = core.OnlyV2, core.InternalAddress{}
+			entry.Versions, entry.Internal = routing.OnlyV2, core.InternalAddress{}
 			*row = core.RouteRow{
-				Method: entry.Method, Pattern: "/made-up-workflows/{key}", Versions: core.OnlyV2, Internal: core.InternalAddress{Pattern: "/made-up-workflows/{key}"},
+				Method: entry.Method, Pattern: "/made-up-workflows/{key}", Versions: routing.OnlyV2, Internal: core.InternalAddress{Pattern: "/made-up-workflows/{key}"},
 				Query: entry.Query, Shape: entry.Shape, Refusals: entry.Refusals, Cases: core.Cases{"workflow": {Entry: entry}},
 			}
 		}},
@@ -104,7 +104,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	var table []core.ApiRouteForTest
 	moved := map[string]string{}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		if row.Versions == core.OnlyInternal || row.CallerIntrospection {
+		if row.Versions == routing.OnlyInternal || row.CallerIntrospection {
 			continue
 		}
 		row.Internal = core.InternalAddress{Programs: []core.Program{"a program of the test"}, Method: otherMethod[row.Method], Pattern: respelled(row.Pattern)}

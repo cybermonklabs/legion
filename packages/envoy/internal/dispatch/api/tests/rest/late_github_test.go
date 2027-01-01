@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,7 +56,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 				apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.TwoChecks)
 				path = "/repos/" + repo + "/commits/" + apitest.HeadCommit
 				rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 				})
 				target = "/api/v2/issues/" + rig.Issue.Key + "/results"
 				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
@@ -156,7 +157,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 			document := apitest.UploadDocument(t, rig.Handler, issue, "verification.md", apitest.TwoChecks).Artifact.ID
 			commit := "/repos/acme/widgets/commits/" + apitest.HeadCommit
 			rig.Github.Answer(http.MethodGet, commit, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 			})
 			write := func() *http.Request {
 				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "")
