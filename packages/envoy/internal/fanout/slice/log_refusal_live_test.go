@@ -46,7 +46,7 @@ func reopenings(logs *logtest.Recorder, slice int) []error {
 func TestARefusedPullOfItsLogReaderReachesTheSlice(t *testing.T) {
 	// Not parallel: it captures the process's default logger (logtest.SetDefault).
 	pull := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + topology.FanoutLogReaderName(rigSlice)
-	rig := newRigWith(t, fmt.Sprintf("authorization { users: [{user: admin, password: admin}, {user: slice, password: slice, permissions: {publish: {deny: [%q]}}}] }\nno_auth_user: admin\n", pull))
+	rig := newRigWith(t, fmt.Sprintf("authorization { users: [{user: admin, password: admin}, {user: slice, password: slice, permissions: {publish: {deny: [%q, %q]}}}] }\nno_auth_user: admin\n", pull, "$JS.API.CONSUMER.RESET."+bus.Stream+"."+topology.FanoutLogReaderName(rigSlice)))
 	rig.begun()
 	refused := testnats.Connect(t, rig.cluster.URL(), nats.UserInfo("slice", "slice"))
 	t.Cleanup(refused.Close)
