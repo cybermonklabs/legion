@@ -55,7 +55,7 @@ func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t 
 				h.wantState(StateFailed)
 				h.wantCalls("Spawn", start+1)
 				got := h.claim()
-				ranOut := strings.HasPrefix(got.Failure, LaunchFailuresRanOut+": ")
+				ranOut := strings.HasPrefix(got.Failure, "launch failures ran out: ")
 				switch {
 				case !strings.Contains(got.Failure, "charged no launch failure"):
 					t.Fatalf("after start %d the claim fails with %q, want the system prompt too large to launch", start, got.Failure)
@@ -64,7 +64,7 @@ func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t 
 						"the start counts toward the launch budget of %d, which is not spent yet", start, got.Failure, got.Budgets, start, rootRestartLimit)
 				case tc.counts && start == rootRestartLimit && (!ranOut || got.Budgets != (Budgets{LaunchFailures: start})):
 					t.Fatalf("after start %d the claim fails with %q and budgets %+v, want %q and then the refusal, with %d launch failures: "+
-						"the starts spent the launch budget of %d", start, got.Failure, got.Budgets, LaunchFailuresRanOut+": ", start, rootRestartLimit)
+						"the starts spent the launch budget of %d", start, got.Failure, got.Budgets, "launch failures ran out: ", start, rootRestartLimit)
 				case !tc.counts && (ranOut || got.Budgets != (Budgets{})):
 					t.Fatalf("after start %d the claim fails with %q and budgets %+v, want the refusal alone and nothing charged: this start counts nothing",
 						start, got.Failure, got.Budgets)
@@ -87,14 +87,14 @@ func TestARootArchitectsFailureAfterReadyCountsUnlessItsRunStayedUpForTheWindow(
 		up     time.Duration
 		ranOut bool
 	}{
-		{name: "the second run stayed up past the window: the count starts over", up: launchFailureWindow + time.Minute},
-		{name: "the second run failed inside the window: the failure counts", up: launchFailureWindow - time.Minute, ranOut: true},
+		{name: "the second run stayed up past the window: the count starts over", up: 61 * time.Minute},
+		{name: "the second run failed inside the window: the failure counts", up: 59 * time.Minute, ranOut: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := workingClaimOf(t, rootClaim(), func(d *Deps) { d.Limits.LaunchFailures = 1 })
 			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
-			if got := h.claim(); got.State != StateFailed || BudgetRanOut(got.Failure) || !strings.Contains(got.Failure, "a provider error that cannot clear") {
+			if got := h.claim(); got.State != StateFailed || !strings.HasPrefix(got.Failure, "a provider error that cannot clear ended ") {
 				t.Fatalf("premise: the first failure leaves the claim %s with failure %q and budgets %+v, want it failed for the provider error alone",
 					got.State, got.Failure, got.Budgets)
 			}
@@ -116,9 +116,9 @@ func TestARootArchitectsFailureAfterReadyCountsUnlessItsRunStayedUpForTheWindow(
 				t.Fatalf("the second failure, %v after ready, leaves the claim %s with failure %q, want it failed for the provider error",
 					tc.up, got.State, got.Failure)
 			}
-			if ranOut := strings.HasPrefix(got.Failure, LaunchFailuresRanOut+": "); ranOut != tc.ranOut {
+			if ranOut := strings.HasPrefix(got.Failure, "launch failures ran out: "); ranOut != tc.ranOut {
 				t.Fatalf("the second failure, %v after ready with a window of %v, leaves the claim failed with %q and budgets %+v, want its "+
-					"launch failures ran out %v", tc.up, launchFailureWindow, got.Failure, got.Budgets, tc.ranOut)
+					"launch failures ran out %v", tc.up, time.Hour, got.Failure, got.Budgets, tc.ranOut)
 			}
 			if tc.ranOut {
 				return
