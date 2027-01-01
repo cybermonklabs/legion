@@ -615,9 +615,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.StagingGitHub.FailedTargets(t.Context(), "acme/bot-failed-targets", mergebot.GroupRun{ID: 23, Attempt: 1})
 		}},
 		{"merge_bot_event_runs", "the merge bot's read of a staging commit's push runs (Bot.StagingGitHub.EventRuns)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent)
+			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent, "automation/merge-bot/x/1")
 		}},
-		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run where the CI record lacks it (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
+		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.EventRun(t.Context(), "acme/bot-event-run", fmt.Sprintf("%040d", 26), mergebot.StagingRunEvent, 26)
 		}},
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
@@ -751,9 +751,9 @@ func (k *gitHubCallKinds) total() int64 {
 
 type censusStagingReads struct{ mergebot.StagingReads }
 
-func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
-	if repo != stagingRepo || sha != stagingSHA || event != mergebot.StagingRunEvent {
-		return nil, fmt.Errorf("unexpected staging run read: %s %s %s", repo, sha, event)
+func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
+	if repo != stagingRepo || sha != stagingSHA || event != mergebot.StagingRunEvent || ref != stagingRef && ref != "" {
+		return nil, fmt.Errorf("unexpected staging run read: %s %s %s %s", repo, sha, event, ref)
 	}
 	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "failure"}, Branch: stagingRef}}, nil
 }
@@ -762,7 +762,7 @@ func (c censusStagingReads) EventRun(ctx context.Context, repo, sha, event strin
 	if run != stagingRun {
 		return nil, fmt.Errorf("unexpected staging run read: run %d", run)
 	}
-	return c.EventRuns(ctx, repo, sha, event)
+	return c.EventRuns(ctx, repo, sha, event, "")
 }
 
 func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]mergebot.RunJob, error) {

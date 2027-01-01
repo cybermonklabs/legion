@@ -731,8 +731,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-// ReleasesWithCoveredFiles names, inside a sentence, the releases that still hold the files that this build's baseline covers.
-const ReleasesWithCoveredFiles = "legion-envoy-v80.1.0, or a later release before this one,"
+// ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
+// that copies the delivery state of older events, which migration 20270101185000 requires.
+const ReleasesWithCoveredFiles = "legion-envoy-v90.0.0"
 
 // MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
 // build's baseline covers and it holds no file of, and which releases to run on it first.
@@ -741,7 +742,7 @@ func MissingCoversRefusal(missing []int) string {
 }
 
 func coveredRefusal(what string) string {
-	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build and event_delivery_rollout.seeded is true, then this build", what, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
