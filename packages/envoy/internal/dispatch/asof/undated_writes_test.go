@@ -42,7 +42,7 @@ func TestAnAskWhoseWordingNoRecordDatesHasItsWordingUnknownAtTheCut(t *testing.T
 			Options: withIDs, Multiple: wording.Multiple, Urgency: wording.Urgency, State: state, CreatedAt: made}
 	}
 	opened := func(id string, wording model.AskEditPrevious, at string) {
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(worded(id, "open", wording), model.ReferenceChanges{}, ""), when(t, at))
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskOpenedEventPayload(worded(id, "open", wording), model.ReferenceChanges{}, ""), when(t, at))
 	}
 	answered := func(id string, wording model.AskEditPrevious, at string) {
 		w.event(issueOwned(key), "ask.answered", alice, model.NewAskEventPayload(worded(id, "answered", wording), model.ReferenceChanges{}, ""), when(t, at))
@@ -216,7 +216,7 @@ func TestAnAnchorBlockABackfillPinnedIsUnknownAtTheCut(t *testing.T) {
 			id, key, w.encode(alice), w.encode(anchor(row)), made)
 		opened := model.Ask{ID: id, IssueKey: &key, Author: alice, Kind: "question", Question: "Ship it?",
 			Options: []model.AskOption{}, Urgency: "med", State: "open", CreatedAt: made, Anchor: anchor(created)}
-		w.event(issueOwned(key), "ask.opened", alice, model.NewAskEventPayload(opened, model.ReferenceChanges{}, ""), made)
+		w.event(issueOwned(key), "ask.opened", alice, model.NewAskOpenedEventPayload(opened, model.ReferenceChanges{}, ""), made)
 		for _, event := range events {
 			resolved := opened
 			resolved.State, resolved.Anchor = "resolved", anchor(event.blockID)

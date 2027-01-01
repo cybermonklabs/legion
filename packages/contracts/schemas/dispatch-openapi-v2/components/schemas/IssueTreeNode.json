@@ -216,6 +216,9 @@
       ],
       "type": "string"
     },
+    "withdrawn_answer": {
+      "$ref": "#/components/schemas/IssueTreeWithdrawnAnswer"
+    },
     "withdrawn_at": {
       "format": "date-time",
       "type": "string"

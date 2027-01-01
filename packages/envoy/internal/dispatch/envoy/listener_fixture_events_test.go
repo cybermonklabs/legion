@@ -204,7 +204,7 @@ func eventPayloadTypes() map[string]reflect.Type {
 	return map[string]reflect.Type{
 		"access_group.changed": reflect.TypeFor[model.AccessGroupEventPayload](), "artifact.approved": reflect.TypeFor[model.ArtifactReviewEventPayload](),
 		"artifact.changes_requested": reflect.TypeFor[model.ArtifactReviewEventPayload](), "artifact.human_edited": reflect.TypeFor[model.ArtifactHumanEditedEventPayload](),
-		"ask.anchor_refreshed": ask, "ask.asked_of": ask, "ask.handed_back": ask, "ask.opened": ask, "ask.resolved": ask,
+		"ask.anchor_refreshed": ask, "ask.asked_of": ask, "ask.handed_back": ask, "ask.opened": reflect.TypeFor[model.AskOpenedEventPayload](), "ask.resolved": ask,
 		"ask.answered": reflect.TypeFor[model.AskAnsweredEventPayload](), "ask.edited": reflect.TypeFor[model.AskEditEventPayload](),
 		"ask.follower_added": reflect.TypeFor[model.AskFollowerEventPayload](), "ask.follower_removed": reflect.TypeFor[model.AskFollowerEventPayload](),
 		"ask.rewriting": reflect.TypeFor[model.AskRewriteEventPayload](), "ask.rewrite_failed": reflect.TypeFor[model.AskRewriteEventPayload](),

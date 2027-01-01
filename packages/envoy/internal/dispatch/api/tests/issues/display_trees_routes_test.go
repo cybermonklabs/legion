@@ -165,6 +165,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
+	{Row: displaymodel.IssueTreeWithdrawnAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
+	{Row: displaymodel.IssueTreeWithdrawnAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: model.GraphNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: ownNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.BlockPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: pinnedNodeMode, Reads: "the references reads", Only: nil},

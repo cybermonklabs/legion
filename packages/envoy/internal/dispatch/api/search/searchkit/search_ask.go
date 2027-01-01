@@ -219,8 +219,9 @@ func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, tr
 	}
 	answers := given()
 	for _, id := range items.asksResolved {
-		if history := answers[id]; len(history) > 0 {
-			items.hits[[2]string{"ask", id}].Ask.Answer = texttrees.NewAskAnswer(&history[len(history)-1], trees)
+		history := answers[id]
+		if last := len(history) - 1; last >= 0 && history[last].WithdrawnAt == nil {
+			items.hits[[2]string{"ask", id}].Ask.Answer = texttrees.NewAskAnswer(&history[last], trees)
 		}
 	}
 	return nil

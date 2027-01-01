@@ -544,7 +544,7 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 			t.Errorf("cursor %q parses to %+v (%v), want %+v", position.Cursor(), parsed, err, position)
 		}
 	}
-	for _, legacy := range []string{"0.0", "41.1797735845678901", "41.1797735845678901.1797735785678901"} {
+	for _, legacy := range []string{"0.0", "41.1797735845678901", "41.1797735845678901.1797735785678901", "r1:41.1797735845678901"} {
 		if parsed, err := ParseCursor(legacy); !errors.Is(err, ErrCursorStale) {
 			t.Errorf("legacy cursor %q parses to %+v (%v), want ErrCursorStale", legacy, parsed, err)
 		}
@@ -552,7 +552,8 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 	for _, malformed := range []string{
 		"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5",
 		"9223372036854775808.5", "41.9223372036854775808", "41.5.9223372036854775808",
-		"r1:", "r1:41", "r1:01.5", "r1:41.x", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
+		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5",
+		"r2:41.x", "r2:01.5", "r2:41.5.6.7", "r3:41.5",
 		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
 	} {
 		if parsed, err := ParseCursor(malformed); !errors.Is(err, ErrCursorMalformed) {

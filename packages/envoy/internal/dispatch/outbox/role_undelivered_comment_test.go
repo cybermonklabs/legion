@@ -252,7 +252,7 @@ func projectDocumentAnswer(t *testing.T, rig *roleRig, role string) (event int64
 	}
 	appendEvent(t, rig.database, rig.broker, model.Event{
 		ArtifactID: new(documentID), Type: "ask.opened", Actor: asker,
-		Payload: model.NewAskEventPayload(model.Ask{
+		Payload: model.NewAskOpenedEventPayload(model.Ask{
 			ID: askID, ArtifactID: new(documentID), Author: asker, Question: question, State: "open",
 		}, model.ReferenceChanges{}, ""),
 	})

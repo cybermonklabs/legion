@@ -141,14 +141,14 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		Options: []model.AskOption{{Label: "Yes"}, {Label: "No"}}, Urgency: "med", State: "open", Kind: "question",
 		CreatedAt: time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC),
 	}
-	opened := model.NewAskEventPayload(ask, model.ReferenceChanges{}, "")
+	opened := model.NewAskOpenedEventPayload(ask, model.ReferenceChanges{}, "")
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
 	broker := NewBroker()
-	unopened := opened
+	unopened := opened.AskEventPayload
 	unopened.ID = "6f9619ff-8b86-4d11-b42d-00c04fc964fe"
 	var event, after, refreshed, refreshedUnopened model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -158,7 +158,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		if err := broker.QueueAppend(b, model.PlanRecorded.New(model.Event{IssueKey: new("DA-1")}, alice, model.PlanRecordedEventPayload{}), func(written model.Event) { after = written }); err != nil {
 			return err
 		}
-		if err := broker.QueueAppend(b, model.AskAnchorRefreshed.New(model.Event{IssueKey: new("DA-1")}, alice, opened), func(written model.Event) { refreshed = written }); err != nil {
+		if err := broker.QueueAppend(b, model.AskAnchorRefreshed.New(model.Event{IssueKey: new("DA-1")}, alice, opened.AskEventPayload), func(written model.Event) { refreshed = written }); err != nil {
 			return err
 		}
 		return broker.QueueAppend(b, model.AskAnchorRefreshed.New(model.Event{IssueKey: new("DA-1")}, alice, unopened), func(written model.Event) { refreshedUnopened = written })
@@ -171,7 +171,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	if after.ID <= event.ID {
 		t.Fatalf("the event after has id %d, not after the ask's %d", after.ID, event.ID)
 	}
-	want := opened
+	want := opened.AskEventPayload
 	want.OpenedEventID = &event.ID
 	encoded, err := json.Marshal(want)
 	if err != nil {
@@ -192,7 +192,7 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		_ = database.Pool.QueryRow(ctx, `select payload::text from events where id = $1`, event.ID).Scan(&stored)
 		t.Errorf("stored payload differs from the old encoding:\n stored %s\n want   %s", stored, encoded)
 	}
-	carried, ok := event.Payload.(model.AskEventPayload)
+	carried, ok := event.Payload.(model.AskOpenedEventPayload)
 	if !ok || carried.OpenedEventID == nil || *carried.OpenedEventID != event.ID {
 		t.Fatalf("the appended event carries payload %#v, want the ask's payload naming its own id %d", event.Payload, event.ID)
 	}
@@ -428,7 +428,7 @@ func TestOwnerAppendsKeepSpecializedPayloadsAtTheirInputPositions(t *testing.T) 
 	}
 	broker := NewBroker()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	ask := model.NewAskEventPayload(model.Ask{
+	ask := model.NewAskOpenedEventPayload(model.Ask{
 		ID: "00000000-0000-4000-8000-000000000001", IssueKey: new("PP-1"), Question: "Ship it?", Author: alice,
 	}, model.ReferenceChanges{}, "")
 	planned := []model.Event{
@@ -466,7 +466,7 @@ func TestOwnerAppendsKeepSpecializedPayloadsAtTheirInputPositions(t *testing.T) 
 			t.Fatalf("event %d = id %d seq %d type %s, want seq %d type %s in increasing id order", index, event.ID, event.Seq, event.Type, index+1, planned[index].Type)
 		}
 	}
-	opened := written[1].Payload.(model.AskEventPayload)
+	opened := written[1].Payload.(model.AskOpenedEventPayload)
 	if opened.OpenedEventID == nil || *opened.OpenedEventID != written[1].ID {
 		t.Fatalf("opened payload identity = %v, want %d", opened.OpenedEventID, written[1].ID)
 	}

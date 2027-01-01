@@ -195,9 +195,13 @@ func askFollowersShadow(cut string) string {
 				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
 			from (
 				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
-				from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
-					and ev.payload->'author'->>'kind' = 'session'
+				from (
+					select opening.id, opening.created_at, opening.payload
+					from (` + askEvents("a.id") + `) opening
+					where opening.type = 'ask.opened' and opening.created_at <= ` + cut + `
+					order by opening.id limit 1
+				) ev
+				where ev.payload->'author'->>'kind' = 'session'
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c

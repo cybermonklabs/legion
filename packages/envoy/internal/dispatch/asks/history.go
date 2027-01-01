@@ -118,17 +118,26 @@ func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, i
 // QueueAnswersUnchecked queues the read of the answers that each of the asks was ever given, the first
 // one first. The function it returns gives them once the batch has run.
 func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func() map[string][]model.AskAnswer {
-	const columns = `e.payload->>'id', e.payload->'answer', e.id`
+	const columns = `e.payload->>'id', e.payload->'answer', e.id,
+		(select w.withdrawn_at from withdrawals w where w.ask_id = e.payload->>'id'
+		  and w.answerer = e.payload->'answer'->>'user'
+		  and w.answered_at = (e.payload->'answer'->>'at')::timestamptz)`
 	from, filter := eventsSource(ctx)
-	statement := rows.AnswerEvents(columns, from, filter)
+	withdrawals := `withdrawals as materialized (
+		select e.payload->>'id' as ask_id, e.payload->'withdrawn_answer'->>'user' as answerer,
+		       (e.payload->'withdrawn_answer'->>'at')::timestamptz as answered_at, min(e.created_at) as withdrawn_at
+		from ` + from + `
+		where e.type = 'ask.opened' and e.payload ? 'withdrawn_answer' and ` + filter + `
+		group by 1, 2, 3
+	)
+	`
+	statement := `with ` + withdrawals + rows.AnswerEvents(columns, from, filter)
 	if _, atCut := asof.CutFrom(ctx); !atCut {
-		statement = `
-		with answer_events as materialized (
+		statement = `with answer_events as materialized (
 			select e.id, e.type, e.payload, e.actor
 			from events e
 			where e.type = 'ask.answered' and ` + filter + `
-		)
-		` + rows.AnswerEvents(columns, `answer_events e`, `true`)
+		), ` + withdrawals + rows.AnswerEvents(columns, `answer_events e`, `true`)
 	}
 	type answered struct {
 		answer model.AskAnswer
@@ -138,50 +147,25 @@ func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func
 		var askID string
 		var encoded []byte
 		var given answered
-		if err := row.Scan(&askID, &encoded, &given.event); err != nil {
+		var withdrawnAt *time.Time
+		if err := row.Scan(&askID, &encoded, &given.event, &withdrawnAt); err != nil {
 			return "", answered{}, fmt.Errorf("scan ask answer: %w", err)
 		}
 		if err := json.Unmarshal(encoded, &given.answer); err != nil {
 			return "", answered{}, fmt.Errorf("decode ask answer: %w", err)
 		}
+		if withdrawnAt != nil {
+			given.answer.WithdrawnAt = new(withdrawnAt.UTC())
+		}
 		return askID, given, nil
-	})
-	type answerKey struct {
-		user string
-		at   time.Time
-	}
-	type withdrawal struct {
-		answerKey
-		withdrawnAt time.Time
-	}
-	withdrawals := queueEach(b, "ask answer withdrawals", `
-		select e.payload->>'id', e.payload->'withdrawn_answer'->>'user',
-		       (e.payload->'withdrawn_answer'->>'at')::timestamptz, min(e.created_at)
-		from `+from+`
-		where e.type = 'ask.opened' and e.payload ? 'withdrawn_answer' and `+filter+`
-		group by 1, 2, 3
-	`, ids, func(row pgx.Row) (string, withdrawal, error) {
-		var askID string
-		var one withdrawal
-		err := row.Scan(&askID, &one.user, &one.answerKey.at, &one.withdrawnAt)
-		one.answerKey.at = one.answerKey.at.UTC()
-		return askID, one, err
 	})
 	return func() map[string][]model.AskAnswer {
 		answers := make(map[string][]model.AskAnswer, len(given))
 		for askID, all := range given {
-			marked := make(map[answerKey]time.Time, len(withdrawals[askID]))
-			for _, one := range withdrawals[askID] {
-				marked[one.answerKey] = one.withdrawnAt.UTC()
-			}
 			slices.SortFunc(all, func(a, b answered) int { return cmp.Compare(a.event, b.event) })
 			answers[askID] = make([]model.AskAnswer, len(all))
 			for index := range all {
-				answer := all[index].answer
-				if at, ok := marked[answerKey{user: answer.User, at: answer.At.UTC()}]; ok {
-					answer.WithdrawnAt = &at
-				}
-				answers[askID][index] = answer
+				answers[askID][index] = all[index].answer
 			}
 		}
 		return answers

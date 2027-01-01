@@ -18353,7 +18353,14 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("reads the targeted ask, its reply thread, from a Dispatch ask reference", async () => {
+  test.each([false, true])("reads ask history (withdrawn = %s)", async (withdrawn) => {
+    const answer = {
+      user: "sami",
+      selected: ["JSON"],
+      text: "Ship JSON.",
+      at: "2026-09-09T00:00:00Z",
+    };
+    const withdrawnAt = "2026-09-09T00:01:00Z";
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -18372,13 +18379,8 @@ describe("executeDispatchTool", () => {
             multiple: false,
             urgency: "high",
             anchor: null,
-            state: "answered",
-            answer: {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
+            state: withdrawn ? "open" : "answered",
+            answer: withdrawn ? null : answer,
             created_at: "2026-09-09T00:00:00Z",
           },
           replies: [
@@ -18402,12 +18404,7 @@ describe("executeDispatchTool", () => {
               text: null,
               at: "2026-09-08T23:58:00Z",
             },
-            {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
+            withdrawn ? { ...answer, withdrawn_at: withdrawnAt } : answer,
           ],
         });
       }
@@ -18468,14 +18465,15 @@ describe("executeDispatchTool", () => {
         "Options:",
         "- JSON API — Use the HTTP API.",
         "- MCP API",
-        "State: answered",
+        `State: ${withdrawn ? "open" : "answered"}`,
         "Ask id: aaaaaaaa-0000-4000-8000-000000000042",
         "Answer:",
-        "- By: sami",
-        "- Selected: JSON",
-        "- Text: Ship JSON.",
+        ...(withdrawn ? ["- none"] : ["- By: sami", "- Selected: JSON", "- Text: Ship JSON."]),
         "Earlier answers:",
         "- 2026-09-08T23:58:00Z · sami · MCP API",
+        ...(withdrawn
+          ? [`- ${answer.at} · sami · JSON - Ship JSON. · Withdrawn at ${withdrawnAt}`]
+          : []),
         "Replies:",
         "comment-1 · user sami",
         "Body: JSON, please.",
@@ -23001,7 +22999,8 @@ describe("executeDispatchTool", () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
-    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+    const markedAskID = "6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+    const markedAsk = `dispatch://DSP-42/ask/${markedAskID}`;
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -23045,11 +23044,18 @@ describe("executeDispatchTool", () => {
           {
             seq: 4,
             type: "ask.answered",
+            issue_key: "DSP-42",
             actor: { kind: "user", id: "sami" },
             created_at: "2026-09-09T00:04:00Z",
             payload: {
+              id: markedAskID,
               question: releaseQuestion,
-              answer: { selected: ["Keep the limits"], text: "No, trim the asks." },
+              answer: {
+                user: "sami",
+                at: "2026-09-09T00:04:00Z",
+                selected: ["Keep the limits"],
+                text: "No, trim the asks.",
+              },
               previous_answer: { selected: ["Trim the asks"], text: null },
             },
           },
@@ -23151,6 +23157,40 @@ describe("executeDispatchTool", () => {
               ],
             },
           },
+          {
+            seq: 16,
+            type: "ask.opened",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:16:00Z",
+            payload: {
+              id: markedAskID,
+              question: releaseQuestion,
+              withdrawn_answer: {
+                user: "sami",
+                selected: ["Keep the limits"],
+                text: "No, trim the asks.",
+                at: "2026-09-09T00:04:00Z",
+              },
+            },
+          },
+          {
+            seq: 17,
+            type: "ask.answered",
+            issue_key: "DSP-42",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:04:00Z",
+            payload: {
+              id: "other-ask",
+              question: "Which port?",
+              answer: {
+                user: "sami",
+                at: "2026-09-09T00:04:00Z",
+                selected: ["443"],
+                text: null,
+              },
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -23173,7 +23213,7 @@ describe("executeDispatchTool", () => {
         "Events:",
         `- #2 comment.created · user sami · 2026-09-09T00:02:00Z · Looks good. ${"x".repeat(108)}…`,
         `- #3 ask.opened · session s1 · 2026-09-09T00:03:00Z · ${releaseQuestion}`,
-        `- #4 ask.answered · user sami · 2026-09-09T00:04:00Z · ${releaseQuestion} -> Keep the limits - No, trim the asks. (was: Trim the asks)`,
+        `- #4 ask.answered ${markedAsk} · user sami · 2026-09-09T00:04:00Z · ${releaseQuestion} -> Keep the limits - No, trim the asks. (was: Trim the asks) (withdrawn at 2026-09-09T00:16:00Z)`,
         "- #5 artifact.version · session s1 · 2026-09-09T00:05:00Z · spec.md v3: Record D1",
         "- #6 issue.updated · user sami · 2026-09-09T00:06:00Z · status in_progress",
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
@@ -23185,6 +23225,8 @@ describe("executeDispatchTool", () => {
         `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
         `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
         `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
+        `- #16 ask.opened ${markedAsk} · user sami · 2026-09-09T00:16:00Z · ${releaseQuestion} (withdrawn answer: Keep the limits - No, trim the asks.)`,
+        "- #17 ask.answered dispatch://DSP-42/ask/other-ask · user sami · 2026-09-09T00:04:00Z · Which port? -> 443",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

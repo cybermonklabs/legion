@@ -238,6 +238,8 @@ func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model
 	}
 	event := model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: ask}}
 	switch eventType {
+	case model.AskOpened.Type():
+		event.Payload = model.AskOpenedEventPayload{AskEventPayload: model.AskEventPayload{Ask: ask}}
 	case model.AskAnswered.Type():
 		event.Payload = model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: ask}}
 	case model.AskEdited.Type():

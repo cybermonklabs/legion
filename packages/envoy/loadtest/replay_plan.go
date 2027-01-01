@@ -53,6 +53,7 @@ const (
 	rkResolve       = "resolve"
 	rkAskOpen       = "ask-open"
 	rkAskAnswer     = "ask-answer"
+	rkAskWithdraw   = "ask-withdraw"
 	rkAskResolve    = "ask-resolve"
 	rkClaim         = "claim"
 	rkCommentDelete = "comment-delete"
@@ -231,6 +232,8 @@ type replayArg struct {
 
 type replayPrevEditedAt struct{}
 
+type replayAnswerAt struct{}
+
 type replayDocToken struct{}
 
 type replayFile struct {
@@ -262,6 +265,7 @@ type replayAction struct {
 	Write                                   bool
 	EventID                                 int64
 	Doc                                     string
+	Ask                                     string
 	Stages                                  [][]*replayReq
 	QuoteSub, EditDiff, EditSub, ContentSub bool
 	text                                    string
@@ -359,6 +363,7 @@ type replayPlanner struct {
 	specDefault   int
 	threadDoc     map[string]string
 	askDoc        map[string]string
+	askRevisions  map[replayRef]bool
 	messages      map[string]bool
 }
 
@@ -373,6 +378,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		issueComments: map[string][]string{}, snap: map[string]map[string]json.RawMessage{}, stateIssue: map[string]*replayIssue{},
 		claim: map[string]*replayActor{}, firstSize: map[string]int{}, bornAt: map[string]time.Duration{},
 		threadDoc: map[string]string{}, askDoc: map[string]string{}, messages: map[string]bool{},
+		askRevisions: map[replayRef]bool{},
 	}
 	pl.key = func(k string) bool { return keepIssue(o.rngSeed, k, o.rate) && (o.keys == nil || o.keys[k]) }
 	kept := map[string]bool{}
@@ -711,11 +717,27 @@ type rpAsk struct {
 	BlockArtifact *struct {
 		ID string `json:"id"`
 	} `json:"block_artifact"`
-	Answer     *replayAskAnswer `json:"answer"`
-	Resolution *struct {
+	Answer          *replayAskAnswer `json:"answer"`
+	PreviousAnswer  *replayAskAnswer `json:"previous_answer"`
+	WithdrawnAnswer *replayAskAnswer `json:"withdrawn_answer"`
+	Resolution      *struct {
 		Kind   string `json:"kind"`
 		Reason string `json:"reason"`
 	} `json:"resolution"`
+}
+
+func askRevisionRef(id string, answer *replayAskAnswer) (replayRef, bool) {
+	if answer == nil || answer.At.IsZero() {
+		return replayRef{}, false
+	}
+	return replayRef{Kind: "ask-answer-at", Logged: id + "/" + answer.At.UTC().Format(time.RFC3339Nano)}, true
+}
+
+func (pl *replayPlanner) replayedAnswerAt(id string, answer *replayAskAnswer) any {
+	if ref, ok := askRevisionRef(id, answer); ok && pl.askRevisions[ref] {
+		return ref
+	}
+	return replayAnswerAt{}
 }
 
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
@@ -1083,11 +1105,29 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			return nil, "", err
 		}
 		askParams := map[string]replayArg{"id": refArg(replayRef{idAsk, a.ID})}
+		act.Ask = a.ID
+		readAsk := func(who string) *replayReq {
+			return &replayReq{Method: "GET", Path: "/api/v2/asks/{id}", Params: askParams, Person: who, ReadsBase: true}
+		}
 		if a.BlockID != nil && a.BlockArtifact != nil {
 			pl.askDoc[a.ID] = a.BlockArtifact.ID
 		}
 		switch ev.Type {
 		case evAskOpened:
+			if a.WithdrawnAnswer != nil {
+				act.Kind = rkAskWithdraw
+				act.Doc = pl.askDoc[a.ID]
+				who := a.WithdrawnAnswer.User
+				if who == "" {
+					who = person
+				}
+				act.Stages = [][]*replayReq{
+					{readAsk(who)},
+					{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who,
+						Body: map[string]any{"state": "open", "expected_answer_at": pl.replayedAnswerAt(a.ID, a.WithdrawnAnswer)}}},
+				}
+				break
+			}
 			act.Kind = rkAskOpen
 			options := make([]any, 0, len(a.Options))
 			for _, o := range a.Options {
@@ -1113,10 +1153,15 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 					body["text"] = *a.Answer.Text
 				}
 			}
-			act.Stages = [][]*replayReq{
-				{{Method: "GET", Path: "/api/v2/asks/{id}", Params: askParams, Person: who}},
-				{{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who, Body: body}},
+			if a.PreviousAnswer != nil {
+				body["expected_answer_at"] = pl.replayedAnswerAt(a.ID, a.PreviousAnswer)
 			}
+			write := &replayReq{Method: "PUT", Path: "/api/v2/asks/{id}/state", Params: askParams, Person: who, Body: body}
+			if revision, ok := askRevisionRef(a.ID, a.Answer); ok && !pl.askRevisions[revision] {
+				write.Produces = []replayProduce{{Ref: revision, Field: "answer.at"}}
+				pl.askRevisions[revision] = true
+			}
+			act.Stages = [][]*replayReq{{readAsk(who)}, {write}}
 			act.Doc = pl.askDoc[a.ID]
 		default:
 			act.Kind = rkAskResolve

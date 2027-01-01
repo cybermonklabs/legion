@@ -42,7 +42,9 @@ export function askSummary(
   asOf?: string
 ): string {
   const answer = ask.answer;
-  const earlierAnswers = (answers ?? []).slice(0, -1);
+  const earlierAnswers = (answers ?? []).filter(
+    (earlier) => earlier.user !== answer?.user || earlier.at !== answer?.at
+  );
   const parts = askPartEdges(ask, incoming);
   const partRef = (id: string) => `${askRef}#b-${encodeBlockId(id)}`;
   const chain = (replies ?? []).flatMap((reply) => [
@@ -87,7 +89,7 @@ export function askSummary(
           "Earlier answers:",
           ...earlierAnswers.map(
             (earlier) =>
-              `- ${earlier.at} · ${actorActText(earlier.user, earlier.act)} · ${askAnswerText(earlier)}`
+              `- ${earlier.at} · ${actorActText(earlier.user, earlier.act)} · ${askAnswerText(earlier)}${earlier.withdrawn_at === undefined ? "" : ` · Withdrawn at ${earlier.withdrawn_at}`}`
           ),
         ]),
     ...(ask.resolution === undefined

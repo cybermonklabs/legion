@@ -55,6 +55,21 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 	}
 }
 
+func TestAskWithdrawalIsTypedOnlyOnAnOpening(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"id":"ask-1","withdrawn_answer":{"user":"alice","selected":["Ship"],"text":null}}`)
+	for _, kind := range []string{"ask.opened", "ask.answered", "ask.edited", "ask.resolved"} {
+		payload, err := DecodeEventPayload(kind, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		typed := DecodedEventPayload(Event{Type: kind, Payload: payload})
+		if got, want := StoredPayloadMembers(typed)["withdrawn_answer"] != nil, kind == "ask.opened"; got != want {
+			t.Errorf("%s typed payload carries withdrawn_answer = %t, want %t", kind, got, want)
+		}
+	}
+}
+
 func TestDeployWrittenHoldsEachStoredMemberOfADeploy(t *testing.T) {
 	t.Parallel()
 	answerOnly := map[string]bool{"Receipt": true, "OrderOutcome": true}
@@ -90,7 +105,8 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
-	recordedMembers := map[reflect.Type]map[string]bool{}
+	opening, common := reflect.TypeFor[AskOpenedEventPayload](), reflect.TypeFor[AskEventPayload]()
+	recordedMembers := map[reflect.Type]map[string]bool{opening: {}, common: {}}
 	shapes := map[string]reflect.Type{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
@@ -155,6 +171,12 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 		}
 		if !reflect.DeepEqual(recordedJSON(t, recorded.Payload), recordedJSON(t, encoded)) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
+		}
+	}
+	for _, name := range declaredMembers(common) {
+		if recordedMembers[opening][name] || recordedMembers[common][name] {
+			recordedMembers[opening][name] = true
+			recordedMembers[common][name] = true
 		}
 	}
 	for shape, members := range recordedMembers {

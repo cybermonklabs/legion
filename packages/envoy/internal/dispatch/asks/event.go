@@ -87,6 +87,9 @@ func (e *Event) takeLastAnchor() {
 	case model.AskEventPayload:
 		payload.Anchor = anchor
 		e.Event.Payload = payload
+	case model.AskOpenedEventPayload:
+		payload.Anchor = anchor
+		e.Event.Payload = payload
 	case model.AskAnsweredEventPayload:
 		payload.Anchor = anchor
 		e.Event.Payload = payload
@@ -117,6 +120,9 @@ func (e *Event) appendNamingOpening(b *store.WriteBatch, broker *events.Broker, 
 		}
 		switch payload := stored.Payload.(type) {
 		case model.AskEventPayload:
+			payload.OpenedEventID = &opened
+			stored.Payload = payload
+		case model.AskOpenedEventPayload:
 			payload.OpenedEventID = &opened
 			stored.Payload = payload
 		case model.AskAnsweredEventPayload:

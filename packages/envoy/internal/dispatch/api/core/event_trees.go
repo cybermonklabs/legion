@@ -166,15 +166,20 @@ func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit eventTex
 			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(payload.Previous),
 		)
 	case model.AskAnsweredEventPayload:
-		previous := payload.PreviousAnswer
-		if previous == nil {
-			return
-		}
-		if previous.Text != nil {
-			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
-		}
-		visitSelectedLabels(visit, eventPayloadPrefix+".previous_answer", previous.Selected)
+		visitRecordedAnswerTexts(visit, eventPayloadPrefix+".previous_answer", payload.PreviousAnswer)
+	case model.AskOpenedEventPayload:
+		visitRecordedAnswerTexts(visit, eventPayloadPrefix+".withdrawn_answer", payload.WithdrawnAnswer)
 	}
+}
+
+func visitRecordedAnswerTexts(visit eventTextVisit, path string, answer *model.AskAnswer) {
+	if answer == nil {
+		return
+	}
+	if answer.Text != nil {
+		visitText(visit, pmdoc.DisplayLatest, path, "text", *answer.Text)
+	}
+	visitSelectedLabels(visit, path, answer.Selected)
 }
 
 func visitSelectedLabels(visit eventTextVisit, path string, selected []string) {

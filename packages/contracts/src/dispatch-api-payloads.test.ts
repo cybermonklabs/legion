@@ -8,6 +8,7 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskOpenedEventPayloadSchema,
   AskSchema,
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
@@ -19,6 +20,7 @@ import {
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenAskOpenedEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenCommentEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -137,15 +139,36 @@ describe("an ask event reads the same with and without the document of its quest
 
   test("the written ask.opened event includes the complete withdrawn answer", () => {
     const payload = { ...opened, withdrawn_answer: answered.answer };
-    const parsed: unknown = WrittenAskEventPayloadSchema.parse(payload);
+    const parsed: unknown = WrittenAskOpenedEventPayloadSchema.parse(payload);
     expect(parsed).toEqual(payload);
   });
 
   test("the inbound ask.opened event preserves the complete withdrawn answer", () => {
     const payload = { ...opened, withdrawn_answer: answered.answer };
-    expect(AskEventPayloadSchema.parse(payload)).toMatchObject({
+    expect(AskOpenedEventPayloadSchema.parse(payload)).toMatchObject({
       withdrawn_answer: answered.answer,
     });
+  });
+
+  test("answer withdrawals belong only to opening event payloads", () => {
+    for (const { schema, payload } of [
+      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: AskAnsweredEventPayloadSchema, payload: answered },
+      { schema: WrittenAskEditEventPayloadSchema, payload: edited },
+    ]) {
+      expect(schema.safeParse(payload).success).toBe(true);
+      expect(schema.safeParse({ ...payload, withdrawn_answer: answered.answer }).success).toBe(
+        false
+      );
+    }
+
+    for (const { schema, payload } of [
+      { schema: AskEventPayloadSchema, payload: answered },
+      { schema: AskEditEventPayloadSchema, payload: edited },
+    ]) {
+      const accepted = schema.parse(payload);
+      expect(schema.parse({ ...payload, withdrawn_answer: answered.answer })).toEqual(accepted);
+    }
   });
 
   test("a historical answer accepts its withdrawal time", () => {
@@ -168,7 +191,7 @@ describe("an ask event reads the same with and without the document of its quest
 
   test("written ask events refuse reader-specific question documents", () => {
     for (const { schema, payload } of [
-      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: WrittenAskOpenedEventPayloadSchema, payload: opened },
       { schema: AskAnsweredEventPayloadSchema, payload: answered },
       { schema: WrittenAskEditEventPayloadSchema, payload: edited },
     ]) {
@@ -178,7 +201,7 @@ describe("an ask event reads the same with and without the document of its quest
   });
 
   const readers = [
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "ask.answered's written schema",
       schema: AskAnsweredEventPayloadSchema,
@@ -255,8 +278,12 @@ describe("ask.opened and comment.created keep under, and read a payload without 
     artifact_name: "",
   };
   const readers = [
-    { name: "ask.opened's written schema", schema: WrittenAskEventPayloadSchema, payload: opened },
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "ask.opened's written schema",
+      schema: WrittenAskOpenedEventPayloadSchema,
+      payload: opened,
+    },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "comment.created's written schema",
       schema: WrittenCommentEventPayloadSchema,

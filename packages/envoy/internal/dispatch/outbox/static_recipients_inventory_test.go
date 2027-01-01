@@ -480,11 +480,15 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{"the ask's thread", inTheAsk},
 		}
 	case "ask.opened":
-		under := "dispatch://" + w.key
+		opened := model.NewAskOpenedEventPayload(model.Ask{ID: w.ask, IssueKey: new(w.key)}, model.ReferenceChanges{}, "")
+		underIssue := opened
+		underIssue.Under = "dispatch://" + w.key
+		askedOfPerson := underIssue
+		askedOfPerson.AskedOf = new("bob")
 		return []namedPayload{
-			{"the ask", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}}},
-			{"the ask under the issue", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key)}, Under: under}},
-			{"the ask of a person under the issue", model.AskEventPayload{Ask: model.Ask{ID: w.ask, IssueKey: new(w.key), AskedOf: new("bob")}, Under: under}},
+			{"the ask", opened},
+			{"the ask under the issue", underIssue},
+			{"the ask of a person under the issue", askedOfPerson},
 		}
 	case model.NodeChangedEventType:
 		var nodes []model.ChangedNode

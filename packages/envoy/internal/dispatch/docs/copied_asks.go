@@ -624,6 +624,9 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 		history := histories[event.ask]
 		switch event.Type {
 		case "ask.opened", "ask.edited":
+			if model.WithdrawnAnswerOf(event.Event) != nil {
+				continue
+			}
 			if last := len(history.wordings) - 1; last >= 0 && history.wordings[last].until == 0 {
 				history.wordings[last].until = event.ID
 			} else if edit, err := model.AskEdited.Payload(event.Event); err == nil {

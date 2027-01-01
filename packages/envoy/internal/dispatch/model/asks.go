@@ -173,14 +173,13 @@ type AskEventPayload struct {
 	Ask
 	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
-	Restored        bool       `json:"restored,omitempty"`
-	Quiet           bool       `json:"quiet,omitempty"`
-	ThreadLogins    []string   `json:"thread_logins,omitzero"`
-	ScopeArtifactID string     `json:"scope_artifact_id,omitempty"`
-	ClearedBlockID  string     `json:"cleared_block_id,omitempty"`
-	OrphanedBefore  *bool      `json:"orphaned_before,omitempty"`
-	Under           string     `json:"under,omitempty"`
-	WithdrawnAnswer *AskAnswer `json:"withdrawn_answer,omitempty"`
+	Restored        bool     `json:"restored,omitempty"`
+	Quiet           bool     `json:"quiet,omitempty"`
+	ThreadLogins    []string `json:"thread_logins,omitzero"`
+	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
+	Under           string   `json:"under,omitempty"`
 }
 
 // NewAskEventPayload builds the payload of an `ask.*` event. A transition that writes no text
@@ -192,6 +191,15 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
 		ScopeArtifactID:         scopeArtifactID,
 	}
+}
+
+type AskOpenedEventPayload struct {
+	AskEventPayload
+	WithdrawnAnswer *AskAnswer `json:"withdrawn_answer,omitempty"`
+}
+
+func NewAskOpenedEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID string) AskOpenedEventPayload {
+	return AskOpenedEventPayload{AskEventPayload: NewAskEventPayload(ask, changes, scopeArtifactID)}
 }
 
 // AskAnsweredEventPayload is an ask.answered payload. PreviousAnswer is set only when a human

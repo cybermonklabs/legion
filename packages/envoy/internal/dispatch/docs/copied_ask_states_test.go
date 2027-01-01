@@ -472,6 +472,56 @@ func blockAskOn(t *testing.T, service *Service, document, blockID string) asks.A
 	return ask
 }
 
+func TestAWithdrawalLeavesTheCopiedAskWordingOpen(t *testing.T) {
+	t.Parallel()
+	service, original := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, original, "Context\n\n"+shipBlock)
+	settleCurrentGeneration(t, service, original)
+	source := blockAskOn(t, service, original, "ship")
+	ctx := t.Context()
+	if err := closeSource(ctx, service, original, "ship", source, &mondayAnswer, nil); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, _, err := lockArtifactOwner(ctx, tx, original); err != nil {
+		t.Fatal(err)
+	}
+	alice := model.Actor{Kind: "user", ID: mondayAnswer.User}
+	change := asks.NowAnswerWithdrawn(alice, time.Now(), asks.Given{User: mondayAnswer.User, At: mondayAnswer.At})
+	open, err := settleAsk(joined, tx, service.events, original, source.ID, change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := "ship"
+	open.BlockID, open.BlockArtifactID = &block, &original
+	if err := service.KeepAskBlockInStep(joined, open, alice); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Rollback(ctx)
+	histories, err := askHistories(ctx, read, []string{source.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wordings := histories[source.ID].wordings
+	if len(wordings) != 1 || wordings[0].until != 0 {
+		t.Errorf("the withdrawn ask has wordings %+v, want the original wording with no ending", wordings)
+	}
+}
+
 func rewordShip(t *testing.T, service *Service, original string) asks.Ask {
 	t.Helper()
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {

@@ -155,6 +155,7 @@ func tallyCollaboratorEvents(
 			jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
 		from events
 		where issue_key = $1 and (type = any($2) or type = 'issue.role_holders_changed')
+			and not (type = 'ask.opened' and coalesce(payload ? 'withdrawn_answer', false))
 		group by 1, 2, 3
 	`, key, collaboratorEventTypes)
 	if err != nil {

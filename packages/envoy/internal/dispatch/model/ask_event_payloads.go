@@ -25,7 +25,7 @@ var (
 	AskFollowerAdded   = declareEventPayload[AskFollowerEventPayload]("ask.follower_added")
 	AskFollowerRemoved = declareEventPayload[AskFollowerEventPayload]("ask.follower_removed")
 	AskHandedBack      = declareEventPayloadRead("ask.handed_back", readAskEventPayload)
-	AskOpened          = declareEventPayloadRead("ask.opened", readAskEventPayload)
+	AskOpened          = declareEventPayloadRead("ask.opened", readAskOpenedEventPayload)
 	AskResolved        = declareEventPayloadRead("ask.resolved", readAskEventPayload)
 	AskRewriteFailed   = declareEventPayload[AskRewriteEventPayload]("ask.rewrite_failed")
 	AskRewriting       = declareEventPayload[AskRewriteEventPayload]("ask.rewriting")
@@ -43,6 +43,8 @@ var (
 func AskOf(event Event) (Ask, bool) {
 	switch payload := DecodedEventPayload(event).(type) {
 	case AskEventPayload:
+		return payload.Ask, true
+	case AskOpenedEventPayload:
 		return payload.Ask, true
 	case AskAnsweredEventPayload:
 		return payload.Ask, true
@@ -70,6 +72,16 @@ func readAskEventPayload(raw []byte) (payload AskEventPayload, err error) {
 		*AskEventPayload
 		Question *string `json:"question"`
 	}{AskEventPayload: &payload}
+	err = json.Unmarshal(raw, &stored)
+	payload.Question, payload.NoQuestion = storedText(stored.Question)
+	return payload, err
+}
+
+func readAskOpenedEventPayload(raw []byte) (payload AskOpenedEventPayload, err error) {
+	stored := struct {
+		*AskOpenedEventPayload
+		Question *string `json:"question"`
+	}{AskOpenedEventPayload: &payload}
 	err = json.Unmarshal(raw, &stored)
 	payload.Question, payload.NoQuestion = storedText(stored.Question)
 	return payload, err

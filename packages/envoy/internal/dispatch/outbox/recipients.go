@@ -85,6 +85,7 @@ func ruledEvent(event model.Event) recipients.Event {
 	var payload recipients.Payload
 	if opened, err := model.AskOpened.Payload(event); err == nil {
 		payload.Under, payload.AskedOf = opened.Under, textOf(opened.AskedOf)
+		payload.WithdrawsAnswer = opened.WithdrawnAnswer != nil
 	}
 	return recipients.Event{
 		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,

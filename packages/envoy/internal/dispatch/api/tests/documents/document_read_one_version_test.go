@@ -143,7 +143,7 @@ func awaitAskBlockOpened(t *testing.T, published <-chan model.Event, artifactID,
 		if event.Type == "" {
 			t.Fatalf("the broker's subscription closed before the ask of block %q of %s opened", blockID, artifactID)
 		}
-		opened, isAsk := event.Payload.(model.AskEventPayload)
+		opened, isAsk := event.Payload.(model.AskOpenedEventPayload)
 		if event.Type == "ask.opened" && isAsk && opened.BlockID != nil && *opened.BlockID == blockID &&
 			opened.BlockArtifact != nil && opened.BlockArtifact.ID == artifactID {
 			return

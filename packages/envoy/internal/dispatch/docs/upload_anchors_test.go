@@ -1275,7 +1275,7 @@ func insertUploadRow(t *testing.T, service *Service, table, insert, id string, a
 	if table == "asks" {
 		if _, err := service.events.Append(ctx, tx, model.Event{
 			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+			Payload: model.NewAskOpenedEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append the event that opened the ask %s: %v", id, err)
 		}

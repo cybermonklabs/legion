@@ -36,7 +36,7 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 			name: "an opened ask, which wants an answer the envelope does not name",
 			event: model.Event{
 				ID: 3, IssueKey: new("T-1"), Type: "ask.opened", CreatedAt: fixtureTime,
-				Payload: model.AskEventPayload{Ask: model.Ask{ID: ask, Question: "Which approach?", Urgency: "high"}},
+				Payload: model.NewAskOpenedEventPayload(model.Ask{ID: ask, Question: "Which approach?", Urgency: "high"}, model.ReferenceChanges{}, ""),
 			},
 		},
 		{
