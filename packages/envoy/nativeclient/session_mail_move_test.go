@@ -2,7 +2,7 @@ package nativeclient_test
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -12,14 +12,14 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-func (r *mailRig) startsNamed() (numbers []uint64) {
+func (r *mailRig) startsNamed() (numbers []string) {
 	for _, q := range r.svc.sent(native.SessionCallVerbList) {
 		if !q.list.Start {
 			continue
 		}
-		number := uint64(0)
+		number := "none"
 		if q.list.PathChange != nil {
-			number = *q.list.PathChange
+			number = fmt.Sprint(*q.list.PathChange)
 		}
 		numbers = append(numbers, number)
 	}
@@ -52,8 +52,8 @@ func TestSessionMail_MV1_AfterSixMinutesTheChangesOfTheOldSideGoOn(t *testing.T)
 		if moves := r.host.hears(nativeclient.WordMailMoves); len(moves) != 1 {
 			t.Errorf("the host hears %+v once the old side is through, want once that the mail moves", moves)
 		}
-		if numbers := r.startsNamed(); slices.ContainsFunc(numbers, func(n uint64) bool { return n != 4 }) {
-			t.Errorf("the starts name the moves %d, want 4 in each", numbers)
+		if numbers := r.startsNamed(); slices.ContainsFunc(numbers, func(n string) bool { return n != "4" }) {
+			t.Errorf("the starts name the moves %q, want 4 in each", numbers)
 		}
 	})
 }
@@ -78,8 +78,8 @@ func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
 		r.SetRights(r.config.Rights)
 		after(25 * time.Second)
 		numbers := slices.Compact(r.startsNamed())
-		if !slices.Equal(numbers, []uint64{0, 3, 4}) {
-			t.Errorf("the starts name the moves %d, want none, then 3, then 4", numbers)
+		if !slices.Equal(numbers, []string{"none", "3", "4"}) {
+			t.Errorf("the starts name the moves %q, want none, then 3, then 4", numbers)
 		}
 		r.svc.stores("one")
 		after(time.Second)
@@ -107,8 +107,8 @@ func TestSessionMail_MV4_ANumberThatComesWithADialCounts(t *testing.T) {
 		r.hasList(topicOne)
 		r.start()
 		after(25 * time.Second)
-		if numbers := slices.Compact(r.startsNamed()); !slices.Equal(numbers, []uint64{newer}) {
-			t.Errorf("the starts name the moves %d, want %d alone", numbers, newer)
+		if numbers := slices.Compact(r.startsNamed()); !slices.Equal(numbers, []string{"4"}) {
+			t.Errorf("the starts name the moves %q, want 4 alone", numbers)
 		}
 		r.svc.stores("one")
 		after(time.Second)
@@ -164,10 +164,10 @@ func TestSessionMail_MV5_BackOnTheOldPathTheConnectionIsTheLastOne(t *testing.T)
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the token names no path for ten minutes", func(t *testing.T, r *mailRig) {
-		from, tries := time.Now(), 0
+		from, tries := time.Now(), []time.Duration(nil)
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if tries++; time.Since(from) < 10*time.Minute {
-				return nil, errors.New("the token names no path, since the record of the session cannot be read")
+			if tries = append(tries, time.Since(from)); time.Since(from) < 10*time.Minute {
+				return nil, fmt.Errorf("the record of the session cannot be read: %w", nativeclient.ErrPathUnknown)
 			}
 			return r.svc.dial(ctx, rights, events)
 		}
@@ -176,8 +176,13 @@ func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 		r.start()
 		after(11 * time.Minute)
 		r.host.got("one")
-		if told := r.host.hears(nativeclient.WordOldPath); len(told) != 0 || tries < 20 || tries > 70 {
-			t.Errorf("the host hears %+v after %d dials, want no word on the old path and 20 to 70 dials", told, tries)
+		if told := r.host.hears(nativeclient.WordOldPath); len(told) != 0 {
+			t.Errorf("the host hears %+v, want no word on the old path", told)
+		}
+		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
+			if d := tries[i+1] - tries[i]; d < pause || d > pause*5/4 {
+				t.Errorf("the host is asked for a connection after %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
+			}
 		}
 	})
 }
