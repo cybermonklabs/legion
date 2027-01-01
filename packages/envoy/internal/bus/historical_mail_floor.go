@@ -18,6 +18,18 @@ var ErrHistoricalMailFloorUnanswered = errors.New("no listener answered the hist
 // ErrHistoricalMailFloorRefused says that a listener answered the floor request with an error.
 var ErrHistoricalMailFloorRefused = errors.New("the listener refused the historical mailbox floor request")
 
+// ErrHistoricalMailOriginalPending says that the mailbox floor selects the original and its ack floor
+// has not reached it, so the original can still reach the session.
+var ErrHistoricalMailOriginalPending = errors.New("the mailbox floor shows the original still pending; repeat after the listener settles it")
+
+// ErrHistoricalMailFloorSnapshotRefused says that the floor came from the floor-only process's
+// snapshot, which proves a held copy settled but never an inventory-only copy pending.
+var ErrHistoricalMailFloorSnapshotRefused = errors.New("only the floor-only process's snapshot answered the mailbox floor, and an inventory-only copy is not delivered on its answer")
+
+// HistoricalMailFloorSnapshotResponder is the Responder of every floor that the floor-only process
+// answers from the snapshot it took at its start.
+const HistoricalMailFloorSnapshotResponder = "floor-only-snapshot"
+
 // HistoricalMailFloorRequest names one session mailbox and the notification stream position at
 // which Dispatch read the stream.
 type HistoricalMailFloorRequest struct {
@@ -76,6 +88,24 @@ func (c *Client) RequestHistoricalMailboxFloor(ctx context.Context, req Historic
 
 // ServeHistoricalMailFloor registers this client as one member of the listeners' floor queue.
 func (c *Client) ServeHistoricalMailFloor(ctx context.Context) (*nats.Subscription, error) {
+	return c.serveHistoricalMailFloor(ctx, c.readSelectedHistoricalMailboxFloor)
+}
+
+// ServeHistoricalMailFloorSnapshot registers this client as one member of the listeners' floor
+// queue that answers from snapshot, a floor read once per mailbox, and marks each floor with
+// HistoricalMailFloorSnapshotResponder.
+func (c *Client) ServeHistoricalMailFloorSnapshot(ctx context.Context, snapshot func(HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) (*nats.Subscription, error) {
+	return c.serveHistoricalMailFloor(ctx, func(_ context.Context, req HistoricalMailFloorRequest) (HistoricalMailboxFloor, error) {
+		if err := req.check(); err != nil {
+			return HistoricalMailboxFloor{}, err
+		}
+		floor, err := snapshot(req)
+		floor.Responder = HistoricalMailFloorSnapshotResponder
+		return floor, err
+	})
+}
+
+func (c *Client) serveHistoricalMailFloor(ctx context.Context, read func(context.Context, HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) (*nats.Subscription, error) {
 	logger := c.log()
 	return c.SubscribeCore(HistoricalMailFloorSubject, func(message *nats.Msg) {
 		if ctx.Err() != nil || message.Subject != HistoricalMailFloorSubject || !ControllerDeliveryReplyMatches(message.Reply, HistoricalMailFloorReplyPrefix) {
@@ -83,7 +113,7 @@ func (c *Client) ServeHistoricalMailFloor(ctx context.Context) (*nats.Subscripti
 		}
 		request, cancel := context.WithTimeout(ctx, PublishBound/2)
 		defer cancel()
-		encoded, err := json.Marshal(c.answerHistoricalMailFloor(request, message.Data))
+		encoded, err := json.Marshal(answerHistoricalMailFloor(request, message.Data, read))
 		if err != nil {
 			logger.Error("encode the historical mailbox floor reply", "error", err)
 			return
@@ -94,12 +124,12 @@ func (c *Client) ServeHistoricalMailFloor(ctx context.Context) (*nats.Subscripti
 	}, HistoricalMailFloorQueue)
 }
 
-func (c *Client) answerHistoricalMailFloor(ctx context.Context, data []byte) ControllerDeliveryAnswer {
+func answerHistoricalMailFloor(ctx context.Context, data []byte, read func(context.Context, HistoricalMailFloorRequest) (HistoricalMailboxFloor, error)) ControllerDeliveryAnswer {
 	var req HistoricalMailFloorRequest
 	if err := json.Unmarshal(data, &req); err != nil {
 		return ControllerDeliveryAnswer{Error: "decode the historical mailbox floor request: " + err.Error()}
 	}
-	floor, err := c.readSelectedHistoricalMailboxFloor(ctx, req)
+	floor, err := read(ctx, req)
 	if err != nil {
 		return ControllerDeliveryAnswer{Error: err.Error()}
 	}

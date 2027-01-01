@@ -116,7 +116,7 @@ func TestHistoricalMailQuarantineAsksAListenerUnderTheDispatchGrant(t *testing.T
 			quarantined, settled := rig.client.HistoricalMailQuarantine(ctx, rig.request, rig.retained)
 			require.True(t, quarantined, "the candidate's check under Dispatch's grant did not find the undelivered copy pending")
 			require.False(t, settled)
-			pending, settled := rig.client.HistoricalMailOperatorQuarantine(ctx, rig.request, rig.retained)
+			pending, settled, _ := rig.client.HistoricalMailOperatorQuarantine(ctx, rig.request, rig.retained)
 			require.True(t, pending, "the operator's check under Dispatch's grant did not find the undelivered copy pending")
 			require.False(t, settled)
 
@@ -151,7 +151,7 @@ func TestHistoricalMailQuarantineStaysUnsettledWithoutAListener(t *testing.T) {
 	quarantined, settled := rig.client.HistoricalMailQuarantine(ctx, rig.request, rig.retained)
 	require.False(t, quarantined, "the candidate's check found the copy pending with no listener to read its mailbox")
 	require.False(t, settled)
-	pending, settled := rig.client.HistoricalMailOperatorQuarantine(ctx, rig.request, rig.retained)
+	pending, settled, _ := rig.client.HistoricalMailOperatorQuarantine(ctx, rig.request, rig.retained)
 	require.False(t, pending, "the operator's check found the copy pending with no listener to read its mailbox")
 	require.False(t, settled)
 

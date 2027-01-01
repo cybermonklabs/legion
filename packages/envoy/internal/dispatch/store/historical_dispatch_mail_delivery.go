@@ -190,6 +190,9 @@ func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, 
 			if err != nil {
 				return err
 			}
+			if err := verifyHistoricalHeldOriginal(broker, client, in, attempt); err != nil {
+				return err
+			}
 		default:
 			if err := verifyHistoricalOperatorOriginal(broker, client, in, attempt); err != nil {
 				return err
@@ -242,8 +245,10 @@ func verifyHistoricalOperatorOriginal(ctx context.Context, client *bus.Client, i
 		!bytes.Equal(copy.Stored.HeaderBlock, attempt.original.HeaderBlock) {
 		return ErrHistoricalDispatchMailUnknown
 	}
-	pending, settled := client.HistoricalMailOperatorQuarantine(ctx, req, copy)
+	pending, settled, err := client.HistoricalMailOperatorQuarantine(ctx, req, copy)
 	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrHistoricalDispatchMailUnknown, err)
 	case settled:
 		return ErrHistoricalDispatchMailDenied
 	case !pending:
@@ -251,6 +256,18 @@ func verifyHistoricalOperatorOriginal(ctx context.Context, client *bus.Client, i
 	default:
 		return nil
 	}
+}
+
+func verifyHistoricalHeldOriginal(ctx context.Context, client *bus.Client, in HistoricalDispatchMailDelivery, attempt historicalMailAttempt) error {
+	session, direct := bus.HistoricalDirectMailboxSession(attempt.original.Subject)
+	if !direct {
+		return ErrHistoricalDispatchMailDenied
+	}
+	req := bus.ControllerHistoricalMailRequest{SessionID: session, StreamID: in.StreamID, Sequence: in.Sequence}
+	if err := client.HistoricalMailHeldSettled(ctx, req, attempt.original.Subject, bus.HistoricalMailStream{ID: in.StreamID, Epoch: attempt.sourceEpoch}); err != nil {
+		return fmt.Errorf("%w: %w", ErrHistoricalDispatchMailUnknown, err)
+	}
+	return nil
 }
 
 func verifyHistoricalKeptOriginal(ctx context.Context, client *bus.Client, source bus.HistoricalMailStream, original bus.StoredMessage, candidateQuarantine bool) (bus.HistoricalKeptMailCursor, error) {
@@ -346,8 +363,13 @@ func (g *ControllerDeliveryGate) sendBoundHistoricalMail(ctx context.Context, cl
 			}
 			return client.CommitHistoricalKeptMail(broker, attempt.stream, attempt.permit, attempt.effect, cursor)
 		}
-		if operatorQuarantine {
+		switch {
+		case operatorQuarantine:
 			if err := verifyHistoricalOperatorOriginal(broker, client, in, attempt); err != nil {
+				return err
+			}
+		default:
+			if err := verifyHistoricalHeldOriginal(broker, client, in, attempt); err != nil {
 				return err
 			}
 		}

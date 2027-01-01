@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -72,24 +73,25 @@ func (r *waybackRelays) count() int {
 }
 
 // On the way back from this build to a released listener (ENVOY_LISTENER_OLD_BINARY, built from
-// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), the released listener owns the session mailbox and
-// no listener of this build serves the historical mailbox floor. Dispatch then delivers no
-// inventory-only historical copy: the delivery is UNKNOWN, publishes nothing, binds no permit and
-// leaves the mailbox's consumer as it was, and the released listener, started again, relays the
-// original exactly once. A copy that a listener of this build held in custody, whose original it
-// acknowledged, is still delivered on the way back, earliest first and before the first copy's
-// expiry, and the released listener relays each replacement once and no original.
+// legion-envoy-v70.0.0 or legion-envoy-v82.0.0), the runbook stops this build's listeners, starts
+// the floor-only process and waits for its ready line, and then starts the released listener. The
+// floor-only process answers the floor from the snapshot it took at its start, so a copy that a
+// listener of this build held in custody, whose original it acknowledged, is delivered beside the
+// released listener, earliest first and before the first copy's expiry, and the released listener
+// relays each replacement once and no original. An inventory-only copy whose original is still
+// pending is not delivered on the floor-only process's answer: the delivery is UNKNOWN, publishes
+// nothing and binds no permit, the inventory leaves the copy inventory-only, and the released
+// listener relays the original exactly once.
 // ENVOY_LISTENER_OLD_CLEARS_ATOMIC says whether the released listener's start clears allow_atomic on
 // the stream that this build's listener made: true for v82, which rewrites that stream, false for
 // v70, which leaves a stream of a newer generation alone. Where it clears it, Dispatch's delivery is
 // refused until the runbook step reads the stream's configuration under Dispatch's grant and
 // writes it back with allow_atomic set, and then the delivery goes through.
-// The rows are the first window, where no listener of this build ever served, and the way back after
-// a listener of this build served the mailbox; only the second holds copies in custody. With
-// ENVOY_LISTENER_OLD_OPERATOR_MADE set true, the topology Job's table is applied first and each
-// released listener starts with ENVOY_STREAMS_OPERATOR_MADE=1; in the first window a released
-// listener without it made the notification stream before, as it did in production. Without
-// ENVOY_LISTENER_OLD_BINARY the test skips.
+// The rows are the first window, where no listener of this build ever served and an earlier start
+// of the released listener made the stream, and the way back after a listener of this build served
+// the mailbox; only the second holds copies in custody. With ENVOY_LISTENER_OLD_OPERATOR_MADE set
+// true, the topology Job's table is applied first and each released listener that serves starts
+// with ENVOY_STREAMS_OPERATOR_MADE=1. Without ENVOY_LISTENER_OLD_BINARY the test skips.
 func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce(t *testing.T) {
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
@@ -124,60 +126,57 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 				rig.requireTaken(t, held[len(held)-1])
 				current.Terminate(t)
 				current.WaitExit(t, "SIGTERM")
-			}
-			if len(released) > 0 && !row.tServed {
+			} else {
 				history := mpStartPod(t, old, rig.server.AdminURL, "pod-released-history")
 				mpWaitActive(t, history, 30*time.Second)
+				rig.enableAtomicPublish(t)
 				history.Terminate(t)
 				history.WaitExit(t, "SIGTERM")
 			}
+			stopped := time.Now()
+			rig.startFloorOnly(t)
+			snapshotted := time.Since(stopped)
+
+			seen := rig.relayed.count()
+			copySeq := rig.plantAside(t, "ACME-71")
+			report := rig.inventory(t)
+			rig.requireCustodyRow(t, report.StreamID, copySeq)
+			last := rig.lastSeq(t)
+			var copyReplacement uint64
+			result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, copySeq))
+			t.Logf("WAYBACK-GUARD the delivery of the inventory-only copy %d beside the floor-only process gave %+v, %v", copySeq, result, err)
+			if err == nil {
+				copyReplacement = result.Sequence
+			}
+			assert.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "the floor-only process's answer must leave an inventory-only delivery UNKNOWN")
+			assert.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
+			assert.False(t, rig.bound(t, report.StreamID, copySeq), "an UNKNOWN delivery must bind no permit")
+
+			started := time.Now()
 			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
 			mpWaitActive(t, previous, 30*time.Second)
+			ready := time.Since(started)
+			t.Logf("WAYBACK-GAP %d held copies: the floor-only process was ready %s after the last listener of this build stopped, the released listener %s after its start; the mailbox went %s without a listener",
+				len(held), snapshotted, ready, snapshotted+ready)
 			var replacements []uint64
 			if row.tServed {
 				rig.requireAtomicAfterReleasedStart(t, clearsAtomic, held[0])
 				replacements = rig.deliverHeld(t, held)
-			} else {
-				rig.enableAtomicPublish(t)
+			} else if clearsAtomic {
+				rig.setAtomicAgain(t)
 			}
-			seen := rig.relayed.count()
 			previous.registerNATS(t, nil, waybackSession)
 			plain := rig.publishPlain(t, "released")
 			rig.requireTaken(t, plain)
 			relayedByPrevious := rig.relayed.since(seen)
-			t.Logf("WAYBACK-HELD the released listener relayed %v for the held copies %v and the message %d", relayedByPrevious, held, plain)
-			require.Equal(t, append(replacements, plain), relayedByPrevious,
-				"the released listener must relay each replacement of a held copy once, no original, then the later message")
+			t.Logf("WAYBACK-HELD the released listener relayed %v for the inventory-only copy %d, the held copies %v and the message %d", relayedByPrevious, copySeq, held, plain)
+			if copyReplacement != 0 && slices.Contains(relayedByPrevious, copySeq) && slices.Contains(relayedByPrevious, copyReplacement) {
+				t.Errorf("the released listener relayed the inventory-only copy %d and its replacement %d: the session got the message twice", copySeq, copyReplacement)
+			}
+			require.Equal(t, append(append([]uint64{copySeq}, replacements...), plain), relayedByPrevious,
+				"the released listener must relay the inventory-only original once, each replacement of a held copy once and no original, then the later message")
 			previous.Terminate(t)
 			previous.WaitExit(t, "SIGTERM")
-
-			copySeq := rig.plantAside(t, "ACME-71")
-			report := rig.inventory(t)
-			rig.requireCustodyRow(t, report.StreamID, copySeq)
-			before := rig.floor(t)
-			last := rig.lastSeq(t)
-			_, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(report.StreamID, copySeq))
-			assert.ErrorIs(t, err, dispatchstore.ErrHistoricalDispatchMailUnknown, "with no floor responder the delivery must be UNKNOWN")
-			assert.Equal(t, last, rig.lastSeq(t), "an UNKNOWN delivery must publish nothing")
-			assert.False(t, rig.bound(t, report.StreamID, copySeq), "an UNKNOWN delivery must bind no permit")
-			assert.Equal(t, before, rig.floor(t), "an UNKNOWN delivery must not move the released listener's consumer")
-
-			newest := rig.lastSessionSeq(t)
-			seen = rig.relayed.count()
-			restored := mpStartPod(t, old, rig.server.AdminURL, "pod-released-again", released...)
-			mpWaitActive(t, restored, 30*time.Second)
-			restored.registerNATS(t, nil, waybackSession)
-			rig.requireTaken(t, newest)
-			relayed := rig.relayed.since(seen)
-			t.Logf("WAYBACK-RESTART the released listener started again relayed %v for the inventory-only copy %d", relayed, copySeq)
-			switch {
-			case len(relayed) > 1:
-				t.Errorf("the released listener started again relayed %v for the one inventory-only copy %d: the session got the message twice", relayed, copySeq)
-			case !slices.Equal(relayed, []uint64{copySeq}):
-				t.Errorf("the released listener started again relayed %v, not the inventory-only copy %d once", relayed, copySeq)
-			}
-			restored.Terminate(t)
-			restored.WaitExit(t, "SIGTERM")
 		})
 	}
 }
@@ -185,8 +184,11 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 // A copy that this build's listener held in custody reaches the session once on the way back to a
 // released listener, through its replacement or through its original and never both, also when the
 // listener never acknowledged the original: Dispatch committed the hold, the answer was lost, and the
-// listener stopped before a retry. The rows deliver the replacement at the forward step, while this
-// build's listener still serves the mailbox, or at the way back, beside the released listener.
+// listener stopped before a retry. Dispatch delivers a held copy only while the mailbox floor shows
+// the original settled, so the delivery at the forward step, while this build's listener still
+// serves the mailbox, or at the way back, beside the released listener, is UNKNOWN. The floor-only
+// process answers from the snapshot it took before the released listener started, so the delivery
+// stays UNKNOWN after the released listener relayed the original and acknowledged it.
 // ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
 // TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
 func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t *testing.T) {
@@ -225,7 +227,7 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 				result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(streamID, held))
 				t.Logf("WAYBACK-PENDING the delivery of the held copy %d, whose original is pending, gave %+v, %v", held, result, err)
 				if err == nil {
-					replacement = []uint64{result.Sequence}
+					replacement = append(replacement, result.Sequence)
 				}
 			}
 			if row.forward {
@@ -233,6 +235,7 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 			}
 			current.Terminate(t)
 			current.WaitExit(t, "SIGTERM")
+			rig.startFloorOnly(t)
 			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
 			mpWaitActive(t, previous, 30*time.Second)
 			if clearsAtomic {
@@ -243,6 +246,8 @@ func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t
 				deliver()
 			}
 			previous.registerNATS(t, nil, waybackSession)
+			rig.requireTaken(t, rig.lastSessionSeq(t))
+			deliver()
 			rig.requireTaken(t, rig.lastSessionSeq(t))
 			var reached []uint64
 			for _, seq := range rig.relayed.since(seen) {
@@ -302,6 +307,28 @@ func (rig *waybackRig) applyTopology(t *testing.T) {
 	changes, err := reconcile.Apply(testwait.Context(t), conn, declared)
 	require.NoError(t, err, "apply the topology Job's table")
 	t.Logf("WAYBACK-TOPOLOGY the topology Job's table made %d changes", len(changes))
+}
+
+func (rig *waybackRig) startFloorOnly(t *testing.T) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), rig.plain, historicalMailFloorCommand)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"NATS_URLS=" + rig.server.URL(), "NATS_NKEY_SEED=" + rig.seed, "ENVOY_MACHINE_ID=" + mpMachine}
+	process := cmdtest.Start(t, "the floor-only process", cmd)
+	output := testwait.Until(t, "the floor-only process's ready line", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			return process.Output.String(), true
+		default:
+		}
+		return process.Output.String(), strings.Contains(process.Output.String(), historicalMailFloorReady)
+	})
+	require.Contains(t, output, historicalMailFloorReady, "the floor-only process exited before its ready line")
+	for line := range strings.SplitSeq(output, "\n") {
+		if strings.HasPrefix(line, "historical mailbox floor snapshot") {
+			t.Logf("WAYBACK-SNAPSHOT %s", line)
+		}
+	}
 }
 
 func startWaybackRig(t *testing.T) *waybackRig {

@@ -429,6 +429,7 @@ _LIVE_TESTS = {
         "TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson",
         "TestGitHubQuotaOnRunningDispatch",
     ],
+    "historical_mail_floor_check_test": ["TestTheHistoricalMailFloorCheckExitsZeroOnlyWhileAFloorOnlyProcessServes"],
     "results_ci_test": [
         "TestTheResultsCommandReadsCIFromTheEventFedRecord",
         "TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive",
