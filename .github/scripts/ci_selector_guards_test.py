@@ -19,6 +19,12 @@ from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+if sys.argv[-1] == '//... + buildfiles(//...)':
+    for build in sorted(Path().rglob('BUILD*')):
+        if build.name in ('BUILD', 'BUILD.bazel') and build.is_file():
+            package = '' if build.parent == Path() else build.parent.as_posix()
+            print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:{build.name}'}}))
+    sys.exit()
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
 for package in re.findall(r'//([^\s:]*):\*', pool):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
@@ -72,6 +78,9 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'buildfiles(//...)')
+        if [ -f graph ]; then emit graph; else emit results; fi
+        ;;
     *'attr(size,'*)
         emit results
         case "$*" in
@@ -162,6 +171,18 @@ exit "${STATUS:-0}"
                 entry = {'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind.removesuffix(' rule'), 'attribute': attrs}}
             entries.append(json.dumps(entry))
         self.write(path, '\n'.join(entries))
+
+    def graph(self, workspace, packages, rules):
+        """The comparison base's graph (ci-required.py's READER_GRAPH): a BUILD file of each package, and each rule as
+        its class, label, inputs, outputs, size (None for a rule without one) and tags."""
+        rows = [{'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}} for package in packages]
+        for kind, label, inputs, outputs, size, tags in rules:
+            attributes = [{'name': 'tags', 'stringListValue': tags}]
+            if size:
+                attributes.append({'name': 'size', 'stringValue': size})
+            rows.append({'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind, 'attribute': attributes,
+                                                  'ruleInput': inputs, 'ruleOutput': outputs}})
+        self.write(workspace / 'graph', ''.join(json.dumps(row) + '\n' for row in rows))
 
     def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=()):
         self.results(rows, tags)
@@ -513,6 +534,82 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),
                                  related({package}, {routes: '100644'}, set(), False))
+
+    def reader_fixture(self):
+        """Four packages of the comparison base: a library, tests of two other packages that build from it, directly
+        and through a generated file, and a package that does not. Each head changes the library's package."""
+        topology, second, table, other = ('packages/envoy/topology', 'packages/envoy/internal/topology',
+                                          'packages/envoy/internal/table', 'packages/envoy/internal/other')
+        for package in (topology, second, table, other):
+            self.write(package + '/BUILD.bazel')
+        for path in (topology + '/topology.go', topology + '/README.md', other + '/other.go'):
+            self.write(path)
+        self.base = self.commit()
+        heads = {}
+        for name, change in (('changed', lambda: self.write(topology + '/topology.go', 'changed')),
+                             ('deleted', lambda: (self.root / topology / 'topology.go').unlink()),
+                             ('added', lambda: self.write(topology + '/added.go')),
+                             ('build', lambda: self.write(topology + '/BUILD.bazel', 'changed')),
+                             ('read by no rule', lambda: self.write(topology + '/README.md', 'changed'))):
+            self.git('checkout', '-q', '--detach', self.base)
+            change()
+            heads[name] = self.commit()
+        library = f'//{topology}:topology'
+        rules = [
+            ('go_library', library, [f'//{topology}:topology.go'], [], None, []),
+            ('go_test', f'//{topology}:topology_test', [library], [], 'small', []),
+            ('go_test', f'//{second}:topology_second_part_test', [library], [], 'small', []),
+            ('go_test', f'//{second}:by_hand_test', [library], [], 'small', ['manual']),
+            ('go_test', f'//{second}:topology_medium_test', [library], [], 'medium', []),
+            ('genrule', f'//{table}:table', [library], [f'//{table}:table.txt'], None, []),
+            ('sh_test', f'//{table}:table_test', [f'//{table}:table.txt'], [], 'small', []),
+            ('go_test', f'//{other}:other_test', [f'//{other}:other.go'], [], 'small', []),
+        ]
+        return heads, (topology, second, table, other), rules
+
+    def test_a_change_selects_the_small_tests_of_other_packages_that_build_from_it(self):
+        # PR #18388 changed //packages/envoy/topology, and the required check did not run
+        # //packages/envoy/internal/topology:topology_second_part_test, which builds from it. main then failed that test.
+        heads, (topology, second, table, other), rules = self.reader_fixture()
+        own = f'source file //{topology}:BUILD.bazel\ngo_test rule //{topology}:topology_test\n'
+        workspace = self.comparison(own)
+        self.graph(workspace, (topology, second, table, other), rules)
+        readers = [f'//{second}:topology_second_part_test', f'//{table}:table_test']
+        reader_rows = own + ''.join(f'source file //{package}:BUILD.bazel\n' for package in (second, table)) + ''.join(
+            f'{kind} rule {label}\n' for kind, label, *_ in rules if kind.endswith('_test') and
+            label.startswith((f'//{second}:', f'//{table}:')))
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        tested = [f'//{topology}:topology_test', *vets]
+        manual = {f'//{second}:by_hand_test': ['manual']}
+        for name, rows, expected in (
+            ('changed', reader_rows, ['//:gazelle_test', *readers, *tested]),
+            ('deleted', reader_rows, ['//:gazelle_test', *readers, *tested]),
+            ('added', reader_rows, ['//:gazelle_test', *readers, *tested]),
+            ('build', reader_rows, ['//:gazelle_test', *readers, *tested]),
+            ('read by no rule', own, tested),
+        ):
+            with self.subTest(change=name):
+                self.git('checkout', '-q', '--detach', heads[name])
+                result = self.select(heads[name], rows, tags=manual)
+                self.assertEqual(sorted(expected), result.stdout.splitlines())
+                found = len(set(readers) & set(expected))
+                self.assertIn(f"in Bazel's graph of the comparison base (8 rules, 4 small tests), outside the changed "
+                              f'packages: {found}\n', result.stderr)
+        self.git('checkout', '-q', '--detach', heads['changed'])
+        result = self.select(heads['changed'], reader_rows, tags={**manual, readers[0]: ['manual']})
+        self.assertEqual(sorted(['//:gazelle_test', readers[1], *tested]), result.stdout.splitlines())
+        self.assertIn(f'Not a small nonmanual test in the tested commit, so not run: {readers[0]}', result.stderr)
+        self.assertEqual('', self.select(heads['changed'], f'source file //{topology}:BUILD.bazel\n',
+                                         mode=('larger',)).stdout)
+
+    def test_a_graph_that_lacks_a_changed_package_fails_the_selection(self):
+        heads, (topology, second, table, other), rules = self.reader_fixture()
+        workspace = self.comparison(f'source file //{topology}:BUILD.bazel\n')
+        self.graph(workspace, (second, table, other), rules)
+        self.git('checkout', '-q', '--detach', heads['changed'])
+        result = self.select(heads['changed'], f'source file //{topology}:BUILD.bazel\n', fails=True)
+        self.assertIn(f"Bazel's graph of the comparison base holds no BUILD file of the changed packages "
+                      f"['{topology}']", result.stderr)
 
 
 class SelectionGuardTest(RequiredFixture):

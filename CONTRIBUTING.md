@@ -29,6 +29,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
 
+- The selector also selects each small, non-manual test of another package that reads a changed file in Bazel's graph of the comparison base.
+  It asks the base's Bazel once for the base's own rules with their inputs and outputs (`READER_GRAPH` in `.github/scripts/ci-required.py`), and a test reads a file where a path of those inputs leads from the file to the test.
+  So a change to a Go package selects the tests of the packages that import it, directly or through others, and a change to a file that a generated file is built from selects the tests that read that generated file.
+  An added file, or a changed, added or deleted `BUILD` file, counts as a change to each target of its package; a changelog entry counts as no change.
+  A path through a target of another repository is no path here, and a file that only a repository rule or a module file reads selects no test this way.
+  The step's log names each test that this adds (`Reads a changed input:`); one that the tested merge no longer lists as a small, non-manual test is named there and not run.
+  The selection fails if the graph holds no `BUILD` file of a changed package that the base has.
+
 - The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
   GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
