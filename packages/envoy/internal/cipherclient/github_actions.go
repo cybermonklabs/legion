@@ -19,11 +19,11 @@ func NewWorkflowRunTokenFile(path string) *WorkflowRunTokenFile {
 func (f *WorkflowRunTokenFile) Token(context.Context) (string, string, error) {
 	data, err := readDispatchFile(f.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", f.Describe(), credentialFileError(err))
+		return "", "", fmt.Errorf("read %.0s: %w", f.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", "", fmt.Errorf("%s is empty", f.Describe())
+		return "", "", fmt.Errorf("%.0s is empty", f.Describe())
 	}
 	return token, oauthwire.SubjectTokenTypeGitHub, nil
 }

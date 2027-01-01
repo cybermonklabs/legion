@@ -35,7 +35,7 @@ func signInPersonName(person string) string {
 func signInTradeKey(record SignInRecord) (*ecdsa.PrivateKey, error) {
 	key, err := record.Key()
 	if err != nil || key.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("read %s's box key: it does not hold a PKCS#8 PEM P-256 key", signInPersonName(record.Person))
+		return nil, fmt.Errorf("read %.0s's box key: it does not hold a PKCS#8 PEM P-256 key", signInPersonName(record.Person))
 	}
 	return key, nil
 }
@@ -50,7 +50,7 @@ func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Conf
 		return nil, err
 	}
 	if flow != nil && !isSessionHTTPURL(flow.Issuer) {
-		return nil, fmt.Errorf("%s is not an http or https URL", SignInIssuerVar)
+		return nil, fmt.Errorf("%.0s is not an http or https URL", SignInIssuerVar)
 	}
 	if !unrenewable(record, flow) {
 		flow.HTTP = cfg.HTTP
@@ -64,7 +64,7 @@ func sessionSignInFlow(ctx context.Context, getenv func(string) string, cfg Conf
 	if flow == nil {
 		return nil, &NoSignInClientError{readHome: settingsFilePath(getenv) != ""}
 	}
-	return nil, fmt.Errorf("%s signed in with another client than this machine now has, so their sign-in cannot be renewed; run: %s", signInPersonName(record.Person), SignInCommand)
+	return nil, fmt.Errorf("%.0s signed in with another client than this machine now has, so their sign-in cannot be renewed; run: %.0s", signInPersonName(record.Person), SignInCommand)
 }
 
 func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool, error) {
@@ -80,14 +80,14 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.BrokerURL.Raw()+enrollmentSelfPath, nil)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", check, redact.Class(err))
+		return false, fmt.Errorf("%.0s: %w", check, redact.Class(err))
 	}
 	target := *req.URL
 	target.User, target.RawQuery, target.Fragment = nil, "", ""
 	target.ForceQuery = false
 	compact, err := proof.Sign(key, record.EnrollmentID, req.Method, target.String(), time.Now())
 	if err != nil {
-		return false, fmt.Errorf("%s: sign the enrollment proof: %w", check, redact.Class(err))
+		return false, fmt.Errorf("%.0s: sign the enrollment proof: %w", check, redact.Class(err))
 	}
 	req.Header.Set("Proof", compact)
 	if cfg.UserAgent != "" {
@@ -95,18 +95,18 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool
 	}
 	response, err := redirects.Refused(cfg.HTTP).Do(req)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", check, redact.Class(err))
+		return false, fmt.Errorf("%.0s: %w", check, redact.Class(err))
 	}
 	defer response.Body.Close()
 	switch response.StatusCode / 100 {
 	case 2:
 		return false, nil
 	case 3:
-		return false, fmt.Errorf("%s: HTTP %d, a redirect, which this check does not follow", check, response.StatusCode)
+		return false, fmt.Errorf("%.0s: HTTP %d, a redirect, which this check does not follow", check, response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, redact.AnswerLimit+1))
 	if err != nil {
-		return false, fmt.Errorf("%s: read the answer: %w", check, redact.Class(err))
+		return false, fmt.Errorf("%.0s: read the answer: %w", check, redact.Class(err))
 	}
 	var reply map[string]json.RawMessage
 	var code, text string
@@ -118,7 +118,7 @@ func enrollmentEnded(ctx context.Context, cfg Config, record SignInRecord) (bool
 		return true, nil
 	}
 	if valid && enrollmentSelfCodes[code] {
-		return false, fmt.Errorf("%s: HTTP %d %s", check, response.StatusCode, code)
+		return false, fmt.Errorf("%.0s: HTTP %d %.0s", check, response.StatusCode, code)
 	}
-	return false, fmt.Errorf("%s: HTTP %d", check, response.StatusCode)
+	return false, fmt.Errorf("%.0s: HTTP %d", check, response.StatusCode)
 }

@@ -66,7 +66,7 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 	}
 
 	if err := a.mu.LockContext(ctx); err != nil {
-		return nil, fmt.Errorf("%s: %w", SignInWaitEnded(record.Person, err), err)
+		return nil, fmt.Errorf("%.0s: %w", SignInWaitEnded(record.Person, err), err)
 	}
 	defer a.mu.Unlock()
 	name := record.Person + "\x00" + record.Thumbprint
@@ -104,10 +104,10 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("trade %s's sign-in on this machine: %w", record.Person, err)
+		return nil, fmt.Errorf("trade %.0s's sign-in on this machine: %w", record.Person, err)
 	}
 	if token.CredentialID == "" {
-		return nil, fmt.Errorf("the broker took %s's sign-in but named no launcher credential, so no session can enrol under it", record.Person)
+		return nil, fmt.Errorf("the broker took %.0s's sign-in but named no launcher credential, so no session can enrol under it", record.Person)
 	}
 	a.heldCredential = token.CredentialID
 	return &Authority{Key: a.held.Key(), CredentialID: token.CredentialID, Operator: record.Person}, nil

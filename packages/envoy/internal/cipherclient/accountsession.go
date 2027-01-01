@@ -187,7 +187,7 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 		if answer.Detail != nil {
 			detail = ": " + s.cfg.Broker.Words(*answer.Detail)
 		}
-		return releaseAnswer{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
+		return releaseAnswer{}, fmt.Errorf("the request is %.0s%.0s", s.cfg.Broker.Words(answer.State), detail)
 	}
 	return s.release(ctx, session, *answer.GrantID)
 }
@@ -221,7 +221,7 @@ type accountIdentity struct {
 func (a accountIdentity) Token(ctx context.Context) (string, string, error) {
 	access, err := a.access.Token()
 	if err != nil {
-		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %s: %w", a.account, err)
+		return "", "", fmt.Errorf("read this machine's own access token, which mints the identity token of %.0s: %w", a.account, err)
 	}
 	token, err := generateIDToken(ctx, a.http, a.iamURL, a.account, a.account, a.audience, access.AccessToken)
 	if err != nil {
@@ -257,7 +257,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	}
 	token, err := trader.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("trade %s's identity token: %w", s.cfg.Account, err)
+		return nil, fmt.Errorf("trade %.0s's identity token: %w", s.cfg.Account, err)
 	}
 	if token.CredentialID == "" {
 		return nil, errors.New("the broker took the identity token and named no launcher credential")
@@ -502,12 +502,12 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), broker.Cause(err))
+		return nil, fmt.Errorf("%.0s %.0s: %w", method, broker.Call(target), broker.Cause(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: read the answer: %w", method, broker.Call(target), broker.Cause(err))
+		return nil, fmt.Errorf("%.0s %.0s: read the answer: %w", method, broker.Call(target), broker.Cause(err))
 	}
 	if resp.StatusCode/100 == 2 {
 		return raw, nil
@@ -521,7 +521,7 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 	if IsPolicyStale(resp.StatusCode, envelope.Code) {
 		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
 	}
-	return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
+	return nil, fmt.Errorf("%.0s %.0s: %w", method, broker.Call(target), &SessionRefusal{
 		Status: resp.StatusCode, Code: envelope.Code, said: envelope.Error,
 		shown:      broker.Words(envelope.Code + ": " + envelope.Error),
 		retryAfter: retryAfter,

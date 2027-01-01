@@ -240,7 +240,7 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+	return fmt.Errorf("wait for %.0s: it ran past the %.0s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
 }
 
 type lockWaitDeadline struct{}

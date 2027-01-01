@@ -26,11 +26,11 @@ func NewProjectedToken(path string) *ProjectedToken { return &ProjectedToken{Pat
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 	data, err := readDispatchFile(p.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", p.Describe(), credentialFileError(err))
+		return "", "", fmt.Errorf("read %.0s: %w", p.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", "", fmt.Errorf("%s is empty", p.Describe())
+		return "", "", fmt.Errorf("%.0s is empty", p.Describe())
 	}
 	return token, oauthwire.SubjectTokenTypeKubernetes, nil
 }

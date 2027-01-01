@@ -48,14 +48,14 @@ type SessionClient struct {
 
 func sessionMachine(getenv func(string) string, client *http.Client) (Source, error) {
 	if strings.TrimSpace(getenv(BrokerURLVar)) == "" {
-		return nil, fmt.Errorf("%w: %s names no secrets broker to trade it at", ErrNoBrokerRoute, BrokerURLVar)
+		return nil, fmt.Errorf("%w: %.0s names no secrets broker to trade it at", ErrNoBrokerRoute, BrokerURLVar)
 	}
 	machine, err := machineIdentity(getenv, client)
 	if err != nil {
 		return nil, err
 	}
 	if machine == nil {
-		return nil, fmt.Errorf("%w: %s names no identity this machine proves", ErrNoBrokerRoute, IdentityVar)
+		return nil, fmt.Errorf("%w: %.0s names no identity this machine proves", ErrNoBrokerRoute, IdentityVar)
 	}
 	return machine, nil
 }
@@ -79,7 +79,7 @@ func NewSessionClient(ctx context.Context, getenv func(string) string, own strin
 	}
 	raw := WithoutTrailingSlashes(strings.TrimSpace(getenv(BrokerURLVar)))
 	if !isSessionHTTPURL(raw) {
-		return nil, fmt.Errorf("%s is not an http or https URL", BrokerURLVar)
+		return nil, fmt.Errorf("%.0s is not an http or https URL", BrokerURLVar)
 	}
 	if err := cipheraddr.New(raw).RefuseProxiedLocalhost(BrokerURLVar); err != nil {
 		return nil, err
@@ -282,7 +282,7 @@ func sessionTokenFileClient(getenv func(string) string, own string, read *ReadTr
 		return nil, err
 	}
 	if own := strings.TrimSpace(own); own != "" && own != session {
-		return nil, fmt.Errorf("token file %s cannot serve a different session", TokenFileVar)
+		return nil, fmt.Errorf("token file %.0s cannot serve a different session", TokenFileVar)
 	}
 	asOf := ""
 	if read != nil {
@@ -301,7 +301,7 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 		return err
 	}
 	if off {
-		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
+		return fmt.Errorf("%.0s=off turns off every trade made as a person, and %.0s=%.0s trades this machine's device login as the person who approved it; unset one of them",
 			personTradeVar, IdentityVar, IdentityDeviceLogin)
 	}
 	return nil

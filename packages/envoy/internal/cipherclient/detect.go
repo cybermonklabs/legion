@@ -70,14 +70,14 @@ func externalAccountFor(audience string) (Source, string, error) {
 	}
 	data, err := readDispatchFile(file)
 	if err != nil {
-		return nil, "", fmt.Errorf("read the credentials file %s names: %w", credentialsFileVar, credentialFileError(err))
+		return nil, "", fmt.Errorf("read the credentials file %.0s names: %w", credentialsFileVar, credentialFileError(err))
 	}
 	var head struct {
 		Type          string `json:"type"`
 		Impersonation string `json:"service_account_impersonation_url"`
 	}
 	if json.Unmarshal(data, &head) != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
+		return nil, "", fmt.Errorf("the credentials file %.0s names is not JSON", credentialsFileVar)
 	}
 	if head.Type != string(credentials.ExternalAccount) || head.Impersonation == "" {
 		kind := "another kind of"
@@ -87,16 +87,16 @@ func externalAccountFor(audience string) (Source, string, error) {
 		return nil, fmt.Sprintf("the credentials file %s names is %s credential, not an external_account with a service account to act as", credentialsFileVar, kind), nil
 	}
 	if repeated, err := repeatsKey(data, credentialFieldsType); err != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
+		return nil, "", fmt.Errorf("the credentials file %.0s names is not JSON", credentialsFileVar)
 	} else if repeated {
 		return nil, "", errCredentialRepeatsKey
 	}
 	if err := proxiedLocalhostField(data); err != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names: %w", credentialsFileVar, err)
+		return nil, "", fmt.Errorf("the credentials file %.0s names: %w", credentialsFileVar, err)
 	}
 	account := impersonatedAccount(head.Impersonation)
 	if account == "" {
-		return nil, "", fmt.Errorf("the credentials file %s names has a service_account_impersonation_url that names no service account", credentialsFileVar)
+		return nil, "", fmt.Errorf("the credentials file %.0s names has a service_account_impersonation_url that names no service account", credentialsFileVar)
 	}
 	return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: HTTPClient()}, "", nil
 }
@@ -198,9 +198,9 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 
 func (e *ExternalAccountIdentity) mintFailure(certified bool, reason string) error {
 	if certified {
-		return fmt.Errorf("mint a federated access token with the external_account credential %s names, to act as %s: %s", credentialsFileVar, e.account(), reason)
+		return fmt.Errorf("mint a federated access token with the external_account credential %.0s names, to act as %.0s: %.0s", credentialsFileVar, e.account(), reason)
 	}
-	return fmt.Errorf("mint an access token as %s with the external_account credential %s names: %s", e.account(), credentialsFileVar, reason)
+	return fmt.Errorf("mint an access token as %.0s with the external_account credential %.0s names: %.0s", e.account(), credentialsFileVar, reason)
 }
 
 func withoutImpersonation(credential []byte) ([]byte, error) {

@@ -99,10 +99,10 @@ func (p *PoolIdentity) federate(ctx context.Context, subject, subjectType string
 		AccessToken string `json:"access_token"`
 	}
 	if err := postGoogle(ctx, p.HTTP, endpoint, "", body, &answer); err != nil {
-		return "", fmt.Errorf("trade this machine's credential at the security token service %s: %w", redact.URL(endpoint), err)
+		return "", fmt.Errorf("trade this machine's credential at the security token service %.0s: %w", redact.URL(endpoint), err)
 	}
 	if answer.AccessToken == "" {
-		return "", fmt.Errorf("the security token service %s answered no access_token", redact.URL(endpoint))
+		return "", fmt.Errorf("the security token service %.0s answered no access_token", redact.URL(endpoint))
 	}
 	return answer.AccessToken, nil
 }
@@ -123,10 +123,10 @@ func generateIDToken(ctx context.Context, client *http.Client, iamURL, serviceAc
 	}
 	at := "IAM Credentials' generateIdToken at " + redact.URL(origin) + " for " + named
 	if err := postGoogle(ctx, client, endpoint, bearer, body, &answer); err != nil {
-		return "", fmt.Errorf("mint this machine's identity token with %s: %w", at, err)
+		return "", fmt.Errorf("mint this machine's identity token with %.0s: %w", at, err)
 	}
 	if answer.Token == "" {
-		return "", fmt.Errorf("%s answered no token", at)
+		return "", fmt.Errorf("%.0s answered no token", at)
 	}
 	return answer.Token, nil
 }

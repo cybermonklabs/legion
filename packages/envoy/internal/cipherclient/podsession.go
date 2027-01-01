@@ -22,7 +22,7 @@ func (t ProjectedToken) ReadPodIdentity(ctx context.Context) (token, uid string,
 	}
 	uid, err = projectedPodUID(token)
 	if err != nil {
-		return "", "", fmt.Errorf("%s: %w", t.Describe(), err)
+		return "", "", fmt.Errorf("%.0s: %w", t.Describe(), err)
 	}
 	return token, uid, nil
 }

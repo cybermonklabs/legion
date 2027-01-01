@@ -33,7 +33,7 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 		var err error
 		wait, err = time.ParseDuration(raw)
 		if err != nil || wait < 0 {
-			return nil, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
+			return nil, fmt.Errorf("%.0s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
 		}
 	}
 	sawPending, err := waitForLauncherFiles(ctx, dir, wait)
@@ -46,7 +46,7 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 	}
 	enrollment, err := readDispatchFile(filepath.Join(dir, boxEnrollmentFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
+		return nil, fmt.Errorf("read the %.0s in the directory %.0s names: %w", boxEnrollmentFile, KeyDirVar, credentialFileError(err))
 	}
 	hasEnrollment := strings.TrimSpace(string(enrollment)) != ""
 	if key != nil && hasEnrollment {
@@ -64,7 +64,7 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 	} else if !hasEnrollment {
 		missing = append(missing, "an empty "+boxEnrollmentFile)
 	}
-	return nil, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
+	return nil, fmt.Errorf("%.0s is not enrolled: the directory holds %.0s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
 		roleKeyNamed, strings.Join(missing, " and "))
 }
 
@@ -88,7 +88,7 @@ func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return sawPending, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
+			return sawPending, fmt.Errorf("wait for %.0s: its launcher's %.0s is still there and no %.0s within %.0s; try again once the launcher has enrolled this box",
 				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), EnrollWaitVar)
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))

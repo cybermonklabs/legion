@@ -49,7 +49,7 @@ func deviceLoginLockStat(path, what string) (fs.FileInfo, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %s", what, deviceLoginErrno(err))
+		return nil, fmt.Errorf("read %.0s: %.0s", what, deviceLoginErrno(err))
 	}
 	return info, nil
 }
@@ -60,7 +60,7 @@ func createDeviceLoginLock(path, mine, what string) (*os.File, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("take %s: %s", what, deviceLoginErrno(err))
+		return nil, fmt.Errorf("take %.0s: %.0s", what, deviceLoginErrno(err))
 	}
 	if _, err := file.WriteString(mine); err != nil {
 		info, _ := file.Stat()
@@ -70,7 +70,7 @@ func createDeviceLoginLock(path, mine, what string) (*os.File, error) {
 				return os.SameFile(info, seen.info)
 			})
 		}
-		return nil, fmt.Errorf("take %s: %s", what, deviceLoginErrno(err))
+		return nil, fmt.Errorf("take %.0s: %.0s", what, deviceLoginErrno(err))
 	}
 	return file, nil
 }
@@ -88,7 +88,7 @@ func lookDeviceLoginLock(path, what string) (deviceLoginLockSeen, error) {
 	seen.info, err = file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return deviceLoginLockSeen{}, fmt.Errorf("read %s: %s", what, deviceLoginErrno(err))
+		return deviceLoginLockSeen{}, fmt.Errorf("read %.0s: %.0s", what, deviceLoginErrno(err))
 	}
 	if seen.info.Mode().IsRegular() && seen.info.Size() <= deviceLoginMostBytes {
 		data, err := io.ReadAll(io.LimitReader(file, deviceLoginMostBytes+1))
@@ -97,7 +97,7 @@ func lookDeviceLoginLock(path, what string) (deviceLoginLockSeen, error) {
 		}
 	}
 	if err := file.Close(); err != nil {
-		return deviceLoginLockSeen{}, fmt.Errorf("read %s: %s", what, deviceLoginErrno(err))
+		return deviceLoginLockSeen{}, fmt.Errorf("read %.0s: %.0s", what, deviceLoginErrno(err))
 	}
 	return seen, nil
 }
@@ -112,7 +112,7 @@ func removeDeviceLoginLockIf(path, what string, matches func(deviceLoginLockSeen
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
 		}
-		return false, fmt.Errorf("move %s aside: %s", what, deviceLoginErrno(err))
+		return false, fmt.Errorf("move %.0s aside: %.0s", what, deviceLoginErrno(err))
 	}
 	seen, err := lookDeviceLoginLock(moved, what)
 	if err != nil {
@@ -123,7 +123,7 @@ func removeDeviceLoginLockIf(path, what string, matches func(deviceLoginLockSeen
 		_ = os.Link(moved, path)
 	}
 	if err := removeDeviceLoginLock(moved); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("remove %s, moved aside: %s", what, deviceLoginErrno(err))
+		return false, fmt.Errorf("remove %.0s, moved aside: %.0s", what, deviceLoginErrno(err))
 	}
 	return same, nil
 }
@@ -172,7 +172,7 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 		}
 	}()
 	if err := file.Close(); err != nil {
-		return false, fmt.Errorf("take %s: %s", deviceLoginStealNamed, deviceLoginErrno(err))
+		return false, fmt.Errorf("take %.0s: %.0s", deviceLoginStealNamed, deviceLoginErrno(err))
 	}
 	again, err := lookDeviceLoginLock(lock, deviceLoginLockNamed)
 	if err != nil || again.info == nil {
@@ -185,7 +185,7 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 }
 
 func deviceLoginLockLost(stale time.Duration) error {
-	return fmt.Errorf("%s is no longer this process's: it stopped for over %g s while it held it (a laptop asleep, a process stopped), and another process took it; this trade refreshes and keeps nothing, and the next one reads the login again", deviceLoginLockNamed, stale.Seconds())
+	return fmt.Errorf("%.0s is no longer this process's: it stopped for over %g s while it held it (a laptop asleep, a process stopped), and another process took it; this trade refreshes and keeps nothing, and the next one reads the login again", deviceLoginLockNamed, stale.Seconds())
 }
 
 func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, work func(held func() (bool, error)) error) error {

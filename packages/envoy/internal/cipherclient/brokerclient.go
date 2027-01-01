@@ -430,11 +430,11 @@ func waitOut[T any](ctx context.Context, c *Client, attempt func() (T, error)) (
 			if !deadlined {
 				bound = fmt.Sprintf("the %s a call with no deadline tries for", callBound)
 			}
-			return none, fmt.Errorf("%w; tried for %s, and the wait of %s the broker asked for runs past %s", err, now.Sub(started), left, bound)
+			return none, fmt.Errorf("%w; tried for %.0s, and the wait of %.0s the broker asked for runs past %.0s", err, now.Sub(started), left, bound)
 		}
 		select {
 		case <-ctx.Done():
-			return none, fmt.Errorf("%w; tried for %s, until the call's context ended", err, c.now().Sub(started))
+			return none, fmt.Errorf("%w; tried for %.0s, until the call's context ended", err, c.now().Sub(started))
 		case <-c.after(left):
 		}
 	}
@@ -898,12 +898,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	proofed := redirects.Refused(&http.Client{Transport: tradeProof, Timeout: c.http.Timeout})
 	resp, err := proofed.Do(req)
 	if err != nil {
-		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, brokerIOError(err))
+		return nil, shown, fmt.Errorf("trade %.0s at %.0s: %w", c.subject.Describe(), shown, brokerIOError(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, redact.AnswerLimit))
 	if err != nil {
-		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, brokerIOError(err))
+		return nil, shown, fmt.Errorf("read the broker's answer from %.0s: %w", shown, brokerIOError(err))
 	}
 	if resp.StatusCode/100 == 2 {
 		return body, shown, nil
@@ -1039,9 +1039,9 @@ func (e *quotingError) Error() string { return e.text }
 func notJSON(shown string, err error) error {
 	var field *json.UnmarshalTypeError
 	if errors.As(err, &field) && field.Field != "" {
-		return fmt.Errorf("the broker at %s answered an invalid %s", shown, field.Field)
+		return fmt.Errorf("the broker at %.0s answered an invalid %.0s", shown, field.Field)
 	}
-	return fmt.Errorf("the broker's answer from %s is not JSON of the expected form", shown)
+	return fmt.Errorf("the broker's answer from %.0s is not JSON of the expected form", shown)
 }
 
 func (c *Client) answerCode(sentence, code string) string {
@@ -1081,7 +1081,7 @@ type placeholderAnswer struct {
 
 var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
 
-var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%.0s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
 
 func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
 	if c.file != nil {
@@ -1156,16 +1156,16 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
-		return nil, fmt.Errorf("the broker at %s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
-		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered no placeholder of a result grant with its proxy release", shown)
 	case answer.Proxy.ProxyPassword != answer.AccessToken &&
 		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
 			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
-		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in; its value is not printed", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered no usable expires_in; its value is not printed", shown)
 	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
 		return nil, ErrPlaceholderForm
 	}
@@ -1182,19 +1182,19 @@ func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	switch {
 	case answer.AccessToken == "":
-		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered no access token", shown)
 	case !strings.EqualFold(answer.TokenType, "DPoP"):
-		return nil, fmt.Errorf("the broker at %s answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone", shown)
 	case answer.RefreshToken != "":
-		return nil, fmt.Errorf("the broker at %s answered a refresh token (refresh_token), which this grant never issues; a renewal trades a fresh identity token instead", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered a refresh token (refresh_token), which this grant never issues; a renewal trades a fresh identity token instead", shown)
 	case !isPathPlace(answer.PathPlace):
-		return nil, fmt.Errorf("the broker at %s answered an %s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
+		return nil, fmt.Errorf("the broker at %.0s answered an %.0s that is no count (%d)", shown, oauthwire.ExtraPathPlace, *answer.PathPlace)
 	}
 	var expiry json.Number
 	decodeErr := json.Unmarshal(answer.ExpiresIn, &expiry)
 	seconds, err := expiry.Int64()
 	if decodeErr != nil || err != nil || seconds <= 0 || seconds > math.MaxInt64/int64(time.Second) {
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (a positive number of seconds)", shown)
+		return nil, fmt.Errorf("the broker at %.0s answered no usable expires_in (a positive number of seconds)", shown)
 	}
 	now := c.now()
 	token := &Token{
@@ -1212,7 +1212,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
 		if err != nil {
-			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time", shown, oauthwire.ExtraCredentialExpiresAt)
+			return nil, fmt.Errorf("the broker at %.0s answered a %.0s that is no RFC 3339 time", shown, oauthwire.ExtraCredentialExpiresAt)
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
@@ -1221,7 +1221,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
 			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
 		default:
-			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+			return nil, fmt.Errorf("the broker at %.0s answered an invalid %.0s.state", shown, oauthwire.ExtraApproveRequest)
 		}
 		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
 		if request.ExpiresAt != nil {
@@ -1232,7 +1232,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 				expires, err = time.Parse(time.RFC3339, value)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+				return nil, fmt.Errorf("the broker at %.0s answered a %.0s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
 			}
 			parsed.ExpiresAt = expires.UTC()
 		}

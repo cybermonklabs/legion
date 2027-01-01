@@ -163,7 +163,7 @@ func checkDeviceLoginBroker(fileBroker, broker string, scopes []string) error {
 	if strings.TrimRight(fileBroker, "/") == broker {
 		return nil
 	}
-	return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s",
+	return fmt.Errorf("%.0s was made at another secrets broker than %.0s names; log in at this one again with: %.0s",
 		deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(scopes))
 }
 
@@ -314,7 +314,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 			if sent == 0 {
 				continue
 			}
-			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s", d.Describe(), shown, redact.Class(err))
+			return deviceLoginRecord{}, fmt.Errorf("refresh %.0s at %.0s: %.0s", d.Describe(), shown, redact.Class(err))
 		}
 		answer, err := d.readDeviceLoginRefresh(response, login, shown)
 		cancel()
@@ -360,10 +360,10 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 	seconds, expiryErr := expiry.Float64()
 	seconds = min(seconds, 3600)
 	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %.0s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
 	}
 	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %.0s answered a credential_id holding a control or format character, which this machine does not print", shown)
 	}
 	var scopes []string
 	scope := deviceLoginString(fields["scope"])
@@ -375,13 +375,13 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 			if words == "" {
 				words = "none"
 			}
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %.0s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%.0s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %.0s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
 		}
 	} else if scope == oauthwire.ScopeDispatch {
 		var ok bool
 		scopes, ok = deviceLoginScopes(fields["dispatch_scopes"], oauthwire.ConsentableScopes)
 		if !ok {
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
+			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %.0s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %.0s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %.0s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
 		}
 	}
 	return deviceLoginRecord{
