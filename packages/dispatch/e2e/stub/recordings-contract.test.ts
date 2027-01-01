@@ -125,10 +125,6 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueOpenAsk.question",
   "OpenAsk.question",
   "PostHistoryEntry.body",
-  "PremortemLens.verdict",
-  "PremortemRisk.early_warning",
-  "PremortemRisk.heading",
-  "PremortemRisk.prevention",
   "ReferenceLink.name",
   "ReferencedBy.excerpt",
 ];

@@ -836,7 +836,8 @@ type quoteMatch struct {
 }
 
 type Spelling struct {
-	units []spelledUnit
+	units    []spelledUnit
+	elements []InlineElement
 }
 
 type spelledUnit struct {
@@ -863,7 +864,7 @@ func (t flattenedText) spelling(match quoteMatch) Spelling {
 			units = append(units, spelledUnit{pos: t.positions[unit], markup: markup, link: link})
 		}
 	}
-	return Spelling{units: units}
+	return Spelling{units: units, elements: inlineElements(match.quote.forms.doc)}
 }
 
 func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
