@@ -73,6 +73,9 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Recalibrated windows' where key = 'CORE-1'`); err != nil {
 		t.Fatalf("retitle: %v", err)
 	}
+	if tag, err := store.Pool.Exec(ctx, `update issues set title_lexemes = '{}'::text[] where key = 'CORE-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("empty CORE-1's lexemes after retitle: rows=%d err=%v", tag.RowsAffected(), err)
+	}
 	var stale []string
 	rows, err := store.Pool.Query(ctx, `
 		select key from issues
