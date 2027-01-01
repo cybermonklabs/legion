@@ -472,6 +472,7 @@ export async function bootRecordedHost(
   let aborts = 0;
   let busy = false;
   let inboxes = 0;
+  let compaction: PromiseWithResolvers<void> | undefined;
   const queued: QueuedInput[] = [];
   const taken = new Set<string>();
   const takenByRun = new Set<string>();
@@ -509,7 +510,7 @@ export async function bootRecordedHost(
       options.abort?.();
     },
     ...(options.mode !== undefined && { mode: options.mode }),
-    hasPendingMessages: () => queued.length > 0,
+    hasPendingMessages: () => compaction === undefined && queued.length > 0,
     isIdle: () => !busy,
     setInterval: (callback) => {
       intervals.push(callback);
@@ -530,10 +531,15 @@ export async function bootRecordedHost(
     ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
+  const endRun = (): void => {
+    busy = false;
+    taken.clear();
+    takenByRun.clear();
+  };
   const moveTo = (next: ConfirmedJournal): void => {
     journal.leave();
     queued.length = 0;
-    busy = false;
+    endRun();
     journal = next;
     if (native !== undefined) native.session = next.sessionId;
   };
@@ -564,6 +570,7 @@ export async function bootRecordedHost(
   const sendUserInput: NonNullable<PiApi["sendUserInput"]> = async (text, sendOptions) => {
     const tag = sendOptions?.tag;
     typed.push({ text, tag });
+    if (compaction !== undefined) await compaction.promise;
     await takeOrQueue({
       kind: "typed",
       tag,
@@ -579,7 +586,7 @@ export async function bootRecordedHost(
         await emit("message_end", { message });
       },
     });
-    return { handled: "prompt" };
+    return { handled: text.startsWith("/skill:") ? "skill" : "prompt" };
   };
 
   await envoyExtension(
@@ -615,6 +622,13 @@ export async function bootRecordedHost(
     const index = queued.findIndex((input) => input.tag === tag);
     if (index === -1) throw new Error(`the host queued nothing under ${tag}`);
     queued.splice(index, 1);
+  };
+  const abortTurn = async (): Promise<void> => {
+    endRun();
+    await emit("agent_end", {
+      messages: [{ role: "assistant", stopReason: "aborted", content: [] }],
+    });
+    await settle();
   };
   let stopInbox: string | undefined;
   const stopAnswers = (inbox: string): AgentStreamInterruptAnswer[] =>
@@ -697,22 +711,27 @@ export async function bootRecordedHost(
     },
     endTurn: async (): Promise<void> => {
       for (const input of queued.splice(0)) await input.write();
-      busy = false;
+      endRun();
       await emit("agent_end", {
         messages: [{ role: "assistant", stopReason: "stop", content: [] }],
       });
       await settle();
     },
-    abortTurn: async (): Promise<void> => {
-      busy = false;
-      await emit("agent_end", {
-        messages: [{ role: "assistant", stopReason: "aborted", content: [] }],
-      });
+    abortTurn,
+    cutForCompaction: async (): Promise<void> => {
+      compaction = Promise.withResolvers<void>();
+      await abortTurn();
+    },
+    endCompaction: async (): Promise<void> => {
+      compaction?.resolve();
+      compaction = undefined;
+      for (const input of queued.splice(0)) await input.write();
       await settle();
     },
     dropQueuedCards: (): void => {
       queued.splice(0, queued.length, ...queued.filter(({ kind }) => kind === "typed"));
     },
+    dropQueued: leaveQueue,
     loseQueued: (tag: string): void => {
       leaveQueue(tag);
       taken.add(tag);
