@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -129,4 +130,13 @@ func park(t *testing.T, db *store.Pool, row parked, seq uint64) {
 func copySubject(repository, event string) string {
 	owner, name, _ := strings.Cut(repository, "/")
 	return cievidence.CopiesSubjectPrefix + owner + "." + name + "." + event + ".completed"
+}
+
+func countRows(t *testing.T, db DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(t.Context(), "select count(*) from "+pgx.Identifier{table}.Sanitize()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

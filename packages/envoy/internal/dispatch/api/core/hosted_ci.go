@@ -35,7 +35,7 @@ const HostedCIServicePrefix = "hosted-ci:"
 // route but the hosted CI routes, whose caller rule asks for the hosted job itself.
 func HostedCIActor(caller hostedci.Caller) model.Actor {
 	service := HostedCIServicePrefix + caller.Grant.Name
-	return model.Actor{Service: &service, Credential: scopelessCredential}
+	return model.Actor{Service: &service, Credential: ScopelessCredential}
 }
 
 // HostedCITokenStands judges the GitHub Actions OIDC token of r again, as the token's next request

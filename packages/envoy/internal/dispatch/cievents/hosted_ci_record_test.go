@@ -94,7 +94,7 @@ func attemptHosted(t *testing.T, pool *store.Pool, run, attempt int64) (started,
 	return started, runStarted, conflict, conclusion
 }
 
-func sameInstant(a *time.Time, b time.Time) bool { return a != nil && a.Equal(b) }
+func startIs(a *time.Time, b time.Time) bool { return a != nil && a.Equal(b) }
 
 // An attempt's attempt_started_at is the earliest run_started_at a message gave that is its own
 // start: a first attempt's, else one later than the attempt before's start. run_started_at keeps
@@ -121,10 +121,10 @@ func TestAnAttemptKeepsItsOwnStartAlone(t *testing.T) {
 		applyAll(t, pool, wholeCopy(t, contracts.GithubWorkflowRun, fmt.Sprintf("start-%d", seq),
 			hostedRunBody(8100, step.attempt, "in_progress", "", step.started, ten.Add(time.Duration(i+1)*time.Minute)), seq))
 		started, runStarted, _, _ := attemptHosted(t, pool, 8100, step.attempt)
-		if step.want == nil && started != nil || step.want != nil && !sameInstant(started, *step.want) {
+		if step.want == nil && started != nil || step.want != nil && !startIs(started, *step.want) {
 			t.Fatalf("%s: attempt_started_at is %v, want %v", step.name, started, step.want)
 		}
-		if step.attempt == 2 && !sameInstant(runStarted, ten) {
+		if step.attempt == 2 && !startIs(runStarted, ten) {
 			t.Errorf("%s: run_started_at is %v, want the first start a message named, %s", step.name, runStarted, ten)
 		}
 	}
