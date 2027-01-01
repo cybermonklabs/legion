@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
+func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
 	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
 		shape := reflect.TypeOf(params)
@@ -52,14 +52,48 @@ func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 			}
 		}
 	}
-	variants = append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
-	if route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest {
-		variants = append(variants, apitest.ReadVariant{Name: "as_of=" + cut, Query: "as_of=" + url.QueryEscape(cut)})
-	}
-	return variants
+	return append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
 }
 
-func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
+type storedTextReading struct {
+	at, variant string
+	past        bool
+}
+
+func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, cut string) []storedTextReading {
+	var readings []storedTextReading
+	variants := variantsOf(route)
+	for _, target := range targets {
+		for _, variant := range variants {
+			readings = append(readings, storedTextReading{at: apitest.WithQuery(target, variant.Query), variant: variant.Name})
+		}
+	}
+	if !answersAtACut(route) {
+		return readings
+	}
+	if len(atTheCut) == 0 {
+		for _, target := range targets {
+			if slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
+				target = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
+			}
+			atTheCut = append(atTheCut, target)
+		}
+	}
+	for _, target := range atTheCut {
+		readings = append(readings, storedTextReading{at: apitest.WithQuery(target, "as_of="+url.QueryEscape(cut)), variant: "as_of=" + cut, past: true})
+	}
+	return readings
+}
+
+func answersAtACut(route core.ApiRouteForTest) bool {
+	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
+}
+
+// DriveStoredText reads the route at each target, in every variant of it, and at the cut: at the
+// targets of atTheCut where it names any, since a route may refuse a form of the present there, and
+// at the same targets otherwise. A route that answers a past time fails where no answer at the cut
+// held a stored text.
+func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets, atTheCut []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	for _, path := range paths {
@@ -72,55 +106,50 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 	}
 	held := map[string]bool{}
 	namedPlain, logged := map[string]bool{}, map[string]bool{}
-	readings := 0
-	for _, target := range targets {
-		for _, variant := range variantsOf(route, cut) {
-			asked := target
-			if strings.HasPrefix(variant.Query, "as_of=") && slices.Contains(route.Refusals, core.FormNotServedAtACutRefusal) {
-				asked = strings.Replace(target, "include=text,blocks", "include=blocks", 1)
+	readings, pastTexts := 0, 0
+	for _, reading := range storedTextReadings(route, targets, atTheCut, cut) {
+		at, variant := reading.at, reading.variant
+		bare := w.storedTextAnswer(t, route, at, body, false)
+		if bare.Code != http.StatusOK {
+			t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant, bare.Code, apitest.CutBody(bare.Body.String()))
+			continue
+		}
+		if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
+			apitest.RequireNoTrees(t, name+" "+at+" ("+variant+")", bare)
+		}
+		carried := w.storedTextAnswer(t, route, at, body, true)
+		if carried.Code != http.StatusOK {
+			t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
+				route.Method, at, variant, carried.Code, bare.Code, apitest.CutBody(carried.Body.String()))
+			continue
+		}
+		readings++
+		if strings.HasSuffix(route.Pattern, "/reference-targets") {
+			readPlainTargetNames(t, name+" "+at, carried, namedPlain)
+		}
+		carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
+		if name == apitest.WorkflowStoredTextRead {
+			requireWorkflowTreeVariant(t, bare, carried, paths)
+		}
+		for _, path := range paths {
+			texts := readStoredTexts(t, carriedAnswer, path)
+			if len(texts) > 0 {
+				held[path.At()] = true
 			}
-			at := apitest.WithQuery(asked, variant.Query)
-			bare := w.storedTextAnswer(t, route, at, body, false)
-			if bare.Code != http.StatusOK {
-				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.Name, bare.Code, apitest.CutBody(bare.Body.String()))
-				continue
+			if reading.past {
+				pastTexts += len(texts)
 			}
-			if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
-				apitest.RequireNoTrees(t, name+" "+at+" ("+variant.Name+")", bare)
-			}
-			carried := w.storedTextAnswer(t, route, at, body, true)
-			if carried.Code != http.StatusOK {
-				t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
-					route.Method, at, variant.Name, carried.Code, bare.Code, apitest.CutBody(carried.Body.String()))
-				continue
-			}
-			readings++
-			if strings.HasSuffix(route.Pattern, "/reference-targets") {
-				readPlainTargetNames(t, name+" "+at, carried, namedPlain)
-			}
-			// Each answer is decoded once and read at every path: a decode per path cost the
-			// walk about a tenth of its CPU (INFRA-9347).
-			carriedAnswer, bareAnswer := decodedAnswer(t, carried), decodedAnswer(t, bare)
-			if name == apitest.WorkflowStoredTextRead {
-				requireWorkflowTreeVariant(t, bare, carried, paths)
-			}
-			for _, path := range paths {
-				texts := readStoredTexts(t, carriedAnswer, path)
-				if len(texts) > 0 {
-					held[path.At()] = true
+			t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant, path.At(), len(texts))
+			for _, text := range texts {
+				text.Check(t, name+" ("+variant+")", path)
+				for member := range text.Want {
+					logged[text.Event+" "+member] = true
 				}
-				t.Logf("%s %s (%s) %s: %d stored texts", name, at, variant.Name, path.At(), len(texts))
-				for _, text := range texts {
-					text.Check(t, name+" ("+variant.Name+")", path)
-					for member := range text.Want {
-						logged[text.Event+" "+member] = true
-					}
-				}
-				for _, bareText := range readStoredTexts(t, bareAnswer, path) {
-					if bareText.Tree != nil || len(bareText.Trees) != 0 {
-						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
-							name, variant.Name, path.TreeMember(), path.At(), bareText.Tree, bareText.Trees)
-					}
+			}
+			for _, bareText := range readStoredTexts(t, bareAnswer, path) {
+				if bareText.Tree != nil || len(bareText.Trees) != 0 {
+					t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
+						name, variant, path.TreeMember(), path.At(), bareText.Tree, bareText.Trees)
 				}
 			}
 		}
@@ -139,11 +168,13 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			}
 		}
 	}
+	readable := false
 	for _, path := range paths {
 		why, exempt := apitest.NoTextAtPath[name][path.At()]
 		if !exempt && strings.HasSuffix(path.At(), "replies.[].suggestion.replace_with") {
 			why, exempt = apitest.NoSuggestionInAReply, true
 		}
+		readable = readable || !exempt && !path.NoReadFills(name)
 		switch {
 		case held[path.At()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
@@ -155,6 +186,9 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			t.Errorf("%s answers %s (%s) and no variant's answer held a text there: the seed holds no such record",
 				name, path.At(), path.Entry.Reads)
 		}
+	}
+	if answersAtACut(route) && readable && pastTexts == 0 {
+		t.Errorf("%s answers a past time, and no answer at %s held a stored text", name, cut)
 	}
 	return readings
 }
