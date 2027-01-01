@@ -1313,8 +1313,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The count is of bytes, not of memory: an upload in JSON can be held up to three times while it is decoded.
   Each part of a counted body has one minute to arrive, or a client that stops sending would keep what it sent counted.
   What the server reads only to throw it away does not count: the rest of a body whose answer is ready or that was refused, and the repeat of a keyed write that still runs, where its route reads nothing from it.
-  Such a repeat of an agent's upload counts, since the server reads the upload's actor from it, and so does a JSON body that an `/api/v2` route decodes before it looks up the key.
   Neither do the frames of the document socket and of a session's listener, which have limits of their own.
+  Such a repeat of an agent's upload counts, since the server reads the upload's actor from it, and so does a JSON body that an `/api/v2` route decodes before it looks up the key.
   A decoded body takes more memory than its bytes, so at its end such a body waits for room beside the other large bodies whose handlers run.
   The room is 8 MiB of bodies in each process, in which a form counts as at most 1 MiB, since its files are not decoded.
   The wait comes before the request takes its key, a database connection or a lock, so a body that waits holds up none that has room.
