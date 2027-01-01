@@ -281,6 +281,7 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "RatingReason", plainUndrawn},
 	{report.StepRecord{}, "RatingReason", plainUndrawn},
 	{report.SavedTaskText{}, "Text", plainUndrawn},
+	{report.AgentTask{}, "Text", plainUndrawn},
 	{model.PlanRating{}, "Reason", plainUndrawn},
 	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
