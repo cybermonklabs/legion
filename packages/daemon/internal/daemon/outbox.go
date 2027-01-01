@@ -3479,7 +3479,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err != nil {
 				return err
 			}
-			given := startTask(row.ID, token, payload)
+			given := taskOfStartRow(row.ID, token, payload)
 			given.Task, given.News, given.RoundNamed = news.task, news.news, news.roundNamed
 			given.Kept, given.Resume, given.Agent = kept, resume, agent
 			task = &given

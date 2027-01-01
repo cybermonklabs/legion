@@ -28,8 +28,8 @@ func startCarriesNews(payload record.SuperviseRequest) bool {
 // noNews is the payload of a start's stored text that holds no news of the design.
 const noNews = "null"
 
-// startTask is the task of a start row as the machine takes it, without its news and its kept decisions.
-func startTask(row int64, token claim.Token, payload record.SuperviseRequest) supervise.RequestDeliver {
+// taskOfStartRow is the task of a start row as the machine takes it, without its news and its kept decisions.
+func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseRequest) supervise.RequestDeliver {
 	generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row)
 	if payload.RetroWake {
 		generation, id = 0, supervise.RetroWakeTaskID(id)
@@ -62,7 +62,7 @@ func startTask(row int64, token claim.Token, payload record.SuperviseRequest) su
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up
 // says it. It also says why its words no longer hold, or "". Of words that are written already it says only that.
 func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d supervise.Delivery, why string, err error) {
-	payload, task := of.Request, startTask(row, of.Agent, of.Request)
+	payload, task := of.Request, taskOfStartRow(row, of.Agent, of.Request)
 	if written != "" {
 		task.Task = written
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
