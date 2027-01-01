@@ -1,7 +1,7 @@
 #!/bin/bash
 # The comparison of INFRA-10403 in one Job: the probes of two commits on copies of the same seeded databases.
 set -eu
-root=$PWD; bins=/work/bins; out=/work/compare; mkdir -p $bins $out
+root=$PWD; bins=$(mktemp -d); out=/work/compare; mkdir -p $bins
 lscpu | grep -E 'Model name|^CPU\(s\)|MHz' || true; nproc
 (cd packages/envoy && go test -vet=off -tags testhooks -c -o $bins/probe-head ./internal/dispatch/api/tests/closeprobe &&
   go test -vet=off -tags testhooks,multiprocess -c -o $bins/takeover ./cmd/dispatch && go build -tags testhooks -o $bins/envoy-dispatch ./cmd/dispatch)
