@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -20,6 +21,7 @@ type windowSource struct {
 	windowless bool
 	replaced   bool
 
+	read       DocumentStamp
 	live       string
 	liveBlocks []pmdoc.BlockOffset
 	unnamed    bool
@@ -35,6 +37,16 @@ type windowSource struct {
 	known   bool
 	indexed *int
 	rows    []indexedBlock
+
+	// stand is what documentStand gave at the read, and empty for a document with no version.
+	stand string
+	text  windowText
+}
+
+type windowText struct {
+	markdown string
+	blocks   []pmdoc.BlockOffset
+	err      error
 }
 
 type lastingRefusal string
@@ -69,32 +81,30 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 	return liveIsStray
 }
 
-func judgeDocument(ctx context.Context, tx pgx.Tx, artifactID string, live renderedDocument, latest versions.Stored, cursor int64, settling bool) (liveText, error) {
-	judged := judgeLive(live.markdown, latest.Text, latest.RendererVersion, latest.SchemaVersion, settling)
-	if judged != liveIsStray || latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion {
+func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, live renderedDocument, latest versionRendering, cursor int64, settling bool) (liveText, error) {
+	judged := judgeLive(live.markdown, latest.markdown, latest.stamp, latest.declared, settling)
+	loaded, held := live.loaded, live.loaded.Version == 0 && live.tokenErr == nil
+	if held {
+		loaded.Version = max(cursor, 1)
+	}
+	if judged != liveIsStray || !olderRendering(latest, cursor, loaded) {
 		return judged, nil
 	}
-	if _, err := latest.Tree(); err != nil {
-		return liveIsStray, nil
-	}
-	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
-	stamped := live.loaded.Version != 0
+	changed, err := contentChangedSinceVersion(ctx, q, artifactID, cursor)
 	switch {
 	case err != nil || changed:
 		return liveIsStray, err
-	case !stamped && live.tokenErr == nil:
+	case held:
 		return liveIsHeldByRoom, nil
-	case !stamped || live.loaded.Version < cursor:
-		return liveIsStray, nil
 	}
 	return liveIsLatest, nil
 }
 
 // kept for one release: window-membership-repair
-func (source *windowSource) requireLiveIDs(ctx context.Context, artifactID string) (err error) {
+func (source *windowSource) requireLiveIDs(ctx context.Context, q store.Queryer, artifactID string) (err error) {
 	if source.readable && source.unnamed && source.judged == liveIsLatest {
 		source.judged = liveIsUnnamed
-		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
+		source.rows, err = indexedBlocks(ctx, q, artifactID)
 	}
 	return err
 }
@@ -137,7 +147,10 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 	return markdown, blocks, nil
 }
 
-func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
+// lockWindowSource answers a document's source with the text of its windows made, under the lock of the
+// document's owner. The match of a large text with its index takes too long to hold that lock, so all of it is
+// read and made before, and replaced says that the document no longer stands as it was read.
+func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string, liveIDs bool) (source windowSource, err error) {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
@@ -154,15 +167,12 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 			return windowSource{}, err
 		}
 	}
-	read, rendered, hasState, readErr := s.stampedText(ctx, artifactID)
-	if ctx.Err() != nil {
-		return windowSource{}, ctx.Err()
+	source, err = s.readWindowSource(ctx, artifactID, liveIDs)
+	if err != nil {
+		return windowSource{}, err
 	}
-	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
-		return windowSource{}, readErr
-	}
-	source, err = s.lockWindowOwner(ctx, artifactID, settings)
-	source.schema = schema
+	locked, err := s.lockWindowOwner(ctx, artifactID, settings)
+	source.schema, source.tx, source.owner, source.windowless = schema, locked.tx, locked.owner, locked.windowless
 	if err != nil || source.windowless {
 		return source, err
 	}
@@ -171,34 +181,58 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 			_ = source.tx.Rollback(ctx)
 		}
 	}()
-	source.live, source.liveBlocks, source.unnamed = rendered.markdown, rendered.offsets, rendered.unnamed
+	var stand string
+	if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&stand); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return source, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
+	}
+	switch {
+	case stand != source.stand:
+		source.replaced = true
+	case stand == "":
+		source.windowless = true
+	case source.judged != liveIsAhead:
+		source.replaced, err = documentReplaced(ctx, source.tx, artifactID, source.read)
+	}
+	return source, err
+}
+
+func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
+	read, rendered, hasState, readErr := s.stampedText(ctx, s.store.Pool, artifactID)
+	if ctx.Err() != nil {
+		return windowSource{}, ctx.Err()
+	}
+	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
+		return windowSource{}, readErr
+	}
+	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	var cursor int64
-	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
+	err = s.store.Pool.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stand, &source.stored, &source.declared, &source.number,
 		&source.renderer, &cursor, &source.known, &source.indexed, &source.settling)
 	if errors.Is(err, pgx.ErrNoRows) {
-		source.windowless = true
 		return source, nil
 	}
 	if err != nil {
-		return source, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
+		return windowSource{}, fmt.Errorf("read the latest version of %s for its windows: %w", artifactID, err)
 	}
-	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
-		latest := versions.Stored{Number: source.number, Text: source.stored, RendererVersion: source.renderer, SchemaVersion: source.declared}
-		if source.judged, err = judgeDocument(ctx, source.tx, artifactID, rendered, latest, cursor, source.settling); err != nil {
-			return source, err
-		}
-	}
-	if source.judged != liveIsAhead {
-		if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
-			return source, err
+		latest := versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared}
+		if source.judged, err = judgeDocument(ctx, s.store.Pool, artifactID, rendered, latest, cursor, source.settling); err != nil {
+			return windowSource{}, err
 		}
 	}
 	if !source.known || !source.readable || source.judged != liveIsLatest {
-		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)
+		if source.rows, err = indexedBlocks(ctx, s.store.Pool, artifactID); err != nil {
+			return windowSource{}, err
+		}
 	}
-	return source, err
+	if liveIDs {
+		if err := source.requireLiveIDs(ctx, s.store.Pool, artifactID); err != nil {
+			return windowSource{}, err
+		}
+	}
+	source.text.markdown, source.text.blocks, source.text.err = source.windowText()
+	return source, nil
 }
 
 func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
@@ -222,10 +256,22 @@ func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings stri
 	return source, err
 }
 
+const (
+	settlementComes = `exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
+			and not exists (select from artifact_deletions d where d.artifact_id = v.artifact_id and d.deleted_at is not null)`
+	// documentStand changes with all that windowText reads beside the live text. Each pass over the blocks ends with a
+	// write of their document_block_versions row, so xmin stands for them too.
+	documentStand = `concat_ws(' ', v.number, b.xmin, ` + settlementComes + `)`
+)
+
+var latestDocumentStand = `
+		select ` + documentStand + fromLatestDocument
+
 var latestDocumentText = `
-		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, v.doc_update_version,
-			b.artifact_id is not null, b.version,
-			exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
+		select ` + documentStand + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, v.doc_update_version,
+			b.artifact_id is not null, b.version, ` + settlementComes + fromLatestDocument
+
+var fromLatestDocument = `
 		from artifact_versions v left join document_block_versions b on b.artifact_id = v.artifact_id
 		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 		order by v.number desc limit 1

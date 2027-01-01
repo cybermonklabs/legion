@@ -87,10 +87,16 @@ It holds the same `part.json` and, for a nonempty list, a `bep.json` with only t
 That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
 To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
-For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
+For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
+In the `selection` artifact, `parts/` names each part's targets.
+Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
+The comparison base is the newest first-parent commit whose run passed, so a check that compares with the base sees every change since that pass.
+The selection starts at the newest later commit whose run published a complete selection, whatever the run's result.
+It adds every package of that run's parts that did not pass in or after the attempt of its `select` job.
+A run that published no selection tested nothing, so the older run's range covers its commits.
+The run tests every target if that selection has expired, cannot be read or does not match its run's jobs, or if a later run ran parts without a selection that GitHub lists.
 If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
-The failed inventory check keeps the run red, so the next run still compares against the last successful run.
-If the repair must start immediately, a person can cancel the run whose inventory check failed.
+The failed inventory check keeps the run red, and the next run's inventory check still compares against the newest commit whose inventory check passed, until a commit repairs the findings.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
