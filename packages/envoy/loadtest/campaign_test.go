@@ -385,7 +385,7 @@ func TestCampaignMovesTheRunsOfADeadCopyAndWaitsOnOneDeadTwice(t *testing.T) {
 		if err := writeIndentedJSON(filepath.Join(dir, "prepare.json"), map[string]any{"steps": steps}); err != nil {
 			t.Fatal(err)
 		}
-		tc.clock.at = tc.clock.at.Add(36 * time.Hour)
+		tc.clock.at = tc.clock.at.Add(85 * time.Hour)
 		return tc.run("-state", tc.state, "-resume")
 	}
 	err := dies(1, tc.start...)

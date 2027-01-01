@@ -475,10 +475,10 @@ func TestCampaignNamesEachInstanceItLeavesWithItsEndAndItsDeleteCommand(t *testi
 		start    func([]string) []string
 		roles    []string
 	}{
-		"a dry run":                             {start: testDryRunStart, roles: []string{campaignRoleDerive, campaignRolePrepare, campaignRolePrepare}},
+		"a dry run":                             {start: testDryRunStart, roles: []string{campaignRoleDerive}},
 		"a dry run whose prepared copy failed":  {outcomes: map[string][]string{tableCopyPrepared: {"job-fails"}}, start: testDryRunStart, roles: []string{campaignRolePrepare, campaignRolePrepare}},
-		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleDerive, campaignRolePrepare, campaignRolePrepare, campaignRoleShape}},
-		"the dry run's recall part on one copy": {start: func(start []string) []string { return append(testDryRunStart(start), "-recall-only") }, roles: []string{campaignRolePrepare}},
+		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleDerive, campaignRoleShape}},
+		"the dry run's recall part on one copy": {start: func(start []string) []string { return append(testDryRunStart(start), "-recall-only") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -503,7 +503,9 @@ func TestCampaignNamesEachInstanceItLeavesWithItsEndAndItsDeleteCommand(t *testi
 					continue
 				}
 				left = append(left, l.Name)
-				i := slices.IndexFunc(tc.stateNow().Jobs, func(j *campaignJob) bool { return l.Name == "example-scratch-"+j.Name+"-a1b2c3" })
+				i := slices.IndexFunc(tc.stateNow().Jobs, func(j *campaignJob) bool {
+					return l.Name == "example-scratch-"+argAfter(j.Args, "--instance-part")+"-a1b2c3"
+				})
 				if i < 0 {
 					t.Errorf("the campaign names as left %s, which none of its Jobs made", l.Name)
 					continue
