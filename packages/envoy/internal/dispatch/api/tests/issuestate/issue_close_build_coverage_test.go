@@ -28,7 +28,7 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			for _, tc := range []struct {
-				name, project                                       string
+				name, project, firstPass                            string
 				coversBoth, earlierOnly, differentRepo, fails, live bool
 			}{
 				{name: "one later pass covers both", project: "VCLCL", coversBoth: true},
@@ -37,7 +37,12 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 				{name: "live check in the issue repository", project: "VCLCV", differentRepo: true, live: true},
 				{name: "containment unread", project: "VCLCU"},
 				{name: "later build failed", project: "VCLCF", coversBoth: true, fails: true},
+				{name: "first check alone on the joint build", project: "VCLCT", coversBoth: true, firstPass: "k1"},
+				{name: "second check alone on the joint build", project: "VCLCS", coversBoth: true, firstPass: "k2"},
 			} {
+				if tc.firstPass != "" && when != "after_merge" {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					earlier, later := strings.Repeat("c", 40), apitest.MergeCommit
@@ -68,7 +73,11 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 					if tc.live {
 						attributes = ` subject="production" program="` + testserver.CloseDeployProgram + `"`
 					}
-					rig.ApproveVerification(t, ":::check{#k1 when=\""+when+"\""+attributes+"}\nExercise the delivered work.\n:::\n")
+					verification := ":::check{#k1 when=\"" + when + "\"" + attributes + "}\nExercise the delivered work.\n:::\n"
+					if tc.firstPass != "" {
+						verification += "\n:::check{#k2 when=\"after_merge\"}\nVerify the output of the delivered work.\n:::\n"
+					}
+					rig.ApproveVerification(t, verification)
 					apitest.WantStatus(t, "select two separately delivered tasks", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
 						apitest.CloseTask("earlier", map[string]any{"merges": true}),
 						apitest.CloseTask("later", map[string]any{"merges": true}),
@@ -102,6 +111,32 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						if err := testserver.FloorRecordRun(t.Context(), rig.Database, later, at); err != nil {
 							t.Fatalf("record the live deploy of the issue repository: %v", err)
 						}
+					}
+					if tc.firstPass != "" {
+						missing := "k2"
+						if tc.firstPass == "k2" {
+							missing = "k1"
+						}
+						rig.Record(t, tc.firstPass, "pass", later)
+						testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, missing)
+						before := rig.CloseState(t, rig.Daemon)
+						subjects := []issuekit.IssueCloseCheckDelivery{
+							{Check: missing, Repository: apitest.CloseRepo, PullRequest: earlierPull, MergeCommit: earlier},
+							{Check: missing, Repository: apitest.CloseRepo, PullRequest: laterPull, MergeCommit: later},
+						}
+						if before.State != "open" || len(before.Blockers) != 1 || before.Blockers[0].Rule != apicode.CloseCheckPending.Name() ||
+							!slices.Equal(before.Blockers[0].Keys, []string{missing}) || !slices.Equal(before.Blockers[0].Checks, subjects) {
+							t.Fatalf("close state with only %s passed: %+v, want %s pending for %+v", tc.firstPass, before, missing, subjects)
+						}
+						rig.Record(t, missing, "pass", later)
+						request, revision := uuid.NewString(), rig.Revision(t)
+						closed := rig.Close(t, rig.Daemon, request, revision)
+						testserver.WantClosed(t, closed, core.CloseOutcomeClosedForTest)
+						replayed := rig.Close(t, rig.Daemon, request, revision)
+						if replayed.Code != closed.Code || replayed.Body.String() != closed.Body.String() || rig.Events(t, "issue.closed") != 1 {
+							t.Fatalf("verified close did not replay its single transition: close %d %s, replay %d %s", closed.Code, closed.Body, replayed.Code, replayed.Body)
+						}
+						return
 					}
 					verdict := "pass"
 					if tc.fails {
