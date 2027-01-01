@@ -552,7 +552,7 @@ def replay_roots(tree):
     REPLAY_PACKAGES in tree."""
     packages = []
     for line in read_text(os.path.join(tree, REPLAY_PACKAGES)).split("\n"):
-        if not line or line.startswith("#"):
+        if not line:
             continue
         if not REPLAY_PACKAGE_LINE.fullmatch(line):
             raise ClosureError(f"{REPLAY_PACKAGES} holds {line!r:.200}, not a directory of the daemon's module")
