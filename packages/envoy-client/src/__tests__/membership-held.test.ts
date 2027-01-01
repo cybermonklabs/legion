@@ -8,6 +8,7 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { brokerCredential, forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient } from "../dispatch-http";
@@ -112,7 +113,7 @@ test("membership_held keeps a sign-in broker credential", async () => {
   jest.useFakeTimers();
   const held = { now: true };
   const broker = holdingBroker(held);
-  const dispatch = stubDispatch(() => Response.json([]));
+  const dispatch = stubDispatch(() => Response.json(pageOf([])));
   const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
   servers.push(issuer);
   const signins = path.join(tempDir(), "signins");

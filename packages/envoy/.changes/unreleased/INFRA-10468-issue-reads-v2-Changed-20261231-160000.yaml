@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The help that Dispatch serves for `dispatch issues --all` says that the command reads every page,
+  starts again if the list changes between two pages, and fails after three such readings. It said
+  that the command reads every issue at once.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10468

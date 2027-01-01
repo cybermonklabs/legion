@@ -54,6 +54,38 @@ export function issueBody(key = ISSUE) {
   };
 }
 
+export function issueReadBody(key = ISSUE, parts: readonly string[] = []) {
+  const {
+    artifacts,
+    route_status,
+    route_holder,
+    progress,
+    open_asks,
+    children,
+    referenced_by_count: _count,
+    ...issue
+  } = issueBody(key);
+  return {
+    ...issue,
+    ...(parts.includes("artifacts") ? { artifacts } : {}),
+    ...(parts.includes("progress") ? { progress } : {}),
+    ...(parts.includes("open_asks") ? { open_asks } : {}),
+    ...(parts.includes("children") ? { children } : {}),
+    ...(parts.includes("reach")
+      ? {
+          reach: {
+            route_status,
+            route_holder,
+            route_status_reason: null,
+            holder_state: null,
+            last_seen: null,
+            takeable_at: null,
+          },
+        }
+      : {}),
+  };
+}
+
 export function needsChangeBody(
   key: string,
   sent: { readonly needs_add?: readonly string[]; readonly needs_remove?: readonly string[] }
@@ -396,28 +428,23 @@ export function nodeStateBody(previous: string, state: string) {
   };
 }
 
-export function proposedBody() {
+export function proposedNodeBody() {
   return {
-    issue: ISSUE,
-    nodes: [
-      {
-        node: {
-          kind: "block",
-          id: `${ISSUE}/spec#r-cache`,
-          block_id: "r-cache",
-          ref: `dispatch://${ISSUE}/spec#b-r-cache`,
-          made_by: [],
-          made_at: null,
-          changed_by: [],
-          changed_at: null,
-          parent: null,
-          parent_version: null,
-          state: "proposed",
-          visibility: "project",
-        },
-        excerpt: { block_id: "r-cache", text: "The cache holds every read for a minute." },
-      },
-    ],
+    node: {
+      kind: "block",
+      id: `${ISSUE}/spec#r-cache`,
+      block_id: "r-cache",
+      ref: `dispatch://${ISSUE}/spec#b-r-cache`,
+      made_by: [],
+      made_at: null,
+      changed_by: [],
+      changed_at: null,
+      parent: null,
+      parent_version: null,
+      state: "proposed",
+      visibility: "project",
+    },
+    excerpt: { block_id: "r-cache", text: "The cache holds every read for a minute." },
   };
 }
 

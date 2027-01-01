@@ -316,7 +316,7 @@ export async function docReadCommand(
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(documentOwner(), artifactReference, ["open_asks"]);
   const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
   if (optionalBoolean(args, "blocks") === true) {
@@ -344,7 +344,8 @@ export async function docReadCommand(
   }
   let artifact = resolved.artifact;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  if (version !== undefined && leavesOutVersion(artifact, version)) {
+  const kindUnread = versionsOf(artifact) === undefined && kind === undefined;
+  if (kindUnread || (version !== undefined && leavesOutVersion(artifact, version))) {
     artifact = await client.getArtifact(artifact.id, cut);
   }
   const versions = versionsOf(artifact) ?? [];
@@ -566,7 +567,9 @@ export async function requestApprovalCommand(context: CommandContext): Promise<D
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference);
+  const resolved = await resolveDocument(documentOwner(), artifactReference, [
+    "conversation_nodes",
+  ]);
   await refuseOpenDecisionBlocks(client, resolved, {
     call: `dispatch ${commandName(input.tool)}`,
     ...APPROVAL_REQUEST_OPEN_BLOCKS,
@@ -632,7 +635,7 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
   const named = optionalString(args, "artifact");
   const byRole =
     named === undefined && planOwner.kind === "issue"
-      ? ((await client.getIssue(planOwner.issue)).plan_artifact_id ?? "")
+      ? ((await client.getIssue(planOwner.issue, [])).plan_artifact_id ?? "")
       : "";
   const resolved = await resolveDocument(planOwner, named ?? (byRole || "plan.md"));
   const version = numberArg(args, "version");

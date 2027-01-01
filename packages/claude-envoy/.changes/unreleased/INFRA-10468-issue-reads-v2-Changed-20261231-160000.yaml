@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  `dispatch read`, `issues`, `doc-read` and the other commands that read an issue, its events, the
+  list of issues or the issue behind a GitHub reference ask Dispatch's `/api/v2` for them.
+  At the present they print what they printed before, except for three things.
+  For an issue that does not exist they say `ISSUE_NOT_FOUND`.
+  `dispatch issues --all`, `spec-form --root` and `issue-update --include-children` read the list
+  page by page. If the list changes between two pages they start again, and after
+  three such readings they fail and print no part of the list.
+  `issue-update --include-children` shows the old status of a child in another project too.
+
+  A read with `--as-of`, or with a token that carries a past time, needs a Dispatch server whose
+  `/api/v2` issue reads take `as_of`. An older server refuses it with `QUERY_KEY_UNKNOWN` or
+  `AS_OF_TOKEN_NOT_SERVED`, and the command prints that refusal and nothing of the present. At a past
+  time, the `Left out at` line of `dispatch read` and `doc-read` no longer names the parts of an issue
+  that the command does not print.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-10468

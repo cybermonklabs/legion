@@ -184,13 +184,13 @@ test.skipIf(skip)(
           writes.push(`${request.method} ${url.pathname}`);
         }
         if (
-          url.pathname === "/api/v1/issues" &&
+          /^\/api\/v[12]\/issues$/.test(url.pathname) &&
           url.searchParams.get("label") === "person-request"
         ) {
           listReads += 1;
-          return Response.json(
-            url.searchParams.has("as_of") || url.searchParams.has("closed_since") ? [] : [record]
-          );
+          const items =
+            url.searchParams.has("as_of") || url.searchParams.has("closed_since") ? [] : [record];
+          return Response.json({ items, total: items.length, limit: 200, offset: 0 });
         }
         if (url.pathname === `/api/v1/issues/${record.key}/asks`) return Response.json([]);
         return new Response(null, { status: 404 });

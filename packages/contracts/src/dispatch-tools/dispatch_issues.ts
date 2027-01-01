@@ -13,7 +13,7 @@ export function dispatch_issues() {
       "Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. " +
       "Use dispatch search to find issues by keyword or phrase. " +
       "For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. " +
-      "Use --all when you need every matching issue in one read.",
+      "Use --all when you need every matching issue. It reads every page, starts again if the list changes between pages, and fails after three such readings.",
     arguments: (z) => ({
       project: z
         .string()
@@ -55,7 +55,7 @@ export function dispatch_issues() {
       all: z
         .boolean()
         .describe(
-          "Read all matching issues at once. Dispatch refuses --limit or --offset with this flag."
+          "Read every page of the matching issues. Dispatch refuses --limit or --offset with this flag."
         )
         .optional(),
       json: z

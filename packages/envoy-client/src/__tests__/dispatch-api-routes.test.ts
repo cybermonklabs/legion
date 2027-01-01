@@ -65,6 +65,12 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/issues/{key}/constraints": "POST /api/v2/issues/{key}/constraints",
+  "POST /api/v1/issues/{key}/risks": "POST /api/v2/issues/{key}/risks",
+  "POST /api/v1/issues/{key}/nodes/{id}/findings": "POST /api/v2/issues/{key}/nodes/{id}/findings",
+  "POST /api/v1/issues/{key}/nodes/{id}/pointers": "POST /api/v2/issues/{key}/nodes/{id}/pointers",
+  "POST /api/v1/issues/{key}/nodes/{id}/state": "PUT /api/v2/issues/{key}/nodes/{id}/state",
+  "POST /api/v1/issues/{key}/nodes/{id}/settle": "PUT /api/v2/issues/{key}/nodes/{id}/state",
   "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
@@ -174,6 +180,24 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
     expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
   }
 );
+
+test("the write that settles a node and the one that moves its state share a route", () => {
+  expect(writeRoute("PUT", "/api/v2/issues/CORE-1/nodes/lens%2F1/state")?.commands).toEqual([
+    "state",
+    "settle",
+  ]);
+});
+
+test.each([
+  ["constraints", "constraint"],
+  ["risks", "risk"],
+  ["nodes/lens%2F1/findings", "finding"],
+  ["nodes/lens%2F1/pointers", "pointer"],
+  ["nodes/lens%2F1/state", "state"],
+  ["nodes/lens%2F1/settle", "settle"],
+])("POST /api/v1/issues/CORE-1/%s names the command that makes the write", (path, command) => {
+  expect(writeRoute("POST", `/api/v1/issues/CORE-1/${path}`)?.commands).toEqual([command]);
+});
 
 test("a message write at its old address names the command that sends it at /api/v2", () => {
   for (const [method, path, commands] of [

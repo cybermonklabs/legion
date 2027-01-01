@@ -1025,8 +1025,8 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
-const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none&versions=latest";
-const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none&versions=latest";
+const ROOT_READ = "/api/v2/issues/LEGION-208";
+const ANCESTOR_READ = "/api/v2/issues/LEGION-100";
 
 function treeDispatch(block?: AskBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
@@ -1039,7 +1039,7 @@ function treeDispatch(block?: AskBlock) {
   });
   const board = fakeDispatchFetch({
     routes: {
-      "/api/v1/issues/LEGION-208": {
+      "/api/v2/issues/LEGION-208": {
         key: "LEGION-208",
         primary_artifact_id: ROOT_SPEC,
         artifacts: [
@@ -1047,7 +1047,7 @@ function treeDispatch(block?: AskBlock) {
           document(ROOT_VERIFICATION, "verification-md", "verification.md", false, 2),
         ],
       },
-      "/api/v1/issues/LEGION-100": {
+      "/api/v2/issues/LEGION-100": {
         key: "LEGION-100",
         primary_artifact_id: ANCESTOR_SPEC,
         artifacts: [
@@ -1754,7 +1754,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   };
   const board = fakeDispatchFetch({
     routes: {
-      "/api/v1/issues/LEGION-209": {
+      "/api/v2/issues/LEGION-209": {
         key: "LEGION-209",
         artifacts: [
           {
@@ -1800,7 +1800,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   ).resolves.toMatchObject({ details: taken });
   const lookups = board.paths.length;
   expect(lookups).toBeGreaterThan(0);
-  expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
+  expect(board.paths.every((path) => path.startsWith("/api/v2/issues/LEGION-209"))).toBe(true);
   const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([
     ["planRegister", registration],

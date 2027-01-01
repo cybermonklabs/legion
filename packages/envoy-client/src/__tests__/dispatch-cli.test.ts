@@ -33,6 +33,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
+import { pageOf } from "../../test/issue-answers";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
@@ -439,7 +440,7 @@ const server = Bun.serve({
     if (pathname === FILE_ROUND_TRIP && request.method === "POST") {
       return roundTrip(Buffer.from(body.file as string, "base64").toString("utf8"), body);
     }
-    if (pathname === "/api/v1/issues/DSP-2" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-2" && request.method === "GET") {
       return Response.json(blocksIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-2/text") {
@@ -453,7 +454,7 @@ const server = Bun.serve({
         ...(searchParams.get("blocks") === "true" ? { blocks: listed } : {}),
       });
     }
-    if (pathname === "/api/v1/issues/DSP-5" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-5" && request.method === "GET") {
       return Response.json(codeIssue);
     }
     if (pathname === "/api/v1/artifacts/doc-5/text") {
@@ -513,16 +514,16 @@ const server = Bun.serve({
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-3" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-3" && request.method === "GET") {
       return Response.json(olderServerIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-6" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-6" && request.method === "GET") {
       return Response.json(beforeDueDatesIssue);
     }
-    if (pathname === "/api/v1/issues/DSP-3/events" || pathname === "/api/v1/issues/DSP-6/events") {
-      return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-3/events" || pathname === "/api/v2/issues/DSP-6/events") {
+      return Response.json(pageOf([]));
     }
-    if (pathname === "/api/v1/issues/DSP-4" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-4" && request.method === "GET") {
       return Response.json({
         ...olderServerIssue,
         key: "DSP-4",
@@ -532,7 +533,7 @@ const server = Bun.serve({
         resolved_repo: null,
       });
     }
-    if (pathname === "/api/v1/issues/DSP-4/events") {
+    if (pathname === "/api/v2/issues/DSP-4/events") {
       eventLog.queries.push(search);
       const after = Number(searchParams.get("after"));
       const through = Math.min(after + Number(searchParams.get("limit")), eventLog.served);
@@ -541,15 +542,17 @@ const server = Bun.serve({
         (_, index) => after + index + 1
       );
       return Response.json(
-        seqs.map((seq) => ({
-          id: `event-${seq}`,
-          issue_key: "DSP-4",
-          seq,
-          type: "message.created",
-          actor: human,
-          payload: { body: `Event ${seq}` },
-          created_at: "2026-10-25T00:00:00Z",
-        }))
+        pageOf(
+          seqs.map((seq) => ({
+            id: `event-${seq}`,
+            issue_key: "DSP-4",
+            seq,
+            type: "message.created",
+            actor: human,
+            payload: { body: `Event ${seq}` },
+            created_at: "2026-10-25T00:00:00Z",
+          }))
+        )
       );
     }
     if (
@@ -560,7 +563,7 @@ const server = Bun.serve({
     ) {
       return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
     }
     if (pathname === "/api/v2/projects" && request.method === "POST") {
@@ -1058,7 +1061,7 @@ describe("the dispatch CLI", () => {
               name: "notes.md",
             });
           }
-          if (path === "/api/v1/issues/DSP-1") return Response.json(issue);
+          if (path === "/api/v2/issues/DSP-1") return Response.json(issue);
           throw new Error(`unexpected ${request.method} ${path}`);
         }) as typeof fetch;
         const argv =
@@ -3039,7 +3042,7 @@ describe("the dispatch CLI", () => {
         "Dispatch read DSP-3 without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server"
       );
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-        "GET /api/v1/issues/DSP-3",
+        "GET /api/v2/issues/DSP-3",
       ]);
     }
   });
@@ -3398,7 +3401,7 @@ describe("the dispatch CLI", () => {
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
+    const reads = ["/api/v2/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
     test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
@@ -3450,7 +3453,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "chart.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual(["/api/v1/issues/DSP-2"]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/issues/DSP-2"]);
     });
 
     test("refuses a conversation's upload, naming it, as it refuses an issue's", async () => {

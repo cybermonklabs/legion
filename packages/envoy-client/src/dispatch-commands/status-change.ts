@@ -1,6 +1,5 @@
 import type {
   ISSUE_STATUS_OPTIONS,
-  IssueDetails,
   StatusChangeAnswer,
   StatusChangeEntry,
   StatusChangeInput,
@@ -10,6 +9,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
   type StatusChangeOfTree,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
@@ -38,7 +38,7 @@ interface IssueBefore {
 
 export async function issuesBeforeStatusChange(
   client: DispatchClient,
-  before: IssueDetails,
+  before: IssueWith & Partial<IssueWith<"children">>,
   options: readonly IssueStatusOption[]
 ): Promise<ReadonlyMap<string, IssueBefore>> {
   const issues = new Map<string, IssueBefore>([
@@ -49,7 +49,7 @@ export async function issuesBeforeStatusChange(
   }
   if (options.includes("include_children")) {
     try {
-      for (const row of await client.listAllIssues({ project: before.project })) {
+      for (const row of await client.listAllIssues({ ancestor: before.key })) {
         issues.set(row.key, { status: row.status, parent: row.parent ?? null });
       }
     } catch (error) {
@@ -98,7 +98,7 @@ export async function checkStatusChange(
 
 export async function statusChangeCommand(
   context: CommandContext,
-  before: IssueDetails,
+  before: IssueWith,
   options: readonly IssueStatusOption[],
   issuesBefore: ReadonlyMap<string, IssueBefore>,
   closingNote: ClosingNote | undefined

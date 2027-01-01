@@ -22,6 +22,8 @@ const ANSWERED_PUTS: readonly string[] = [
   "answerAsk",
   "claimIssue",
   "resolveAsk",
+  "settleNode",
+  "writeNodeState",
 ] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
@@ -35,7 +37,9 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "reportWorkflowRun",
   "resolveAsk",
   "retractResult",
+  "settleNode",
   "unfollowAsk",
+  "writeNodeState",
   "writePersonWait",
 ] satisfies ClientMethod[];
 const STATUS_CHANGES: readonly string[] = [
@@ -44,7 +48,7 @@ const STATUS_CHANGES: readonly string[] = [
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state, node state and claim answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];

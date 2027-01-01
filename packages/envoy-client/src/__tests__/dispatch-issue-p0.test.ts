@@ -73,10 +73,10 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    if (pathname === `/api/v1/issues/${P0_PARENT}` && request.method === "GET") {
+    if (pathname === `/api/v2/issues/${P0_PARENT}` && request.method === "GET") {
       return Response.json({ ...ISSUE, key: P0_PARENT, title: "Rotate every key", priority: 0 });
     }
     const write =

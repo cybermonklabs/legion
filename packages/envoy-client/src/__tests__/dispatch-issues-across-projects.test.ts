@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -39,19 +40,13 @@ const server = Bun.serve({
   port: 0,
   fetch(request) {
     const { pathname, searchParams } = new URL(request.url);
-    if (request.method === "GET" && pathname === "/api/v1/issues") {
+    if (request.method === "GET" && pathname === "/api/v2/issues") {
       requests.push(searchParams);
       const project = searchParams.get("project");
       const rows = ROWS.filter((row) => project === null || row.key.startsWith(`${project}-`)).map(
         summaryRow
       );
-      if (!searchParams.has("limit")) return Response.json(rows);
-      return Response.json({
-        issues: rows,
-        total: rows.length,
-        limit: Number(searchParams.get("limit")),
-        offset: Number(searchParams.get("offset")),
-      });
+      return Response.json(pageOf(rows, searchParams));
     }
     if (pathname === "/api/v1/whoami") {
       return Response.json({
@@ -123,7 +118,7 @@ describe("dispatch issues across projects", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    expect(requests.map((query) => [query.get("order"), query.get("project")])).toEqual([
+    expect(requests.map((query) => [query.get("sort"), query.get("project")])).toEqual([
       ["rank", null],
     ]);
     expect(stdout.trimEnd().split("\n")).toEqual([
@@ -139,7 +134,7 @@ describe("dispatch issues across projects", () => {
     const { code, stdout } = await run(["issues", "--project", "ACME"]);
 
     expect(code).toBe(0);
-    expect(requests.map((query) => [query.get("order"), query.get("project")])).toEqual([
+    expect(requests.map((query) => [query.get("sort"), query.get("project")])).toEqual([
       [null, "ACME"],
     ]);
     expect(stdout.trimEnd().split("\n")).toEqual([

@@ -211,7 +211,13 @@ describe("ask census", () => {
       requests.push(`${url.pathname}${url.search}`);
       expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token");
       const after = Number(url.searchParams.get("after"));
-      return Response.json(events.filter((event) => event.seq > after).slice(0, 200));
+      const later = events.filter((event) => event.seq > after);
+      return Response.json({
+        items: later.slice(0, 200),
+        total: later.length,
+        limit: 200,
+        offset: 0,
+      });
     };
 
     const fetched = await fetchIssueEvents(
@@ -224,8 +230,8 @@ describe("ask census", () => {
     );
 
     expect(requests).toEqual([
-      "/api/v1/issues/LEGION-470/events?after=0&limit=200",
-      "/api/v1/issues/LEGION-470/events?after=200&limit=200",
+      "/api/v2/issues/LEGION-470/events?after=0&limit=200",
+      "/api/v2/issues/LEGION-470/events?after=200&limit=200",
     ]);
     expect(summarizeApprovalRounds(fetched, [])).toEqual([
       {

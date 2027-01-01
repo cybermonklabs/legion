@@ -182,7 +182,7 @@ export async function resultsCommand(
   );
   await Promise.all(
     [...owners].map(async (owner) => {
-      const issue = await client.getIssue(owner);
+      const issue = await client.getIssue(owner, []);
       if (issue.resolved_repo != null) repositories[owner] = issue.resolved_repo;
     })
   );

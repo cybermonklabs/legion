@@ -90,7 +90,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
-      expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+      expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
       forget();
     }
   });
@@ -105,7 +105,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     expect(both.stdout).toStartWith(
       `dispatch issue-update was not called: 1 problem\n- --label[1] is ${SECOND.length - 40} characters over the 40-character limit (${SECOND.length}/40)\n`
     );
-    expect(twoLinked.calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(twoLinked.calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("a link to a pull request exempts no label", async () => {
@@ -113,7 +113,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
 
     expect(code).toBe(2);
     expect(stdout).toContain(`--label[0] is ${OWN.length - 40} characters over`);
-    expect(pullRequestOnly.calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(pullRequestOnly.calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test.each([
@@ -134,7 +134,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
     expect(code).toBe(2);
     expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("passes the issue's own label after it read the issue", async () => {
@@ -142,7 +142,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
     expect(stderr).toBe("");
     expect(code, stdout).toBe(0);
-    expect(calls()).toEqual(["GET /api/v1/issues/DSP-1"]);
+    expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
   test("asks nothing for labels within the limits", async () => {
@@ -156,7 +156,7 @@ describe("dispatch issue-update --label --dry-run", () => {
     const unread = (labels: readonly string[]) =>
       run(["issue-update", "--issue", "DSP-9", ...labelFlags(labels), "--dry-run"]);
     const COULD_NOT_READ =
-      "the dry run could not read DSP-9: HTTP_500: unexpected GET /api/v1/issues/DSP-9.";
+      "the dry run could not read DSP-9: HTTP_500: unexpected GET /api/v2/issues/DSP-9.";
 
     test("warns about a label that can be the issue's own", async () => {
       const { code, stdout, stderr } = await unread([OWN]);

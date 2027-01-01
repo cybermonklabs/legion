@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch constraint`, `constraints`, `risk`, `finding`, `pointer`, `state`, `settle` and
+  `proposed` ask `/api/v2` in place of `/api/v1`. What they print stays the same, except for two
+  things. For an issue that does not exist they say `ISSUE_NOT_FOUND`. `constraints` and `proposed`
+  read their list page by page: if it changes between two pages they start again, and after three
+  such readings they fail.
+time: 2026-12-31T15:00:00Z
+custom:
+  Issue: INFRA-10468

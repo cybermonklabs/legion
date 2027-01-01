@@ -71,8 +71,9 @@ function stubDispatch(): string {
       }
       if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
       if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
-      if (url.pathname === "/api/v1/issues/TEST-1/events") {
-        return Response.json(url.searchParams.get("after") === "0" ? issueOneEvents : []);
+      if (url.pathname === "/api/v2/issues/TEST-1/events") {
+        const items = url.searchParams.get("after") === "0" ? issueOneEvents : [];
+        return Response.json({ items, total: items.length, limit: 200, offset: 0 });
       }
       return new Response("not found", { status: 404 });
     },

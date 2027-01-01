@@ -56,7 +56,7 @@ lenses_on() {
 }
 
 pointer() {
-  send POST "/api/v1/issues/$key/nodes/$(q "$1")/pointers" "$(jq -c --argjson a "$(actor)" '. + {actor: $a}' <<<"$2")"
+  send POST "/api/v2/issues/$key/nodes/$(q "$1")/pointers" "$(jq -c --argjson a "$(actor)" '. + {actor: $a}' <<<"$2")"
 }
 
 upload() {
@@ -73,7 +73,7 @@ upload() {
 }
 
 write_risk() {
-  send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$3" --arg c "${4-}" --arg h "$2" --argjson a "$(actor)" \
+  send POST "/api/v2/issues/$key/risks" "$(jq -cn --arg l "$3" --arg c "${4-}" --arg h "$2" --argjson a "$(actor)" \
     '{lens: $l, heading: $h, early_warning: "The first sign of \($h | ascii_downcase)",
       prevention: "What keeps \($h | ascii_downcase) from happening", actor: $a}
      + (if $c == "" then {} else {prevented_by: $c} end)')"
@@ -229,28 +229,28 @@ readonly risk2 risk2_id="${risk2#dispatch://risk/}"
 expect P1 "the second risk's write answers its lens and no check" \
   "$(jq -cn --arg l "$lens" '{lens: $l, prevented_by: []}')" '{lens, prevented_by}'
 
-send POST "/api/v1/issues/$key/constraints" "$(jq -cn --arg s "$standard" --arg r "$reference" --argjson a "$(actor)" \
+send POST "/api/v2/issues/$key/constraints" "$(jq -cn --arg s "$standard" --arg r "$reference" --argjson a "$(actor)" \
   '{standard: $s, reference: $r, actor: $a}')"
 want_status 201 P1 "write the constraint carrying a standard with its reference"
 standard_constraint="$(jq -er '.address' "$work/body")" || fail P1 "write the first constraint" "no address: $(body)"
 readonly standard_constraint
 pass P1 "wrote the constraint $standard_constraint"
 
-send POST "/api/v1/issues/$key/constraints" "$(jq -cn --argjson a "$(actor)" \
+send POST "/api/v2/issues/$key/constraints" "$(jq -cn --argjson a "$(actor)" \
   '{measurement: "p99 latency of one graph write", value: "41 ms", taken_where: "the staging cluster, 2026-11-12, 10 000 writes", actor: $a}')"
 want_status 201 P1 "write the constraint carrying a measurement with its value and where it was taken"
 measured_constraint="$(jq -er '.address' "$work/body")" || fail P1 "write the second constraint" "no address: $(body)"
 readonly measured_constraint
 pass P1 "wrote the constraint $measured_constraint"
 
-send GET "/api/v1/issues/$key/constraints"
+send GET "/api/v2/issues/$key/constraints"
 want_status 200 P1 "read the issue's constraints"
 expect P1 "the issue answers both constraints, each with the fields of its shape" \
   "$(jq -cnS --arg a "$standard_constraint" --arg b "$measured_constraint" --arg s "$standard" --arg r "$reference" \
     '[{address: $a, standard: $s, reference: $r, measurement: null, value: null, taken_where: null},
       {address: $b, standard: null, reference: null, measurement: "p99 latency of one graph write", value: "41 ms",
        taken_where: "the staging cluster, 2026-11-12, 10 000 writes"}]')" \
-  '[.constraints[] | {address, standard, reference, measurement, value, taken_where}]'
+  '[.items[] | {address, standard, reference, measurement, value, taken_where}]'
 
 pointer "$key/spec#r1" "$(jq -cn --arg t "$standard_constraint" '{kind: "constrained_by", action: "append", to: $t}')"
 want_status 200 P1 "point the requirement at the first constraint"
@@ -296,9 +296,9 @@ references P3 "read the requirement's constrained_by tuples" from "$requirement"
 expect P3 "the requirement holds one constrained_by tuple, to the first constraint" "[\"$standard_constraint\"]" \
   '[.edges[] | .node.ref]'
 far="$(jq -r '.edges[0].node.ref' "$work/body")"
-send GET "/api/v1/issues/$key/constraints"
+send GET "/api/v2/issues/$key/constraints"
 want_status 200 P3 "read the issue's constraints, the far end of the requirement's constrained_by tuple among them"
-got="$(jq -r --arg a "$far" '.constraints[] | select(.address == $a) | .reference' "$work/body")"
+got="$(jq -r --arg a "$far" '.items[] | select(.address == $a) | .reference' "$work/body")"
 [[ "$got" == "$reference" ]] ||
   fail P3 "the requirement reads the standard's reference back through its constrained_by tuple" \
     "the tuple's far end $far holds the reference '$got', want '$reference'"

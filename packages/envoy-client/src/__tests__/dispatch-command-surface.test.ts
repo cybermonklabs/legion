@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { partsAskedIn, pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -26,6 +27,7 @@ import {
   handoffBody,
   ISSUE,
   issueBody,
+  issueReadBody,
   issueResultsBody,
   LENS,
   lensBody,
@@ -39,7 +41,7 @@ import {
   premortemReportBody,
   prioritiesBody,
   projectBody,
-  proposedBody,
+  proposedNodeBody,
   reviewBody,
   riskBody,
   SESSION,
@@ -119,14 +121,13 @@ function answerFor(
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
-    case "GET /api/v1/issues/resolve":
-      return response({ key: ISSUE });
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
-    case "GET /api/v1/issues":
-      return query.has("limit")
-        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
-        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
+    case "GET /api/v2/issues": {
+      if (query.has("ref")) return response(pageOf([{ key: ISSUE }]));
+      const row = { ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 };
+      return response({ ...pageOf([row], query), items: [row] });
+    }
     case "GET /api/v2/projects/CORE/issues":
       return response({
         items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
@@ -279,8 +280,9 @@ function answerFor(
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
-    if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(issueBody(segments[3]));
+    if (rest === "" && method === "PATCH") return response(issueBody(segments[3]));
+    if (segments[1] === "v2" && rest === "" && method === "GET") {
+      return response(issueReadBody(segments[3], partsAskedIn(query)));
     }
     if (rest === "claim") {
       return response({
@@ -289,7 +291,7 @@ function answerFor(
         legion_managed_status: false,
       });
     }
-    if (rest === "events") return response([]);
+    if (segments[1] === "v2" && rest === "events") return response(pageOf([]));
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
@@ -323,18 +325,20 @@ function answerFor(
     if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
     if (rest === "risks" && method === "POST") return response(riskBody(), 201);
     if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
-    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
+    if (rest === "constraints") {
+      return response({ items: [constraintBody()], total: 1, limit: 200, offset: 0 });
+    }
     if (segments[4] === "nodes" && segments[6] === "findings") {
       return response(findingBody("The cache doubles the write path's cost."), 201);
     }
     if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
-    if (segments[4] === "nodes" && segments[6] === "state") {
-      return response(nodeStateBody("live", "proposed"));
+    if (segments[4] === "nodes" && segments[6] === "state" && method === "PUT") {
+      const sent = JSON.parse(String(body)) as { state: string };
+      return response(nodeStateBody(sent.state === "settled" ? "proposed" : "live", sent.state));
     }
-    if (segments[4] === "nodes" && segments[6] === "settle") {
-      return response(nodeStateBody("proposed", "settled"));
+    if (rest === "nodes" && query.get("state") === "proposed") {
+      return response({ items: [proposedNodeBody()], total: 1, limit: 200, offset: 0 });
     }
-    if (rest === "proposed") return response(proposedBody());
     if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
       return response(premortemReportBody());
     }

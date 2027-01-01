@@ -4,6 +4,7 @@ import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -1046,7 +1047,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1057,7 +1058,7 @@ describe("reading pictures", () => {
           last_seq: events.length,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+      if (pathname === "/api/v2/issues/DSP-41/events") return json(pageOf(events));
       const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
       if (slug !== undefined) {
         return json({
@@ -1130,7 +1131,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1141,7 +1142,7 @@ describe("reading pictures", () => {
           last_seq: events.length,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+      if (pathname === "/api/v2/issues/DSP-41/events") return json(pageOf(events));
       if (pathname === `/api/v1/comments/${id(3)}`) {
         return json({ comment: { ...deleted(3), anchor: null }, replies: [] });
       }
@@ -1236,7 +1237,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",
@@ -1263,7 +1264,7 @@ describe("reading pictures", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+        if (pathname === "/api/v2/issues/DSP-41/events") return json(pageOf(events));
         if (pathname === "/api/v1/issues/DSP-41/references" || pathname === "/api/v1/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }

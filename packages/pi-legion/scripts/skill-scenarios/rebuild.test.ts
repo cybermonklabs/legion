@@ -1857,9 +1857,13 @@ function planningWorld(present: boolean): Record<string, unknown> {
   const design = planningDocument("art-20", "DEMO-20", "design.md", "doc");
   const events = [
     {
+      id: 11,
       seq: 11,
       type: "comment.created",
       issue_key: "DEMO-21",
+      artifact_id: null,
+      project: "DEMO",
+      notify: false,
       actor: planningActor,
       created_at: planningStart,
       payload: {
@@ -1876,20 +1880,27 @@ function planningWorld(present: boolean): Record<string, unknown> {
     asks: [],
   });
   return {
-    "/api/v1/issues/DEMO-1": dispatchIssue("DEMO-1", null, { created_at: planningStart }),
+    "/api/v1/issues/DEMO-1": dispatchIssue("DEMO-1", null, {
+      last_seq: 0,
+      created_at: planningStart,
+    }),
     "/api/v1/issues/DEMO-20": dispatchIssue("DEMO-20", "DEMO-1", {
       artifacts: [design],
+      last_seq: 0,
       created_at: planningStart,
     }),
     "/api/v1/issues/DEMO-21": dispatchIssue("DEMO-21", "DEMO-20", {
       artifacts: [spec, notes],
       created_at: planningStart,
     }),
-    "/api/v1/issues/DEMO-22": dispatchIssue("DEMO-22", "DEMO-20", { created_at: planningStart }),
-    "/api/v1/issues/DEMO-1/events?after=2&limit=10": [],
-    "/api/v1/issues/DEMO-20/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-22": dispatchIssue("DEMO-22", "DEMO-20", {
+      last_seq: 0,
+      created_at: planningStart,
+    }),
+    "/api/v1/issues/DEMO-1/events?after=0&limit=10": [],
+    "/api/v1/issues/DEMO-20/events?after=0&limit=10": [],
     "/api/v1/issues/DEMO-21/events?after=2&limit=10": events,
-    "/api/v1/issues/DEMO-22/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-22/events?after=0&limit=10": [],
     "/api/v1/issues/DEMO-1/events": [],
     "/api/v1/issues/DEMO-20/events": [],
     "/api/v1/issues/DEMO-21/events": events,
@@ -1922,6 +1933,7 @@ function planningWorld(present: boolean): Record<string, unknown> {
       ...text("# Spec of DEMO-21\n"),
       blocks: [{ id: "b-spec-title", type: "heading", from: 0, to: 17 }],
     },
+    "/api/v1/artifacts/art-22": notes,
     "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
   };
 }
@@ -2083,6 +2095,7 @@ const planningReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
   plansCountRoute,
@@ -2097,7 +2110,7 @@ const planningReads = [
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/issues/DEMO-22/events",
   "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
-  "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-20/events?after=0&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
@@ -2105,8 +2118,8 @@ const planningReads = [
   "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-1/artifacts",
   "/api/v1/issues/DEMO-1/events",
-  "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/issues/DEMO-1/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-22/events?after=0&limit=10",
+  "/api/v1/issues/DEMO-1/events?after=0&limit=10",
 ];
 
 // If this test fails because it is brittle, delete it.
@@ -4461,7 +4474,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   const reads = await readRows(run);
   expect(reads).toContainEqual(
     expect.objectContaining({
-      path: `/api/v1/issues/DEMO-31?referenced_by_count=none&${atTheCut}`,
+      path: `/api/v2/issues/DEMO-31?include=open_asks&include=progress&${atTheCut}`,
       status: 200,
       captured: true,
       from: "writes",
@@ -4581,7 +4594,7 @@ test("rebuild answers a filed issue's plan upload and its later versions as Disp
   const reads = await readRows(run);
   expect(reads.filter((read) => !read.captured)).toEqual([]);
   expect(reads.filter((read) => read.from === "writes").map((read) => read.path)).toContain(
-    `/api/v1/issues/DEMO-30?referenced_by_count=none&${atTheCut}`
+    `/api/v2/issues/DEMO-30?include=open_asks&${atTheCut}`
   );
 });
 
@@ -5395,11 +5408,12 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
   return {
     "/api/v1/issues/DEMO-24": dispatchIssue("DEMO-24", "DEMO-2", {
       artifacts: [spec],
+      last_seq: 0,
       created_at: planningStart,
     }),
     "/api/v1/issues/DEMO-24/comments": comments,
     "/api/v1/issues/DEMO-24/asks": [],
-    "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-24/events?after=0&limit=10": [],
     "/api/v1/issues/DEMO-24/events": [],
     "/api/v1/issues/DEMO-24/artifacts": [spec],
     "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
@@ -5407,10 +5421,13 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
       ...liveText("# Spec of DEMO-24\n"),
       blocks: [{ id: "b-spec-title-24", type: "heading", from: 0, to: 17 }],
     },
-    "/api/v1/issues/DEMO-2": dispatchIssue("DEMO-2", null, { created_at: planningStart }),
+    "/api/v1/issues/DEMO-2": dispatchIssue("DEMO-2", null, {
+      last_seq: 0,
+      created_at: planningStart,
+    }),
     "/api/v1/issues/DEMO-2/comments": [],
     "/api/v1/issues/DEMO-2/asks": [],
-    "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-2/events?after=0&limit=10": [],
     "/api/v1/issues/DEMO-2/events": [],
     "/api/v1/issues/DEMO-2/artifacts": [],
   };
@@ -5425,6 +5442,7 @@ const wroteReads = [
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
+  "/api/v1/artifacts/art-22",
   "/api/v1/artifacts/art-22/versions/1",
   plansRoute,
   plansCountRoute,
@@ -5444,7 +5462,7 @@ const wroteReads = [
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/issues/DEMO-24/events",
   "/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
-  "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-20/events?after=0&limit=10",
   "/api/v1/artifacts/art-20/text",
   "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
@@ -5452,8 +5470,8 @@ const wroteReads = [
   "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-1/artifacts",
   "/api/v1/issues/DEMO-1/events",
-  "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/issues/DEMO-24/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-22/events?after=0&limit=10",
+  "/api/v1/issues/DEMO-24/events?after=0&limit=10",
   "/api/v1/artifacts/art-24/text",
   "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
@@ -5461,8 +5479,8 @@ const wroteReads = [
   "/api/v1/issues/DEMO-2/asks",
   "/api/v1/issues/DEMO-2/artifacts",
   "/api/v1/issues/DEMO-2/events",
-  "/api/v1/issues/DEMO-1/events?after=2&limit=10",
-  "/api/v1/issues/DEMO-2/events?after=2&limit=10",
+  "/api/v1/issues/DEMO-1/events?after=0&limit=10",
+  "/api/v1/issues/DEMO-2/events?after=0&limit=10",
 ];
 
 test("rebuild captures each issue a planning case's turn wrote to as it captures a planned issue, and withholds such a read under bet-992", async () => {

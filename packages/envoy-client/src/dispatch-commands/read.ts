@@ -74,6 +74,7 @@ import {
   olderServerWarnings,
   readIssueReferences,
   routeHeldBySession,
+  routeOf,
 } from "./render-issue";
 import {
   askSummary,
@@ -84,6 +85,10 @@ import {
   postHistorySummary,
 } from "./render-item";
 import { ownerOfComment } from "./results";
+
+const WHOLE_ISSUE = ["artifacts", "open_asks", "progress"] as const;
+const ROUTE_REACH = ["/route_status", "/route_holder", "/route_status_reason"];
+const HOLDER_REACH = ["/holder_state", "/last_seen", "/takeable_at"];
 
 export async function readCommand(
   context: ReadingContext<CommandContext>
@@ -318,7 +323,7 @@ export async function readCommand(
           named.id,
           { kind: "issue", issue: messageIssue },
           messageIssue,
-          () => client.getIssue(messageIssue, cut)
+          () => client.getIssue(messageIssue, [], cut)
         );
       });
     const messageRef = dispatchChildRef(
@@ -434,7 +439,7 @@ export async function readCommand(
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
   if (ownerArguments.ref?.kind === "log") {
-    const read = await client.read(issueKey, readEvents, cut);
+    const read = await client.read(issueKey, [], readEvents, cut);
     const pictures = await picturesOf(await eventTextsWhole(client, read.events, cut));
     return {
       text: [logSummary(read.issue, read.events), ...pictures.lines].join("\n"),
@@ -443,7 +448,7 @@ export async function readCommand(
     };
   }
   if (ownerArguments.ref?.kind === "children") {
-    const parent = await client.getIssue(issueKey, cut);
+    const parent = await client.getIssue(issueKey, ["children"], cut);
     return {
       text: childrenSummary(parent),
       details: { issue: parent.key },
@@ -451,7 +456,7 @@ export async function readCommand(
   }
   if (ownerArguments.ref?.kind === "comments") {
     const [owner, comments] = await Promise.all([
-      client.getIssue(issueKey, cut),
+      client.getIssue(issueKey, [], cut),
       client.getComments(issueKey, cut),
     ]);
     const pictures = await picturesOf(datedBodies(comments));
@@ -461,15 +466,24 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  const readPromise = client.read(issueKey, readEvents, cut);
+  const readPromise =
+    cut === undefined
+      ? client.read(issueKey, [...WHOLE_ISSUE, "reach"], readEvents)
+      : client.read(issueKey, WHOLE_ISSUE, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
+  if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
+  if (holdsSession(read.issue.claim)) cut?.absent(HOLDER_REACH);
   const issueRef = dispatchIssueRef(read.issue.key);
   const [references, setOnPurposeIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
     edgesSetOnPurposeIn(client, issueRef, cut),
     graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
+    liveAgents(
+      client,
+      holdsSession(read.issue.claim) || routeHeldBySession(routeOf(read.issue)),
+      cut
+    ),
     picturesOf([
       ...(read.issue.open_asks ?? []).flatMap((ask) => {
         const question: string | undefined = ask.question;

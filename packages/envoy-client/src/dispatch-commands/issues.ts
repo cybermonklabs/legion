@@ -5,14 +5,12 @@ import type {
   Issue,
   IssueComponents,
   IssueComponentsInput,
-  IssueDetails,
   IssueRouteStatus,
-  IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
-import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
@@ -21,6 +19,7 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
+  type IssueWith,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
@@ -84,7 +83,7 @@ const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/[0-9]+
 
 const labelKey = (label: string) => goTrimSpace(label).toLowerCase();
 
-function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): string | undefined {
+function ownRepoLabel(issue: Pick<IssueWith, "labels" | "external_links">): string | undefined {
   const linked = (issue.external_links ?? []).flatMap(({ url }) => {
     const repo = GITHUB_ISSUE_URL.exec(url)?.[1];
     return repo === undefined ? [] : [`${REPO_LABEL}${repo.toLowerCase()}`];
@@ -146,7 +145,7 @@ export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunV
   if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
   let own: string | undefined;
   try {
-    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
+    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue"), []));
   } catch (error) {
     return unreadIssueVerdict(context, labels, error);
   }
@@ -181,7 +180,7 @@ function linksWithout<Link extends { readonly url: string }>(
   return remaining;
 }
 
-function issueRevisionFence(issueKey: string, before: IssueDetails): number {
+function issueRevisionFence(issueKey: string, before: IssueWith): number {
   if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
   throw new Error(
     `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
@@ -385,9 +384,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (args["ended"] === true) {
     return await endedCloseCommand(context, issueKey, reason, expectedSequence);
   }
-  let before: IssueDetails;
+  let before: IssueWith & Partial<IssueWith<"children">>;
   try {
-    before = await client.getIssue(issueKey);
+    before =
+      options.length === 0
+        ? await client.getIssue(issueKey, [])
+        : await client.getIssue(issueKey, ["children"]);
   } catch (error) {
     throw refusalWithCode(error);
   }
@@ -774,7 +776,7 @@ function listedMember<K extends string>(
   return { [name]: value ?? null } as Record<K, string | null>;
 }
 
-function issueListingRow(row: IssueSummary, atCut: boolean) {
+function issueListingRow(row: IssueListItemV2, atCut: boolean) {
   return {
     key: row.key,
     title: row.title,
@@ -795,7 +797,7 @@ function issueListingRow(row: IssueSummary, atCut: boolean) {
   };
 }
 
-function listingRouteText(row: IssueSummary): string {
+function listingRouteText(row: IssueListItemV2): string {
   const route = row.route ?? null;
   const status: string | null | undefined = row.route_status;
   if (route === null || status === "live" || status === null) return "";
@@ -806,7 +808,7 @@ function listingRouteText(row: IssueSummary): string {
 }
 
 function issueListingLine(
-  row: IssueSummary,
+  row: IssueListItemV2,
   agents: LiveAgents | undefined,
   namesProject: boolean
 ): string {
@@ -841,21 +843,21 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   const updatedSince = optionalString(args, "updated_since");
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    ...(project === undefined ? { order: "rank" as const } : { project }),
+    ...(project === undefined ? { sort: "rank" as const } : { project }),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
     ...(priority === undefined ? {} : { priority }),
-    ...(updatedSince === undefined ? {} : { updated_since: updatedSince }),
+    ...(updatedSince === undefined ? {} : { updated_from: updatedSince }),
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   const cut = new AnswerCut();
   const page =
     optionalBoolean(args, "all") === true
-      ? await client.listAllIssues(filters, cut).then((issues) => ({
-          issues,
-          total: issues.length,
-          limit: issues.length,
+      ? await client.listAllIssues(filters, cut).then((items) => ({
+          items,
+          total: items.length,
+          limit: items.length,
           offset: 0,
         }))
       : await client.listIssuePage(
@@ -867,7 +869,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           cut
         );
   const { total, limit, offset } = page;
-  const issues = page.issues ?? [];
+  const issues = page.items ?? [];
   const atCut = cut.cut !== undefined;
   const listing = {
     issues: issues.map((row) => issueListingRow(row, atCut)),

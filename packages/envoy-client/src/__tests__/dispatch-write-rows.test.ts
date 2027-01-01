@@ -413,7 +413,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "addLensFinding",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
+    route: "POST /api/v2/issues/{key}/nodes/{id}/findings",
     call: (client) =>
       client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
         actor,
@@ -422,7 +422,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writeRisk",
-    route: "POST /api/v1/issues/{key}/risks",
+    route: "POST /api/v2/issues/{key}/risks",
     call: (client) =>
       client.writeRisk("ACME-1", {
         actor,
@@ -434,7 +434,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writeConstraint",
-    route: "POST /api/v1/issues/{key}/constraints",
+    route: "POST /api/v2/issues/{key}/constraints",
     call: (client) =>
       client.writeConstraint("ACME-1", {
         actor,
@@ -444,7 +444,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writePointer",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
+    route: "POST /api/v2/issues/{key}/nodes/{id}/pointers",
     call: (client) =>
       client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
         actor,
@@ -455,13 +455,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writeNodeState",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
+    route: "PUT /api/v2/issues/{key}/nodes/{id}/state",
     call: (client) =>
       client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
   },
   {
     method: "settleNode",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
+    route: "PUT /api/v2/issues/{key}/nodes/{id}/state",
     call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
   },
   {

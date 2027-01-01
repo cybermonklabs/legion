@@ -4,6 +4,7 @@ import type { IssueAdvance } from "@legion/contracts";
 import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { pageOf } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags } from "../dispatch-command";
@@ -221,10 +222,10 @@ const server = Bun.serve({
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
     }
-    if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
+    if (pathname === "/api/v2/issues/DSP-1/events") return Response.json(pageOf([]));
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
     if (pathname === "/api/v1/issues/DSP-1/references" || pathname === "/api/v1/references") {
       return Response.json({ node: { kind: "issue", id: "DSP-1" }, edges: [], members: [] });
@@ -361,7 +362,7 @@ describe("the priorities an issue advances", () => {
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/messages",
       "PATCH /api/v2/issues/DSP-1",

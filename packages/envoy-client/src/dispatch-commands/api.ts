@@ -116,6 +116,9 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/risks", commands: ["risk"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/constraints", commands: ["constraint"] },
   {
     method: "POST",
     pattern: "/api/v2/issues/{key}/node-operations",
@@ -125,6 +128,13 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
+  {
+    method: "PUT",
+    pattern: "/api/v2/issues/{key}/nodes/{id}/state",
+    commands: ["state", "settle"],
+    showAllProxyCommands: true,
+  },
   {
     method: "POST",
     pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
