@@ -23,6 +23,11 @@ const (
 // (natslevel.MayOffer).
 var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
 
+// levelFourWaitingItems are subjects that no program publishes or reads. The record of login level 4
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+const levelFourWaitingItems = kvSubjects + "envoy_waiting_items.>"
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -115,7 +120,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
 		family(bus.RelayReplyPrefix+">", edge...),
 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
-		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
+		listenerWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
@@ -133,7 +138,7 @@ func protectedFamilies() []protectedFamily {
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
-		sessionListenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(levelFourWaitingItems, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
@@ -279,11 +284,11 @@ func subscribes(p Permissions, subject string) bool {
 }
 
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
-// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, RoleStorage,
-// CatchupStore and SessionMove, so that a family's writer keeps its name when its kind gets a grant. It
-// lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a deployment's own
-// lists. Each phase of Operator is an entry of its own, and so is each grant that a builder makes of
-// another builder's grant, such as HeldAPI(Measure).
+// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, Fanout,
+// RoleStorage, CatchupStore and SessionMove, so that a family's writer keeps its name when its kind
+// gets a grant. It lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a
+// deployment's own lists. Each phase of Operator is an entry of its own, and so is each grant that a
+// builder makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
@@ -303,6 +308,8 @@ func Builders() []Builder {
 			name += "(" + arguments
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
+		} else if name == "Fanout" {
+			name = writerFanout
 		} else if name == "RoleStorage" {
 			name = writerRoleStorage
 		} else if name == "CatchupStore" {

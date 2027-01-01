@@ -21,15 +21,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -429,8 +426,8 @@ const wordsStatement = "from text_kept w),"
 
 type wordsAhead struct {
 	*apitest.StatementCounter
-	by    time.Duration
-	ahead atomic.Int64
+	clockAhead
+	by time.Duration
 }
 
 func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -454,7 +451,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 			t.Parallel()
 			ahead := &wordsAhead{StatementCounter: &apitest.StatementCounter{}}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: ahead,
-				Clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
+				Clock:    ahead.clock(),
 				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}, Err: c.failure}})
 			bound, keywordBound := searchkit.Of(served.Server).SearchBoundsAtACut()
 			ahead.by = bound / 2
@@ -786,7 +783,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	return status, since
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
+func loadCutReadsWindows(t testing.TB, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -851,7 +848,11 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutRead
 	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+	t.Helper()
+	if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
+		requireEagerUser(t, cutReadsCorpusUsers)
+	}
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -878,7 +879,7 @@ type cutReadsCorpusOptions struct {
 	ties, compact, unindexed bool
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
+func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin

@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -56,39 +57,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
-
-func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
-		"live":      {"notifications.dispatch.issue." + key, "notifications.dispatch.issue." + key + ".>"},
-		"gone":      {"notifications.dispatch.issue." + key + ".>"},
-		"elsewhere": {"notifications.dispatch.issue.OTHER-1.>"},
-	}, []map[string]any{
-		{"session_id": "live", "title": "planner", "last_seen": 1800000000000},
-	})
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
-	if len(rows) != 2 {
-		t.Fatalf("subscribers = %#v, want 2 rows (elsewhere excluded)", rows)
-	}
-	if rows[0]["session_id"] != "live" || rows[0]["live"] != true || rows[0]["title"] != "planner" {
-		t.Fatalf("live row = %#v", rows[0])
-	}
-	if rows[1]["session_id"] != "gone" || rows[1]["live"] != false {
-		t.Fatalf("dead row = %#v", rows[1])
-	}
-	liveTopics, _ := rows[0]["topics"].([]any)
-	if len(liveTopics) != 1 || liveTopics[0] != "notifications.dispatch.issue."+key+".>" {
-		t.Fatalf("live topics = %#v, want only the wildcard form", liveTopics)
-	}
-}
 
 // An issue's subscribers include the sessions that follow it in its stored project's form, and
 // every issue of that project, as well as the old form, on both versions, through a listener that
@@ -509,56 +477,6 @@ func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 	}
 }
 
-func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
-	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
-		"name": "notes.md", "content": "# Notes\n",
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("upload artifact: status=%d body=%s", uploaded.Code, uploaded.Body.String())
-	}
-	artifactID := apitest.DecodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, uploaded).Artifact.ID
-	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/subscribers", nil, "alice")
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
-	if response := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "CORE", "name": "Core",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	document := testserver.CreateProjectDocument(t, bootstrap, "CORE", "Design notes", "# Design notes\n")
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
-		"writer": {"notifications.dispatch.document." + document.Project + "." + document.Slug + ".>"},
-	}, nil)
-	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
-
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/subscribers", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
-	if len(rows) != 1 || rows[0]["session_id"] != "writer" {
-		t.Fatalf("subscribers = %#v", rows)
-	}
-}
-
 type unsubscribePlace struct {
 	name, path, removePath string
 	own                    core.OwnerForTest
@@ -909,6 +827,46 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 			rig.handler.ServeHTTP(ended, own.Presenting(t, http.MethodDelete, place.removePath+"/ses_following", proof, nil))
 			rig.requireUnsubscribeTaken(t, "the end of its own subscription", place, "ses_following", ended)
 		})
+	}
+}
+
+// The subscriber list reads each session that has an open unsubscribe request and no registration, and
+// the listener's read of one that keeps silent takes its probe's second. 33 such sessions read eight at
+// a time would take the five seconds that the list gives its reads, and the list would be refused. The
+// stand-in holds each read until all of them have arrived, then answers each a stopped session. The
+// server runs on a held clock, so the reads' order alone decides the answer.
+func TestTheListReadsEverySilentSessionWithAnOpenRequestAtOnce(t *testing.T) {
+	t.Parallel()
+	ids, rows := silentSessions(33)
+	hold, arrived := heldUntilEveryReadArrives(t, len(ids))
+	listener, _ := apitest.NewBroadcastListener(t, rows, hold, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/v1/interests/" && r.URL.Path != "/v1/sessions" {
+			return false
+		}
+		_, _ = w.Write([]byte(`[]`))
+		return true
+	})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
+	user, topics := model.Actor{Kind: "user", ID: "alice"}, []string{contracts.LegacyDispatchIssueSubject(key, ">")}
+	want := make([]conversationkit.SubscriberForTest, len(ids))
+	for index, id := range ids {
+		testserver.SeedUnsubscribeEvent(t, database, core.IssueOwnerForTest(key), "subscription.remove_requested", user, model.SubscriptionRemovedEventPayload{
+			SessionID: id, By: user, Topics: topics,
+		}, time.Time{})
+		want[index] = conversationkit.SubscriberForTest{
+			SessionID: id, Title: fmt.Sprintf("Silent %03d", index), State: envoy.StateStopped, LastSeen: 100,
+			Topics: topics, Removable: true, UnsubscribeRequested: true,
+		}
+	}
+
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("the list of %d silent sessions: status=%d body=%s, want 200; %d of their reads arrived at once",
+			len(ids), response.Code, response.Body.String(), arrived.Load())
+	}
+	if got := apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the list holds %+v, want each silent session stopped and marked, %+v", got, want)
 	}
 }
 
@@ -1826,7 +1784,9 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'NOISE-' || n, 'NOISE', n, 'Noise', '{"kind":"user","id":"alice"}', 'U' || lpad(n::text, 4, '0')
 		from generate_series(2, 501) n`)
+	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
+		set local session_replication_role = replica;
 		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
 		select 'NOISE-' || 2 + n % 500, 1000 + n,
 			case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,

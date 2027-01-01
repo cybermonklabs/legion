@@ -563,6 +563,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 		wantSlot        bool
 		pastReview      bool
 		endedNativeWait bool
+		waitPass        bool
 		mirrorCatchesUp bool
 		localAdvances   bool
 		localNewer      bool
@@ -570,6 +571,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 		{name: "ready work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true},
 		{name: "ready native work returns from a retained merge with no positional slot binding", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, pastReview: true},
 		{name: "a released native wait ended before its queued deadline", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true},
+		{name: "admission runs from the wait read when released native work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true, waitPass: true},
 		{name: "the local mirror catches up to the already checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, mirrorCatchesUp: true},
 		{name: "local work advances within the same checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, localAdvances: true},
 		{name: "a newer local revision invalidates the checked grant", parent: root, revision: 8, eligible: true, ready: true, localNewer: true},
@@ -678,6 +680,9 @@ func testReturnedSlotAuthority(t *testing.T) {
 			runPass := func(ctx context.Context) {
 				t.Helper()
 				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if tc.waitPass {
+						return admission.ReconcileTaskWait(ctx, tx, TaskWaitFacts{Issue: member, Runnable: tc.ready, ReleasedForWait: true})
+					}
 					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
 					return err
 				}); err != nil {

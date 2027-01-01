@@ -154,7 +154,7 @@ function CardFacts({
 }
 
 export interface TokenActions {
-  readonly edit: (token: AgentToken) => void;
+  readonly edit: (token: AgentToken, opener: HTMLElement) => void;
   readonly revoke: (token: AgentToken) => void;
   readonly revoking: boolean;
 }
@@ -170,7 +170,8 @@ function TokenButtons({
     <>
       <Button
         aria-label={`Edit ${token.name}`}
-        onClick={actions === null ? undefined : () => actions.edit(token)}
+        data-edit-token={actions === null ? undefined : token.id}
+        onClick={actions === null ? undefined : (event) => actions.edit(token, event.currentTarget)}
         variant="link"
       >
         Edit
@@ -276,7 +277,7 @@ function TokenCard({
     <li className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}>
       <div className="flex items-center gap-4">
         <TextButton
-          onClick={() => actions.edit(token)}
+          onClick={(event) => actions.edit(token, event.currentTarget)}
           title={`${token.name} · ${tokenPrefix(token)}`}
           tone={live ? "default" : "muted"}
         >
@@ -309,8 +310,18 @@ interface LineRead {
 
 const UNREAD: readonly number[] = [];
 
-function useLineForm(line: RefObject<HTMLElement | null>, content: string, forms: number): number {
+function useFacesArrived(): number {
   const [faces, setFaces] = useState(0);
+  useLayoutEffect(() => {
+    const arrived = () => setFaces((count) => count + 1);
+    document.fonts?.addEventListener("loadingdone", arrived);
+    return () => document.fonts?.removeEventListener("loadingdone", arrived);
+  }, []);
+  return faces;
+}
+
+function useLineForm(line: RefObject<HTMLElement | null>, content: string, forms: number): number {
+  const faces = useFacesArrived();
   const [read, setRead] = useState<LineRead>();
   const [room, setRoom] = useState<number>();
   const key = `${faces} ${room} ${forms} ${content}`;
@@ -329,15 +340,10 @@ function useLineForm(line: RefObject<HTMLElement | null>, content: string, forms
     if (drawn === null) return;
     const measure = () => setRoom(drawn.getBoundingClientRect().width);
     measure();
-    const fonts = typeof document === "undefined" ? undefined : document.fonts;
-    const arrived = () => setFaces((count) => count + 1);
-    fonts?.addEventListener("loadingdone", arrived);
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    sizes?.observe(drawn);
-    return () => {
-      sizes?.disconnect();
-      fonts?.removeEventListener("loadingdone", arrived);
-    };
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(drawn);
+    return () => sizes.disconnect();
   }, [line]);
   return form;
 }
@@ -394,6 +400,7 @@ function TableNeed({
 }
 
 interface TableNeedRead {
+  readonly faces: number;
   readonly person: string | undefined;
   readonly tokens: readonly AgentToken[];
   readonly width: number;
@@ -413,14 +420,15 @@ export function TokenList({
   const [endedOpen, setEndedOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const copy = useRef<HTMLDivElement>(null);
+  const faces = useFacesArrived();
   const [need, setNeed] = useState<TableNeedRead>();
   const [column, setColumn] = useState<number>();
-  const read = need?.tokens === tokens && need.person === person;
+  const read = need?.tokens === tokens && need.person === person && need.faces === faces;
   useLayoutEffect(() => {
     const drawn = copy.current;
     if (read || drawn === null) return;
-    setNeed({ person, tokens, width: drawn.getBoundingClientRect().width });
-  }, [person, read, tokens]);
+    setNeed({ faces, person, tokens, width: drawn.getBoundingClientRect().width });
+  }, [faces, person, read, tokens]);
   useLayoutEffect(() => {
     const drawn = box.current;
     if (drawn === null) return;

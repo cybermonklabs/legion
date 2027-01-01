@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -16,6 +17,7 @@ type Versions int
 
 const (
 	OnlyV2 Versions = iota + 1
+	OnlyInternal
 )
 
 func VersionPrefix(version ApiVersion) string {
@@ -209,6 +211,7 @@ type RouteRow struct {
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
 	Versions     routeVersions
+	Internal     InternalAddress
 	OfINFRA979   bool
 
 	Resource     string
@@ -280,7 +283,7 @@ type RouteRow struct {
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
-	Deadline               Deadline
+	Deadline               time.Duration
 	GoingExempt            string
 }
 
@@ -302,6 +305,7 @@ type ApiRoute struct {
 	TestHook      TestHookMark
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
+	OfRow         RowAddress `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }

@@ -7,20 +7,21 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
 	"check-states", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices",
-	"issue-ask-repair", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
+	"issue-ask-repair", "meaning-vector-attach", "merge-bot-tell", "pull-request-close", "pull-request-heads", "role-copies",
 	"stored-attribution", "tester-wait-notices",
 }
 
@@ -36,8 +37,8 @@ var BackgroundStepNames = []string{
 // no time to give way, and no limit to hold. Wait limits the time until the step has its turn and its
 // opening is done, the time in which it gives way included: a step that needs longer ends with
 // ErrStepWaited. Zero is no limit, and GiveWay is at most half of Wait too. OutsidePlaces takes the
-// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a loop that runs one step at a
-// time, and for a pass that runs once.
+// step's wait at a lock in Postgres out of TurnLimits.Places: it is for a step that locks many owners in
+// one call and for a pass that runs once, not for a loop that runs one step at a time.
 //
 // Opening does what BeginInTurn's opening does. most is how many owners it may lock, and zero is as
 // many as it wants. It shrinks each time the step does not get all its locks, so a step that can
@@ -128,6 +129,7 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		return err
 	}
 	watchInTurn(p)
+	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
@@ -277,7 +279,7 @@ func (w *turnWriter) endGivingWay() {
 func (w *turnWriter) joinStep(ctx context.Context) *turn {
 	w.step.began, w.step.gives = time.Now(), w.giveWay(ctx)
 	w.step.tries = w.step.began
-	t := w.queue.join(nil, nil)
+	t := w.queue.join(nil, 0, nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
 	if w.step.gives > 0 {
 		w.queue.withoutNumber(t)
@@ -343,18 +345,10 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 
 func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left time.Duration) error {
 	if elsewhere != (turnLock{}) {
-		left = min(left, 10*time.Millisecond+rand.N(20*time.Millisecond))
+		return clock.Real().Sleep(ctx, min(left, elsewherePause()))
 	}
 	timer := time.NewTimer(left)
 	defer timer.Stop()
-	if elsewhere != (turnLock{}) {
-		select {
-		case <-timer.C:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	if err := w.queue.wait(ctx, w.turn, timer.C); err != nil && !errors.Is(err, errTurnExpired) {
 		return err
 	}

@@ -43,16 +43,22 @@ func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
+	return exitCode(t, cmd, err, out.String()+errOut.String()), out.String(), errOut.String()
+}
+
+// exitCode ends the test for a command that a signal ended, whose ExitCode is -1: read as a code,
+// that is a refusal to a test that wants any code but 0.
+func exitCode(t testing.TB, cmd *exec.Cmd, err error, output string) int {
+	t.Helper()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, out.String(), errOut.String()
+		return 0
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return exit.ExitCode(), out.String(), errOut.String()
-	default:
-		t.Fatalf("%v: %v\n%s%s", args, err, &out, &errOut)
-		return -1, "", ""
+		return exit.ExitCode()
 	}
+	t.Fatalf("%v ended without an exit code: %v\n%s", cmd.Args, err, output)
+	return -1
 }
 
 func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...string) (string, string) {
@@ -194,6 +200,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},
 	"DISPATCH_MIGRATE_STEP":                      {"invalid-secret", nil},
+	"DISPATCH_RECIPIENTS_AT_COMMIT":              {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
@@ -220,6 +227,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_RERANKER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_ENDPOINT":             {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_DEPLOYMENT":           {"invalid-secret", nil},
+	"DISPATCH_RERANK_TIMEOUT":                    {"invalid-secret", nil},
+	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},

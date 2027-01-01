@@ -74,6 +74,14 @@ func registrationKeyFields(t *testing.T, data []byte) map[string]json.RawMessage
 	return fields
 }
 
+func requireStillRegistered(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	requireStatus(t, answer, http.StatusConflict, asked)
+	if code := string(registrationKeyFields(t, answer.Body.Bytes())["code"]); code != `"still_registered"` {
+		t.Errorf("%s: code = %s, want \"still_registered\"; body %s", asked, code, answer.Body)
+	}
+}
+
 func storedRegistrationKey(t *testing.T, rig *brokerRig) string {
 	t.Helper()
 	record, found := rig.deps.known.Get(registrationKeySession)
@@ -361,7 +369,7 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 	}
 	path := "/v1/registry/" + registrationKeySession
 	view := path + "?view=stopped-move-owner"
-	requireStatus(t, read(view), http.StatusNotFound, "do not use the stopped owner for a live session")
+	requireStillRegistered(t, read(view), "do not use the stopped owner for a live session")
 
 	stop := httptest.NewRecorder()
 	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
@@ -470,7 +478,7 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 	const legacyToken = "stopped-keyed-service"
 	rig.broker.Says(legacyToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
 	submitKeyRegistration(t, rig, rig.caller, legacyToken)
-	requireStatus(t, read(registrationKeySession), http.StatusNotFound, "live registration is not stopped")
+	requireStillRegistered(t, read(registrationKeySession), "live registration is not stopped")
 	stop := httptest.NewRecorder()
 	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
 		"/v1/sessions/"+registrationKeySession, legacyToken, ""))
@@ -520,7 +528,7 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 		!slices.Contains(held.Topics, registrationKeyTopic) {
 		t.Fatalf("the moved session did not register under the new credential and keep its topic: found %t, err %v", found, err)
 	}
-	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless))
+	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

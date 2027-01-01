@@ -7,3 +7,8 @@ export function rfc3339Millis(text: string): number | undefined {
   const ms = Date.parse(`${match[1]}.${fraction}${match[3]}`);
   return Number.isNaN(ms) ? undefined : ms;
 }
+
+export function rfc3339MillisIfSet(value: unknown): number | undefined {
+  const ms = typeof value === "string" ? rfc3339Millis(value) : undefined;
+  return ms !== undefined && ms > 0 ? ms : undefined;
+}

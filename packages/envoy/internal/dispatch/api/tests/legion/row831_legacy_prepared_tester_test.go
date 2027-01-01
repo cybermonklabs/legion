@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"testing"
@@ -124,14 +125,15 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				return attempt, slot
 			}
 			before, slot := readPrepared("read prepared tester immediately after import")
-			var bindings int
-			var hasProductionRole bool
-			if err := pool.QueryRow(ctx, `select
-				(select count(*) from workflow_task_pull_requests where repo = $1 and number = $2),
-				attributes ? 'production_check_role'
-				from workflow_nodes where kind = 'plan' and id = $3`, repo, number, planID).Scan(&bindings, &hasProductionRole); err != nil || bindings != 0 || hasProductionRole {
-				t.Fatalf("import must leave the explicit pull unbound and the production check role absent: bindings=%d role present=%t error=%v", bindings, hasProductionRole, err)
+			requireUnbound := func(step string) {
+				t.Helper()
+				var bindings int
+				if err := pool.QueryRow(ctx, `select count(*) from workflow_task_pull_requests where repo = $1 and number = $2`,
+					repo, number).Scan(&bindings); err != nil || bindings != 0 {
+					t.Fatalf("%s: bindings = %d, want zero: %v", step, bindings, err)
+				}
 			}
+			requireUnbound("after import")
 
 			requireBinding := func(step string) {
 				t.Helper()
@@ -147,18 +149,31 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 				}
 			}
 			if tc.bind {
-				put := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
-					"source": "default", "generation": generation, "tasks": tasks, "production_check_role": "tester",
-				})
-				plan := apitest.DecodeBody[report.PlanRecord](t, apitest.WantStatus(t, "write the absent production check role on the imported plan", put, http.StatusOK))
-				if plan.ID != planID || plan.Generation != generation || plan.Source != "default" || plan.ProductionCheckRole != "tester" {
-					t.Fatalf("Plan PUT did not write the production check role on the same imported default: %+v", plan)
+				putPlan := func(step string, body map[string]any) {
+					t.Helper()
+					put := rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, body)
+					plan := apitest.DecodeBody[report.PlanRecord](t, apitest.WantStatus(t, step, put, http.StatusOK))
+					if plan.ID != planID || plan.Generation != generation || plan.Source != "default" {
+						t.Fatalf("%s: Plan PUT answered a different default plan: %+v", step, plan)
+					}
 				}
-				requireBinding("read binding after authenticated Plan PUT")
+				body := map[string]any{"source": "default", "generation": generation, "tasks": tasks}
+				putPlan("repeat the imported plan with the current daemon fields", body)
+				requireUnbound("after an unchanged Plan PUT")
+				legacy := maps.Clone(body)
+				legacy["production_check_role"] = "tester"
+				putPlan("accept the obsolete field from an older daemon", legacy)
+				requireUnbound("after an unchanged Plan PUT with the obsolete field")
+				apitest.SeedExec(t, rig.Database, "retain a historical binding to the original pull", `
+					insert into workflow_task_pull_requests
+						(repo, number, issue_key, task_key, original_author, original_branch, original_repository_id, original_pull_request_id)
+					values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+					repo, number, issue.Key, slot.Key, author, branch, originalRepoID, originalPullID)
+				requireBinding("read the retained original binding")
 				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, importBody), importID, planID, 0)
-				after, selected := readPrepared("read the original preparation after Plan PUT and exact import replay")
+				after, selected := readPrepared("read the original preparation after exact import replay")
 				if !after.StartedAt.Equal(*before.StartedAt) || selected.Key != slot.Key {
-					t.Fatalf("Plan PUT changed the queued preparation's start or slot: start %v -> %v, slot %q -> %q", before.StartedAt, after.StartedAt, slot.Key, selected.Key)
+					t.Fatalf("exact import replay changed the queued preparation's start or slot: start %v -> %v, slot %q -> %q", before.StartedAt, after.StartedAt, slot.Key, selected.Key)
 				}
 			}
 			if tc.replace {
@@ -224,11 +239,10 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 					t.Fatalf("the same bound pull should have unread repository proof: %+v, %v", current, err)
 				}
 				mark = len(apitest.AccessLines(t, logged))
-				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the retained zero-ID preparation",
-					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusOK))
-				if calls, count := providerCalls(mark), launchCount(); replayed.Placement == nil ||
-					*replayed.Placement != placement || count != 1 || calls != 0 {
-					t.Fatalf("unread replay placement=%+v want=%+v launches=%d provider calls=%d", replayed.Placement, placement, count, calls)
+				apitest.RequireRefusedNaming(t, "refuse the same binding until its repository proof returns",
+					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
+					t.Fatalf("the refused replay changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
 				}
 				wrongBinding := binding
 				wrongBinding.BindingID = uuid.NewString()
@@ -237,6 +251,26 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, wrongBinding), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				if calls, count := providerCalls(mark), launchCount(); count != 1 || calls != 0 {
 					t.Fatalf("different binding changed the retained launch or read the provider: launches=%d provider calls=%d", count, calls)
+				}
+				pull := apitest.AfterMergePull(issue.Key, number, head, branch, "main", "", "")
+				pull["state"], pull["merged"], pull["updated_at"] = "open", false, at.Format(time.RFC3339Nano)
+				delete(pull, "merged_at")
+				delete(pull, "merge_commit_sha")
+				rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/pulls/"+strconv.Itoa(number), func(w http.ResponseWriter, _ *http.Request) {
+					core.WriteJSON(w, http.StatusOK, pull)
+				})
+				runLegacyPullReconcile(t, rig)
+				current, err = workflowstore.ReadTaskPullHead(ctx, pool, repo, number)
+				if err != nil || current.InRepository == nil || !*current.InRepository ||
+					current.RepositoryID != originalRepoID || current.PullRequestID != originalPullID {
+					t.Fatalf("the recovery sweep did not prove the bound pull: %+v, %v", current, err)
+				}
+				mark = len(apitest.AccessLines(t, logged))
+				replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the retained zero-ID preparation after recovery",
+					rig.Call(t, http.MethodPut, launchPath, rig.Daemon, binding), http.StatusOK))
+				if calls, count := providerCalls(mark), launchCount(); replayed.Placement == nil ||
+					*replayed.Placement != placement || count != 1 || calls != 0 {
+					t.Fatalf("recovered replay placement=%+v want=%+v launches=%d provider calls=%d", replayed.Placement, placement, count, calls)
 				}
 			}
 		})

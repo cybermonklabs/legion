@@ -80,12 +80,9 @@ export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
 /** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
 export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
-export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
 export const ENVOY_CONTEXT_RECORDS_BUCKET = "envoy_context_records" as const;
 export const PRIVATE_PROJECT_SUBJECT_PREFIX = PRIVATE_PREFIX;
-export const KV_STREAM_PREFIX = "KV_" as const;
-export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;
 
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
@@ -211,10 +208,6 @@ export function isRole(role: string): boolean {
 
 export function isNativeSessionId(sid: string): boolean {
   return sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
-}
-
-export function isLegacySessionId(sid: string): boolean {
-  return sid.length <= ENVOY_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
 }
 
 export function isContextId(ctx: string): boolean {

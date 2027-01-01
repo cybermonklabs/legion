@@ -33,8 +33,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"not the corpus. SEARCH_COVERAGE_NOT_FILLED means the new counts have not activated and "+
 		"no kept schema is available. SEARCH_COVERAGE_FOLD_BEHIND returns no counts until the relevant unapplied marks or unfolded deltas are within the bound.",
 		embedqueue.CoverageDeltaBound()),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).searchCoverage(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).searchCoverage(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/search-coverage"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

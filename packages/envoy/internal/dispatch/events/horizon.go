@@ -143,14 +143,13 @@
 // wrote. That second read copies the whole instance's lock table, each lock-manager partition's
 // lock held in shared mode while it does, so its cost grows with every lock held on the instance:
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
-// 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
+// 6.4 ms with that read and under 0.9 ms without it. A Horizon observes only
 // when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
 // (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
-// events above its position; a references read since a cursor, the Legion facts, the suggestion
-// outcome sweep and the keyword fill on their own reads. No timer of its own starts one, and
-// concurrent callers share one observation. A process's LogWaker observes on a Horizon of its own,
-// only while the newest id stands above that Horizon's H, so while no event is written a process
-// observes nothing.
+// events above its position; a references read since a cursor, the suggestion outcome sweep and the
+// keyword fill on their own reads. No timer of its own starts one, and concurrent callers share one
+// observation. A process's LogWaker observes on a Horizon of its own, only while the newest id
+// stands above that Horizon's H, so while no event is written a process observes nothing.
 //
 // # Primary only
 //
@@ -624,21 +623,25 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 
 // AwaitWithin is Await that waits for H only until wait, a context of ctx that ends sooner, ends:
 // where wait ends first with ctx live, it answers H as Safe does, from an observation that starts
-// after that. Whichever observation it answers from, it returns only once the persist write of
-// each observation it started has ended, including one started before wait ended: that write is
-// the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
-// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
-// cancellation.
-func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
+// after that. proven says which: true where H is Await's, from an observation that started after
+// the call and was proven, so H is at or above every id committed before the call; false where H
+// is Safe's, which can stand below an id committed before the call while an older event writer
+// stays open, and is 0 on a process that has proven no observation yet. Whichever observation it
+// answers from, it returns only once the persist write of each observation it started has ended,
+// including one started before wait ended: that write is the call's own, as Safe's and Await's are
+// (observe), and it waits for it on ctx. Once ctx ends, it answers ctx's error at once, whatever
+// either wait found, so a caller that left reads its own cancellation.
+func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, bool, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
+	proven := err == nil
 	if err != nil && ctx.Err() == nil {
 		safe, err = h.safeOf(ctx, own)
 	}
 	if ctx.Err() != nil {
-		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+		return 0, false, fmt.Errorf("await event horizon: %w", ctx.Err())
 	}
-	return safe, err
+	return safe, proven, err
 }
 
 // awaitOf is Await, with own holding the observations it starts.

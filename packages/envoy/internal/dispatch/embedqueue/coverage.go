@@ -175,10 +175,6 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 }
 
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
@@ -225,10 +221,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {

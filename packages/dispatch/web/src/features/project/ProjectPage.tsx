@@ -402,7 +402,9 @@ function ProjectPageContent({
         id="project-documents-panel"
         role="tabpanel"
       >
-        {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+        {activeTab === "documents" ? (
+          <DocumentList key={route.project} project={route.project} />
+        ) : null}
       </div>
       <div
         aria-hidden={activeTab !== "access"}

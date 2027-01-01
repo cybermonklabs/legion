@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,17 +15,24 @@ func ProjectMarkAtCall() *core.RuleAtCall {
 		"the thread's margin record is projected into the live document, which only the call itself writes")
 }
 
-func (s *Server) AnchorAtCall(ctx context.Context, q core.Queryer, owner core.Owner, anchor *model.AnchorInput, suggestion bool) (*core.RuleAtCall, error) {
-	if _, err := s.anchorDocument(ctx, q, owner, anchor); err != nil {
+func (s *Server) AnchorAtCall(ctx context.Context, q core.Queryer, owner core.Owner, anchor *model.AnchorInput, kind docs.MarkKind) (*core.RuleAtCall, error) {
+	if _, err := s.anchorDocument(ctx, q, owner, anchor, kind); err != nil {
 		return nil, err
 	}
-	const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
 	switch {
+	case anchor.SourceSnapshot != nil:
+		if _, err := core.QuoteSnapshotBytes(*anchor.SourceSnapshot); err != nil {
+			return nil, err
+		}
+		return core.RuleAtCallOf(apicode.AnchorOrphaned,
+			"the call itself verifies the quoted source snapshot against the live document"), nil
+	case anchor.BlockRange != nil:
+		return core.RuleAtCallOf(apicode.AnchorOrphaned,
+			"the call itself verifies and marks the exact range in the live document"), nil
 	case anchor.Quote != nil:
 		return core.RuleAtCallOf(apicode.TargetNotFound,
 			"the anchor's quote is marked in the live document, which only the call itself writes"), nil
-	case suggestion:
-		return core.RuleAtCallOf(apicode.AnchorMissing, markFound), nil
 	}
-	return core.RuleAtCallOf(apicode.AnchorMissing, markFound), nil
+	return core.RuleAtCallOf(apicode.AnchorMissing,
+		"the anchor's mark is found in the live document, which only the call itself reads"), nil
 }

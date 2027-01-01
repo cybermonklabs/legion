@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The dashboard shows a picture or a link that a comment, a message, a question or a document stores
+  at an old file address (`/api/v1/issues/{key}/artifacts/{slug}/versions/{n}`, the same under
+  `projects` and `agents`, and `/api/v1` or `/api/v2` `/artifacts/{id}/versions/{n}`) by the address
+  that the page itself uses for a file. The stored text does not change. A link to such a file by its
+  name opens the file's page at that version, and with `?download=true` it still downloads the file.
+  A quote of a picture that Dispatch stores holds the picture, and no longer a link to its page.
+time: 2027-01-01T02:15:00Z
+custom:
+  Issue: INFRA-10464

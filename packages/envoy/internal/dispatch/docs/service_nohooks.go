@@ -67,7 +67,7 @@ func (*serviceSeams) runBeforeIndexCheck(string) {}
 
 func (*serviceSeams) runAfterLiveChange() {}
 
-func (*serviceSeams) runAfterAskedRead(string) {}
+func (*serviceSeams) runAfterDocumentRead(string) {}
 
 func (*serviceSeams) runBeforeSettleCommit(string) {}
 
@@ -150,8 +150,6 @@ func (*serviceSeams) runAfterSettleTreeRead(string, *pmdoc.Node) {}
 func (*serviceSeams) runBeforeSettleVersionRender(string, *pmdoc.Node, bool) {}
 
 func (*serviceSeams) runAfterSettleVersionRead(string, bool) {}
-
-func (*serviceSeams) runAfterBlockIndexWrite(_ string, err error) error { return err }
 
 func (*serviceSeams) runAfterSettleCommitFailed(string, error) {}
 

@@ -543,7 +543,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
-	head.Repo = repo
+	head.Repo = cmp.Or(repo, head.Repo)
 	if head.keep != nil {
 		kept, err := readKeptHead(ctx, tx, head.Repo, head.Number, head.HeadSHA, head.BaseRef, *head.keep)
 		if err != nil {
@@ -746,18 +746,16 @@ func oweChangedHeadReads(ctx context.Context, tx pgx.Tx, head PullRequestHead, o
 	return nil
 }
 
+// storedHeadSpelling answers "" where the pull request has no row.
 func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
 	var stored string
 	err := tx.QueryRow(ctx, `
 		select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
 	`, repo, number).Scan(&stored)
-	if err == nil {
-		return stored, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("read the spelling %s#%d is stored under: %w", repo, number, err)
 	}
-	return repo, nil
+	return stored, nil
 }
 
 func unreadMarksMade(ctx context.Context, db store.Queryer) (int64, error) {

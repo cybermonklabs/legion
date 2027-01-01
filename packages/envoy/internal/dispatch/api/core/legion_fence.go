@@ -88,9 +88,8 @@ func FenceRefusal(ctx context.Context) error {
 }
 
 // WithFenceRefusalSoFar returns ctx, whose FenceRefusal stays what it is now. A handler answers
-// under it where the outcome of its write stands before a record that follows the write, such as
-// the sweep of a closed issue's asks: the fence still refuses that record, and the refusal does not
-// change the answer.
+// under it where the outcome of its write stands before a record that follows the write: the fence
+// still refuses that record, and the refusal does not change the answer.
 func WithFenceRefusalSoFar(ctx context.Context) context.Context {
 	write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite)
 	if !ok {
