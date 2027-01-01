@@ -190,7 +190,7 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 	reader := requestRowViewer
 	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
 	reader.Unfinished = ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()")
-	read := searchRecordPredicate("", reader)
+	read := searchRecordPredicate(table, "", reader)
 	if table == "search_records" {
 		return []RowSecurityPolicy{
 			{Name: "dispatch_search_records_read", Command: "SELECT", Permissive: true, Roles: []string{RequestRole}, Using: read},
@@ -207,25 +207,16 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 	}
 }
 
-// RowSecuritySearchPoliciesSQL renders the function that the policies of the stored searches ask, then those policies.
+// RowSecuritySearchPoliciesSQL renders the policies by which a stored search is read.
 func RowSecuritySearchPoliciesSQL() string {
 	tables := []string{"search_opened_hits", "search_records"}
 	var sql strings.Builder
-	sql.WriteString("-- A stored search is read by its maker's rule and by the projects that it was held to.\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables) +
-		`create function public.dispatch_search_sees_every_project() returns boolean
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select public.dispatch_projects_cover_all((select public.dispatch_viewer_projects()))
-$$;
-revoke all on function public.dispatch_search_sees_every_project() from public;
-grant execute on function public.dispatch_search_sees_every_project() to dispatch_app;
-`)
+	sql.WriteString("-- A search that a session made for a person is its own, as the server's rule says (searchRecordSeenWhereSQL).\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
 	for _, name := range tables {
-		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)
 		for _, policy := range searchRecordPolicies(name) {
-			sql.WriteString(policy.createSQL(relation))
+			if policy.Command == "SELECT" || policy.Command == "UPDATE" {
+				fmt.Fprintf(&sql, "alter policy %s on %s using (%s);\n", policy.Name, pgx.Identifier{"public", name}.Sanitize(), policy.Using)
+			}
 		}
 	}
 	return sql.String()

@@ -143,6 +143,7 @@ var writtenAgain = map[string]string{
 	"trigger check_scope_owe_head_update on pull_request_heads":        "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",
 	"trigger delivery_rank_finalization_inputs on events":              "the first one queues a wake for a protected outcome alone, and no row keeps which outcomes queued one",
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
+	"function dispatch_session_reader_person":                          "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
@@ -157,7 +158,8 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20261231231143_primary_key_stamp_read.up.sql": "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101084000_search_records_policies.up.sql": "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":  "each stamp gives the keys that its first form gave, and only reads a parent by its id",
 }
 
 var (
@@ -165,7 +167,7 @@ var (
 	writtenNames = map[string]*regexp.Regexp{
 		"function": regexp.MustCompile(`(?i)\bcreate (?:or replace )?function (?:"?public"?\.)?"?(\w+)"?\s*\(`),
 		"view":     regexp.MustCompile(`(?i)\bcreate (?:or replace )?view (?:"?public"?\.)?"?(\w+)"?`),
-		"policy":   regexp.MustCompile(`(?i)\bcreate policy "?(\w+)"? on (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
+		"policy":   regexp.MustCompile(`(?i)\b(?:create|alter) policy "?(\w+)"? on (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
 		"trigger":  regexp.MustCompile(`(?i)\bcreate (?:or replace )?(?:constraint )?trigger "?(\w+)"?\s[^;]*?\son (?:only )?(?:"?public"?\.)?"?(\w+)"?`),
 	}
 )
@@ -215,14 +217,19 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
 	}
+	for file := range writtenAgainBy {
+		if files[file] == "" {
+			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
+		}
+	}
 
 	control := writtenByMore(map[string]string{
 		"1.up.sql": `create function public.f() returns int; -- create view public.commented as select 1;
-			create policy p on public.a using (true); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
-		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true);
+			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
+		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
 			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`,
 	})
-	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "trigger g on a"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
 }

@@ -508,7 +508,7 @@ Start the release again once they have ended. End one that does not end by itsel
 
 ### The policies and the look-ups
 
-- Each table of content has the policy that its class in `RowSecurityClasses` says (`rowSecurityPolicies`). The files `*_content_policy_*`, `*_search_records_policies` and `*_other_policies` are rendered from the list, and `TestContentRowSecurityMigrationMatchesRegistry` compares them with it.
+- Each table of content has the policy that its class in `RowSecurityClasses` says (`rowSecurityPolicies`). The files `*_content_policy_*`, `*_search_records_policies` and `*_other_policies` are rendered from the list, and `TestContentRowSecurityMigrationMatchesRegistry` compares them with it, of `*_search_records_policies` only the newest file.
 - A table that no request may use has the policy `false`, and its file takes the rights of `dispatch_app` away too, so a request that names it fails instead of reading nothing.
 - A table whose entry says `ClosedLater` still has a handler that reads or writes it in a request. Close it in the change that moves the last such handler, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. The switch refuses until then (`tablesLeftOpen`).
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
@@ -713,8 +713,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 2. Check what it lists for turning row security on, and make sure of what must be live by then, since no command can see it:
 
-   - Every server runs a release that notes which item each kept answer for an idempotency key came from, and which items a kept refusal names.
-     A refusal without that note counts as readable for 24 hours, and the 24 hours of step 4 cover it only if every server noted the items by the time row security was turned on.
+   - Every server runs a release that gives a kept answer for an idempotency key only to a caller who sees what the answer names (`seesKept`).
+     An older one gives it to whoever holds the key, and the policies do not reach the bytes of a kept answer.
 
    - Every server runs a release whose lists of agents and issues do not read `session_projects` and `session_reached_projects`.
      `dispatch_app` may not read these tables, so an older server's lists would answer 500.
@@ -747,10 +747,16 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets: it also waits for 24 hours with row security on.
-   Every route has to meet its time limits for these 24 hours, which no command checks.
+4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
+
+   Make sure of two more things, which no command checks:
+
+   - Every route meets its time limits with row security on.
+
+   - Every pod of Dispatch that ran when row security went on has ended, in each of its deployments.
+     A rollout of all of them does that.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
@@ -760,29 +766,15 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
-6. Before the first limited person, say from when every use of a session is known, whichever credential brought it:
-   `insert into session_history_complete (complete_from) values (now() + interval '1 minute')`.
-   Without this row a new session does not count its person among its readers, so a limited person could not read their own agent.
-   Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
-   So insert it only when all of this holds:
+   - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.
+     An older one takes each row in `agent_sessions` as the proof, also a row that a migration made, and shows an agent of a private project that never used Dispatch to everybody.
 
-   - Every server records each use of a session.
-     The database refuses the row while a session that it covers names one person although it was used before its row was made, and names that session (`session_history_complete_check`).
-     Choose a later time then.
+   - Each row of `agent_sessions` that is older than migration `20261229080512` says `seen_before` where somebody used the agent before its row was made.
+     That migration marks only the rows that it makes itself and later ones, and Dispatch would count the one person of an unmarked row among the readers of what somebody else did with the agent.
+     `session_history_complete_check` holds the query that finds these rows.
 
-   - Every broker keeps for which session and person it issued a token, and each token from before has expired.
-
-   - The hub admits clients through the auth service alone, and every message server checks its callers with the broker.
-
-   - Dispatch reads the broker's record before it shows a session.
-
-   A time still to come leaves out no session that begins before the row is there.
-   Limit nobody before that time has passed: until then `envoy-dispatch row-security status` names it.
-
-7. To turn it off, run `envoy-dispatch row-security off`.
+6. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a person is limited, and names each.
-   While row security is off, a use of a session can go unrecorded, so the time of step 6 holds no longer: run `delete from session_history_complete` afterwards, and do step 6 again after the next `on`.
-   A session's stored readers (`agent_sessions.parties`, and the rows that take them from there) then have to be worked out again too, before anybody is limited: a new time changes no row, and no command does this yet.
 
 Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
 An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.
