@@ -21,9 +21,9 @@ const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
 const trialReaderEntrypoint = "/usr/local/bin/envoy-intake-trial-reader"
 
 var (
-	intakeImageArchive      = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
+	intakeImageArchive       = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
 	intakeTrialReaderArchive = flag.String("intake-trial-reader-image-archive", "", "trial-reader image archive")
-	intakeImageArch         = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
+	intakeImageArch          = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
 )
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {

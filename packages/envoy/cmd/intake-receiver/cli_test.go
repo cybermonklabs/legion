@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -274,6 +275,76 @@ func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
 	require.NoError(t, second.err, "the second refusal must finish while the first diagnostic is blocked")
 	require.Equal(t, http.StatusServiceUnavailable, second.status)
 	require.Equal(t, "stdout", stream)
+	client := &http.Client{Timeout: 2 * time.Second}
+	pending := make([]<-chan webhookAnswer, 66)
+	for i := range pending {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", "overflow-"+strconv.Itoa(i), []byte(`{}`), nil)
+		pending[i], _ = startWebhook(client, request)
+	}
+	for _, answer := range pending {
+		result := testwait.Receive(t, "overflow refusal answer", answer)
+		require.NoError(t, result.err)
+		require.Equal(t, http.StatusServiceUnavailable, result.status)
+	}
+	testwait.Until(t, "running receiver to count dropped diagnostics", func() (int, bool) {
+		response, err := client.Get("http://" + observations + "/metrics")
+		if err != nil {
+			return 0, false
+		}
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(body), "\n") {
+			if number, ok := strings.CutPrefix(line, "envoy_intake_publish_diagnostics_dropped_total "); ok {
+				count, err := strconv.Atoi(number)
+				require.NoError(t, err)
+				return count, count > 0
+			}
+		}
+		return 0, false
+	})
+}
+
+func TestBuiltReceiverAnswersWhenStdoutHasNoReader(t *testing.T) {
+	t.Parallel()
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, op, _ string) error {
+		if op == "Publish" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, err)
+	public := net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	observations := net.JoinHostPort(host, strconv.Itoa(ports[1]))
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: shortBounds})
+	command := exec.Command(binary)
+	command.Env = append(queueEnvironment(t, fixture),
+		"ENVOY_GITHUB_WEBHOOK_SECRET="+intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
+		"ENVOY_INTAKE_LISTEN="+public, "ENVOY_INTAKE_METRICS_LISTEN="+observations)
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer writer.Close()
+	require.NoError(t, reader.Close())
+	command.Stdout, command.Stderr = writer, t.Output()
+	require.NoError(t, command.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	t.Cleanup(func() {
+		defer command.Process.Kill()
+		_ = command.Process.Signal(os.Interrupt)
+		require.NoError(t, testwait.Receive(t, "receiver to stop", exited))
+	})
+	testwait.Until(t, "receiver with closed stdout to be ready", func() (int, bool) {
+		code, _ := cliHealth(t, "http://"+observations, "/readyz")
+		return code, code == http.StatusOK
+	})
+	for i := range 2 {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", "closed-stdout-"+strconv.Itoa(i), []byte(`{}`), nil)
+		require.Equal(t, http.StatusServiceUnavailable, intaketest.Send(t, request))
+	}
 }
 
 func TestPublishDiagnosticQueueBoundsPendingLines(t *testing.T) {

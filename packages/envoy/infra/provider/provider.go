@@ -32,6 +32,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
 			infer.ComponentF(gcp.NewWebhookIntake),
+			infer.ComponentF(gcp.NewFanout),
 		).
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),
@@ -42,4 +43,11 @@ func New() (p.Provider, error) {
 		return p.Provider{}, err
 	}
 	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
+}
+
+func unechoed(failures []p.CheckFailure) []p.CheckFailure {
+	for i := range failures {
+		failures[i].Property = ""
+	}
+	return failures
 }

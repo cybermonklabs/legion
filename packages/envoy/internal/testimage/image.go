@@ -102,7 +102,7 @@ func Open(t testing.TB, archive string) *Image {
 	if executable := image.entrypointPath(); executable != "" {
 		streamErr = image.readEntrypointHeaders(io.TeeReader(stream, input), executable)
 		if streamErr == nil {
-			_, streamErr = io.Copy(io.Discard, stream)
+			_, streamErr = io.Copy(input, stream)
 		}
 	} else {
 		_, streamErr = io.Copy(input, stream)

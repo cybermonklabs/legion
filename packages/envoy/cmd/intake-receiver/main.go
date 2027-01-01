@@ -67,6 +67,7 @@ func buildDuration(name, value string, otherwise time.Duration) time.Duration {
 }
 
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(serve(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 

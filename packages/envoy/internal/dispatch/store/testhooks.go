@@ -33,7 +33,8 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
 
-// RowSecurityClosingSQLForTest renders the key stamps and the row policies that the named tables get once a migration closes them.
+// RowSecurityClosingSQLForTest renders the key columns that the named tables lack, and the key stamps and the row policies that
+// they get once a migration closes them.
 func RowSecurityClosingSQLForTest(names ...string) (string, error) {
 	classes := maps.Clone(RowSecurityClasses)
 	for _, name := range names {
@@ -41,8 +42,13 @@ func RowSecurityClosingSQLForTest(names ...string) (string, error) {
 		table.Unkeyed, table.Activated = false, true
 		classes[name] = table
 	}
+	keyed, err := rowSecuritySQL(classes, names)
+	if err != nil {
+		return "", err
+	}
 	var closing strings.Builder
 	for _, name := range names {
+		closing.WriteString(keyed.Columns[name])
 		if len(classes[name].Parents) != 0 {
 			stamp, err := classes.stampSQL(name)
 			if err != nil {
@@ -547,4 +553,19 @@ func KeyFillStepsToBeginAgain() []string {
 		"message_deliveries_error_author", "message_deliveries_error_receipts",
 		"definitions_answer_author",
 	}
+}
+
+func MigrationText(version int) (string, error) {
+	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil {
+		return "", fmt.Errorf("find migration %d: %w", version, err)
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
+	}
+	text, err := migrationFiles.ReadFile(names[0])
+	if err != nil {
+		return "", fmt.Errorf("read migration %d: %w", version, err)
+	}
+	return string(text), nil
 }

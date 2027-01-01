@@ -3,12 +3,12 @@ import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 
 import { StatusGlyph } from "../../components/list/status";
-import type { ReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
+import type { ReadAgainFocus } from "../doc/read-again-focus";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
