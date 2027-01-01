@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A role that starts in an issue's standing pod works in the folder that this pod was built with,
+  also where the role's launch spells the repository with other capital letters than the pod's.
+  Before, a pod without a kept issue volume gave each later role a folder in the role's own
+  spelling. So in a repository with a capital letter in its name, a task's worker in its architect's
+  pod, or an architect in the pod of a task's worker, failed with "no such file or directory".
+time: 2027-01-01T10:45:00Z
+custom:
+  Issue: standing-pod-folder
