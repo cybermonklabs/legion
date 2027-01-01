@@ -411,7 +411,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 func nextAttempt(t *testing.T, database *store.Store, eventID int64) (attempts int, due *time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, next_attempt_at from events where id = $1
+		select attempt_count, next_attempt_at from event_delivery where id = $1
 	`, eventID).Scan(&attempts, &due); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
@@ -478,7 +478,7 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 			}
 
 			settleMentions(t, database, commentID, tc.settled)
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
@@ -622,7 +622,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 
 			claimIssue(t, database, "T-1", tc.moved)
 			publisher.setFailTopic("")
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
 			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
