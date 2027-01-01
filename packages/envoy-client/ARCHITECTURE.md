@@ -278,7 +278,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   Until the listener has answered that read, its list may name the topic of a message that the session does not follow, so the host can have such a message go back instead of confirming it (`mayBeListed` in `src/consumer-delivery.ts`).
-  In that time an unsubscribe of Oh My Pi that ends less than it was asked for says in `warnings` that a topic can still be followed afterwards.
+  In that time an unsubscribe of Oh My Pi saves each named topic that the session does not hold as owed (`unfollowed`), so the next read that is answered ends the topic instead of following it, also after a restart.
+  A new follow of the topic ends that debt, and so does the listener's answer to the removal, also for a name that the list does not have.
+  Each read that is answered sends all those removals, so the debts add up only until then.
+  A topic that the unsubscribe did not name can still be followed at that read, and the answer says both in `warnings`.
+  Where the agent leaves such a topic while the host already acts on the list, the list does not count as read, and the next heartbeat reads it again.
+  Where a second live process of the session follows the topic, its removal at that read takes it off the row until the second process registers again.
   A running host takes such a topic out too, at a heartbeat.
   Claude Code takes out each topic that its own process does not follow, so also one that only another process of the session follows.
   For the same reason an unsubscribe from `X.>` in one of its processes also ends an `X` that only another one asked for by name.

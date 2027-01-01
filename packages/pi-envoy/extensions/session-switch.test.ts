@@ -455,6 +455,175 @@ describe("topics that only the listener's list names", () => {
     await w.stop();
   });
 
+  const outageWorld = (
+    A: string,
+    isOut: (arrival: { readonly op: string; readonly process: string }) => boolean
+  ) =>
+    switchWorld(entry, A, {
+      entries: [recordEntry(A, "follow-change", { operation: "replace", topics: [U] })],
+      before(listener) {
+        listener.seedRow(A, [U, LISTED]);
+        listener.holdEvery(isOut, "before-apply", ({ fail }) => fail(503));
+      },
+    });
+  const owedIn = (w: World) =>
+    savedIn(w.host.context.sessionManager.getEntries()).state?.unfollowed ?? [];
+
+  test.each([
+    ["stays left at the read after the outage", "waits", false],
+    ["stays left where the next process reads the list", "is killed", false],
+    ["stays followed where the agent follows it again before the read", "follows again", true],
+  ] as const)(
+    "a topic that only the list names and that the agent leaves in an outage %s",
+    async (_what, then, isFollowed) => {
+      let isOut = true;
+      const w = await outageWorld(`ses_list_named_${then.replace(" ", "_")}`, () => isOut);
+      await unfollows(w, LISTED);
+      if (then === "follows again") await follows(w, LISTED);
+      isOut = false;
+      if (then === "is killed") w.processes.kill(w.host.process);
+      const on = then === "is killed" ? await w.next(w.A, w.entries) : w.host;
+      await w.beat(on.process.name);
+      expect({
+        isFollowed: await w.follows(LISTED, on),
+        isRegistered: w.listener.row(w.A)?.topics.includes(LISTED),
+        own: await w.follows(U, on),
+      }).toEqual({ isFollowed, isRegistered: isFollowed, own: true });
+      await w.stop(on);
+    }
+  );
+
+  test("a topic that only the list names and that the agent leaves while a pass whose read of the list failed checks the row for role topics stays left at the next pass", async () => {
+    let isOut = true;
+    let isRegistrationRefused = false;
+    let isArmed = false;
+    const w = await outageWorld("ses_list_row_check", ({ op }) => {
+      if (isRegistrationRefused && op === "read") isOut = false;
+      if (isArmed && op === "subscribe") isRegistrationRefused = true;
+      return isOut;
+    });
+    isArmed = true;
+    const held = w.listener.holdNext((arrival) => !isOut && reads(arrival), "after-apply");
+    let isHeld = false;
+    void held.reached.then(() => {
+      isHeld = true;
+    });
+    while (!isHeld) await w.lapse(1_000);
+    await unfollows(w, LISTED);
+    held.release();
+    await w.beat();
+    expect({
+      isFollowed: await w.follows(LISTED),
+      isRegistered: w.listener.row(w.A)?.topics.includes(LISTED),
+    }).toEqual({ isFollowed: false, isRegistered: false });
+    await w.stop();
+  });
+
+  test("a name that the list does not have is owed until the list is read, and the listener is asked once to remove it", async () => {
+    const MISTYPED = "notifications.team.switch-mistyped";
+    let isOut = true;
+    const w = await outageWorld("ses_list_mistyped", () => isOut);
+    await unfollows(w, MISTYPED);
+    const before = owedIn(w);
+    isOut = false;
+    await w.beat();
+    await w.beat();
+    expect({
+      before,
+      after: owedIn(w),
+      asked: w.listener.log().filter(names("unsubscribe", MISTYPED)).length,
+      follows: [await w.follows(U), await w.follows(LISTED), await w.follows(MISTYPED)],
+    }).toEqual({ before: [MISTYPED], after: [], asked: 1, follows: [true, true, false] });
+    await w.stop();
+  });
+
+  test("a topic that one process leaves before its read of the list, and that a second live process of the session follows, is back on the row at the second one's next registration", async () => {
+    let isOut = true;
+    const w = await outageWorld(
+      "ses_list_two_processes",
+      ({ process }) => isOut && process === "p1"
+    );
+    await unfollows(w, LISTED);
+    const second = await w.next(w.A, [
+      recordEntry(w.A, "follow-change", { operation: "replace", topics: [U] }),
+    ]);
+    await w.does(second, "follow", () => second.tool("envoy_subscribe", { topics: [LISTED] }));
+    isOut = false;
+    await w.beat();
+    const isOnRow = () => w.listener.row(w.A)?.topics.includes(LISTED);
+    const afterRead = [isOnRow(), await w.follows(LISTED), await w.follows(LISTED, second)];
+    await w.beat("p2");
+    expect({
+      afterRead,
+      later: [isOnRow(), await w.follows(LISTED), await w.follows(LISTED, second)],
+    }).toEqual({ afterRead: [false, false, true], later: [true, false, true] });
+    await w.stop();
+    await w.stop(second);
+  });
+
+  test("an unsubscribe before the list is read whose save is not confirmed says so, and its topic stays left", async () => {
+    let isOut = true;
+    const w = await outageWorld("ses_list_named_unsaved", () => isOut);
+    const saved = Promise.withResolvers<void>();
+    const manager = w.host.context.sessionManager;
+    manager.ensureOnDisk = async () => {};
+    manager.flushSyncThenConfirm = () => saved.promise;
+    const answer = await unfollows(w, LISTED);
+    isOut = false;
+    await w.beat();
+    const isFollowed = await w.follows(LISTED);
+    saved.resolve();
+    await w.beat();
+    expect({
+      isToldUnsaved: JSON.stringify(answer.content).includes("Not saved yet"),
+      isFollowed: [isFollowed, await w.follows(LISTED)],
+      isRegistered: w.listener.row(w.A)?.topics.includes(LISTED),
+    }).toEqual({ isToldUnsaved: true, isFollowed: [false, false], isRegistered: false });
+    await w.stop();
+  });
+
+  test("a topic that the agent leaves while the read list takes another one off the row comes off at the next read", async () => {
+    const { w, failing } = await unreadListWorld("ses_list_left_in_release", 500);
+    let isRefused = true;
+    w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail, release }) =>
+      isRefused ? fail(503) : release()
+    );
+    await unfollows(w, V);
+    isRefused = false;
+    failing.on = false;
+    const held = w.listener.holdNext(names("unsubscribe", V), "after-apply");
+    await w.lapse(DEFAULT_HEARTBEAT_MS);
+    await held.reached;
+    await unfollows(w, LISTED);
+    held.release();
+    await w.beat();
+    await w.beat();
+    expect({
+      isFollowed: await w.follows(LISTED),
+      row: w.listener.row(w.A)?.topics.filter((topic) => topic.startsWith("notifications.team.")),
+    }).toEqual({ isFollowed: false, row: [U] });
+    await w.stop();
+  });
+
+  test.each([
+    ["names a topic", [LISTED], "(none)"],
+    ["names none", undefined, [D, V, U].join(", ")],
+  ])(
+    "the text of an unsubscribe that %s before the list is read says what ends later and what can stay",
+    async (what, topics, ended) => {
+      const { w } = await unreadListWorld(`ses_list_told_text_${what.length}`, 500);
+      const { content } = await w.does(w.host, "leave", () =>
+        w.host.tool("envoy_unsubscribe", topics === undefined ? {} : { topics })
+      );
+      const [{ text }] = content as [{ readonly text: string }];
+      expect(text.split("\n").filter((line) => !line.startsWith("Kept"))).toEqual([
+        `Unsubscribed: ${ended}`,
+        "Warnings: Envoy has not answered yet which topics this session follows. A topic that you named ends once it has answered. A topic that you did not name can still be followed afterwards: unsubscribe from it again later.",
+      ]);
+      await w.stop();
+    }
+  );
+
   test.each([
     ["only the list can name one", false, [V, LISTED], true],
     ["it names none", false, undefined, true],

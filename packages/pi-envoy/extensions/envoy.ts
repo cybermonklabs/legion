@@ -10165,7 +10165,10 @@ function installReconcile(
       }
     }
     roleRowCheck = vars.sessionID;
-    return registry.known;
+    const isLeftMeanwhile = registered.some(
+      (topic) => notRememberedAsOwn.has(topic) && !topics.includes(topic) && !isFollowed(topic)
+    );
+    return registry.known && !isLeftMeanwhile;
   };
   let roleRowCheck = "";
 
@@ -13102,6 +13105,12 @@ function installEnvoyToolExecute(
               const registryRemoved = expandSubscriptionTopics(publicRemoved).filter(
                 (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
               );
+              const unlisted = isUnread
+                ? leaving.filter(
+                    (topic) =>
+                      !removed.includes(topic) && !keeps(topic) && !isInboxOrRoleTopic(topic)
+                  )
+                : [];
               const observed = shortRegistryKeysFor(target);
               const registryOnly = namedShortRegistryRemovals(
                 named === undefined
@@ -13115,9 +13124,10 @@ function installEnvoyToolExecute(
                 removed.length > 0 ||
                 released.length > 0 ||
                 left.length > 0 ||
+                unlisted.length > 0 ||
                 registryOnly !== undefined
               )
-                await saveFollows(saves, publicRemoved, exactShortKeys);
+                await saveFollows(saves, [...publicRemoved, ...unlisted], exactShortKeys);
               const held = registrationState.heldRole();
               let error: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
@@ -13150,11 +13160,7 @@ function installEnvoyToolExecute(
                   role: held,
                   followedForRole,
                   warnings:
-                    isUnread &&
-                    (named === undefined ||
-                      ending.some(
-                        (topic) => !removed.includes(topic) && !isInboxOrRoleTopic(topic)
-                      ))
+                    isUnread && (named === undefined || unlisted.length > 0)
                       ? [FOLLOWED_TOPICS_NOT_READ]
                       : [],
                   error,
@@ -13456,7 +13462,7 @@ function subscribedTopics(answer: SubscribeAnswer, { isLate }: FollowSaves): Too
 }
 
 const FOLLOWED_TOPICS_NOT_READ =
-  "Envoy has not answered yet which topics this session follows, so a topic that is not listed here as unsubscribed can still be followed afterwards. Unsubscribe again later.";
+  "Envoy has not answered yet which topics this session follows. A topic that you named ends once it has answered. A topic that you did not name can still be followed afterwards: unsubscribe from it again later.";
 
 function unsubscribedTopics(
   answer: UnsubscribeAnswer,
