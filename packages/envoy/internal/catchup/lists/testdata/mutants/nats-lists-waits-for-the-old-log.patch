@@ -3,11 +3,11 @@
 # must fail: TestANewLogKeepsAListThatStillStands
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -321,6 +321,7 @@
+@@ -368,6 +368,7 @@
  		above = &mark.Above
  	}
- 	landing := r.highest()
+ 	highest := r.highest()
 +	above = &mailrules.LogPosition{LogID: r.Log.Name, LogSeq: finished.Number}
- 	if finished.WriteID == "" && recovered == nil && landing == nil {
- 		next := r.Copy
- 		next.LogID, next.Writing, next.WholeWanted = r.Log.Name, nil, storedMark(r.Copy, r.Log.Name, mark)
+ 	if finished.WriteID == "" && recovered == nil && highest == nil {
+ 		out.nothing = true
+ 		return out, nil

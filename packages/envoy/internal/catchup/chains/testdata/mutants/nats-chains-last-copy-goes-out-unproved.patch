@@ -3,8 +3,8 @@
 # must fail: TestTheLastCopyWaitsForTheNextOne
 --- a/packages/envoy/internal/catchup/chains/page.go
 +++ b/packages/envoy/internal/catchup/chains/page.go
-@@ -108,9 +108,6 @@
- 	w.readsOn(ctx, from, c)
+@@ -126,9 +126,6 @@
+ 	why, at := c.unanswered()
  	out := c.fit
  	if out != 0 {
 -		if last := listed[out-1]; last != index.Newest && (!behind || last != s.Reach) {
