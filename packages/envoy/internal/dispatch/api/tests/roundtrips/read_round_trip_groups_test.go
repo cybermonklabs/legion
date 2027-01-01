@@ -317,6 +317,19 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 				stages, status, code, testserver.WithAsOf(t, row.Target(corpus), cut), n, "cut", names, descriptions, counts)
 		})
 	}
+	for _, row := range roundTripRoutes {
+		if !readsSightInSnapshot[row.pattern] {
+			continue
+		}
+		t.Run(row.label()+" at present", func(t *testing.T) {
+			stages, status, code := row.expected("present")
+			if slices.ContainsFunc(stages, func(stage apitest.ReadStage) bool { return slices.Contains(stage, "asks.Followers") }) {
+				stages = append(slices.Clip(stages), apitest.SeenAgentsStage)
+			}
+			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member at present)", row.gate("present"),
+				stages, status, code, row.Target(corpus), n, "present", names, descriptions, counts)
+		})
+	}
 }
 
 func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n int, when string, table *strings.Builder, counts map[string]readCounts) {
@@ -347,7 +360,7 @@ func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n
 		}
 		stages, status, code := row.expected(when)
 		t.Run(form.target, func(t *testing.T) {
-			runRoundTripRead(t, rig, table, row, "GET "+form.target+" (no ask has a reply)", apitest.SightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+			runRoundTripRead(t, rig, table, row, "GET "+form.target+" (no ask has a reply)", row.gate(when), stages, status, code, target, n, when, names, descriptions, counts)
 		})
 	}
 }

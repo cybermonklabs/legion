@@ -50,6 +50,14 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 	return false
 }
 
+func closedToLimitedMembers(route core.ApiRouteForTest, login string) bool {
+	return route.FullMembersOnly && login == apitest.SightRestricted && !refusesEveryBrowser(route.Caller)
+}
+
+func refusedAsLimitedMember(response *httptest.ResponseRecorder) bool {
+	return response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
+}
+
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
 	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
@@ -81,8 +89,9 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
 // and again with the {id} the path's row is written as eight characters. A viewer a row's class
 // refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
-// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. A row that sets FullMembersOnly
+// answers sightRestricted that 403 whatever its class (closedToLimitedMembers). Every other viewer
+// meets no refusal of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
 // meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
 // refusal whatever row its path names answers each viewer that refusal, and no handler
@@ -126,6 +135,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					visits.Add(served)
+					if closedToLimitedMembers(route, login) {
+						if runs != 0 || !refusedAsLimitedMember(response) {
+							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String())
+						}
+						continue
+					}
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -155,7 +171,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
-						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
@@ -418,10 +434,20 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightPathForTest,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: core.OnlyV2ForTest})[0]
 	}
+	fullMembersOnly := func(route core.ApiRouteForTest) core.ApiRouteForTest {
+		route.FullMembersOnly = true
+		return route
+	}
 	privacyReach := func(method, pattern string, caller core.CallerKindForTest) core.ApiRouteForTest {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Sight: core.SightPathForTest,
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
 	}
+	inSnapshot := func(route core.ApiRouteForTest) core.ApiRouteForTest {
+		route.SightInSnapshot = true
+		return route
+	}
+	targetsIssue := row(http.MethodGet, "/issues/{key}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest)
+	targetsIssue.TargetsPathIssue = true
 	roster := row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest)
 	rosterV1 := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
 		Caller: core.CallerRuleForTest{Kind: core.CallerExclusionRosterReaderForTest}, Sight: core.SightPathForTest})[0]
@@ -446,6 +472,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightPathForTest)), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest),
 			row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "which sightFiltered serves"},
+		{"a row for full members alone states it once", fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightOpenOnlyForTest)),
+			fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest)), "FullMembersOnly repeats what sightOpenOnly says"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
@@ -465,6 +493,18 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
+		{"only a read makes the gate's reading in its snapshot", inSnapshot(row(http.MethodPost, "/issues/{key}/widgets", core.CallerSignedInForTest, core.ScopeProjectForTest, core.SightPathForTest)),
+			inSnapshot(row(http.MethodGet, "/issues/{key}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest)), "SightInSnapshot moves the reading"},
+		{"only a path row has a reading to make in a snapshot", inSnapshot(row(http.MethodGet, "/issues/{key}/widgets", core.CallerSignedInForTest, "", core.SightUntilPrivateForTest)),
+			row(http.MethodGet, "/issues/{key}/widgets", core.CallerSignedInForTest, "", core.SightUntilPrivateForTest), "SightInSnapshot moves the reading"},
+		{"an administrator's reach needs the gate's own reading", inSnapshot(reach("/projects/{key}/access", true)),
+			reach("/projects/{key}/access", true), "SightInSnapshot asks every caller"},
+		{"an access account's reach needs the gate's own reading", inSnapshot(reach("/projects/{key}/membership", false)),
+			reach("/projects/{key}/membership", false), "SightInSnapshot asks every caller"},
+		{"a privacy store's reach needs the gate's own reading", inSnapshot(privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest)),
+			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "SightInSnapshot asks every caller"},
+		{"an exclusion roster's reach needs the gate's own reading", inSnapshot(roster), roster, "SightInSnapshot asks every caller"},
+		{"a target that the hidden-target check reads is not read in a snapshot", inSnapshot(targetsIssue), targetsIssue, "SightInSnapshot asks about one row"},
 	} {
 		if refused := usecases.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
@@ -789,5 +829,57 @@ func TestEverySightRowKindReadsItsOwnStatement(t *testing.T) {
 			t.Errorf("the %s row reads the statement the %s row reads: %s", core.SightRowNounForTest(&row), other, reads.statements[0])
 		}
 		read[reads.statements[0]] = core.SightRowNounForTest(&row)
+	}
+}
+
+func TestASightRowReadsTheSameInASnapshot(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	pool := f.Rig.Database.Pool
+	for of, row := range core.SightRowsForTest {
+		noun := core.SightRowNounForTest(&row)
+		hidden := map[string]string{"issue": f.Hidden.Issue, "document": f.Hidden.Document, "ask": f.Hidden.Ask}[noun]
+		seen := map[string]string{"issue": f.Seen.Issue, "document": f.Seen.Document, "ask": f.Seen.Ask}[noun]
+		if core.SeesNow(of) != (hidden != "") {
+			t.Errorf("a batch reads the sight of the %s rows: %t", noun, core.SeesNow(of))
+		}
+		if hidden == "" {
+			continue
+		}
+		answers := map[bool]bool{}
+		for _, login := range []string{apitest.SightControl, apitest.SightOutsider, apitest.SightRestricted} {
+			caller := model.Actor{Kind: "user", ID: login, Credential: core.PersonCredentialForTest, Proven: true}
+			viewer, err := access.Resolve(t.Context(), pool, caller)
+			if err != nil {
+				t.Fatalf("read what %s sees: %v", login, err)
+			}
+			asking := core.AdmitCallerForTest(httptest.NewRequest(http.MethodGet, "/", nil),
+				*core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: caller, Human: true})).Context()
+			for _, value := range []string{hidden, seen, "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e", "no id at all"} {
+				path := core.StepPathForTest{core.SightRowValueForTest(&row): value}
+				found, sees, err := core.ReadSightRowForTest(t.Context(), pool, of, path, viewer)
+				if err != nil {
+					t.Fatalf("the %s %s as %s: %v", noun, value, login, err)
+				}
+				batch, asked := &pgx.Batch{}, false
+				err = core.QueueSightNow(asking, batch, of, path, func(read model.Viewer, foundNow, seesNow bool) error {
+					asked = true
+					if foundNow != found || seesNow != (found && sees) || !slices.Equal(read.Sees, viewer.Sees) || read.Person != viewer.Person || read.Restricted != viewer.Restricted {
+						t.Errorf("the %s %s as %s: the snapshot says %t, %t to %+v, and the gate %t, %t to %+v", noun, value, login, foundNow, seesNow, read, found, sees, viewer)
+					}
+					return nil
+				})
+				if err == nil {
+					err = pool.SendBatch(t.Context(), batch).Close()
+				}
+				if err != nil || !asked {
+					t.Errorf("the %s %s as %s in a snapshot: asked %t, %v", noun, value, login, asked, err)
+				}
+				answers[found && sees] = true
+			}
+		}
+		if len(answers) != 2 {
+			t.Errorf("the %s rows were all answered %v, want a yes and a no", noun, answers)
+		}
 	}
 }

@@ -72,7 +72,7 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 				first.Release()
 				second.Release()
 				stages, status, code := row.expected(when)
-				runRoundTripRead(t, rig, table, row, row.label()+" (anchored to a passage)", apitest.SightGateStages, stages, status, code, target, n, when, names, descriptions, counts)
+				runRoundTripRead(t, rig, table, row, row.label()+" (anchored to a passage)", row.gate(when), stages, status, code, target, n, when, names, descriptions, counts)
 			})
 		}
 	}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}/asks`, `GET /api/v2/asks/{id}` and `GET /api/v1/asks/{id}` read what their
+  caller may see once, in the snapshot that the asks come from. Each takes at least one round trip to
+  the database less. On the list, a wrong `limit` is refused before an issue that is not there.
+time: 2027-01-01T18:30:00Z
+custom:
+    Issue: ask-reads-one-reading

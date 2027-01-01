@@ -36,7 +36,7 @@ func (h *Routes) Get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, err := h.read(r.Context(), caller.Actor, id, texttrees.Wanted(r))
+	read, err := h.read(r.Context(), caller.Actor, id, h.Kit.HeldAsk(r, asks.ErrNone), texttrees.Wanted(r))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -44,9 +44,9 @@ func (h *Routes) Get(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, read)
 }
 
-func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees bool) (AskRead, error) {
+func (h *Routes) read(ctx context.Context, who model.Actor, id string, held asking.Held, trees bool) (AskRead, error) {
 	found, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, asks.One(id).Planned(), asking.Showing{
-		Threads: true, Answers: true, Trees: trees,
+		Held: held, Threads: true, Answers: true, Trees: trees,
 		AskAt: func(int) string { return "/ask" }, ThreadAt: func(int) string { return "" },
 	})
 	if err != nil {

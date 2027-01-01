@@ -140,6 +140,7 @@ go_library(
         "session_moves.go",
         "session_moves_legacy.go",
         "sight.go",
+        "sight_question.go",
         "socket_access_refresh.go",
         "storable_text.go",
         "telemetry_scope.go",

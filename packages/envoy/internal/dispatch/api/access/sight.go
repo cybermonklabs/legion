@@ -31,6 +31,24 @@ func SightHoldsNoRow(sight routing.SightClass) bool {
 	return sight == routing.SightOwn || sight == routing.SightDeployment
 }
 
+func FullMembersOnly(route core.ApiRoute) bool { return route.FullMembersOnly }
+
+// HoldToFullMembers refuses a limited member a route that FullMembersOnly marks, and passes everyone else on to the
+// route's own sight class. It stands outside every layer that reads a row, so its refusal is the same whether or not the
+// row that the path names exists.
+func (s *Server) HoldToFullMembers(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return s.HoldOpenViewer(fullMembersMessage(route), next)
+}
+
+func FullMembersOnlyRefusal(route core.ApiRoute, viewer model.Viewer) error {
+	return core.FullMemberRefusal(fullMembersMessage(route), viewer)
+}
+
+func fullMembersMessage(route core.ApiRoute) string {
+	method, pattern := route.CalledAddress()
+	return method + " " + pattern + " is served to no restricted member"
+}
+
 func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
@@ -44,7 +62,17 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 	case routing.SightPath, routing.SightProjectSettings:
 		if s.HeldByTheHiddenTargetCheck(route) {
 			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
-			return s.carryViewer(next)
+			carried := s.carryViewer(next)
+			if !route.SightInSnapshot {
+				return carried
+			}
+			return func(w http.ResponseWriter, r *http.Request) {
+				if sightQuestionOf(r.Context()) != nil {
+					next(w, r)
+					return
+				}
+				carried(w, r)
+			}
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +83,10 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 			caller, human, _ := core.AdmittedCallerOf(r)
 			if BrowserRefusedLater(route, human) {
 				next(w, r)
+				return
+			}
+			if s.leavesToSnapshot(route, r.Context()) {
+				s.askInSnapshot(route, next, w, r)
 				return
 			}
 			r, viewer, resolved, err := s.RequestViewerOf(r)
@@ -136,7 +168,7 @@ func SightClassMessage(route core.ApiRoute) (string, bool) {
 	case routing.SightUntilPrivate:
 		return name + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member", true
 	case routing.SightOpenOnly:
-		return name + " is served to no restricted member", true
+		return fullMembersMessage(route), true
 	}
 	return "", false
 }

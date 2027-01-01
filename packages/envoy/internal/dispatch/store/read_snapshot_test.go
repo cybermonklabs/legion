@@ -347,6 +347,73 @@ func TestReadOnlyBatchesReleaseTheConnectionOnEveryExit(t *testing.T) {
 	}
 }
 
+func TestAReadSnapshotInOneTripGivesItsConnectionBackOutsideTheSnapshot(t *testing.T) {
+	t.Parallel()
+	trips := &sentTrips{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = trips
+	})
+	pool := database.Pool
+	own := errors.New("the callback's own refusal")
+	scan := func(into *[]string) func(pgx.Row) error {
+		return func(row pgx.Row) error {
+			var value string
+			err := row.Scan(&value)
+			*into = append(*into, value)
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		second string
+		refuse error
+		want   []string
+		failed func(error) bool
+		trips  []string
+	}{
+		{"a read that succeeds", snapshotMap, nil, []string{"scope", "map"}, func(err error) bool { return err == nil },
+			[]string{"batch: " + snapshotBegin + "; " + snapshotScope + "; " + snapshotMap + "; commit"}},
+		{"a statement that fails", snapshotFailed, nil, []string{"scope", ""}, func(err error) bool { return ReadSQLState(err).Is(pgerrcode.DivisionByZero) },
+			[]string{"batch: " + snapshotBegin + "; " + snapshotScope + "; " + snapshotFailed + "; commit", "query: rollback"}},
+		{"a callback that refuses", snapshotMap, own, []string{"scope"}, func(err error) bool { return err == own },
+			[]string{"batch: " + snapshotBegin + "; " + snapshotScope + "; " + snapshotMap + "; commit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := poolguard.WithTransactionTracking(context.Background())
+			before := snapshotBackendPID(t, pool)
+			trips.take()
+			var read []string
+			batch := &pgx.Batch{}
+			batch.Queue(snapshotScope).QueryRow(func(row pgx.Row) error {
+				if err := scan(&read)(row); err != nil {
+					return err
+				}
+				return tc.refuse
+			})
+			batch.Queue(tc.second).QueryRow(scan(&read))
+			err := pool.ReadSnapshotInOneTrip(ctx, batch)
+			sent := trips.take()
+			if !tc.failed(err) || !slices.Equal(read, tc.want) {
+				t.Errorf("it read %q and answered %v, want %q", read, err, tc.want)
+			}
+			if !slices.Equal(sent, tc.trips) {
+				t.Errorf("it sent %q, want %q", sent, tc.trips)
+			}
+			if held := trips.held.Load(); held != 0 || poolguard.HoldsPooledConnection(ctx) {
+				t.Fatalf("it ended and kept %d connections, and its caller holds one %t, want none", held, poolguard.HoldsPooledConnection(ctx))
+			}
+			var isolation string
+			if err := pool.QueryRow(context.Background(), "select current_setting('transaction_isolation')").Scan(&isolation); err != nil || isolation != "read committed" {
+				t.Errorf("the read after it ran at %q, %v, want read committed", isolation, err)
+			}
+			if after := snapshotBackendPID(t, pool); after != before {
+				t.Errorf("the read after it ran on backend %d, want %d, the connection that it gave back", after, before)
+			}
+		})
+	}
+}
+
 func snapshotBackendPID(t *testing.T, pool *Pool) uint32 {
 	t.Helper()
 	var backend uint32
@@ -406,6 +473,15 @@ func TestAReadSnapshotOfTheRequestPoolReadsByTheGrantsOfItsOwnSnapshot(t *testin
 	}
 	if poolguard.HoldsPooledConnection(ctx) {
 		t.Error("the caller's mark still holds a connection once the snapshot ended")
+	}
+
+	var whole []int
+	if err := request.ReadSnapshotInOneTrip(ctx, queueProbe(&whole)); err != nil || !slices.Equal(whole, []int{1}) {
+		t.Errorf("a snapshot in one trip read %v and answered %v, want the public row alone", whole, err)
+	}
+	if resolved.Load() != 2 || committed.Load() != 0 || poolguard.HoldsPooledConnection(ctx) {
+		t.Errorf("a snapshot in one trip resolved its viewer %d times, took %d commit steps and left its caller a connection %t, want one more, none and none",
+			resolved.Load(), committed.Load(), poolguard.HoldsPooledConnection(ctx))
 	}
 
 	var failed []int

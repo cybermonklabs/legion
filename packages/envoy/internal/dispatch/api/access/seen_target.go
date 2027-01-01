@@ -40,6 +40,10 @@ func HoldsSegments(pattern, part string) bool {
 
 type HidingResolver func(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error)
 
+func targetsAnAsk(route core.ApiRoute) bool {
+	return route.IDs != nil && route.IDs.Kind == "ask" && !HoldsSegments(route.RowAddress().Pattern, "/me/threads/{id}")
+}
+
 func askUnseen(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error) {
 	found, sees, err := core.ReadAskSeen(ctx, q, path.PathValue("id"), viewer)
 	return found && !sees, err
@@ -87,7 +91,7 @@ func (s *Server) SeenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (Hi
 	switch {
 	case HoldsSegments(route.RowAddress().Pattern, "/me/threads/{id}"):
 		return threadUnseen, MarkedByID(handler, noContentAnswer)
-	case route.IDs != nil && route.IDs.Kind == "ask":
+	case targetsAnAsk(route):
 		return askUnseen, MarkedByID(handler, missingAskAnswer(*route.IDs))
 	case HoldsSegments(route.RowAddress().Pattern, "/marks/{kind}/{id}"):
 		byID, byKey := MarkedByID(handler, missingMarkAnswer), markedByKey(handler)
@@ -112,7 +116,7 @@ func (s *Server) MissingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
 		return nil
 	case HoldsSegments(route.RowAddress().Pattern, "/me/threads/{id}"):
 		return noContentAnswer
-	case route.IDs != nil && route.IDs.Kind == "ask":
+	case targetsAnAsk(route):
 		return missingAskAnswer(*route.IDs)
 	case HoldsSegments(route.RowAddress().Pattern, "/marks/{kind}/{id}"):
 		return missingMarkAnswer
@@ -237,6 +241,10 @@ func (s *Server) WithinSeenTarget(route core.ApiRoute, handler http.HandlerFunc)
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s.leavesToSnapshot(route, r.Context()) {
+			s.askInSnapshot(route, handler, w, r)
+			return
+		}
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return

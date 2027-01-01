@@ -64,13 +64,18 @@ type JudgeAdmission struct {
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults).
 type Policy struct {
-	Caller                  Caller
-	Authorities             []AuthorityRule
-	Sight                   SightClass
+	Caller      Caller
+	Authorities []AuthorityRule
+	Sight       SightClass
+	// SightInSnapshot leaves the gate's reading of the row that a SightPath read names to the first batch
+	// of that read's own snapshot (access.QueueSeen). A route that writes an ETag of its own gives no
+	// caller a 304 with it.
+	SightInSnapshot         bool
 	OwnerRules              []ownerrule.Rule
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath

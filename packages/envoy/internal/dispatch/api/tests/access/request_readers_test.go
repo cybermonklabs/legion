@@ -3,7 +3,10 @@
 package access_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -128,6 +134,139 @@ func TestTheOriginsLayerAsksByEachKeptReader(t *testing.T) {
 			}
 			if reasons == 0 || tags == 0 {
 				t.Fatalf("%d of the reads gave the reason of a failed delivery and %d a tag that stays, want at least one of each", reasons, tags)
+			}
+		})
+	}
+}
+
+func TestAReadingIsKeptInTheStepThatMadeIt(t *testing.T) {
+	t.Parallel()
+	for _, named := range []struct {
+		name string
+		sent func(id string) string
+	}{{"a whole id", func(id string) string { return id }}, {"a short id", func(id string) string { return id[:8] }}} {
+		for _, less := range []string{"first", "second"} {
+			t.Run(named.name+", the "+less+" reading sees less", func(t *testing.T) {
+				t.Parallel()
+				rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+				apitest.SeedSnapshotReader(t, rig.Database)
+				testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+				issue := seedTheAgentOfTwoProjects(t, rig)
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				get := func(path string) *httptest.ResponseRecorder {
+					answer := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+					apitest.RequireTaken(t, path, answer, http.StatusOK)
+					return answer
+				}
+				listed := apitest.DecodeBody[struct {
+					Items []model.Ask `json:"items"`
+				}](t, get("/api/v2/issues/"+issue+"/asks"))
+				if len(listed.Items) != 1 {
+					t.Fatalf("the issue lists %d asks, want 1", len(listed.Items))
+				}
+				path := "/api/v2/asks/" + named.sent(listed.Items[0].ID)
+				whole := get(path).Body.String()
+				if !strings.Contains(whole, readersPlace) {
+					t.Fatalf("control: the answer to a reader who sees both projects does not hold %q: %.1500s", readersPlace, whole)
+				}
+				take := func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+				give := func() {
+					apitest.AccessWrite(t, rig.Database, "open the project again", func(tx pgx.Tx) error {
+						_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+							model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+						return err
+					})
+				}
+				before, between := func() {}, take
+				if less == "first" {
+					before, between = take, give
+				}
+				read := func(r *http.Request, sees bool) {
+					batch := &pgx.Batch{}
+					err := apiaccess.QueueSeen(r.Context(), batch, core.ProjectPathAskForAPI, r, errors.New("no ask there"), func(viewer model.Viewer) {
+						if viewer.Reads(apitest.PrivateTestProject) != sees {
+							t.Errorf("a reading sees %s: %t, want %t", apitest.PrivateTestProject, !sees, sees)
+						}
+					})
+					if err == nil {
+						err = rig.Database.Pool.SendBatch(r.Context(), batch).Close()
+					}
+					if err != nil {
+						t.Errorf("read the ask's access: %v", err)
+					}
+				}
+				var route core.ApiRouteForTest
+				for _, mounted := range api.ServerRoutesForTest(rig.Served) {
+					if mounted.Method == http.MethodGet && mounted.Pattern == "/api/v2/asks/{id}" {
+						route = mounted
+					}
+				}
+				route.Handler = func(w http.ResponseWriter, r *http.Request) {
+					before()
+					read(r, less != "first")
+					between()
+					read(r, less != "second")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(whole))
+				}
+				alone := http.NewServeMux()
+				alone.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+				caller := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+					Actor: model.Actor{Kind: "user", ID: apitest.SnapshotReader, Credential: core.PersonCredentialForTest, Proven: true}, Human: true})
+				request := httptest.NewRequestWithContext(context.WithValue(t.Context(), core.ResolvedCallerKeyForTest{}, caller), http.MethodGet, path, nil)
+				request.Header.Set("X-Dispatch-User", apitest.SnapshotReader)
+				answer := httptest.NewRecorder()
+				alone.ServeHTTP(answer, request)
+				if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "Which way?") || strings.Contains(answer.Body.String(), readersPlace) {
+					t.Errorf("the answer after two readings: %d %.1500s, want the ask without %q", answer.Code, answer.Body, readersPlace)
+				}
+			})
+		}
+	}
+}
+
+func TestAListAtAPastTimeKeepsItsReading(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"issues", "artifacts"} {
+		t.Run(owner, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Settle: time.Hour})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
+			path := "/api/v1/issues/" + seedTheAgentOfTwoProjects(t, rig) + "/asks"
+			if owner == "artifacts" {
+				written := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+apitest.BrokerTestProject+"/artifacts", map[string]any{"name": "quay.md", "content": "# Quay\n"})
+				apitest.RequireTaken(t, "write a document", written, http.StatusCreated)
+				path = "/api/v1/artifacts/" + apitest.DecodeBody[struct {
+					Artifact model.Artifact `json:"artifact"`
+				}](t, written).Artifact.ID + "/asks"
+				testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, path, map[string]any{"question": "Which way?", "asked_of": apitest.SnapshotReader,
+					"actor": map[string]any{"kind": "session", "id": agentOfBoth, "origin": map[string]any{"session_title": originTitles[agentOfBoth], "cwd": readersPlace, "machine": "foundry-machine"}}}))
+			}
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			path = testserver.WithAsOf(t, path, apitest.DatabaseCut(t, rig.Database))
+			hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+			list := func(when string) string {
+				answer := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+				apitest.RequireTaken(t, path+", "+when, answer, http.StatusOK)
+				if !strings.Contains(answer.Body.String(), "Which way?") {
+					t.Fatalf("%s, %s: the list does not hold the ask: %.1500s", path, when, answer.Body)
+				}
+				return answer.Body.String()
+			}
+			if whole := list("while the reader sees both projects"); !strings.Contains(whole, readersPlace) {
+				t.Fatalf("control: the list for a reader who sees both projects does not hold %q: %.1500s", readersPlace, whole)
+			}
+			hook.Armed.Store(true)
+			between := list("with a change after the first reading")
+			if !hook.Ran.Load() {
+				t.Fatalf("%s read nothing of what its caller sees, so nothing changed", path)
+			}
+			for when, body := range map[string]string{"with a change after the first reading": between, "after the change": list("after the change")} {
+				if strings.Contains(body, readersPlace) {
+					t.Errorf("%s, %s: the list holds %q: %.1500s", path, when, readersPlace, body)
+				}
 			}
 		})
 	}

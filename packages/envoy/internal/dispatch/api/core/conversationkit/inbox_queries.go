@@ -74,7 +74,13 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		routes.queued = s.QueueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
-		err := Of(s.Server).sendStage(ctx, tx, &sides).Close()
+		send := completing.End
+		if send == nil {
+			send = func(ctx context.Context, sides *pgx.Batch) error {
+				return Of(s.Server).sendStage(ctx, tx, sides).Close()
+			}
+		}
+		err := send(ctx, &sides)
 		if unprepared, refused := errors.AsType[pgx.ErrPreprocessingBatch](err); refused && unprepared.SQL() == core.RouteRosterQuery {
 			core.WarnRoutesUnknown(ctx, err)
 			return nil, &asking.RoutesRefused{Err: err}

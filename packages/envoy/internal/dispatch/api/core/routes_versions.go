@@ -45,9 +45,11 @@ type RouteRow struct {
 	WritesContent           bool
 	ProjectOf               routing.ProjectPath
 	HidesRow                func(id string) error
+	SightInSnapshot         bool
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read

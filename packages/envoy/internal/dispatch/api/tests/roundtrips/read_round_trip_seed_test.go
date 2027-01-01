@@ -4,19 +4,16 @@ package roundtrips_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -442,38 +439,9 @@ func testRoundTripMissingRoots(t *testing.T, rig testserver.ReadWireRig, n int, 
 				response, read := rig.Request(t, fixture.target, false)
 				measurement := measureRead(t, names, descriptions, read)
 				reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-				requireReadStages(t, measurement, slices.Concat(apitest.SightGateStages, row.missingRootStages()))
+				requireReadStages(t, measurement, slices.Concat(row.gate(when), row.missingRootStages()))
 			})
 		}
-	}
-}
-
-func requireRefusedLastReadLeavesTheAsk(t *testing.T, database *store.Store, noListener http.Handler, envoyURL, target string) {
-	t.Helper()
-	var acquired, refused atomic.Int32
-	refusing := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
-			if acquired.Add(1) == refused.Load() {
-				return true, apitest.ErrAcquireRefused
-			}
-			return true, nil
-		}
-	})
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: refusing, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: envoyURL})
-	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
-	acquired.Store(0)
-	answered := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	last := acquired.Swap(0)
-	apitest.RequireRoundTripSeedResponse(t, answered, http.StatusOK, "read the ask with every connection")
-	if !strings.Contains(answered.Body.String(), `"route_status":"live"`) {
-		t.Fatalf("a read with every connection holds no live route: %s", answered.Body.Bytes())
-	}
-	refused.Store(last)
-	got := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	want := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
-	apitest.RequireRoundTripSeedResponse(t, want, http.StatusOK, "read the ask without a configured listener")
-	if acquired.Load() < last || got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
-		t.Errorf("the ask whose last read got no connection answered %d %s, want 200 with its route unknown: %s", got.Code, got.Body.Bytes(), want.Body.Bytes())
 	}
 }
 
@@ -497,8 +465,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.AskReach, emptyRead.Replies)
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
-		slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}))
-	requireRefusedLastReadLeavesTheAsk(t, database, noListener, listener.URL, "/api/v1/asks/"+askID)
+		slices.Concat(roundTripRoutes[0].gate("present"), roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery", apitest.CommitRead}}))
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},
 	}, "bob")
@@ -513,8 +480,10 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	conn := rig.Acquire(t)
 	conn.Release()
-	stages := withRouteLookup(slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages))
-	stagesAfterARefusal := slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}, roundTripRoutes[0].stages[1:])
+	opening := slices.Concat(roundTripRoutes[0].gate("present"), roundTripRoutes[0].stages[:1])
+	stages := withRouteLookup(slices.Concat(opening, roundTripRoutes[0].stages[1:]))
+	rolledBack := slices.Concat(opening, []apitest.ReadStage{slices.Concat(apitest.ReadReplySides, apitest.ReadStage{"routeRosterQuery"}), {apitest.RollbackRead}})
+	stagesAfterARefusal := slices.Concat(opening, []apitest.ReadStage{{"routeRosterQuery"}, {apitest.RollbackRead}}, roundTripRoutes[0].stages)
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
 		if roster == "unreadable roster" {
@@ -536,8 +505,10 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			measurement := measureRead(t, names, descriptions, read)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
-			if !unprepared {
+			if roster == "fresh roster" {
 				requireReadStages(t, measurement, stages)
+			} else if !unprepared {
+				requireReadStages(t, measurement, rolledBack)
 			} else if !slices.EqualFunc(measurement.stages, stagesAfterARefusal, apitest.SameReadStage) {
 				t.Errorf("stage statements after a refused roster = %v, want %v; exchanges: %v", measurement.stages, stagesAfterARefusal, measurement.exchanges)
 			}
@@ -550,8 +521,8 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 				if !bytes.Equal(response.Body.Bytes(), unknown.Body.Bytes()) {
 					t.Errorf("unreadable roster changed the base unknown-route answer\ngot: %s\nwant: %s", response.Body.Bytes(), unknown.Body.Bytes())
 				}
-				if !unprepared && len(read.Trips) != live {
-					t.Errorf("unreadable roster sent %d exchanges, fresh roster sent %d: %v", len(read.Trips), live, measurement.exchanges)
+				if !unprepared && len(read.Trips) != live+1 {
+					t.Errorf("unreadable roster sent %d exchanges, fresh roster sent %d, want one more, the rollback: %v", len(read.Trips), live, measurement.exchanges)
 				}
 			}
 			if i == 1 {
