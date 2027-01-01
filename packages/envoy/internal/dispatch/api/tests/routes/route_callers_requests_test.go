@@ -40,6 +40,13 @@ import (
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
 
+func (built *callerBuilt) nameNewSession() string {
+	session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+	built.target.session = session
+	return session
+}
+
 func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest {
 	t.Helper()
 	requests := map[string]callerRequest{}
@@ -228,9 +235,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			return func(t *testing.T) callerBuilt {
 				w.tour.Project(t)
 				built := made(t)
-				session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-				built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-				built.target.session = session
+				session := built.nameNewSession()
 				w.placeSession(t, session, built.target.project)
 				return built
 			}
@@ -254,9 +259,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-					built.target.session = session
+					session := built.nameNewSession()
 					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
@@ -330,6 +333,7 @@ func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) call
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
+		w.tieReadSession(t, mount, send.target)
 		return callerBuilt{send: send, target: callerTarget{
 			project: cmp.Or(callerPathProject(send.target), apitest.DriveProject), projects: projects, session: callerPathSession(send.target), person: person,
 		}}
@@ -522,6 +526,21 @@ func callerPathSession(target string) string {
 	}
 	session, _, _ := strings.Cut(rest, "/")
 	return session
+}
+
+func (w *callerWorld) tieReadSession(t *testing.T, mount callerMount, target string) {
+	t.Helper()
+	session := mount.pathValue(target, "{session_id}")
+	if session == "" {
+		return
+	}
+	person := "alice"
+	if slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+		person = apitest.DrivePerson
+	}
+	if err := access.TieSession(t.Context(), w.database.Pool, session, person); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, person, err)
+	}
 }
 
 func callerGET(drive apitest.RowDrive) callerRequest {

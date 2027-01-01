@@ -1,0 +1,14 @@
+# nats-lists-copy-keeps-the-old-log: the copy keeps the identity of the log that is gone
+# package: ./internal/catchup/lists/
+# must fail: TestANewLogKeepsAListThatStillStands
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -302,7 +302,7 @@
+ 	case r.finished.WriteID != entry.WriteID:
+ 		next.Before = r.Copy.Newest
+ 	}
+-	next.LogID, next.Newest, next.Writing, next.LastCount = r.Log.Name, kept, nil, 0
++	next.Newest, next.Writing, next.LastCount = kept, nil, 0
+ 	return k.copy(ctx, c, r, next)
+ }
+ 

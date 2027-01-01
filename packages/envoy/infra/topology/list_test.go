@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
@@ -27,11 +28,12 @@ type listing struct {
 		MaxAge    string   `json:"maxAge"`
 		Replicas  int      `json:"replicas"`
 		Consumers []string `json:"consumers"`
+		Subjects  []string `json:"subjects"`
 	} `json:"stores"`
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
+// with its Raft room, and every row in order with its kind, owner, limits, copies, durables and subjects;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
 // durable, and the CI copy row with dispatch-ci and Dispatch's hosted CI durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -50,6 +52,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
+		require.Equal(t, store.Config().Subjects, listed.Stores[i].Subjects, store.Name())
 		switch listed.Stores[i].Name {
 		case "ENVOY_CI_REVISIONS", "ENVOY_NOTIFICATIONS":
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
@@ -126,6 +129,35 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.EqualValues(t, 3181<<20, bodies.MaxBytes)
 	require.Empty(t, bodies.Consumers)
 	require.Equal(t, 3, bodies.Replicas)
+}
+
+func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := command.ListingJSON([]topology.Store{
+		{Stream: &nats.StreamConfig{Name: "TWO", Subjects: []string{"a.>", "b.*"}}},
+		{Stream: &nats.StreamConfig{Name: "NONE"}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
+	})
+	require.NoError(t, err)
+	var listed struct {
+		Stores []struct {
+			Name     string    `json:"name"`
+			Subjects *[]string `json:"subjects"`
+		} `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal(data, &listed), string(data))
+	got := map[string][]string{}
+	for _, store := range listed.Stores {
+		require.NotNil(t, store.Subjects, "%s lists no subjects", store.Name)
+		got[store.Name] = *store.Subjects
+	}
+	require.Equal(t, map[string][]string{
+		"TWO":        {"a.>", "b.*"},
+		"NONE":       {},
+		"KV_kept":    {"$KV.kept.>"},
+		"OBJ_bodies": {"$O.bodies.C.>", "$O.bodies.M.>"},
+	}, got)
 }
 
 // If this test fails because it is brittle, delete it.

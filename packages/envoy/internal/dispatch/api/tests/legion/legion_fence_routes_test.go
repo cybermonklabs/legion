@@ -107,7 +107,7 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 // in (served.routes()), each built into its own chain as register builds it (routeHandler) with
 // its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
 // daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
-// Idempotency-Key, on the daemon's own broker token (FenceDaemonToken). Each answers 409
+// Idempotency-Key, on the daemon's own broker token (LiveDaemonTokenOf). Each answers 409
 // STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
 //   - the raise's row (fenceRaiseRoute), sent a raise to 3 and no key, whose handler runs:
@@ -127,7 +127,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	caller := testserver.NewBrokerCaller(t)
 	const daemonToken = "the-fence-walk-daemon-token"
-	rig.Broker.Says(daemonToken, testserver.FenceDaemonToken(caller.Jkt, fenceTestProject))
+	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(caller.Jkt, fenceTestProject))
 	fixture := testserver.SeedCheckResult(t, rig, testserver.SeedProject(t, rig, fenceTestProject, "Fence A"))
 	if _, err := legion.RaiseFence(t.Context(), rig.Database.Pool, fenceTestProject, 2, fenceTestDaemon, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
