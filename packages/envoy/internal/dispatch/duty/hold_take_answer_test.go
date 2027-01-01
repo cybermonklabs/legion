@@ -53,8 +53,6 @@ func (r stoppedRow) Scan(dest ...any) error {
 	return r.ctx.Err()
 }
 
-// unansweredConn stops a take's caller at the answer of a take that the database has committed, and loses
-// that answer and everything after it.
 type unansweredConn struct {
 	net.Conn
 	stop context.CancelFunc
@@ -195,7 +193,6 @@ func (c *countedLapses) Exec(ctx context.Context, sql string, args ...any) (pgco
 	return c.Holds.Exec(ctx, sql, args...)
 }
 
-// stoppedBeforeTake stops a take's caller before the take asks for its connection.
 type stoppedBeforeTake struct {
 	duty.Holds
 	stop context.CancelFunc
