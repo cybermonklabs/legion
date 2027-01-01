@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 
 import type { ReactNode } from "react";
 
@@ -215,6 +215,85 @@ test("an agent is named in a row's menu by its session's title, and an agent wit
     const bare = await namedInMenu(AGENT, (node) => node);
     expect(bare).toContain("session:");
   } finally {
+    agents.mockRestore();
+    states.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+const FIT_STEPS = ["dot", "tight", "kind", "when", "whom", "who"];
+
+test("a by line fits its words again when a note joins them, and a draw of the same words measures nothing", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([] as never);
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const lineMeasures: string[] = [];
+  const rect = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this.dataset.treeField === "by") {
+      lineMeasures.push(this.textContent ?? "");
+      return new DOMRect(0, 0, 500, 20);
+    }
+    return new DOMRect(0, 0, (this.textContent ?? "").length * 10, 20);
+  });
+  const node = treeNode({ author: [AGENT], id: IDS.q1, kind: "ask", text: "Which order?" });
+  const row = assembleTree([node]).rows.get(rowIdOf("ask", node.id));
+  if (row === undefined) throw new Error("the tree holds no question row");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const item = (note: string | undefined) => (
+    <QueryClientProvider client={client}>
+      <TreeRowItem
+        answering={false}
+        asked={false}
+        depth={0}
+        draft=""
+        editing={false}
+        folded={false}
+        hands={HANDS}
+        here={false}
+        issueKey="CORE-1"
+        maySettle={false}
+        mayWrite={false}
+        menuItems={[]}
+        menuOpen={false}
+        near={NO_NEAR_CARDS}
+        note={note}
+        parentNode={null}
+        pending={false}
+        position={1}
+        row={row}
+        selected={false}
+        serves={[]}
+        siblings={1}
+        tabStop
+      />
+    </QueryClientProvider>
+  );
+  const note =
+    "The server refused this write because the row changed under it, so nothing of it was kept.";
+  const view = render(item(undefined));
+  try {
+    const steps = () =>
+      FIT_STEPS.filter((step) =>
+        view.container.querySelector('[data-tree-field="by"]')?.hasAttribute(`data-fit-${step}`)
+      );
+    await act(async () => {});
+    const bare = steps();
+    view.rerender(item(note));
+    await act(async () => {});
+    const noted = steps();
+    const measured = lineMeasures.length;
+    view.rerender(item(note));
+    await act(async () => {});
+    expect({ again: lineMeasures.length - measured, bare, noted }).toEqual({
+      again: 0,
+      bare: [],
+      noted: FIT_STEPS,
+    });
+  } finally {
+    view.unmount();
+    rect.mockRestore();
     agents.mockRestore();
     states.mockRestore();
     asks.mockRestore();

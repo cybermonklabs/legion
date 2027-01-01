@@ -14,7 +14,8 @@ function dotColour(kind: RowKind, person: boolean): string {
       return "bg-page-check";
     case "constraint":
       return "bg-page-step";
-    default:
+    case "answer":
+    case "post":
       return person ? "bg-page-person" : "bg-page-bullet";
   }
 }
