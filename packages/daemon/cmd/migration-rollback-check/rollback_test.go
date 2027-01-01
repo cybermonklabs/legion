@@ -2156,29 +2156,42 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 // replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
 // TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
 // schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
-// from information_schema. It fails the subtest of a column it has no write for, as that test fails on
-// a column that a newer migration adds, and the subtest of a column whose write the schema refuses.
-// Each file it reads holds names for the untouched schema or for the candidate-migrated one, which
-// LEGION_ROLLBACK_MIGRATIONS tells apart. The two old catalog assertions fail if they run.
+// from information_schema. It fails the subtest of a column it has no write for, one that the untouched
+// schema lacks, as that test fails on a column that a newer migration adds, and the subtest of a column
+// whose write the schema refuses. Each file it reads holds one name on each line, quoted as a Go
+// string, for the untouched schema or for the candidate-migrated one, which LEGION_ROLLBACK_MIGRATIONS
+// tells apart. The two old catalog assertions fail if they run.
 var replayStandIn = `package standin
 
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-func names(t *testing.T, file string) []string {
-	schema := "untouched"
+func schema() string {
 	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
-		schema = "candidate-migrated"
+		return "candidate-migrated"
 	}
-	contents, err := os.ReadFile(file + "." + schema)
+	return "untouched"
+}
+
+func names(t *testing.T, file string) []string {
+	contents, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Fields(string(contents))
+	var names []string
+	for _, line := range strings.FieldsFunc(string(contents), func(r rune) bool { return r == '\n' }) {
+		name, err := strconv.Unquote(line)
+		if err != nil {
+			t.Fatalf("read a name from %s: %v", file, err)
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 func TestOldRead(t *testing.T) {
@@ -2189,14 +2202,17 @@ func TestOldRead(t *testing.T) {
 }
 
 func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
-	refused := map[string]bool{}
-	for _, column := range names(t, "refused") {
+	written, refused := map[string]bool{}, map[string]bool{}
+	for _, column := range names(t, "columns.untouched") {
+		written[column] = true
+	}
+	for _, column := range names(t, "refused."+schema()) {
 		refused[column] = true
 	}
-	for _, column := range names(t, "columns") {
+	for _, column := range names(t, "columns."+schema()) {
 		t.Run(column, func(t *testing.T) {
 			switch {
-			case column != "claims.deaths":
+			case !written[column]:
 				t.Fatalf("%s is an integer column of a claim write with no write in this test", column)
 			case refused[column]:
 				t.Fatalf("the schema refused the write of %s", column)
@@ -2214,13 +2230,34 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 }
 `
 
+func goSubtestNames(t *testing.T, raw ...string) []string {
+	t.Helper()
+	var names []string
+	t.Run("go-names", func(t *testing.T) {
+		parent := t.Name() + "/"
+		for _, name := range raw {
+			t.Run(name, func(t *testing.T) { names = append(names, strings.TrimPrefix(t.Name(), parent)) })
+		}
+	})
+	if len(names) != len(raw) {
+		t.Fatalf("go test ran %d of the %d subtests named %q", len(names), len(raw), raw)
+	}
+	return names
+}
+
 // TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun runs replaySchemas over the replayStandIn
 // test binary. On the candidate-migrated schema the replay leaves out each subtest that names, as
 // <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
 // untouched schema: the previous daemon cannot know that column, and its subtest has nothing to be
-// compared with. The replay says so in its output. It still refuses a failure on a column both schemas
-// have, a subtest with no untouched result that names no column the candidate adds, and a failure on a
-// column that the candidate adds but the untouched schema already has. It runs no old catalog assertion.
+// compared with. The replay says so in its output. It matches the name go test gives the subtest, in
+// which white space is _ and each other non-printing rune is its Go escape. It still refuses a failure
+// on a column both schemas have, a subtest with no untouched result that names no column the candidate
+// adds or only resembles one, a failure on a column that the candidate adds but the untouched schema
+// already has, and a column whose subtest go test names as a subtest that ran on the untouched schema,
+// or as that name followed by #. It runs each subtest whose name is a left-out name followed by a
+// number, whether go test or t.Run gave it that number, and the subtest for a column whose name holds /,
+// which no skip pattern matches. Each expected subtest name comes from go test. It runs no old catalog
+// assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2244,51 +2281,89 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	// A new failure in the store package also fails the package on the candidate-migrated schema alone, and the
 	// comparison refuses that too.
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
-	unknown := func(subtest string) string { return "UNKNOWN: " + test + "/" + subtest + " has no untouched result" }
+	fields := strings.Fields
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
 		// each column whose write the candidate-migrated schema refuses.
-		untouched, migrated, refused string
+		untouched, migrated, refused []string
 		added                        []string
-		wantRefusals                 []string
+		wantFailed, wantUnknown      []int
 		wantNotRun                   []string
 	}{
 		{name: "subtests named for integer columns among five columns the candidate adds",
-			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.uncertain_budget",
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.architect_exit_streak claims.uncertain_budget"),
 			added:      []string{"claims.tree_left", "claims.architect_exit_streak", "claims.operator_tree", "claims.uncertain_budget", "claims.architect_exit_step"},
 			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak", "claims.operator_tree", "claims.tree_left", "claims.uncertain_budget"}},
 		{name: "a failure on a column both schemas have",
-			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
-			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.architect_exit_streak"), refused: fields("claims.deaths"), added: []string{"claims.architect_exit_streak"},
+			wantFailed: []int{0}, wantNotRun: []string{"claims.architect_exit_streak"}},
 		{name: "a subtest with no untouched result that names no column the candidate adds",
-			untouched: "claims.deaths", migrated: "claims.deaths claims.other", added: []string{"claims.architect_exit_streak"},
-			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result", packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.other"), added: []string{"claims.architect_exit_streak"},
+			wantUnknown: []int{1}, wantNotRun: []string{"claims.architect_exit_streak"}},
 		{name: "a failure on a column the candidate adds that the untouched schema already has",
-			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
-			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}},
-		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths"), refused: fields("claims.deaths"), added: []string{"claims.deaths"},
+			wantFailed: []int{0}},
+		{name: "no column the candidate adds", untouched: fields("claims.deaths"), migrated: fields("claims.deaths")},
 		{name: "subtests whose names extend or resemble a column the candidate adds",
-			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak",
-			added: []string{"claims.architect_exit_streak", "claims.architect_exit_step"},
-			wantRefusals: []string{failed(test), unknown("claims.architect_exit_streak_max"), unknown("old_claims.architect_exit_streak"),
-				unknown("claims_architect_exit_streak"), packageChanged},
-			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
+			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak"),
+			added:       []string{"claims.architect_exit_streak", "claims.architect_exit_step"},
+			wantUnknown: []int{2, 3, 4},
+			wantNotRun:  []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
+		{name: "columns whose subtest names go test rewrites",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"},
+			added:      []string{"claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"},
+			wantNotRun: []string{"claims.launch failures", "claims.bell\ax", "claims.line\nbreak", "claims.bad\xffbyte"}},
+		{name: "a column the candidate adds whose name holds regexp metacharacters",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", `claims.[a](b)|c\#1+`, "claims.ab", "c#11"},
+			added: []string{`claims.[a](b)|c\#1+`}, wantUnknown: []int{2, 3}, wantNotRun: []string{`claims.[a](b)|c\#1+`}},
+		{name: "a column the candidate adds whose subtest go test names as a subtest that ran on the untouched schema",
+			untouched: []string{"claims.deaths", "claims.launch_failures"}, migrated: []string{"claims.deaths", "claims.launch failures", "claims.launch_failures"},
+			added: []string{"claims.launch failures"}, wantFailed: []int{1}, wantUnknown: []int{2}},
+		{name: "a column the candidate adds whose name numbers an untouched subtest that another new column renumbers",
+			untouched: []string{"claims.launch_failures"}, migrated: []string{"claims.launch failures", "claims.launch_failures", "claims.launch_failures#01"},
+			refused: []string{"claims.launch_failures"}, added: []string{"claims.launch failures", "claims.launch_failures#01"},
+			wantFailed: []int{0}, wantUnknown: []int{1, 2}},
+		{name: "subtests whose names are a left-out name and a number",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.new", "claims.new#01", "claims.new#00", "claims.new#2147483648"},
+			added: []string{"claims.new"}, wantUnknown: []int{2, 3, 4}, wantNotRun: []string{"claims.new"}},
+		{name: "two columns the candidate adds whose subtests go test gives one name",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "goal_notes.due at", "goal_notes.due_at"},
+			added:       []string{"goal_notes.due_at", "goal_notes.due at", "goal_notes.due at"},
+			wantUnknown: []int{2}, wantNotRun: []string{"goal_notes.due at", "goal_notes.due_at"}},
+		{name: "a column the candidate adds whose name holds a slash",
+			untouched: fields("claims.deaths"), migrated: []string{"claims.deaths", "claims.a/b"}, added: []string{"claims.a/b"},
+			wantUnknown: []int{1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var wantRefusals []string
+			if len(tc.wantFailed)+len(tc.wantUnknown) > 0 {
+				names := goSubtestNames(t, tc.migrated...)
+				wantRefusals = []string{failed(test), packageChanged}
+				for _, i := range tc.wantFailed {
+					wantRefusals = append(wantRefusals, failed(test+"/"+names[i]))
+				}
+				for _, i := range tc.wantUnknown {
+					wantRefusals = append(wantRefusals, "UNKNOWN: "+test+"/"+names[i]+" has no untouched result")
+				}
+			}
 			tree, buildDir := t.TempDir(), t.TempDir()
 			for _, pkg := range replayPackages {
 				dir := filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				files := map[string]string{"columns.untouched": "", "columns.candidate-migrated": "", "refused.untouched": "", "refused.candidate-migrated": ""}
+				files := map[string][]string{"columns.untouched": nil, "columns.candidate-migrated": nil, "refused.untouched": nil, "refused.candidate-migrated": nil}
 				if filepath.Base(pkg) == "store" {
 					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
 				}
-				for name, contents := range files {
-					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+				for name, columns := range files {
+					var contents strings.Builder
+					for _, column := range columns {
+						fmt.Fprintln(&contents, strconv.Quote(column))
+					}
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents.String()), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -2309,22 +2384,64 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 					}
 				}
 			}
-			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(tc.wantRefusals))) {
-				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, tc.wantRefusals, err)
+			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(wantRefusals))) {
+				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, wantRefusals, err)
 			}
+			leftOut := map[string][]string{}
 			for _, column := range tc.wantNotRun {
-				want := "Left out on the candidate-migrated schema: any subtest named " + column + " one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				name := goSubtestNames(t, column)[0]
+				leftOut[name] = append(leftOut[name], strconv.Quote(column))
+			}
+			for name, columns := range leftOut {
+				slices.Sort(columns)
+				noun := "column"
+				if len(columns) > 1 {
+					noun = "columns"
+				}
+				want := "Left out on the candidate-migrated schema: any subtest named " + name + " one level below a test. go test gives that name to a subtest named for the " + noun + " " + strings.Join(columns, " and ") + ", which the candidate migrations add, and no subtest of that name ran on the untouched v49.0.0 schema\n"
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("output does not say %q:\n%s", want, out.String())
 				}
 			}
-			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(tc.wantNotRun) {
-				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(tc.wantNotRun), out.String())
+			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(leftOut) {
+				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(leftOut), out.String())
 			}
 			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
 				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives compares the names newColumnSubtests
+// returns with the names go test gives subtests named for the same columns. go test replaces each
+// white-space rune with _ and each other rune that strconv.IsPrint refuses with its Go escape; U+180E
+// and U+200B are not white space. A column stays in the run when an untouched subtest has its name, or
+// the part of its name before one of its # characters, and when its name holds /.
+func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
+	t.Parallel()
+	columns := []string{"claims.launch failures", "claims.bell\ax", "claims.é日本", "claims.bad\xffbyte"}
+	runes := []rune{0, '\t', '\n', '\v', '\f', '\r', ' ', 0x7f, 0x85, 0xa0, 0xad, 0x1680, 0x180e, 0x200b, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff}
+	for r := rune(0x2000); r <= 0x200a; r++ {
+		runes = append(runes, r)
+	}
+	for _, r := range runes {
+		columns = append(columns, fmt.Sprintf("claims.u%04x%cx", r, r))
+	}
+	want := goSubtestNames(t, columns...)
+	slices.Sort(want)
+	if got := newColumnSubtests(newReplaySuite(), columns); !slices.Equal(got, want) {
+		t.Errorf("newColumnSubtests = %q, want go test's names %q", got, want)
+	}
+
+	want = goSubtestNames(t, "claims.lit", "claims.new", "claims.seen_01", "claims.seenx")
+	baseline := newReplaySuite()
+	seen := goSubtestNames(t, "claims.seen", "claims.seen", "claims.seen#01")
+	baseline.cases["seen"] = &replayCase{name: "TestOld/" + seen[0]}
+	baseline.cases["lit"] = &replayCase{name: "TestOld/claims.lit#07"}
+	added := append([]string{"claims.seen", "claims.lit#07#01", "claims.lit", "claims.a/b", "claims.new", "claims.seenx", "claims.seen_01"}, seen[1:]...)
+	if got := newColumnSubtests(baseline, added); !slices.Equal(got, want) {
+		t.Errorf("newColumnSubtests(%q) = %q after the untouched run had TestOld/%s and TestOld/claims.lit#07, want %q", added, got, seen[0], want)
 	}
 }
 
