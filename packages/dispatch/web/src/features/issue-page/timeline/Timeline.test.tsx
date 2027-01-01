@@ -3347,3 +3347,19 @@ test("a started child's quiet line begins at its first status span, not where it
     view.unmount();
   }
 });
+
+test("while a task with no estimate runs in the only slot, the finish line says there is no expected finish and why", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { estimate_minutes: null, runs: [timelineRun("implement", -2, null)] }),
+      timelineTask("b", { estimate_minutes: 60 }),
+    ])
+  );
+  try {
+    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toBe(
+      "No expected finish: a task with no estimate is running, and one task runs at once."
+    );
+  } finally {
+    view.unmount();
+  }
+});

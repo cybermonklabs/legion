@@ -1046,3 +1046,20 @@ test("an issue is late only when the early end is past the due date, may be late
   expect(latenessOf(at(10), at(10), at(10))).toBe("in_time");
   expect(latenessOf(at(10), at(10), at(10) - 1)).toBe("late");
 });
+
+test("a running task with no estimate keeps its slot: one at a time leaves the waiting task no forecast and the issue no finish, and with two at once it starts now in the other", () => {
+  const running = timelineTask("t1", {
+    estimate_minutes: null,
+    runs: [timelineRun("implement", -2, null)],
+  });
+  const waiting = timelineTask("t2", { estimate_minutes: 60 });
+  const alone = [running, waiting];
+  expect(Object.fromEntries(forecasts(alone, NOW))).toEqual({});
+  expect(finishOf(alone, forecasts(alone, NOW), undefined, NOW)).toBeUndefined();
+  const together = [
+    ...alone,
+    timelineTask("t3", { done_at: hoursFromNow(-8), runs: [timelineRun("implement", -10, -8)] }),
+    timelineTask("t4", { done_at: hoursFromNow(-8), runs: [timelineRun("test", -10, -8)] }),
+  ];
+  expect(Object.fromEntries(forecasts(together, NOW))).toEqual({ t2: { from: NOW, to: at(1) } });
+});

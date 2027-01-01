@@ -83,11 +83,13 @@ import {
   type Since,
   type Span,
   sendsBack,
+  slotHolders,
   taskCounts,
   taskTimes,
   timelineTasks,
   timeWindow,
   undatedTasks,
+  unplannedCount,
   waitingOn,
   waitsFor,
   type Zoom,
@@ -517,6 +519,8 @@ function TimelineChart({
   const reach = SINCE_SPANS[since];
   const most = mostAtOnce(all, now);
   const ran = ranAtOnce(all, now);
+  const holders = closed === undefined ? slotHolders(all, now).length : 0;
+  const held = finish === undefined && holders > 0 && unplannedCount(all, planned) > 0;
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyFailed = ratio === null && read.signs_incomplete === true;
   const frame: Frame = {
@@ -553,6 +557,7 @@ function TimelineChart({
           ...(between === undefined ? [] : [TIMELINE_WORDS.finish_range_dates]),
         ]),
     ran === 0 ? TIMELINE_WORDS.finish_one_at_once : TIMELINE_WORDS.finish_at_once(most),
+    ...(holders === 0 ? [] : [TIMELINE_WORDS.finish_held_slots(holders)]),
   ].join(" ");
   const counts = taskCounts(all, now);
   const owned = counts.done + counts.underWay + counts.notStarted;
@@ -923,7 +928,13 @@ function TimelineChart({
             {countsLine}
           </p>
         )}
-        {finish === undefined ? null : (
+        {finish === undefined ? (
+          held ? (
+            <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
+              {TIMELINE_WORDS.finish_held(holders, most)}
+            </p>
+          ) : null
+        ) : (
           <>
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
               <DisclosureButton

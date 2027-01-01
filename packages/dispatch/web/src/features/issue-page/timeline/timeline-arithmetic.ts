@@ -346,6 +346,26 @@ function datedTasks(tasks: readonly TimelineTask[]): ReadonlySet<string> {
   return new Set(tasks.filter((task) => isDated(task, new Set())).map((task) => task.key));
 }
 
+function runsNow(task: TimelineTask, now: number): boolean {
+  return task.runs.some(
+    (run) => run.role !== "plan" && runOpen(run) && (instant(run.started_at) ?? now) <= now
+  );
+}
+
+export function slotHolders(tasks: readonly TimelineTask[], now: number): readonly TimelineTask[] {
+  const dated = datedTasks(tasks);
+  return tasks.filter((task) => !isDone(task) && !dated.has(task.key) && runsNow(task, now));
+}
+
+export function unplannedCount(
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>
+): number {
+  const dated = datedTasks(tasks);
+  return tasks.filter((task) => !isDone(task) && dated.has(task.key) && !planned.has(task.key))
+    .length;
+}
+
 export function forecasts(
   tasks: readonly TimelineTask[],
   now: number,
@@ -353,7 +373,7 @@ export function forecasts(
 ): ReadonlyMap<string, Span> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   const dated = datedTasks(tasks);
-  const slots = mostAtOnce(tasks, now);
+  const slots = mostAtOnce(tasks, now) - slotHolders(tasks, now).length;
   const ends = new Map<string, number>();
   const planned = new Map<string, Span>();
   const left = (task: TimelineTask): number =>
@@ -370,10 +390,7 @@ export function forecasts(
     if (isDone(task)) ends.set(task.key, instant(task.done_at) ?? now);
   }
   const open = tasks.filter((task) => !isDone(task) && dated.has(task.key));
-  const going = (task: TimelineTask): boolean =>
-    task.runs.some(
-      (run) => run.role !== "plan" && runOpen(run) && (instant(run.started_at) ?? now) <= now
-    );
+  const going = (task: TimelineTask): boolean => runsNow(task, now);
   let running = open.filter(going).map((task) => start(task, now));
   let waiting = open.filter((task) => !going(task));
   let at = now;
@@ -583,7 +600,7 @@ export function finishOf(
   ratio?: TimelineEstimateRatio | null
 ): Finish | undefined {
   const at = lastEnd(tasks, planned);
-  if (at === undefined) return undefined;
+  if (at === undefined || unplannedCount(tasks, planned) > 0) return undefined;
   const endWith = (times: number) =>
     ratio === null || ratio === undefined
       ? at
