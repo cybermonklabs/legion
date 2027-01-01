@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,7 +24,7 @@ import (
 )
 
 type MessageRelay struct {
-	S       *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S       *core.Server         `json:"-" dispatch:"private"`
 	Intent  model.DeliveryIntent `json:"-" dispatch:"private"`
 	Message model.Message        `json:"-" dispatch:"private"`
 	read    model.MessageDelivery

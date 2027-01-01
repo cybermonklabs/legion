@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -958,7 +958,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 	run("a-again", "owner", "session-a-reconnected", a, "pass", aPull)
 	run("b-reviewed", "reviewer-b", "session-review-b", b, "pass", bPull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", joinedPull)
-	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apidelivery.NewGateReader(deps, h.Evaluator.Worker)
 	failing, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, joinedPull)
 	if err != nil || !failing.Read || !slices.Equal(failing.Failing, []string{"task_check:a-aliased", "task_check:a-reviewed", "independent_pass:a"}) {
 		t.Fatalf("merge before an independent pass of A: %+v, err=%v", failing, err)
@@ -1002,7 +1002,7 @@ func TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision(t *testing.T
 	}
 	work, authored := outside("work", "implementer", "session-outside-author", report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
 	own, attested := outside("own-review", "reviewer", "session-outside-author-again", report.Facts{Summary: "My own change passes", Verdict: "pass", Commit: head, Body: "{}"})
-	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(source.Served)), nil)
+	gate := apidelivery.NewGateReader((*api.ServerDepsForTest(source.Served)), nil)
 	merge := func() []string {
 		t.Helper()
 		result, err := gate.ResultsAt(t.Context(), source.Issue.Key, head, apitest.SettlementRepo, "", apitest.SettlementPull)

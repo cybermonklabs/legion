@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -188,11 +188,11 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	for _, listing := range []struct {
 		name     string
 		oracle   string
-		text     apiMoveIssues.ListingTextForTest
+		text     apiissues.ListingTextForTest
 		pinnedBy string
 	}{
-		{name: "the listing", oracle: mainListIssuesQuery, text: (*apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))},
-		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, text: (*apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), pinnedBy: "alice"},
+		{name: "the listing", oracle: mainListIssuesQuery, text: (*apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest)))},
+		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, text: (*apiissues.ListingTextPairPinnedForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))), pinnedBy: "alice"},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
 			oracleArguments := slices.Clone(filters)
@@ -206,13 +206,13 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 			if len(want) < 4 {
 				t.Fatalf("%s answered %d rows, too few for the comparison to decide anything", listing.name, len(want))
 			}
-			whole, total, err := readKeyedListing(t.Context(), fixture.server, apiMoveIssues.ListingTextKeysForTest(&listing.text), arguments, nil)
+			whole, total, err := readKeyedListing(t.Context(), fixture.server, apiissues.ListingTextKeysForTest(&listing.text), arguments, nil)
 			if err != nil || total != len(want) {
 				t.Fatalf("read %s: %d issues (%v), want %d", listing.name, total, err, len(want))
 			}
 			holdToMainsIssues(t, listing.name, whole, want)
 			for _, page := range []struct{ limit, offset int }{{2, 0}, {2, 2}, {3, 1}, {len(want), 0}, {2, len(want)}, {2, len(want) + 40}} {
-				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, t.Context(), listing.text, arguments, apiMoveIssues.NewIssuePageForTest(apiMoveIssues.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
+				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, t.Context(), listing.text, arguments, apiissues.NewIssuePageForTest(apiissues.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
 				if err != nil {
 					t.Fatalf("read %s limit %d offset %d: %v", listing.name, page.limit, page.offset, err)
 				}
@@ -346,26 +346,26 @@ var main8d354c25PinnedPagedListing string
 func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStatement {
 	t.Helper()
 	switch sent.Sql {
-	case apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsRoutedForTest(&apiMoveIssues.ListingTextsV1ForTest))):
-		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: sent.Arguments[:apiMoveIssues.IssueListFiltersParametersForTest]}
-	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
+	case apiissues.ListingTextKeysForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))), apiissues.ListingTextKeysForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsRoutedForTest(&apiissues.ListingTextsV1ForTest))):
+		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: sent.Arguments[:apiissues.IssueListFiltersParametersForTest]}
+	case apiissues.ListingTextPageForTest(apiissues.ListingTextPairEveryForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: sent.Arguments}
-	case apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
+	case apiissues.ListingTextKeysForTest(apiissues.ListingTextPairPinnedForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedListing, Arguments: sent.Arguments}
-	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
+	case apiissues.ListingTextPageForTest(apiissues.ListingTextPairPinnedForTest(apiissues.ListingTextsNowForTest(&apiissues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedPagedListing, Arguments: sent.Arguments}
-	case apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest):
+	case apiissues.PriorityListingTextsKeysForTest(&apiissues.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: priorityListingArguments(t, sent.Arguments)}
-	case apiMoveIssues.PriorityListingTextsAtOffsetForTest(&apiMoveIssues.PriorityListingsForTest):
+	case apiissues.PriorityListingTextsAtOffsetForTest(&apiissues.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: priorityListingArguments(t, sent.Arguments)}
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
 	return apitest.SpeedStatement{}
 }
 
-func frozenSummaryTargets(row *apiMoveIssues.IssueSummaryRowForTest, leading ...any) []any {
-	return slices.DeleteFunc(apiMoveIssues.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
-		return target == &apiMoveIssues.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
+func frozenSummaryTargets(row *apiissues.IssueSummaryRowForTest, leading ...any) []any {
+	return slices.DeleteFunc(apiissues.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
+		return target == &apiissues.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
 	})
 }
 
@@ -386,21 +386,21 @@ func scanMainListing(ctx context.Context, s *api.ServerForTest, statement string
 	}
 	defer rows.Close()
 	actors := make(issuekit.ActorDecodeCacheForTest)
-	var row apiMoveIssues.IssueSummaryRowForTest
+	var row apiissues.IssueSummaryRowForTest
 	var leading []any
 	if paged {
 		leading = []any{&total, &inPage}
 	}
 	targets := frozenSummaryTargets(&row, leading...)
 	for rows.Next() {
-		row = apiMoveIssues.IssueSummaryRowForTest{}
+		row = apiissues.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {
 			continue
 		}
-		issue, err := apiMoveIssues.IssueSummaryRowResolveWithForTest(&row, actors)
+		issue, err := apiissues.IssueSummaryRowResolveWithForTest(&row, actors)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -476,8 +476,8 @@ func priorityListingArguments(t *testing.T, sent []any) []any {
 
 func factsResolvedApart(t *testing.T) string {
 	t.Helper()
-	apart := strings.Replace(apiMoveIssues.IssueFactsQueryForTest, "listed as materialized", "listed as not materialized", 1)
-	if apart == apiMoveIssues.IssueFactsQueryForTest {
+	apart := strings.Replace(apiissues.IssueFactsQueryForTest, "listed as materialized", "listed as not materialized", 1)
+	if apart == apiissues.IssueFactsQueryForTest {
 		t.Fatal("the values beside a listing's rows hold no materialized read of issue_resolved to take apart")
 	}
 	return apart
@@ -527,7 +527,7 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 			for _, statement := range sent {
 				read := countSpeedStatement(t, connection.Conn(), shape.name, statement.Sql, statement.Arguments, false).Buffers
 				today += read
-				if statement.Sql == apiMoveIssues.IssueFactsQueryForTest {
+				if statement.Sql == apiissues.IssueFactsQueryForTest {
 					facts += read
 					apart += countSpeedStatement(t, connection.Conn(), shape.name+" with a lookup in issue_resolved for each value",
 						factsResolvedApart(t), statement.Arguments, false).Buffers
@@ -798,15 +798,15 @@ func mainIssues(t *testing.T, database *store.Store, statement string, arguments
 		t.Fatalf("run main's listing: %v", err)
 	}
 	defer rows.Close()
-	var row apiMoveIssues.IssueSummaryRowForTest
-	targets := slices.Delete(apiMoveIssues.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
+	var row apiissues.IssueSummaryRowForTest
+	targets := slices.Delete(apiissues.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
 	issues := []displaymodel.IssueSummary{}
 	for rows.Next() {
-		row = apiMoveIssues.IssueSummaryRowForTest{}
+		row = apiissues.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("read a row of main's listing: %v", err)
 		}
-		issue, err := apiMoveIssues.IssueSummaryRowResolveWithForTest(&row, nil)
+		issue, err := apiissues.IssueSummaryRowResolveWithForTest(&row, nil)
 		if err != nil {
 			t.Fatalf("resolve a row of main's listing: %v", err)
 		}

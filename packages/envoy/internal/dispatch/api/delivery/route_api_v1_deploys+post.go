@@ -57,8 +57,8 @@ var RoutePostV1Deploys = core.DeclareRoute(core.RouteDecl{
 		"recording issue and check owner of each unretracted stored live result in that repository for this " +
 		"program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does " +
 		"not give a check verdict.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createDeploy(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createDeploy(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodPost, "/deploys"),
 	WriteClass:   core.ScopeDeploymentForAPI,

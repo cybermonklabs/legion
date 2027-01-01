@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +42,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 		}},
 		{"the authority recheck", func(t *testing.T, served *api.ServerForTest, held *store.Pool, authority dispatchgithub.RepositoryAuthority) error {
 			verdict, _ := dispatchgithub.Judge(authority.State)
-			return apiMoveGithub.ServerRecheckSnippetAuthorityForTest(&apiMoveGithub.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
+			return github.ServerRecheckSnippetAuthorityForTest(&github.Server{Server: served.Server}, t.Context(), held, apitest.SnippetRepository, owner, name, dispatchgithub.Reader{}, githubapp.Credential{}, verdict)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
