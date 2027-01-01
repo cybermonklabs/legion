@@ -59,6 +59,7 @@ const (
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
+	RuleCatchupOperatorPublish Rule = "catchup-operator-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"

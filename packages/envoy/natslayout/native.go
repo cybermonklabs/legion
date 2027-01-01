@@ -215,9 +215,10 @@ type nativeBuilder struct {
 }
 
 // OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: what it has
-// outside a stop, without moving a lead. A lead moves there by the login of StepDownAccount alone: in
-// ClientsAccount another program could have a server's answer delivered to a call that crosses by its exact
-// name. A store of the role service is deleted there by the operator's user of the account that holds it.
+// outside a stop, without moving a lead, and its calls to the read service, which stands in the same account. A
+// lead moves there by the login of StepDownAccount alone: in ClientsAccount another program could have a server's
+// answer delivered to a call that crosses by its exact name. A store of the role service is deleted there by the
+// operator's user of the account that holds it.
 func OperatorAtNative() natsgrant.Permissions {
 	grant := natsgrant.Operator("")
 	moves := natsgrant.StepDown().Publish
@@ -286,7 +287,7 @@ const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answ
 
 const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
 
-var subjectsWithoutAStore = []string{liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject}
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}

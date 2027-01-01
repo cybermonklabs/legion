@@ -50,6 +50,7 @@ var rules = []func(*judge){
 	flowControlExport,
 	catchupSessionImport,
 	catchupSessionPublish,
+	catchupOperatorPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	fanoutStaticUser,
@@ -920,6 +921,19 @@ func catchupSessionPublish(j *judge) {
 	for _, o := range j.placed(natslayout.ClientsAccount) {
 		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
+		}
+	}
+}
+
+func catchupOperatorPublish(j *judge) {
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if o.Kind == natsgrant.KindOperator {
+			continue
+		}
+		for _, call := range natsgrant.CatchupOperatorCalls() {
+			if publishes(o.grant, call) {
+				j.refuse(RuleCatchupOperatorPublish, o.account, occupantName(o.Occupant), "it publishes %s, on which only the operator asks the read service", call)
+			}
 		}
 	}
 }
