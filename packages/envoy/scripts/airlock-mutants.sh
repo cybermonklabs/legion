@@ -76,9 +76,9 @@ own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole 
 minutes above 30s (90s by default). A package mutant outside proxyrules, proxy or policy needs
 BROKER_TEST_DATABASE_URL. So do proxy-call-line-names-no-way, proxy-token-revoke-*,
 proxy-values-held-by-names, nats-session-path-*, nats-session-list-*, nats-cut-*,
-nats-loss-*, nats-daemon-projects-* and service-end-*. Without a database those cases are UNKNOWN and the run
-exits 3 unless a case fails. A test of Dispatch uses DISPATCH_TEST_DATABASE_URL, or the broker's
-database URL when that setting is empty.
+nats-loss-*, nats-daemon-projects-*, nats-sets-* and service-end-*. Without a database those cases
+are UNKNOWN and the run exits 3 unless a case fails. A test of Dispatch uses
+DISPATCH_TEST_DATABASE_URL, or the broker's database URL when that setting is empty.
 
 A proxy-*.patch header can instead name the one run its defect is in: `# fails in: http/1.1`
 or `# fails in: h2`. Say in the header why only that run is affected. Each named test must
@@ -114,7 +114,9 @@ built with the tag natslive beside testhooks, and the latter read this checkout'
 packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
-the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+the script downloads; those that run the config reloader take the one that CLUSTERED_HUB_RELOADER
+names, else the one that the script builds from this checkout's tools/pinned; without either program,
+a mutant that names a test of it is UNKNOWN and the others run.
 A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   mark database-dependent mutants as intentionally omitted when
@@ -456,7 +458,8 @@ nats_plan() {
 leave_out_database_mutant() {
 	case "$1" in
 	proxy-call-line-names-no-way | proxy-token-revoke-* | proxy-values-held-by-names | \
-		nats-session-path-* | nats-session-list-* | nats-cut-* | nats-loss-* | nats-daemon-projects-* | service-end-*) ;;
+		nats-session-path-* | nats-session-list-* | nats-cut-* | nats-loss-* | nats-daemon-projects-* | \
+		nats-sets-* | service-end-*) ;;
 	go-* | lean-* | proxy-* | policy-* | nats-*) return 1 ;;
 	esac
 	if [[ -n "${BROKER_TEST_DATABASE_URL:-}" ]]; then
@@ -709,6 +712,11 @@ nats_build() {
 				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null; then
 				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
 			fi
+			if [[ -z "${CLUSTERED_HUB_RELOADER:-}" ]] &&
+				GOWORK=off go -C "$REPO_DIR/tools/pinned/nats-server-config-reloader" build -o "$NATS_DIR/nats-server-config-reloader" \
+					github.com/nats-io/nack/cmd/nats-server-config-reloader >>"$log" 2>&1 </dev/null; then
+				export CLUSTERED_HUB_RELOADER="$NATS_DIR/nats-server-config-reloader"
+			fi
 		fi
 	fi
 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
@@ -763,7 +771,7 @@ nats_baseline() {
 run_nats_mutant() {
 	local name="$1" patch_file="$2" started="$3"
 	local entries=() entry package test key bin log status base deadline detail line=""
-	local missed="" missed_log="" holes="" unknown="" unknown_log="" caught=""
+	local missed="" missed_log="" missed_build_log="" holes="" unknown="" unknown_log="" caught=""
 	local -A bins=()
 	mapfile -t entries < <(nats_plan "$name" "$patch_file")
 	for entry in "${entries[@]}"; do
@@ -771,12 +779,22 @@ run_nats_mutant() {
 		nats_baseline "$package" "$test"
 		key="$package $test"
 		if [[ "${BASE_RESULT[$key]}" != passed ]]; then
+			if [[ -z "${BASE_BIN[$package]}" ]]; then
+				missed_build_log="${missed_build_log:-${BASE_LOG[$key]}}"
+			fi
 			missed+="${missed:+, }$package $test (${BASE_RESULT[$key]}${BASE_NOTE[$key]})"
 			missed_log="${missed_log:-${BASE_LOG[$key]}}"
 		fi
 	done
 	if [[ -n "$missed" ]]; then
-		detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
+		# A compiler error names none of the grep's words, and a module download's path can
+		# ("go: downloading github.com/pkg/errors"), so where a package's test binary did not build,
+		# the first such build's log gives its last lines instead.
+		if [[ -n "$missed_build_log" ]]; then
+			detail="$(tail -n 3 "$missed_build_log" | tr '\n' ' ' || true)"
+		else
+			detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
+		fi
 		echo "UNKNOWN: $name — its named tests fail without the mutant: $missed${detail:+; $detail}"
 		unrun+=("$name")
 		return 0

@@ -87,7 +87,7 @@ Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.t
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
-The topology grant covers the stores listed by `envoy-infra topology list --json --set one`.
+The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,9 +26,11 @@ type Store struct {
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
 	architectFailures  atomic.Pointer[architectFailurePublication]
 	newsLooks          atomic.Pointer[func(context.Context, pgx.Tx, string) error]
+	stoppedSteps       atomic.Pointer[func(context.Context, pgx.Tx, string, claim.Token) error]
 	releasing          sync.Map
 	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
 	plannedAgents sync.Map
+	plannedRoles  sync.Map
 }
 
 type architectFailurePublication struct {

@@ -198,6 +198,7 @@ go_test(
     ])},  # keep
     shards = 2,  # keep
     shared_inner = True,  # keep
+    tools = ["python"],  # keep
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",

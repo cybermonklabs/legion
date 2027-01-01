@@ -1,4 +1,5 @@
 import { STATUS_CODES } from "node:http";
+import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
@@ -18,6 +19,7 @@ import { missingHeader } from "./required-headers";
 import { person, type World } from "./world";
 
 export interface FakeOptions {
+  readonly agentFrames?: readonly AgentStreamFrame[];
   readonly endpoints: readonly Endpoint[];
   readonly world: World;
   readonly port?: number;
@@ -389,6 +391,7 @@ export function startFake(options: FakeOptions): Fake {
         : Buffer.from(await request.arrayBuffer());
       const ask: Ask = {
         body,
+        headers: request.headers,
         method: request.method,
         path: url.pathname,
         query: url.searchParams,
@@ -414,6 +417,11 @@ export function startFake(options: FakeOptions): Fake {
         }
         const reply = answerTo(frame);
         if (reply !== undefined) socket.send(JSON.stringify(reply));
+        const frames = options.agentFrames ?? [];
+        if (reply !== undefined && frame.view?.kind === "agent" && frames.length > 0) {
+          const data = { frames };
+          socket.send(JSON.stringify({ data, event: "replay", sub: frame.sub, type: "agent" }));
+        }
       },
     },
   });

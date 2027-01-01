@@ -1,0 +1,13 @@
+# nats-sets-series-of-a-set-that-is-not-there: a broker that answers today's servers alone shows series of the new ones too.
+# package: ./cmd/cipherd/
+# must fail: TestWithoutTheSettingTheBrokerHasOneSet
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -773,6 +773,7 @@
+ 		}
+ 		natsAuth, err = natscallout.Prepare(calloutSettings(cfg.NATS), deps)
+ 		fatal(err)
++		deps.Metrics.On("native")
+ 		if cfg.NATS.NativeURLs != nil {
+ 			answerNative = func() {
+ 				callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)

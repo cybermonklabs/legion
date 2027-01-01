@@ -3,7 +3,7 @@
 # must fail: TestServicesThatSignInAtTheSameMomentAreAllLetIn/60-that-ask-for-the-stop
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -755,7 +755,9 @@
+@@ -759,7 +759,9 @@
  			Policy:              current,
  		}
  		if cfg.NATS.HoldRead {

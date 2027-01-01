@@ -3,7 +3,7 @@
 # must fail: TestAReadThatHangsHoldsUpNoOtherService/of-the-stop
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -755,7 +755,7 @@
+@@ -759,7 +759,7 @@
  			Policy:              current,
  		}
  		if cfg.NATS.HoldRead {

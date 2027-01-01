@@ -423,7 +423,11 @@ func runEventStoreSnapshotUpload(t *testing.T, function pulumitest.Registration,
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "python3", "-I", "-S", "-B", "-c", eventStoreSnapshotAWS, function.Inputs["handler"].StringValue(), event)
+	python := os.Getenv("LEGION_TEST_PYTHON")
+	if python == "" {
+		python = "python3"
+	}
+	cmd := exec.CommandContext(ctx, python, "-I", "-S", "-B", "-c", eventStoreSnapshotAWS, function.Inputs["handler"].StringValue(), event)
 	cmd.Dir = dir
 	cmd.Env = []string{}
 	for name, value := range function.Inputs["environment"].ObjectValue()["variables"].ObjectValue() {

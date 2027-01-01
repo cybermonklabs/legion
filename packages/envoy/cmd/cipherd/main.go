@@ -578,6 +578,7 @@ func main() {
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.store.PoolReadsByKey = pathPool != login.Pool
 	paths.log()
+	watchPathPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -665,9 +666,9 @@ func main() {
 		deps.ProxyReady = func() error { return authorities.Ready(current.Get().Head.ProfileGeneration) }
 	}
 	deps.PolicyReady = replica.Ready
-	var callout atomic.Pointer[natscallout.Service]
+	callout := &natsSets{}
 	if cfg.NATS.Enabled() {
-		deps.LoginReady = loginReady(&callout)
+		deps.LoginReady = callout.loginReady
 	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
@@ -721,7 +722,7 @@ func main() {
 		edgeServer = newEdgeServer(replica.admitting(edgeMux), answers, slog.Default(), srv)
 	}
 	metricsServer := &http.Server{
-		Handler:           metricsHandler(registry, &callout),
+		Handler:           metricsHandler(registry, callout),
 		ReadHeaderTimeout: srv.ReadHeaderTimeout,
 		ReadTimeout:       srv.ReadTimeout,
 		WriteTimeout:      srv.WriteTimeout,
@@ -736,7 +737,9 @@ func main() {
 	wakes, err := openWakes(cfg, st)
 	fatal(err)
 	var natsAuth *natscallout.Prepared
-	var cut *connectionCut
+	var answerNative func()
+	var nativeDone <-chan struct{}
+	startCut := func() {}
 	natsFailure := make(chan error, 1)
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
@@ -751,6 +754,7 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			LetsIn:              cfg.NATS.PathsLetIn,
 			MayServe:            replica.mayServe,
 			Policy:              current,
 		}
@@ -759,31 +763,47 @@ func main() {
 		}
 		if cfg.NATS.ServerNames != nil {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
-			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+			startCut = sync.OnceFunc(func() { go cut.run(ctx) })
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
-		natsAuth, err = natscallout.Prepare(natscallout.Settings{
-			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
-			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
-			Protected: cfg.NATS.Protected,
-		}, deps)
+		natsAuth, err = natscallout.Prepare(calloutSettings(cfg.NATS), deps)
 		fatal(err)
+		if cfg.NATS.NativeURLs != nil {
+			answerNative = func() {
+				callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
+			}
+		}
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
 	closeCallout := func() bool {
-		service := callout.Load()
-		if service == nil {
-			return true
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), budget.Callout)
 		defer cancel()
-		if err := service.CloseContext(ctx); err != nil {
+		var closeToday, closeNative func(context.Context) error
+		if service := callout.today.Load(); service != nil {
+			closeToday = service.CloseContext
+		}
+		if service := callout.native.Load(); service != nil {
+			closeNative = service.CloseContext
+		} else if nativeDone != nil {
+			closeNative = func(ctx context.Context) error {
+				<-nativeDone
+				if service := callout.native.Load(); service != nil {
+					return service.CloseContext(ctx)
+				}
+				return nil
+			}
+		}
+		today, native := drainBeside(ctx, closeToday), drainBeside(ctx, closeNative)
+		todayErr, _ := waitDrained(ctx, today)
+		nativeErr, _ := waitDrained(ctx, native)
+		if err := errors.Join(todayErr, nativeErr); err != nil {
 			slog.Warn("broker: NATS callout cleanup outlasted the stop budget", "error", err)
 			return false
 		}
@@ -803,9 +823,8 @@ func main() {
 	release = append(release, wakes.Close)
 	reqMachine.Wakes = wakes
 	replica.serving, replica.policy = serving, current
-	hubBlocked := hubHolds(&callout)
 	replica.candidateReady = func() bool {
-		return (!cfg.NATS.Enabled() || !hubBlocked()) &&
+		return (!cfg.NATS.Enabled() || !callout.holds()) &&
 			(authorities == nil || gens.held == nil || authorities.Ready(gens.held.identity.generation) == nil)
 	}
 	replica.followed = func() { rereadRate.SetBudget(gens.of(current.Get()).backend.RereadBudget()) }
@@ -847,7 +866,15 @@ func main() {
 			closeResources()
 			fatal(err)
 		}
-		callout.Store(service)
+		callout.today.Store(service)
+		if answerNative != nil {
+			done := make(chan struct{})
+			nativeDone = done
+			go func() {
+				defer close(done)
+				answerNative()
+			}()
+		}
 		go func() {
 			level, err := service.Answering(ctx)
 			if err != nil {
@@ -859,9 +886,7 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
-			if cut != nil {
-				cut.run(ctx)
-			}
+			startCut()
 		}()
 	}
 	// A connection of its own: the reread listener handles one notification at a time, for up to
@@ -1673,16 +1698,16 @@ func peerReread(current *policy.Current, dropAirlockName func(string)) func(cont
 
 // metricsHandler is what the metrics port serves: registry's scrape at GET /metrics in the
 // Prometheus text format (the pattern takes HEAD too, as every GET pattern of a ServeMux does),
-// and GET /livez, the NATS auth service's liveness, and nothing else - every other path is 404 and
+// and GET /livez, the liveness of the NATS auth services, and nothing else - every other path is 404 and
 // every method there but GET and HEAD is 405 - so a scraper or a probe reaches no route of the API
 // through it, and no caller of the API reaches either (the API's mux registers neither).
 //
-// GET /livez is natscallout.Livez on the auth service this broker started, which answers the whole
+// GET /livez is natscallout.Livez on the auth services this broker started, which answers the whole
 // of it, the broker that runs no auth service included.
-func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscallout.Service]) http.Handler {
+func metricsHandler(registry *metrics.Registry, callout *natsSets) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())
-	mux.Handle("GET /livez", natscallout.Livez(callout.Load))
+	mux.Handle("GET /livez", natscallout.Livez(callout.running))
 	return mux
 }
 

@@ -3135,11 +3135,12 @@ const listOwnRowsBound = 3 * time.Second
 const listStoredBound = time.Second
 
 // ownRowsClock is ctx for the reads of a list's own rows: for listOwnRowsBound they ask Dispatch, each
-// question once (withAccessMemo), and for listStoredBound more they read the stored answers.
+// question once (withAccessMemo), and until listStoredBound later they read the stored answers where
+// Dispatch did not answer, each for a second of the same clock at most (projectaccess.KeptWithin).
 func (m *Machine) ownRowsClock(ctx context.Context) (context.Context, context.CancelFunc) {
 	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
 	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
-	return withAccessMemo(projectaccess.KeptWithin(own, whole)), func() { cancel(); cancelWhole() }
+	return withAccessMemo(projectaccess.KeptWithin(m.clock(), own, whole)), func() { cancel(); cancelWhole() }
 }
 
 // listRowsAtOnce is how many of a list's rows are read at once: each of the reader's own rows, and

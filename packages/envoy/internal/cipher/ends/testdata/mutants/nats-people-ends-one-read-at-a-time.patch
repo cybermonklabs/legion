@@ -3,12 +3,12 @@
 # must fail: TestAReadThatHangsHoldsUpNoOtherService/of-an-end
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -758,7 +758,7 @@
+@@ -762,7 +762,7 @@
  			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
  		}
  		if cfg.NATS.ServerNames != nil {
 -			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
 +			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(connectionsOfALook)
- 			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+ 			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
  			fatal(err)
- 			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+ 			startCut = sync.OnceFunc(func() { go cut.run(ctx) })
