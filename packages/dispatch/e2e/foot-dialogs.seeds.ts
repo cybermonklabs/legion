@@ -11,69 +11,63 @@ const agent = {
 
 export type DialogSeed = BlockSeed<{ readonly moves: readonly string[]; readonly path: string }>;
 
-export function declineDialogSeed(refusedMoves: number): DialogSeed {
-  return {
-    name: "foot-dialogs decline",
-    params: { refusedMoves },
-    run: async () => {
-      const moves = await seedRefusedMoves(refusedMoves);
-      const issue = await createIssue({ project: "CORE", title: "The replay window" });
-      const ask = await createAsk(
-        issue.key,
-        {
-          options: [{ label: "One hour" }, { label: "One day" }],
-          question: "Which window does the mirror replay?",
-        },
-        agent
-      );
-      return { moves: moves.map(({ key }) => key), path: inboxAt(ask.id) };
-    },
-  };
-}
+export const declineDialogSeed: DialogSeed = {
+  name: "foot-dialogs decline",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    const issue = await createIssue({ project: "CORE", title: "The replay window" });
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: [{ label: "One hour" }, { label: "One day" }],
+        question: "Which window does the mirror replay?",
+      },
+      agent
+    );
+    return { moves: moves.map(({ key }) => key), path: inboxAt(ask.id) };
+  },
+};
 
-export function requestChangesDialogSeed(refusedMoves: number): DialogSeed {
-  return {
-    name: "foot-dialogs request changes",
-    params: { refusedMoves },
-    run: async () => {
-      const moves = await seedRefusedMoves(refusedMoves);
-      const issue = await createIssue({
-        project: "CORE",
-        spec: "The mirror replays one hour.\n",
-        title: "The replay window",
-      });
-      await requestApproval(issue.primary_artifact_id, {}, agent);
-      return { moves: moves.map(({ key }) => key), path: `/issues/${issue.key}` };
-    },
-  };
-}
+export const requestChangesDialogSeed: DialogSeed = {
+  name: "foot-dialogs request changes",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The mirror replays one hour.\n",
+      title: "The replay window",
+    });
+    await requestApproval(issue.primary_artifact_id, {}, agent);
+    return { moves: moves.map(({ key }) => key), path: `/issues/${issue.key}` };
+  },
+};
 
 const REVIEW_ROUNDS = 5;
 const REVIEW_WORDS = "Name the owner of the mirror, and say what the window does when it moves.";
 export const LAST_REVIEW = `Round ${REVIEW_ROUNDS}:`;
 
-export function reviewsDialogSeed(refusedMoves: number): DialogSeed {
-  return {
-    name: "foot-dialogs reviews",
-    params: { refusedMoves },
-    run: async () => {
-      const moves = await seedRefusedMoves(refusedMoves);
-      const issue = await createIssue({
-        project: "CORE",
-        spec: "The mirror replays one hour.\n",
-        title: "The replay window",
-      });
-      for (let round = 1; round <= REVIEW_ROUNDS; round += 1) {
-        await reviewArtifact(
-          issue.primary_artifact_id,
-          { reason: `Round ${round}: ${REVIEW_WORDS}`, state: "changes_requested" },
-          { login: "alice" }
-        );
-      }
-      return { moves: moves.map(({ key }) => key), path: `/issues/${issue.key}/spec` };
-    },
-  };
-}
+export const reviewsDialogSeed: DialogSeed = {
+  name: "foot-dialogs reviews",
+  params: {},
+  run: async () => {
+    const moves = await seedRefusedMoves(3);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: "The mirror replays one hour.\n",
+      title: "The replay window",
+    });
+    for (let round = 1; round <= REVIEW_ROUNDS; round += 1) {
+      await reviewArtifact(
+        issue.primary_artifact_id,
+        { reason: `Round ${round}: ${REVIEW_WORDS}`, state: "changes_requested" },
+        { login: "alice" }
+      );
+    }
+    return { moves: moves.map(({ key }) => key), path: `/issues/${issue.key}/spec` };
+  },
+};
 
 export const versionDialogSeed: BlockSeed<{ readonly issue: string; readonly refused: string }> = {
   name: "foot-dialogs version",
@@ -86,6 +80,15 @@ export const versionDialogSeed: BlockSeed<{ readonly issue: string; readonly ref
       title: "The replay window",
     });
     return { issue: issue.key, refused: move.key };
+  },
+};
+
+export const createIssueDialogSeed: DialogSeed = {
+  name: "foot-dialogs create issue",
+  params: {},
+  run: async () => {
+    const move = await seedRefusedMove();
+    return { moves: [move.key], path: "/" };
   },
 };
 
