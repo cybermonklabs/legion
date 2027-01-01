@@ -2047,6 +2047,8 @@ This version removes the columns of `events` that held how far the delivery of a
    A process of a release before `legion-envoy-v0.0.0` cannot write an event beside it, even where that process starts.
 
 This version goes back to `legion-envoy-v0.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+Beside this version and after such a rollback, `legion-envoy-v0.0.0` writes `dispatch: an index build failed` and can write `dispatch: an index build is overdue` for `events_person_words_destinations` and `events_person_words_published`.
+Their columns are gone, and nothing is to be done.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:

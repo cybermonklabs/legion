@@ -295,6 +295,10 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
+func rebuildsDroppedIndex(line string) bool {
+	return strings.Contains(line, "an index build failed") && strings.Contains(line, "public.events_person_words_")
+}
+
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
 	t.Helper()
 	waitForNoOwnerOwedWindows(t, run.database)
@@ -304,7 +308,8 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		if lines := missingObjectLine.FindAllString(p.process.Output.String(), -1); len(lines) != 0 {
+		lines := slices.DeleteFunc(missingObjectLine.FindAllString(p.process.Output.String(), -1), rebuildsDroppedIndex)
+		if len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}
