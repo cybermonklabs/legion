@@ -65,9 +65,25 @@ func Context(t testing.TB, spans ...Span) context.Context {
 	limit, limited := giveUpAt(t, margin)
 	end := endOf(t, "Context", spans, began, limit, limited)
 	shared.Watch(t, shared.Bound{Function: "Context", Began: began, End: end.at, EndDescription: end.description(margin), Caller: packagePrefix})
-	ctx, cancel := context.WithDeadline(context.Background(), end.at)
+	ctx, cancel := context.WithDeadline(context.WithValue(context.Background(), contextEndKey{}, contextEnd{end, margin}), end.at)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+type contextEndKey struct{}
+
+type contextEnd struct {
+	waitEnd
+	margin time.Duration
+}
+
+// AtDeadline reports whether a Context ends at its test binary's deadline less Margin, rather than
+// at the end of its own span, and that Margin. It is false for a context whose deadline is not the
+// one Context gave it, such as a shorter timeout derived from it.
+func AtDeadline(ctx context.Context) (margin time.Duration, atDeadline bool) {
+	end, made := ctx.Value(contextEndKey{}).(contextEnd)
+	deadline, bounded := ctx.Deadline()
+	return end.margin, made && !end.bySpan && bounded && deadline.Equal(end.at)
 }
 
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
