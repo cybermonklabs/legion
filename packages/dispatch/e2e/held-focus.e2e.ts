@@ -1039,7 +1039,12 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
   await page.reload();
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(ANSWER_LINES.change_not_confirmed, { exact: true })).toBeVisible();
+  await expect(
+    row.getByText(
+      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.",
+      { exact: true }
+    )
+  ).toBeVisible();
   const keptSend = button(row, "Send change");
   await expect(keptSend).toBeVisible();
   await expect(composer).toHaveCount(0);
