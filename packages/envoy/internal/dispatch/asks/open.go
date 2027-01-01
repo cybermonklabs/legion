@@ -139,7 +139,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	if err != nil {
 		return Ask{}, nil, err
 	}
-	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
+	nodes, facts := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
 	if new.Under != nil {
 		facts = append(facts, graphstore.PlacedUnder(graphstore.KindAsk, ask.ID, new.Under.Kind, new.Under.ID, ask.Author, ask.CreatedAt, graphstore.NoEvent))
@@ -152,7 +152,6 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		}
 	}
 	node := graphstore.PlanUncaused(nodes, facts)
-	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
 	var refresh model.AnchorRefresh
 	var moved bool
 	if ask.Anchor != nil && new.AnchorBefore != nil {
@@ -168,7 +167,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency,
 				anchor, kind, approval, created_at, asked_of, node_kind, node_address, turn)
 			values ($1, $2, $3, $4, $5, null, $6, $7, $8, $9, $10, $11, $12, null, $13, $14, $15, $16)
-		`, append(row, nodeKind, nodeAddress, openingTurn(new))...)
+		`, append(row, graphstore.KindAsk, ask.ID, openingTurn(new))...)
 		return nil
 	}); err != nil {
 		return Ask{}, nil, err
@@ -192,7 +191,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		return Ask{}, nil, fmt.Errorf("index the new ask %s: %w", ask.ID, err)
 	}
 	scope := refs.AskScopeOf(ask.Wire(), new.Spec)
-	u.open(ask, scope, marked)
+	u.open(ask, scope)
 	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
 	if new.Under != nil {
 		payload.Under = new.Under.Address
