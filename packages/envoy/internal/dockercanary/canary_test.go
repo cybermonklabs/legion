@@ -29,7 +29,7 @@ const (
 
 const closedCgroup = "LEGION_TEST_NET_CGROUP"
 
-const reachTimeout = 2 * time.Second
+const reachTimeout = time.Second
 
 var jobServers = []string{"127.0.0.1:5432", "127.0.0.1:9092"}
 
@@ -207,7 +207,7 @@ func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 }
 
 func refusedIn(run func(string) (int, string), address string) string {
-	code, output := run(fmt.Sprintf("wget -T 2 -q -O /dev/null http://%s/", address))
+	code, output := run(fmt.Sprintf("wget -T %d -q -O /dev/null http://%s/", int(reachTimeout/time.Second), address))
 	switch {
 	case code == 0:
 		return "reached " + address
