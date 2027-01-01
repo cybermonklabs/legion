@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 import { BAR_FACE, type BarSize, CHOSEN_EDGE, JOINED_TARGET } from "./control-size";
+import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 
 export interface Segment<Value extends string = string> {
@@ -44,9 +45,11 @@ export function SegmentedControl<Value extends string>({
   value,
   ...props
 }: SegmentedControlProps<Value>) {
+  const palette = usePaletteMark();
   return (
     <fieldset
       {...props}
+      {...palette}
       aria-label={label}
       className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
       onKeyDown={pressOnce(onKeyDown)}
@@ -60,6 +63,7 @@ export function SegmentedControl<Value extends string>({
           (short === undefined ? undefined : counted ? `${part.label} ${part.count}` : part.label);
         return (
           <button
+            {...palette}
             aria-label={name}
             aria-pressed={chosen}
             className={`${JOINED_TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}

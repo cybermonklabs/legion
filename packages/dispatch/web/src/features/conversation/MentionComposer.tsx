@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, type Segment, SegmentedControl } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -60,8 +60,6 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   dangerText,
-  primaryButtonBg,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
   DraftUploadStatus,
@@ -1919,27 +1917,19 @@ function ComposerKindSwitch({
   if (onKindChange === undefined || editing || owner.kind === "session" || closed) return null;
   return (
     <>
-      <fieldset className="flex gap-1">
-        <legend className="sr-only">Kind</legend>
-        {(["comment", "suggestion", "ask"] as const).map((next) => (
-          <button
-            aria-pressed={kind === next}
-            className={`min-h-11 rounded-lg px-3 text-sm ${kind === next ? primaryButtonBg : textSecondaryOnSurface}`}
-            key={next}
-            onClick={() => {
-              const refused = onKindChange(next);
-              setKindRefusal(
-                refused === undefined || anchor === undefined
-                  ? undefined
-                  : { markId: anchor.mark_id, text: refused }
-              );
-            }}
-            type="button"
-          >
-            {next === "comment" ? "Comment" : next === "suggestion" ? "Suggest" : "Ask"}
-          </button>
-        ))}
-      </fieldset>
+      <SegmentedControl
+        label="Kind"
+        onChange={(next) => {
+          const refused = onKindChange(next);
+          setKindRefusal(
+            refused === undefined || anchor === undefined
+              ? undefined
+              : { markId: anchor.mark_id, text: refused }
+          );
+        }}
+        parts={KIND_PARTS}
+        value={kind}
+      />
       {}
       {kindRefusal === undefined || kindRefusal.markId !== anchor?.mark_id ? null : (
         <p className={`text-sm ${dangerText}`} role="status">
@@ -1950,6 +1940,12 @@ function ComposerKindSwitch({
     </>
   );
 }
+
+const KIND_PARTS: readonly [Segment<ComposerKind>, Segment<ComposerKind>, Segment<ComposerKind>] = [
+  { label: "Comment", value: "comment" },
+  { label: "Suggest", value: "suggestion" },
+  { label: "Ask", value: "ask" },
+];
 
 interface AskFields {
   readonly addAskOption: () => void;

@@ -1,3 +1,4 @@
+import { PaletteScope, SegmentedControl } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -13,7 +14,6 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, IssueSteps } from "../../../api/types";
@@ -35,7 +35,6 @@ import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
-import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -295,29 +294,19 @@ export function PlanFilterBody({
           `[data-testid="issue-column"]`), so the box adds 12 px, and nothing at 760 px and
           below. */}
       {empty ? null : (
-        // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
-        <div
-          aria-label={PRESET_NAMES.plan}
-          className={`mb-3 flex min-w-0 flex-wrap gap-2 ${pressClearance}`}
-          data-plan-switch=""
-          role="group"
-        >
-          <PageButton
-            aria-pressed={!steps}
-            data-plan-view="chart"
-            onClick={() => show(false)}
-            variant={steps ? "secondary" : "primary"}
-          >
-            {PLAN_WORDS.chart}
-          </PageButton>
-          <PageButton
-            aria-pressed={steps}
-            data-plan-view="steps"
-            onClick={() => show(true)}
-            variant={steps ? "primary" : "secondary"}
-          >
-            {PLAN_WORDS.tasks}
-          </PageButton>
+        <div className={`mb-3 ${pressClearance}`}>
+          <PaletteScope name="page">
+            <SegmentedControl
+              data-plan-switch=""
+              label={PRESET_NAMES.plan}
+              onChange={(view) => show(view === "steps")}
+              parts={[
+                { label: PLAN_WORDS.chart, value: "chart" },
+                { label: PLAN_WORDS.tasks, value: "steps" },
+              ]}
+              value={steps ? "steps" : "chart"}
+            />
+          </PaletteScope>
         </div>
       )}
       {empty ? (

@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { PaletteScope } from "./PaletteScope";
 import { type Segment, SegmentedControl } from "./SegmentedControl";
 
 const PARTS: readonly [Segment, Segment] = [
@@ -88,6 +89,18 @@ test("a segmented control passes its caller's marks to the group", () => {
     />
   );
   expect(screen.getByRole("group", { name: "Section" }).getAttribute("data-kind")).toBe("section");
+});
+
+test("a segmented control drawn in a palette marks its group and each part with it, as a chip does", () => {
+  render(
+    <PaletteScope name="page">
+      <SegmentedControl label="Plan" onChange={press} parts={PARTS} value="all" />
+    </PaletteScope>
+  );
+  const group = screen.getByRole("group", { name: "Plan" });
+  expect(
+    [group, ...screen.getAllByRole("button")].map((part) => part.getAttribute("data-palette"))
+  ).toEqual(["page", "page", "page"]);
 });
 
 test("a segmented control takes no refusal, because its parts would still act", () => {

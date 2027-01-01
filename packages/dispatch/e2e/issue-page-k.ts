@@ -53,7 +53,9 @@ export function planChartRows(page: Page): Promise<ChartRow[]> {
 }
 
 export function planView(page: Page, view: "chart" | "steps"): Locator {
-  return issuePage(page).locator(`[data-plan-view="${view}"]`);
+  return issuePage(page)
+    .locator("[data-plan-switch]")
+    .getByRole("button", { exact: true, name: view === "chart" ? "Chart" : "Tasks" });
 }
 
 export function planBody(page: Page): Locator {

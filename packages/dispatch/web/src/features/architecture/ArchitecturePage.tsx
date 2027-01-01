@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_32, Chip as DesignChip } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -416,44 +416,36 @@ function ArchitectureTreeView({
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
           <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "no-work"}
-            count={tree.totals.components_without_work}
-            label={
+          <DesignChip
+            label={`${tree.totals.components_without_work} ${
               tree.totals.components_without_work === 1
                 ? "component with no tracked work"
                 : "components with no tracked work"
-            }
-            onToggle={() => setView(view === "no-work" ? null : "no-work")}
+            }`}
+            onClick={() => setView(view === "no-work" ? null : "no-work")}
+            selected={view === "no-work"}
           />
-          <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "unassigned"}
-            count={tree.totals.unassigned}
-            label="unassigned"
-            onToggle={() => setView(view === "unassigned" ? null : "unassigned")}
+          <DesignChip
+            label={`${tree.totals.unassigned} unassigned`}
+            onClick={() => setView(view === "unassigned" ? null : "unassigned")}
+            selected={view === "unassigned"}
           />
-          <span aria-hidden="true">·</span>
-          <ScopeLink
-            active={view === "none"}
-            count={tree.totals.not_architectural}
-            label="not architectural"
-            onToggle={() => setView(view === "none" ? null : "none")}
+          <DesignChip
+            label={`${tree.totals.not_architectural} not architectural`}
+            onClick={() => setView(view === "none" ? null : "none")}
+            selected={view === "none"}
           />
           {tree.totals.retired_links === 0 ? null : (
-            <>
-              <span aria-hidden="true">·</span>
-              <Chip
-                onClick={() => setView(view === "retired" ? null : "retired")}
-                selected={view === "retired"}
-                size="compact"
-                tone="high"
-              >
-                {tree.totals.retired_links}{" "}
-                {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-                components
-              </Chip>
-            </>
+            <Chip
+              onClick={() => setView(view === "retired" ? null : "retired")}
+              selected={view === "retired"}
+              size="compact"
+              tone="high"
+            >
+              {tree.totals.retired_links}{" "}
+              {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
+              components
+            </Chip>
           )}
         </p>
       </header>
@@ -615,28 +607,6 @@ function SourceLine({
         </div>
       )}
     </div>
-  );
-}
-
-function ScopeLink({
-  active,
-  count,
-  label,
-  onToggle,
-}: {
-  active: boolean;
-  count: number;
-  label: string;
-  onToggle: () => void;
-}): ReactNode {
-  return (
-    <span
-      className={`inline-flex min-h-11 md:min-h-0 xl:any-pointer-coarse:min-h-11 ${active ? "font-semibold" : ""} ${linkText} ${linkHoverText}`}
-    >
-      <TextButton aria-pressed={active} onClick={onToggle} tone="inherit" wrap>
-        {count} {label}
-      </TextButton>
-    </span>
   );
 }
 
