@@ -74,7 +74,6 @@ function TreeLineView({
   siblings,
   selected,
   tabStop,
-  here,
   live: chosen,
   maySettle,
   kinds,
