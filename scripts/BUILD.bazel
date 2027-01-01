@@ -303,6 +303,7 @@ with_tools_test(
         "jq",
         "loopback_libpq",
         "postgresql",
+        "tar",
     ],
 )
 
