@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
-
 import { answerRequests } from "../__tests__/network";
 import { documentsIn, projectDocumentHolding, projectDocumentsQuery } from "./project-documents";
-import type { ArtifactV2 } from "./types";
 
 function entry(n: number, overrides: Partial<ArtifactV2> = {}): ArtifactV2 {
   return {

@@ -28,7 +28,7 @@ import (
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m))
+	os.Exit(storetest.Main(m))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)
@@ -596,6 +596,24 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	processestest.AgeHeartbeat(t, database, registration.ID, time.Hour)
 
 	requireLiveAfterHeartbeat(t, database, registration.ID, fake, "a registered process aged past the live window")
+}
+
+func TestDeregisterWaitsForItsPoolNoLongerThanItsContext(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.New(time.Now()))
+	held, err := registration.pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("hold a connection of the registry's pool: %v", err)
+	}
+	t.Cleanup(held.Release)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	deregistered := make(chan error, 1)
+	go func() { deregistered <- registration.Deregister(ended) }()
+	if err := testwait.Receive(t, "Deregister to return with a connection of its pool still held", deregistered); !errors.Is(err, context.Canceled) {
+		t.Errorf("Deregister on a context that had ended returned %v, want that context's error", err)
+	}
 }
 
 // Deregister deletes the row and the process's registration rows, and stops the heartbeat, so the

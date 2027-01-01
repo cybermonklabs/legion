@@ -145,7 +145,7 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		retractions := make([]graphstore.Tuple, len(marks))
 		for index, mark := range marks {
 			retractions[index] = graphstore.Tuple{
-				FromKind: mark.FromKind, FromID: mark.FromID, Kind: mark.Kind, ToKind: mark.ToKind, ToID: mark.ToID,
+				FromKind: mark.FromKind, FromID: mark.FromID, Kind: graphstore.LinkChangedByRun, ToKind: mark.ToKind, ToID: mark.ToID,
 				At: removedAt, Who: actor, Asserted: false,
 			}
 		}

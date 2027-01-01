@@ -97,7 +97,7 @@ func TestParseGraphBuildMemoryReadsPostgresUnits(t *testing.T) {
 			t.Errorf("parseGraphBuildMemory(%q) = %d, %v, want %d", row.raw, got, err, row.want)
 		}
 	}
-	for _, raw := range []string{"2147483648kB", "2097152MB", "2049GB", "3TB", "44", "44gb", "44 GB", "1.5GB", "-1GB", "", "GB", "44GiB"} {
+	for _, raw := range []string{"2147483648kB", "9223372036854775808kB", "2097152MB", "2049GB", "3TB", "44", "44gb", "44 GB", "1.5GB", "-1GB", "", "GB", "44GiB"} {
 		if got, err := parseGraphBuildMemory(raw); err == nil || !strings.Contains(err.Error(), "\""+raw+"\"") {
 			t.Errorf("parseGraphBuildMemory(%q) = %d, %v, want a refusal naming %q", raw, got, err, raw)
 		}

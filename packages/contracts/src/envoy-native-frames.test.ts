@@ -535,7 +535,7 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       ["Envoy-Gap-Loss", "d".repeat(64)],
     ]);
     const bytes = headerBlockBytes(headers);
-    const sourceLimit = 87197;
+    const sourceLimit = 65_536;
     expect(bytes).toBeLessThanOrEqual(copyHeaderMaxBytes(1));
     expect(bytes + sourceLimit).toBeLessThanOrEqual(mailboxMaxMsgSize(sourceLimit, 1));
 

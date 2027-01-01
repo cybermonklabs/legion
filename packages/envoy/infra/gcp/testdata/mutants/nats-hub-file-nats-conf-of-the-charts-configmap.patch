@@ -1,0 +1,20 @@
+# nats-hub-file-nats-conf-of-the-charts-configmap: a server with accounts takes nats.conf from the chart's ConfigMap, which every deploy writes, so a server of a held roll starts again with the new one.
+# package: ./infra/gcp/
+# must fail: TestHubFileAccounts
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -99,10 +99,10 @@
+ 					"name":  pulumi.String(s.fileConfigMap),
+ 					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
+ 				}},
+-				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
+-					"path":     pulumi.String(clusteredHubNatsConf),
+-					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
+-				}}}},
++				pulumi.Map{"configMap": pulumi.Map{
++					"name":  pulumi.String(hubfile.SharedConfigMapName(s.name)),
++					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubNatsConf), "path": pulumi.String(clusteredHubNatsConf)}},
++				}},
+ 			}},
+ 		}},
+ 	}

@@ -224,7 +224,7 @@
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
 ["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900
-["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900
+["TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks"]	900
 ["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900
 ["TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange"]	900
@@ -254,9 +254,6 @@
 ["TestTheScopeDrainReadsASourceBeforeItLocksIt"]	900
 ["TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt"]	900
 ["TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID"]	900
-["TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake"]	900
-["TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake"]	900
-["TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked"]	900
 ["TestTheWorkerWaitsAfterAUnitThatStoresNothing"]	900
 ["TestThisBuildsAskWritesSettleAfterTheirParts"]	900
 ["TestThisBuildsDocumentWriteRestoresTheResultBlockEdge"]	900

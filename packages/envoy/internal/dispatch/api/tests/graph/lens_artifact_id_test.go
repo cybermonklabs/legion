@@ -152,7 +152,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}, store.IssueOwner(issue))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 			map[string]any{"on": dAddress, "kind": "trade-off"}, "alice")
 	}()
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, owner.Tx, writePID, answered); answeredEarly {
@@ -167,7 +167,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	response := testwait.Receive(t, "the lens write on "+dAddress+" to answer after the removal", answered)
 	want := graphkit.NodeGoneForTest(graphstore.KindArtifact, d.RefKey).(*apicode.Refused)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	if response.Code != want.Code.V1Status() || refusal.Code != want.Code.V1Name() || refusal.Error != want.Message {
+	if response.Code != want.Code.Status() || refusal.Code != want.Code.Name() || refusal.Error != want.Message {
 		t.Errorf("the lens write on %s that waited behind its removal answers %d %s, want 409 NODE_GONE naming %s", dAddress, response.Code, response.Body.String(), d.RefKey)
 	}
 	if lenses, partOfs := placements(); lenses != lensesBefore || partOfs != partOfsBefore {

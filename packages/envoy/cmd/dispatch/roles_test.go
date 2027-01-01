@@ -30,7 +30,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
-		"GitHub call receipts", "caller shares", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
+		"GitHub call receipts", "caller shares", "commit stamps", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
 	}
 	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh", "recipients' catch-up"}
 	rooms := []string{"schema admission"}
@@ -41,8 +41,8 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction", "search pages warm-up",
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
-		"settlement resumption", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation",
+		"settlement resumption", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",
+		"compaction sweep", "display tree fill", "version pass", "version words", "HNSW freeze", "edit notices", "block index reconciliation",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage counts", "search coverage report",

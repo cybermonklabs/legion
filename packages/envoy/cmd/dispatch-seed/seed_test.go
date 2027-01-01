@@ -412,10 +412,11 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
 // 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back.
+// columns back. It starts from the schema before the direct posts, whose triggers read answers.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	const beforeDirectPosts = 20270101081504
+	database := storetest.OpenThroughMigration(t, beforeDirectPosts)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
 		"20261105014808_comments_answers.down.sql",
@@ -588,12 +589,14 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger search_text_versions_end_kept on search_text_versions;
+		drop function search_text_versions_end_kept();
 		drop trigger search_text_versions_inserted on search_text_versions;
 		drop function search_text_versions_inserted();
 		drop function search_text_versions_beside(text, text, integer, timestamptz);
 		alter table search_text_versions drop column ended_at;
 		alter table search_text_versions_fill drop column ends_written`); err != nil {
-		t.Fatalf("drop what 20261230191500 made: %v", err)
+		t.Fatalf("drop what 20261230191500 and 20270101105524 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var stored int

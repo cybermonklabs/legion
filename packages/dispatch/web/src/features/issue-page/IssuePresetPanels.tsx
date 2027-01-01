@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { type ComponentProps, type ReactNode, useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
-
-import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath } from "../refs/page-routes";
 import { StagedDocument } from "./StagedDocument";

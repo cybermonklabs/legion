@@ -19,7 +19,7 @@ func TestTheAskOpeningsRewriteWaitsPastTheRolesDefault(t *testing.T) {
 				return err
 			},
 			Wait: func(ctx context.Context, tx pgx.Tx) error {
-				return RewriteAskOpenedVersion(ctx, tx, "no-such-ask")
+				return rewriteAskOpenedVersion(ctx, tx, "no-such-ask")
 			},
 		},
 	})

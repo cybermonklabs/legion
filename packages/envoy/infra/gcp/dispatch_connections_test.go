@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -62,7 +63,7 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 // connections. The control is a demand that keeps a set size as set, 114.
 func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 108, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
+	require.Equal(t, 108, dispatchRoleDemand(rolestest.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {

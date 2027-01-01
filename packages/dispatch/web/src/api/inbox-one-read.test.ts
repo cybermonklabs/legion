@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, InboxRow } from "@legion/contracts";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
@@ -16,7 +17,6 @@ import { eventRefreshTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery, inboxThreadsQuery, myInboxCountQuery } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
-import type { DispatchEvent, InboxRow } from "./types";
 
 const restores: { mockRestore(): void }[] = [];
 afterEach(() => {
