@@ -61,8 +61,8 @@ func (r *reporting) readMail(ctx context.Context) {
 		})
 	}
 	each(entries, r.boxes, func(ctx context.Context, box *reportBox) *reportBox {
-		if box.stuck.why == chains.ForOld {
-			box.newestGone = r.settings.Walker.One(ctx, page, box.Session, newestIn(box.State)).Found == chains.Foreign
+		if index := chains.Index(box.Row, box.Mailboxes); box.waitsForOld() && len(index.Numbers) != 0 {
+			box.newestGone = r.settings.Walker.One(ctx, page, box.Session, index.Newest).Found == chains.Foreign
 		}
 		return box
 	})
@@ -73,19 +73,27 @@ func (r *reporting) readMail(ctx context.Context) {
 	for _, box := range r.boxes {
 		above := box.Row.MailboxID == own.Mailboxes.Name && box.Row.Copy > closed.Info.State.LastSeq
 		box.wrong = box.wrong && err == nil
-		box.newestGone = err == nil && (box.newestGone || above || box.stuck.why == chains.ForNewest)
+		box.newestGone = err == nil && (box.newestGone || above || box.heldAt().why == chains.ForNewest)
 		r.judgesOldest(box)
+		if why := box.replayHeld.why; why != "" && !box.newestGone {
+			r.unread[unreadBy(why)] = true
+		}
 	}
 	if slices.ContainsFunc(r.boxes, (*reportBox).waitsForOld) {
 		r.oldSilent, r.oldSilentKnown = r.settings.OldSilent(ctx)
 	}
 }
 
-func (b *reportBox) waitsForOld() bool { return b.stuck.why == chains.ForOld && !b.newestGone }
+func (b *reportBox) heldAt() stuck { return cmp.Or(b.stuck, b.replayHeld) }
+
+func (b *reportBox) waitsForOld() bool { return b.heldAt().why == chains.ForOld && !b.newestGone }
 
 func unreadBy(why chains.Why) string {
-	if why == chains.ForOld {
+	switch why {
+	case chains.ForOld:
 		return unreadOldCopy
+	case forRight:
+		return unreadPrivate
 	}
 	return unreadMailboxes
 }
@@ -233,8 +241,8 @@ func (r *reporting) readPage(ctx context.Context) error {
 		return err
 	}
 	for _, box := range read.all() {
-		if box.move.state == moveUnread {
-			r.unread[unreadMoves] = true
+		if box.moveWaits != "" {
+			r.unread[box.moveWaits] = true
 		}
 	}
 	for i, box := range open {
@@ -283,6 +291,13 @@ func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error
 	if box.view, err = newMailbox(box.State, box.own); err != nil {
 		return err
 	}
+	given := slices.ContainsFunc(read.again, func(each *givenCopy) bool { return each.box == got && each.late == nil && each.out != nil })
+	switch {
+	case got.replayHeld.why != "":
+		box.replayHeld = stuck{got.replayHeld, r.now}
+	case given || got.replay == nil || got.replay.Next > box.replayHeld.at:
+		box.replayHeld = stuck{}
+	}
 	switch {
 	case got.held.why != "":
 		box.stuck = r.stuckAt(got)
@@ -326,11 +341,12 @@ func (r *reporting) stuckAt(got *mailbox) stuck {
 }
 
 func (r *reporting) factsOf(box *reportBox) mailrules.ReportFacts {
+	held := box.heldAt()
 	facts := mailrules.ReportFacts{
 		Now: r.now, LogID: r.at.Log.Name,
 		SessionBehindKnown: box.placed, NewestNotThere: box.newestGone, NewestSeq: box.Row.Copy,
-		NextSeq: box.stuck.at, RightUnread: box.stuck.why == forRight, CopyTooYoung: box.stuck.why == forYoung,
-		CopyUnread: box.stuck.why == chains.ForCopy, CopyUnreadSince: box.stuck.since,
+		NextSeq: held.at, RightUnread: held.why == forRight, CopyTooYoung: held.why == forYoung,
+		CopyUnread: held.why == chains.ForCopy, CopyUnreadSince: held.since,
 		OldMail: box.waitsForOld(), ReaderKnown: r.oldSilentKnown, ReaderRunning: true, ConsumerPresent: !r.oldSilent,
 		PlaceWrong: box.wrong, WrongPlaceSession: box.Session, GapNotWritten: box.noRoom,
 		NewerRecord: errors.Is(box.err, stores.ErrRecordVersion), NewerRecordSession: box.Session,
