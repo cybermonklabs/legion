@@ -430,6 +430,29 @@ test("a reply on an ask is kept: the answer holds the contract, and the ask and 
   });
 });
 
+test("the issue's comments read back a posted reply with its ask's other replies, in the contract's form", async () => {
+  const running = fake();
+  const path = "/api/v1/issues/CORE-12/comments";
+  const before = await read<{ body: string }[]>(running, path);
+
+  const posted = await reply(running, { ask_id: LEASE_ASK, body: "Listed **after** posting." });
+
+  const { id } = (await posted.json()) as { id: string };
+  const listed = await read<{ body: string }[]>(running, path);
+  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  expect(before.map(({ body }) => body)).not.toContain("Listed **after** posting.");
+  expect(listed.map(({ body }) => body)).toEqual(thread.replies.map(({ body }) => body));
+  expect(listed.at(-1)).toMatchObject({ ask_id: LEASE_ASK, body: "Listed **after** posting.", id });
+  expect(listed.at(-1)).not.toHaveProperty("body_tree");
+  expect(await read(running, `${path}?artifact=some-document`)).toEqual([]);
+  expect(await read(running, `${path}?order=activity&limit=20&person=in`)).toEqual({
+    before: null,
+    remaining: 0,
+    threads: [],
+  });
+  expect(await report(running)).toMatchObject({ checked: 6, offContract: [], unanswered: [] });
+});
+
 test("a repeat under the same key replays the first reply, and a changed body under it is refused", async () => {
   const running = fake();
   const body = { ask_id: LEASE_ASK, body: "Once only." };
@@ -937,6 +960,14 @@ test("ask reads order posted and seeded replies, and issue counts include each a
     "/api/v1/issues/CORE-12?artifacts=documents&versions=latest&referenced_by_count=none"
   );
   expect(issue).toMatchObject({ comment_count: 4 });
+  const comments = await read<{ ask_id: string; created_at: string }[]>(
+    running,
+    "/api/v1/issues/CORE-12/comments"
+  );
+  const times = comments.map(({ created_at }) => Date.parse(created_at));
+  expect(comments).toHaveLength(4);
+  expect(new Set(comments.map(({ ask_id }) => ask_id)).size).toBe(2);
+  expect(times).toEqual([...times].sort((left, right) => left - right));
 });
 
 test("a fast reader clock cannot mark a future reply as read", async () => {
