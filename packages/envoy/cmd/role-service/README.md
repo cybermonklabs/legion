@@ -237,7 +237,7 @@ A record serves for 10 seconds from the moment its read was sent.
   The listener's list of all sessions answers Dispatch as before, with the roles that the listener serves.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
-  It takes `keep: false` from a Legion daemon that signs in as itself, since this service keeps no message of a daemon for a role without a live holder.
+  It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
 
 - The list of a session's roles at a listener holds the roles of both sides.
   It hears "try again" while this service does not answer or states no `number` for a group, so run no replica of an earlier release beside a group on `service`.
@@ -461,6 +461,9 @@ Such a caller is served as when it calls itself, but for these points:
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
   Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
+  This refusal names no holder, so the listener then asks who holds the role, and answers `404` with that holder and its state, as for a role of its own.
+  It asks as itself, and hears of public projects alone: a holder whose projects are all private reads as no holder, as it does for a role of the listener.
+  A holder that lives by then is named as unresponsive: a repeat under the same id hears the same refusal, and one under a new id reaches the holder.
   The service knows a repeat by the sender and the id, and every `unnamed` caller whom nobody verified is the same sender, behind whichever listener.
   So a second text under the same id hears the first one's answer, `delivered` for example, and is not stored.
   Whoever passes such a send on puts a digest of the text into the id.
