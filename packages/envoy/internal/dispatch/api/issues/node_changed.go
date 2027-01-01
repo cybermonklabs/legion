@@ -91,7 +91,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	for index, key := range keys {
 		kinds[index], ids[index] = key.kind, key.id
 	}
-	rows, err := q.Query(ctx, nodeSnapshotSQL, kinds, ids, conversationnodes.FieldNames())
+	rows, err := q.Query(ctx, nodeSnapshotSQL, kinds, ids, append(conversationnodes.FieldNames(), graphstore.AttributeOf))
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes a write changed: %w", err)
 	}
@@ -320,6 +320,9 @@ func changedFields(was, now nodeSnapshot) (map[string]string, []string) {
 			}
 			fields[name] = value
 		}
+	}
+	if of := now.fields[graphstore.AttributeOf]; of != "" {
+		fields = map[string]string{graphstore.AttributeOf: of}
 	}
 	if slices.Equal(was.serves, now.serves) {
 		return fields, nil

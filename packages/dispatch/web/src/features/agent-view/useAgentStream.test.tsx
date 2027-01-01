@@ -569,7 +569,8 @@ test("a settled replay can probe history without treating a relay failure as an 
     const socket = sockets.latest();
     act(() => socket.open());
     expect(read).not.toHaveBeenCalled();
-    await act(async () => replay(socket, PLANNER, {}));
+    const commands = { commands: [], kind: "commands", seq: 1, v: 1 } as const;
+    await act(async () => replay(socket, PLANNER, { frames: [commands] }));
     expect(read).toHaveBeenCalledWith(PLANNER, "probe", expect.any(AbortSignal));
     expect(result.current.history.control).toBeUndefined();
     expect(result.current.status).toBe("live");
@@ -577,6 +578,33 @@ test("a settled replay can probe history without treating a relay failure as an 
     read.mockRestore();
   }
 });
+
+test.each<[string, Partial<AgentStreamReplay>]>([
+  ["the start of its transcript", { earlier: null }],
+  ["its conversation", { conversation: chain("same chain", 1) }],
+  ["its sequence", { seq: 1 }],
+])(
+  "an empty replay is no answer and starts no history probe until one names %s",
+  async (_place, placed) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+      new ApiError(503, { code: "STREAM_UNAVAILABLE" })
+    );
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      responder(socket, PLANNER, true);
+      await act(async () => replay(socket, PLANNER, {}));
+      expect(result.current.replays).toBe(0);
+      expect(read).not.toHaveBeenCalled();
+
+      await act(async () => replay(socket, PLANNER, placed));
+      expect(result.current.replays).toBe(1);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
   "a history support probe sends its header and reads %s",

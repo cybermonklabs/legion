@@ -127,6 +127,7 @@ import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
 import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
@@ -1631,6 +1632,12 @@ export function ProofDocument({
           }
         >
           <DocumentReferences editor={editorHandle} source={textSource} />
+          {version === undefined && !admissionHidesEditor ? (
+            <DocumentParagraphs
+              classifier={page ? undefined : classifyIssueQueryParagraph}
+              editor={editorHandle}
+            />
+          ) : null}
           <DocumentRefPicker
             editor={editorHandle}
             enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

@@ -19,8 +19,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"The worker's next round is the one the next wake or due time starts, a wake that came while it was held among " +
 		"them, and a pause it had not yet come to rest under is withdrawn. The hook ends the pause of the process the " +
 		"call reached alone.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).resumeTaskProgressWorker(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).resumeTaskProgressWorker(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

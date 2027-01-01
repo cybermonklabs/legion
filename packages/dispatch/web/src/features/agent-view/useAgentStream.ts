@@ -307,6 +307,19 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
+          const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const replayedThrough =
+            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
+          // A session still reading its transcript replays nothing and names no place in it.
+          // One with no turns names its place.
+          if (
+            frames.length === 0 &&
+            next === undefined &&
+            earlier === undefined &&
+            replayedThrough === undefined
+          ) {
+            return;
+          }
           const observeReplay = timing?.beginReplay();
           const replayedIds = new Set<string>();
           for (const value of frames) {
@@ -329,9 +342,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
-          const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
-          const replayedThrough =
-            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {

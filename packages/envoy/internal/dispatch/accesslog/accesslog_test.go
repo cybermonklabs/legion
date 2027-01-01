@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -496,13 +497,13 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 
 func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) {
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/a%2Fb%3Ftoken%3Dsecret?q=hidden-query", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/a%3Btoken%3Dsecret/messages?q=hidden-query", nil)
 	request.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.9")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
-	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+	Handler("/api/v1/agents/{session_id}/messages", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
-	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
+	carries(t, got, `path=/api/v1/agents/a%3Btoken%3Dsecret/messages`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
 	for _, forbidden := range []string{"hidden-query", "token=secret"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
@@ -537,7 +538,7 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "198.51.100.8")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
 	response := httptest.NewRecorder()
-	Refused(response, request, func(w http.ResponseWriter, _ *http.Request) {
+	Refused(response, request, logform.WordsOf("/api/v1/issues"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, "refused")
 	}, nil)
@@ -1183,7 +1184,7 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 		shares := NewShares(metrics.New(), clocktest.New(testMinute))
 		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
 		refused.RemoteAddr = id
-		Refused(httptest.NewRecorder(), refused, func(_ http.ResponseWriter, r *http.Request) {
+		Refused(httptest.NewRecorder(), refused, logform.WordsOf(), func(_ http.ResponseWriter, r *http.Request) {
 			TimingOf(r.Context()).AddDatabase(time.Second, 1)
 		}, shares)
 		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
@@ -1221,11 +1222,18 @@ func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
 	}
 	both := []string{"caller", "host", "address", "peer", "user_agent"}
 	for i, fields := range [][]string{both, append(slices.Clone(both), "method", "web_build", "code")} {
-		carries(t, lines[i], "path="+ClipShown(request.URL.EscapedPath()))
+		carries(t, lines[i], "path="+[]string{"/member", "/r"}[i])
 		for _, field := range fields {
 			carries(t, lines[i], field+"="+ClipShown(sent))
 		}
 	}
+}
+
+func TestACredentialsFormInTheSessionOfAPathIsMasked(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v1/agents/{session_id}/messages", http.NotFoundHandler(), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/agents/ts"+"key-alice/messages", nil))
+	carries(t, line(t, logged), "path=/api/v1/agents/"+credentialform.Mark+"/messages")
 }
 
 func acrossTheCut(t *testing.T) string {
@@ -2409,7 +2417,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
 			}), nil))
 			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
-				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
+				Refused(w, r, logform.WordsOf(), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
 			})
 			base := WithCommit(context.Background(), row.commit)
 			for _, request := range []*http.Request{
