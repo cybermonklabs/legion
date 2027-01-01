@@ -1229,23 +1229,47 @@ func ArtifactVersionEventPayload(
 	}
 }
 
-func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
-	return stampBlockIDsWith(doc, at, nil, func(rewrite liveRewrite) error {
+type stampedDocument struct {
+	tree    *pmdoc.Node
+	minted  int
+	renamed []stampedAsk
+	places  settledPlaces
+}
+
+func (s *Service) stampDocument(ctx context.Context, doc *crdt.Doc, origin any, marks []anchoredMark, at func()) (stampedDocument, error) {
+	return stampDocumentWith(doc, marks, at, nil, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
-func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite liveRewrite) error) (*pmdoc.Node, int, []stampedAsk, error) {
-	minted := 0
-	var stamped []stampedAsk
+func stampDocumentWith(doc *crdt.Doc, marks []anchoredMark, at func(), mint func() string, transact func(rewrite liveRewrite) error) (stampedDocument, error) {
+	var stamped stampedDocument
+	var decideErr error
 	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		minted, stamped = stampAskBlockIDsWith(live, mint)
-		return minted > 0
+		var decision placeDecision
+		if decision, decideErr = decidePlaces(live, marks); decideErr != nil {
+			return false
+		}
+		stamped.minted, stamped.renamed = stampAskBlockIDsWith(live, mint)
+		if decideErr = decision.nameBlocks(live); decideErr != nil {
+			return false
+		}
+		stamped.places = decision.settledPlaces
+		kept, unmarked := pmdoc.KeepMarksWithin(live, decision.kept)
+		*live = *kept
+		return stamped.minted > 0 || unmarked
 	}, writeJudged, transact)
-	return tree, minted, stamped, err
+	if err == nil {
+		err = decideErr
+	}
+	if err != nil {
+		return stampedDocument{}, err
+	}
+	stamped.tree = tree
+	return stamped, nil
 }
 
 type settlementVersionCredit struct {
@@ -1579,33 +1603,33 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)
 	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("open the savepoint of the document cursor lock's wait during shutdown: %w", err)
+	}
 	var previous string
 	wait := &pgx.Batch{}
-	wait.Queue(`savepoint shutdown_settlement_lock`)
 	wait.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	var locks advisorystore.Batch
 	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
-	err := locks.Send(ctx, tx, wait).Close()
+	err = locks.Send(ctx, savepoint, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
-			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
 	if err != nil {
 		return fmt.Errorf("lock document cursor during shutdown: %w", err)
 	}
-	restore := &pgx.Batch{}
-	restore.Queue(`select set_config('lock_timeout', $1, true)`, previous)
-	restore.Queue(`release savepoint shutdown_settlement_lock`)
-	if err := tx.SendBatch(ctx, restore).Close(); err != nil {
+	if _, err := savepoint.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); err != nil {
 		return fmt.Errorf("restore lock_timeout after the document cursor lock: %w", err)
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return fmt.Errorf("release the savepoint of the document cursor lock's wait during shutdown: %w", err)
 	}
 	return nil
 }
@@ -1671,25 +1695,30 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	}
 
 	backfillCtx := withOwnerVerified(ctx)
-	var renamed []stampedAsk
+	var stamped stampedDocument
 	var cursor *roomCursor
-	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
-		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(doc)
-		if err != nil {
-			return err
-		}
-		if pmdoc.BlockIDRepairCount(read) == 0 {
+	var slot *suppressSlot
+	var update []byte
+	marks, err := s.marksInRoom(backfillCtx, artifactID)
+	if err == nil {
+		slot, update, err = s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
+			cursor = s.cursorOf(doc)
+			read, err := s.liveTree(doc)
+			if err != nil {
+				return err
+			}
+			decision, err := decidePlaces(read, marks)
+			if err != nil || (pmdoc.BlockIDRepairCount(read) == 0 && !decision.outside) {
+				return err
+			}
+			s.serviceSeams.runAfterBackfillRead(artifactID)
+			if stamped, err = s.stampDocument(backfillCtx, doc, origin, marks, nil); err != nil {
+				return err
+			}
+			report.Stamped = stamped.minted
 			return nil
-		}
-		s.serviceSeams.runAfterBackfillRead(artifactID)
-		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
-		if err != nil {
-			return err
-		}
-		report.Stamped, renamed = minted, stampRenamed
-		return nil
-	})
+		})
+	}
 	if slot == nil {
 		if err != nil {
 			var removed bool
@@ -1702,7 +1731,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return report
 	}
 	state := s.lockState(artifactID)
-	carried := state.recordStampedAskBlocks(renamed)
+	carried := state.recordStampedAskBlocks(stamped.renamed)
 	s.unlockState(artifactID, state)
 	abandon := func(err error) BlockIDBackfill {
 		s.failRoom(artifactID, err)
@@ -1743,15 +1772,15 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	if err := ledger.storeRepair(storeCtx, tx, artifactID, cursor, update); err != nil {
 		return abandon(fmt.Errorf("append identity update: %w", err))
 	}
-	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, renamed, carried); err != nil {
+	if err := recordStampedAskAuthors(storeCtx, tx, artifactID, stamped.renamed, carried); err != nil {
 		return abandon(err)
 	}
-	stamped, err := s.committedTree(storeCtx, tx, artifactID, nil)
+	stored, err := s.committedTree(storeCtx, tx, artifactID, nil)
 	if err != nil {
 		return abandon(err)
 	}
 	ledger.openQueue(tx)
-	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stamped, SettlementActor, true); err != nil {
+	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stored, SettlementActor, &stamped.places); err != nil {
 		return abandon(err)
 	}
 	if err := ledger.writes.Send(storeCtx); err != nil {
@@ -1763,6 +1792,21 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	s.finishSuppressedPersistence(slot, update)
 	ledger.publishEvents()
 	return report
+}
+
+func (s *Service) marksInRoom(ctx context.Context, room string) ([]anchoredMark, error) {
+	var tree *pmdoc.Node
+	var readErr error
+	err := s.srv.Apply(ctx, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		tree, readErr = s.liveTree(doc)
+	})
+	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		return nil, err
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return s.marksToPlace(ctx, s.store.Pool, room, tree)
 }
 
 func (s *Service) stopAccepting() {

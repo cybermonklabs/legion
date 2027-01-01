@@ -228,6 +228,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
@@ -1620,6 +1622,44 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	}
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
+	}
+}
+
+func requireDatabaseURLRefusals(t *testing.T, args ...string) {
+	t.Helper()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	address := "postgres://dispatch:hidden-password@" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
+	for _, row := range []struct{ parameter, value, want string }{
+		{"default_query_exec_mode", "cache_describe", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "describe_exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "simple_protocol", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "hidden-mode", "DATABASE_URL: invalid\n"},
+		{"connect_timeout", "hidden-timeout", "DATABASE_URL: invalid\n"},
+	} {
+		t.Run(row.parameter+"="+row.value, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": releaseDSN(t, address, row.parameter, row.value)}
+			code, out, errOut := runReleaseCommand(t, env, args...)
+			if code != 1 || out != "" || errOut != row.want {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", args, code, out, errOut, row.want)
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%v with a refused DATABASE_URL made %d connections, want none", args, n)
+	}
+}
+
+func TestConfigCheckNamesTheQueryModeToRemoveFromTheDatabaseURL(t *testing.T) {
+	t.Parallel()
+	requireDatabaseURLRefusals(t, "config", "check")
+	address := "postgres://dispatch:hidden-password@127.0.0.1:5432/dispatch"
+	for _, accepted := range []string{address, releaseDSN(t, address, "default_query_exec_mode", "cache_statement")} {
+		code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": accepted}, "config", "check")
+		if code != 0 || out != "config check: OK\n" || errOut != "" {
+			t.Errorf("config check of %s: exit %d, stdout %q, stderr %q; want OK alone", accepted, code, out, errOut)
+		}
 	}
 }
 

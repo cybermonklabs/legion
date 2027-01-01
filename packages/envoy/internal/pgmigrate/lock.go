@@ -127,6 +127,11 @@ const queryCanceled = "57014"
 // runner's background builds and drops may hold a key of GiveWayKeys under that application_name: the watch
 // cancels whatever such a session runs.
 //
+// Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
+// its row within deadlineCancelTimeout, or within the bound a test sets in its place, so that it
+// logs each session it cancelled, so no verdict puts an upper bound on the wall-clock span around a
+// cut of the run's budget.
+//
 // The watch reads 25 times in the statement's lock_timeout, and at least once each WatchInterval
 // where that is set, so a statement that may wait for days is still read. OnWait, where it is set,
 // takes each wait the watch reads, on the watch's goroutine and before the statement returns.
@@ -547,8 +552,9 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // on the connection and sets nothing on the server. The connection's connect hook
 // (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
 // statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
-// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
-// lock waits.
+// placeholder, so the store records it again before the connection serves its pool (resetLent in
+// internal/dispatch/store). While nothing has, LiftDefaultStatementTimeout reads pg_settings for
+// that connection's lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)

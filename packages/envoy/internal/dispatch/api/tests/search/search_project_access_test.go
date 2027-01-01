@@ -64,7 +64,8 @@ func namesVault(names []string) bool {
 
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
-// public-at-the-cut project after it becomes private. The owner is a positive control in both.
+// public-at-the-cut project after it becomes private, and neither can an agent of theirs or an agent of the owner whose
+// token names another project. The owner is a positive control in both.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedProjectAccess(t, true)
@@ -97,8 +98,27 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	publicCut := apitest.DatabaseCut(t, f.Database)
 	apitest.FillTextVersionsPast(t, f.Database, publicCut)
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	check(publicCut, "bob", false)
+	for _, reader := range privateProjectOutsiders {
+		check(publicCut, reader, false)
+	}
 	check(publicCut, "alice", true)
+
+	word := url.QueryEscape(apitest.ProjectAccessWord)
+	for _, query := range []string{word, word + "&keywords_only=true", "1"} {
+		target := testserver.WithAsOf(t, "/api/v1/search/results?q="+query, publicCut)
+		for _, reader := range privateProjectOutsiders {
+			got := f.Search(t, target, reader)
+			if namesVault(slices.Concat(got.Hits, got.Named, got.Placed)) || slices.ContainsFunc(got.Hits, func(hit string) bool { return slices.Contains(f.Items["VAULT"], hit) }) {
+				t.Errorf("%s reads VAULT at %s, which names no project: hits %v, names %v", reader, target, got.Hits, got.Named)
+			}
+			if !namesAPublicProject(got.Named) {
+				t.Errorf("%s reads %v at %s, want a hit of OPEN", reader, got.Hits, target)
+			}
+		}
+		if got := f.Search(t, target, "alice"); !slices.Contains(got.Hits, "issue VAULT-1") {
+			t.Errorf("alice reads %v at %s, want VAULT-1", got.Hits, target)
+		}
+	}
 }
 
 type accessTransitionResult struct {

@@ -250,7 +250,7 @@ func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T)
 			rows, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			ended <- drain{rows, err}
 		}()
-		if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+		if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 			t.Fatalf("a drain answered %+v while another transaction held the search items lock", early)
 		}
 		return ended
@@ -361,7 +361,7 @@ func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
 		taken, more, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		ended <- batch{taken, more, held, err}
 	}()
-	if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+	if early, answered := awaitBlockedBy(t, database, BackendPID(holder), pid, ended); answered {
 		t.Fatalf("the batch answered %+v while another transaction held the search items lock", early)
 	}
 	fake.Advance(time.Minute)
