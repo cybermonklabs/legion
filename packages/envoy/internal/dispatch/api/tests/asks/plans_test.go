@@ -20,7 +20,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -545,6 +546,89 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
+func TestFinishedPlansKeepSelectionsAndPageTheirIssues(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issues := apitest.CreateListedIssues(t, handler, "LEG", 2)
+	old, recent := issues[0], issues[1]
+	id, document := uuid.NewString(), uuid.NewString()
+	actor := apitest.DaemonSessionOf("LEG")
+	apitest.PutPlanRecordOK(t, handler, old, id, apitest.DefaultPlanBody(actor, 1))
+	for version, steps := range [][]string{{"implementer"}, {"implementer", "reviewer"}} {
+		apitest.PutPlanRecordOK(t, handler, old, id, map[string]any{
+			"actor": actor, "generation": 1, "source": "owner",
+			"artifact_id": document, "version": version + 1,
+			"tasks": []map[string]any{{"id": "default", "steps": steps}},
+		})
+	}
+	tag, err := database.Pool.Exec(t.Context(), `
+		update workflow_tuples set at = $2 where seq = (
+			select max(seq) from workflow_tuples
+			where from_kind = 'plan' and from_id = $1 and kind = 'tasks' and asserted
+		)`, id, apitest.At(0))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the later selection's earlier clock: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	apitest.RecordRuns(t, handler, "LEG", old,
+		apitest.Run{Kind: "step", Role: "implementer", Place: 1, Started: new(apitest.At(1)), Ended: new(apitest.At(2)), Result: "failed"},
+		apitest.Run{Kind: "step", Role: "implementer", Place: 1, Started: new(apitest.At(2)), Ended: new(apitest.At(4)), Result: "passed"},
+	)
+	closeIssueAt(t, handler, database, old, apitest.At(10))
+	closeIssueAt(t, handler, database, recent, apitest.At(11))
+
+	type finished struct {
+		Issue    string             `json:"issue"`
+		Plan     *model.PlanRecord  `json:"plan"`
+		Plans    []model.PlanRecord `json:"plans"`
+		Attempts *int               `json:"attempts"`
+		Failures *int               `json:"failures"`
+	}
+	first := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?limit=1&offset=0", nil, "alice")
+	if first.Code != http.StatusOK {
+		t.Fatalf("first page answered %d: %s", first.Code, first.Body.String())
+	}
+	page1 := apitest.DecodeBody[core.PageForTest[finished]](t, first)
+	if page1.Total != 2 || len(page1.Items) != 1 || page1.Items[0].Issue != recent {
+		t.Fatalf("first page is %+v, want %s of two issues", page1, recent)
+	}
+
+	second := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans?limit=1&offset=1", nil, "alice")
+	if second.Code != http.StatusOK {
+		t.Fatalf("second page answered %d: %s", second.Code, second.Body.String())
+	}
+	page2 := apitest.DecodeBody[core.PageForTest[finished]](t, second)
+	if page2.Total != 2 || page2.Offset != 1 || len(page2.Items) != 1 || page2.Items[0].Issue != old {
+		t.Fatalf("second page is %+v, want %s of two issues", page2, old)
+	}
+	check := func(row finished) {
+		t.Helper()
+		if row.Plan == nil || row.Plan.Version == nil || *row.Plan.Version != 2 ||
+			len(row.Plans) != 3 || row.Plans[0].Version == nil || *row.Plans[0].Version != 2 ||
+			row.Plans[1].Version == nil || *row.Plans[1].Version != 1 ||
+			row.Plans[2].Source != "default" || row.Plans[2].ArtifactID != nil ||
+			len(row.Plans[1].Tasks) != 1 ||
+			!slices.Equal(row.Plans[1].Tasks[0].Steps, []string{"implementer"}) {
+			t.Fatalf("selections are %s, want owner versions 2 and 1 followed by the default", apitest.AsJSON(t, row))
+		}
+		if row.Attempts == nil || *row.Attempts != 2 || row.Failures == nil || *row.Failures != 1 {
+			t.Fatalf("attempts and failures are %s, want 2 and 1", apitest.AsJSON(t, row))
+		}
+	}
+	check(page2.Items[0])
+
+	legacy := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans", nil, "alice")
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("v1 answered %d: %s", legacy.Code, legacy.Body.String())
+	}
+	legacyRead := apitest.DecodeBody[struct {
+		Issues []finished `json:"issues"`
+	}](t, legacy)
+	if len(legacyRead.Issues) != 2 || legacyRead.Issues[1].Issue != old {
+		t.Fatalf("v1 answered %+v, want two issues with %s second", legacyRead, old)
+	}
+	check(legacyRead.Issues[1])
+}
+
 func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -616,11 +700,11 @@ func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	testserver.CreateTestIssue(t, handler, "LEG", "A run of steps")
 
-	for _, limit := range []string{"0", "-1", strconv.Itoa(api.ProjectPlansLimitMaxForTest + 1), "many", "2.5"} {
+	for _, limit := range []string{"0", "-1", strconv.Itoa(legion.ProjectPlansLimitMaxForTest + 1), "many", "2.5"} {
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans?planned_or_rated=true&limit="+limit, nil, "alice")
 		apitest.ExpectRefusal(t, "the plans of LEG with limit "+limit, refused, http.StatusBadRequest, "INVALID_QUERY", "limit")
 	}
-	for _, limit := range []int{1, api.ProjectPlansLimitMaxForTest} {
+	for _, limit := range []int{1, legion.ProjectPlansLimitMaxForTest} {
 		apitest.ReadPlans(t, handler, "LEG", "?planned_or_rated=true&limit="+strconv.Itoa(limit))
 	}
 }
@@ -749,7 +833,7 @@ func TestTheReadOfAProjectNamesEachIssuesVariant(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	drawn := testserver.CreateTestIssue(t, handler, "LEG", "An issue of an experiment")
-	plain := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Rotate the signing key"}, "alice").Key
+	plain := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Rotate the signing key"}, "alice").Key
 	id := apitest.RecordRuns(t, handler, "LEG", drawn, apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(0))})[0]
 	apitest.RecordRuns(t, handler, "LEG", plain, apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(0))})
 	body := apitest.WithFields(apitest.StepIdentity(apitest.DaemonSessionOf("LEG")), map[string]any{"experiment": "planning", "variant": "b"})

@@ -78,6 +78,30 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await expect(popup.locator(":focus")).toHaveCount(1);
 });
 
+test("a menu that stays in the window is there whole while a box scrolls its button away, and closes when the button is hidden", async ({
+  page,
+}) => {
+  await load(page);
+  const trigger = page.locator("button", { hasText: /^Anchored menu$/ });
+  const menu = page.getByRole("menu", { name: "Anchored menu" });
+  await trigger.click();
+  await menu.getByRole("menuitem", { name: "Pin" }).focus();
+  for (const by of [200, 200, 200, 200]) {
+    await page.getByRole("region", { name: "Box" }).evaluate((box, step) => {
+      box.scrollTop += step;
+    }, by);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+  }
+  const bottom = await trigger.evaluate((node) => node.getBoundingClientRect().bottom);
+  expect(bottom, "UNKNOWN: the box did not scroll the button above the window").toBeLessThan(0);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await expect(menu.getByRole("menuitem", { name: "Pin" })).toBeFocused();
+  await trigger.evaluate((node) => {
+    node.style.display = "none";
+  });
+  await expect(menu).toHaveCount(0);
+});
+
 for (const side of ["left", "right"] as const) {
   test(`a popover that stays in the window is there whole while a box scrolls its button away to the ${side}`, async ({
     page,
@@ -156,6 +180,26 @@ test("a popover beside a mark of no size stays open", async ({ page }) => {
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
   );
   await expect(panel(page, "Marked")).toBeVisible();
+});
+
+test("a preview card opens beside its words, takes no focus and adds no stop between the controls of the page", async ({
+  page,
+}) => {
+  await load(page);
+  const words = button(page, "Previewed");
+  await words.focus();
+  await page.keyboard.press("Enter");
+  const card = panel(page, "Previewed");
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await expect(words).toBeFocused();
+  const [at, drawn] = await Promise.all([words.boundingBox(), card.boundingBox()]);
+  expect((drawn?.y ?? 0) - (at?.y ?? 0) - (at?.height ?? 0)).toBeCloseTo(4, 0);
+  expect(drawn?.x).toBeCloseTo(at?.x ?? 0, 0);
+  await page.keyboard.press("Tab");
+  await expect(button(page, "After the words")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(words).toBeFocused();
+  await expect(card).toBeVisible();
 });
 
 test("a popover that Tab leaves to its trigger closes at either end with the focus on the trigger, and the next Tab goes on from there", async ({

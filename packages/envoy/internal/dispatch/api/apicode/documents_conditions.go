@@ -47,12 +47,13 @@ var (
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the
 	// page cannot see the delete, so its text can predate it.
 	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
-	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
-	// the document's, from a caller that is no earlier page: the document was deleted after the
-	// caller read it, so the write can carry text the delete took away.
+	// DeletedSinceRead is a write of a document's content made at a count of deletes below the
+	// document's, from a caller that is no earlier page: the document was deleted after the caller
+	// read it, so the write can carry text the delete took away. A count above the document's is
+	// DeleteCountAboveDocument.
 	DeletedSinceRead = Condition{"document deleted since its read"}
-	// NoSettledVersion is a review or an approval request of a document that has no settled
-	// version yet.
+	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
+	// no settled version yet.
 	NoSettledVersion = Condition{"no settled version"}
 	// VerificationDocumentMissing is an approval request with include_verification on an issue that
 	// has no Verification document.
@@ -78,8 +79,8 @@ var (
 )
 
 var (
-	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, or a
-	// document of another owner.
+	// AnchorInvalid is an anchor that names no document or neither a quote nor a mark, a document
+	// of another owner, or a quote of text where its mark cannot stand.
 	AnchorInvalid = Condition{"anchor invalid"}
 )
 
@@ -175,8 +176,6 @@ var (
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
-	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
-	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
 var (

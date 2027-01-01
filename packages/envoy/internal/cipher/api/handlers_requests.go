@@ -290,6 +290,12 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
+//
+// A google-session secret is checked before any row is written. One this deployment cannot sign for
+// is 502 MINT_FAILED, as at a release: its one line is requests.MintFailedMessage, which the check
+// wrote, and the answer names the secret and never its stored value or a key version. A request
+// whose caller went away first (context.Canceled) is 503 REQUEST_ENDED, writes no line and is
+// counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -384,6 +390,15 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "enrollment is not live")
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
+		return
+	// The next two take only what would otherwise be the broker's own failure below, so every
+	// refusal above keeps its answer.
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before it was decided; send it again")
+		return
+	case errors.Is(err, requests.ErrMintFailed):
+		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
 	case err != nil:
 		writeInternal(w, "create request", err)
@@ -541,7 +556,7 @@ const requestWaitStep = 500 * time.Millisecond
 // exactly as for an id no request has when the request touches a private project the session
 // cannot see, whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE when Dispatch could not say
 // (requests.Machine.HideRequestFromSession), so NOT_YOURS says only that a request exists in a
-// project the caller sees.
+// project the caller sees. A read that waited is checked so again when its wait ends.
 // With ?wait=N, N a whole number of seconds from 1 to record.MaxRequestWaitSeconds, it holds the
 // read while the request is pending (readHeld) and answers the first state that is not pending, or
 // pending once N seconds have passed since the request reached the broker
@@ -648,8 +663,9 @@ func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 // pending: that ends the hold too, so the caller learns at once who decides it now and where. A
 // deadline already passed is the one read. The owner is checked at every step, so a request that
 // moves to an enrollment of another owner while the read is held is refused at the next step, as a
-// new read of it is. Any other error is the store's, or ctx's when ctx ended first, which stops the
-// step it waited on.
+// new read of it is. A read that waited reads the session rule once more before it answers or
+// refuses, since its session can have lost the request's project while it waited. Any other error is
+// the store's, or ctx's when ctx ended first, which stops the step it waited on.
 func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline time.Time) (requests.Request, error) {
 	if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return requests.Request{}, err
@@ -658,20 +674,25 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	if err != nil {
 		return requests.Request{}, fmt.Errorf("read the caller's owner: %v", err)
 	}
-	first, heldByJudge := true, false
+	waited, heldByJudge := false, false
 	for {
 		owner, state, judging, err := s.deps.Machine.OwnerAndState(ctx, id)
 		if err != nil {
 			return requests.Request{}, err
 		}
-		if owner != caller {
-			return requests.Request{}, requests.ErrNotOwner
-		}
-		if first {
-			first, heldByJudge = false, judging
+		if !waited {
+			heldByJudge = judging
 		}
 		left := deadline.Sub(s.clock.Now())
-		if state != "pending" || left <= 0 || (heldByJudge && !judging) {
+		if owner != caller || state != "pending" || left <= 0 || (heldByJudge && !judging) {
+			if waited {
+				if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
+					return requests.Request{}, err
+				}
+			}
+			if owner != caller {
+				return requests.Request{}, requests.ErrNotOwner
+			}
 			return s.deps.Machine.Get(ctx, id)
 		}
 		step := s.clock.NewTimer(min(requestWaitStep, left))
@@ -680,6 +701,7 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 			step.Stop()
 			return requests.Request{}, ctx.Err()
 		case <-step.C():
+			waited = true
 		}
 	}
 }

@@ -11,10 +11,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -63,9 +65,9 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"question": "Which way does alice go?"}, "alice")
 		return testserver.IdOf(t, "alice's ask", created)
 	}
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 
-	reported := callerTourWrites()[reportWriteRow]
+	reported := callerTourWrites(testserver.TourSteps())[reportWriteRow]
 	add(reportWriteRow, func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
 		made := reported.Setup(t, tour)
@@ -195,14 +197,14 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/issues/{key}/constraints", issue("/constraints", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
 		return map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}
 	}))
-	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) api.LensInvokedForTest {
+	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) issues.LensInvokedForTest {
 		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/lenses", map[string]any{
 			"kind": kind, "on": "dispatch://" + made.Key + "/spec",
 		}, "alice")
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a %s lens on %s's spec: status=%d body=%s", kind, made.Key, invoked.Code, apitest.CutBody(invoked.Body.String()))
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	}
 	add("POST /api/v1/issues/{key}/risks", issue("/risks", func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue) any {
 		return map[string]any{"lens": lens(t, tour, made, graphstore.LensKindPreMortem).Address, "heading": "Writes queue.",
@@ -247,24 +249,12 @@ func callerWrites() map[string]callerRequest {
 			Address string `json:"address"`
 		}](t, constrained).Address
 		return callerSend{target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint,
+			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint,
 		}}
 	})
 
 	add("PUT /api/v1/me/agents/{session_id}/state", func(*testing.T, *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v1/me/agents/" + apitest.TourSession + "/state", body: map[string]any{"pinned": true}}
-	})
-	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", ask, map[string]any{
-		"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339),
-	}))
-	add("DELETE /api/v1/me/asks/{id}/snooze", func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		asked := ask(t, tour)
-		snoozed := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/me/asks/"+asked+"/snooze",
-			map[string]any{"snoozed_until": time.Now().Add(apitest.PastTheRun).UTC().Format(time.RFC3339)}, "alice")
-		if snoozed.Code != http.StatusOK {
-			t.Fatalf("snooze ask %s: status=%d body=%s", asked, snoozed.Code, apitest.CutBody(snoozed.Body.String()))
-		}
-		return callerSend{target: "/api/v1/me/asks/" + asked + "/snooze"}
 	})
 	add("PUT /api/v1/me/documents/{id}/read", byID("/api/v1/me/documents/", "/read", func(t *testing.T, tour *testserver.RouteTour) string { return tour.Document(t) },
 		map[string]any{"version": 1}))
@@ -307,7 +297,7 @@ func callerWrites() map[string]callerRequest {
 	}))
 	add("PUT /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(*testing.T, *testserver.RouteTour, string) any { return none }))
 	add("DELETE /api/v1/projects/{key}/proven-sessions", project("/proven-sessions", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", none, "alice"); proven.Code != http.StatusOK {
+		if proven := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); proven.Code != http.StatusOK {
 			t.Fatalf("prove %s's sessions: status=%d body=%s", key, proven.Code, apitest.CutBody(proven.Body.String()))
 		}
 		return nil
@@ -322,10 +312,7 @@ func callerWrites() map[string]callerRequest {
 	})
 	add("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		key := tour.Project(t)
-		if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/architecture-sources/"+callerArchRepo,
-			map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
-			t.Fatalf("save the architecture source %s of %s: status=%d body=%s", callerArchRepo, key, saved.Code, apitest.CutBody(saved.Body.String()))
-		}
+		testserver.PutSource(t, tour.Handler, key, callerArchRepo, "main")
 		return callerSend{target: "/api/v1/projects/" + key + "/architecture-sources/" + callerArchRepo + "/sync"}
 	})
 	add("PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -339,13 +326,16 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
-			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
-			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
-		}
+	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
+		testserver.SetDefaultRepository(t, tour.Handler, key, callerResultsRepo)
+		cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 		return apitest.PassOf(apitest.ProbeCheck)
-	}))
+	}
+	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))
+	add("POST /api/v2/projects/{key}/spec-check-results", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		key := tour.ProjectOf(t, tour.Issue(t))
+		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: passingResult(t, tour, key)}
+	})
 
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -388,10 +378,10 @@ func callerWrites() map[string]callerRequest {
 			}
 			return callerSend{target: prefix + "/projects/" + key + "/legion/daemon"}
 		})
-		add("PUT "+prefix+"/settings/delivery", func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: prefix + "/settings/delivery", body: settings}
-		})
 	}
+	add("PUT /api/v2/settings/delivery", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/settings/delivery", body: settings}
+	})
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))
 	add("PATCH /api/v1/issues/{key}", issue("", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
@@ -457,6 +447,7 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false})
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
+	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}
@@ -473,6 +464,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
 	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
+	plain("POST /api/v1/database/_test/forget", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)

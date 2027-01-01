@@ -1,4 +1,4 @@
-//go:build farm
+//go:build farm && testhooks
 
 package legionfacts
 

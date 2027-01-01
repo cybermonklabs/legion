@@ -16,11 +16,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -42,7 +44,7 @@ type defectsEntry struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"node"`
-	Shaped []model.DecisionLink `json:"shaped"`
+	Shaped []displaymodel.DecisionLink `json:"shaped"`
 	raw    string
 }
 
@@ -66,7 +68,7 @@ func (entry defectsEntry) shaped() string {
 }
 
 func (entry defectsEntry) shapes(target string) bool {
-	return slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
 		return link.To.Kind+":"+link.To.ID == target
 	})
 }
@@ -165,22 +167,14 @@ func (run *defectsRun) readDecisions(when string) defectsRead {
 
 func (run *defectsRun) awaitSpecSettled(when string) {
 	run.t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var owed bool
-		if err := run.database.QueryRow(context.Background(),
-			`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, run.specID,
-		).Scan(&owed); err != nil {
-			run.t.Fatalf("seeding the issue failed %s: read the spec's pending settlement: %v", when, err)
+	reading := testwait.ReadingContext(run.t)
+	testwait.Until(run.t, "the spec "+run.specID+" to settle its seeded text "+when, func() (withOutput[string], bool) {
+		owed, err := trySettlementOwed(reading, run.database, run.specID)
+		if err != nil {
+			return readWith(err.Error(), run.process.Output), false
 		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
-			run.t.Fatalf("seeding the issue failed %s: the spec still owes its settlement after 30s:\n%s", when, run.process.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith(fmt.Sprintf("a settlement owed: %t", owed), run.process.Output), !owed
+	})
 }
 
 func (run *defectsRun) latestSpecVersion(when string) int {
@@ -288,6 +282,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		built := defectsServerCommit(t, process)
 		t.Logf("the build %s that %s names is stamped with the commit %q (its /healthz), and this checkout stands on %s", base, defectsServerBinaryEnv, built, checkout)
 		if built != checkout {
+			options.EarlierBuild, process.earlierBuild = true, true
 			defer func() {
 				t.Errorf("the commit rule: the run checked the build %s, a build of the commit %q, and not of %s, the commit this checkout's HEAD stands on: "+
 					"it records no pass. Build this checkout with -tags testhooks -ldflags \"-X main.buildCommit=%s\" and name that build in %s",
@@ -315,7 +310,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	}
 	run.issue, run.specID = created.Key, created.PrimaryArtifactID
 	t.Logf("seeding: waiting for the settlement of %s's spec to open the ask of block a1", run.issue)
-	askID := awaitBlockAsk(t, process, run.issue, "a1")
+	askID := blockAskOf(t, process, run.issue, "a1")
 	ask := "ask:" + askID
 	run.seed("bob's answer to the ask", http.MethodPost, "/api/v1/asks/"+askID+"/answer",
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob"), http.StatusOK)

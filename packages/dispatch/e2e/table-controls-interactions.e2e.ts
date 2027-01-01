@@ -27,7 +27,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { openAskRecipients, pressMenuItem } from "./ask-card";
+import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -1118,7 +1118,7 @@ test("no page-own press on the project List, the Artifacts tab or the Inbox's re
       await snooze.focus();
       await pickFromList(snooze, "Later today");
       await expect(inboxRow(page, snoozed), `${inbox}: the snooze kept its row`).toHaveCount(0);
-      await after(inbox, "a Snooze pick in the reading column's head");
+      await after(inbox, "a Snooze pick in the open card's head");
     }
 
     let where = `project List at ${at}`;
@@ -1474,6 +1474,63 @@ test("a panel with room for no row on either side of its trigger opens with its 
     .toBe("whole, in the window, beside its trigger");
 });
 
+// SLOW(>=2s): a person signs in first, and a list opens before the page has its people.
+test("a list whose rows come after it opens in a low window shows the first one whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, "bea@example.com")).close();
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  const people = Promise.withResolvers<void>();
+  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
+    await people.promise;
+    await route.continue();
+  });
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  const drawn = await button.boundingBox();
+  if (drawn === null) throw new Error("the button is not on screen");
+  const side = 65;
+  const height = Math.ceil(drawn.height + 2 * side);
+  await resizeTo(page, { height, width: 390 });
+  await button.evaluate(async (node: HTMLElement, above) => {
+    const from = window.scrollY;
+    const scrolled = new Promise((settled) =>
+      window.addEventListener("scroll", settled, { once: true })
+    );
+    window.scrollBy(0, node.getBoundingClientRect().top - above);
+    if (window.scrollY !== from) await scrolled;
+    node.focus({ preventScroll: true });
+  }, side);
+  await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("combobox", { name: "Search people" });
+  await expect(search).toBeFocused();
+  const row = page.getByRole("option", { name: "bea@example.com" });
+  await expect(row).toHaveCount(0);
+
+  people.resolve();
+  await expect(row).toHaveCount(1);
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .first()
+        .evaluate((first) => {
+          const panel = first.closest("[data-anchored-panel]");
+          const head = panel?.querySelector("label");
+          if (panel === null || head === null || head === undefined) return "not drawn";
+          const [line, box] = [first.getBoundingClientRect(), panel.getBoundingClientRect()];
+          const whole =
+            line.top >= head.getBoundingClientRect().bottom - 1 && line.bottom <= box.bottom + 1;
+          const inWindow = box.top >= 7 && box.bottom <= window.innerHeight - 7;
+          return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window`;
+        })
+    )
+    .toBe("whole, in the window");
+});
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
 test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
   page,
@@ -1542,9 +1599,10 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       .poll(() =>
         page.evaluate((id) => {
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          const head = shown
+            ?.closest(`[data-ask-card="${id}"]`)
+            ?.querySelector("[data-ask-card-head]");
+          return shown === null || head?.querySelector("[data-ask-state]") != null;
         }, withdrawn)
       )
       .toBe(true);
@@ -1706,9 +1764,9 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): two free-text questions seeded and one snoozed from the reading column's head.
+// SLOW(>=2s): two free-text questions seeded and one snoozed from the open card's head.
 // If this test fails because it is brittle, delete it.
-test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @webkit", async ({
+test("a Snooze pick in the open card's head takes none of the reader's next keys as text @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -1834,6 +1892,7 @@ interface PickList {
   readonly value: () => Promise<string>;
   readonly word: string;
   readonly left: readonly (string | RegExp)[];
+  readonly key?: string;
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
@@ -1990,7 +2049,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  const paneHead = inboxPane(page).or(readingView(page).locator("[data-ask-more-menu]"));
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
   const bulkSnooze = listTrigger(
@@ -2114,8 +2173,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the List's Priority of a row",
       trigger: listPriority,
       value: shown(listPriority),
-      word: "p1",
-      left: ["P1"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "1",
       picked: /^P1$/,
     },
     {
@@ -2127,8 +2187,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: cardPriority,
       value: shown(cardPriority),
-      word: "p2",
-      left: ["P2"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "2",
       picked: /^P2$/,
     },
     {
@@ -2175,8 +2236,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
-      word: "p0",
-      left: ["P0"],
+      word: "p",
+      left: ["P00", "P11", "P22", "P33"],
+      key: "0",
       picked: /^P0$/,
     },
     {
@@ -2214,7 +2276,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Documents",
-      name: "the Spec tab's Version",
+      name: "the Spec view's Version",
       reach: async () => {
         await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
@@ -2547,9 +2609,12 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
           list.left
         );
-        await page.keyboard.press("Enter");
+        const pick = list.key ?? "Enter";
+        await page.keyboard.press(pick);
         await expect
-          .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
+          .poll(list.value, {
+            message: `${at}: ${pick} did not pick an option "${list.word}" left`,
+          })
           .toMatch(list.picked);
         if (list.focusAfterPick !== null) {
           await expect(
@@ -3606,9 +3671,9 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      const inCard = `[data-testid="ask-${ask.id}"], [role="dialog"]:has([aria-label="Recipients"])`;
-      const recipients = await openAskRecipients(card);
-      await expect(recipients.getByRole("heading", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
+      const inCard = `[data-testid="ask-${ask.id}"]`;
+      const recipients = await openCardRecipients(card);
+      await expect(recipients.getByRole("button", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
       const chip = recipients
         .getByRole("listitem")
         .filter({ has: page.locator(`[title="${who}"]`) });
@@ -3795,8 +3860,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   await createProject({ key: "CORE", name: "Core" });
   let holding = false;
   const held: Route[] = [];
-  await page.route("**/api/v1/me/asks/*/snooze", async (route) => {
-    if (route.request().method() !== "PUT" || !holding) return route.fallback();
+  await page.route("**/api/v2/me/marks/ask/*", async (route) => {
+    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
     held.push(route);
   });
   const landingOf = (slots: Record<string, string>) =>
@@ -4771,7 +4836,7 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     const control = item(strip, name);
     const state = await settledState(`${name} in the reading strip`, [
       ["enabled", control.and(page.locator(":enabled"))],
@@ -4785,9 +4850,19 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
     await expect(control, `${name} back in the reading strip`).toBeFocused();
   }
 
+  await expect(item(strip, "Next item")).toBeVisible();
+  await expect(strip.getByRole("button", { name: /^More/ }), "the strip draws no More").toHaveCount(
+    0
+  );
   await strip.getByRole("link", { name: new RegExp(scene.issue) }).focus();
   await page.keyboard.press("x");
   await expect(paneScroller(page), "the selection bar has no matching title link").toBeFocused();
+  await expect(item(bar, "Next item")).toBeVisible();
+  await expect(item(bar, "More"), "the selection bar draws no item More").toHaveCount(0);
+  await expect(
+    readingView(page).locator("[data-ask-card-head] [data-ask-more]"),
+    "the item's More stays in its card head while the bar replaces the strip"
+  ).toBeVisible();
 });
 
 // SLOW(>=2s): seeded asks and a thread, then a mark that does not itself take focus.
@@ -5289,8 +5364,8 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
       [upper, lower].map((id) =>
         page.waitForResponse(
           (response) =>
-            response.request().method() === "PUT" &&
-            new URL(response.url()).pathname === `/api/v1/me/asks/${id}/snooze`
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === `/api/v2/me/marks/ask/${id}`
         )
       )
     ),
@@ -5427,7 +5502,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
       asSession()
     );
   }
-  const listBar = page.getByRole("toolbar", { name: "Selected issues" });
+  const listBar = page.getByRole("toolbar", { includeHidden: true, name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
   const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] [role="checkbox"]`);
@@ -5624,7 +5699,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   await expect(save).toBeEnabled();
   await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy-two.yml");
   const context = page.context();
-  await page.route("**/api/v1/settings/delivery", async (route) => {
+  await page.route("**/api/v2/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
     await context.setOffline(true);

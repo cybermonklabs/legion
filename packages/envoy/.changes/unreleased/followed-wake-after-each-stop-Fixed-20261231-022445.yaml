@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A stopped session that a message on a followed topic woke, and that ran and stopped again within
+  the same five minutes, is woken again by the next message on that topic. Until now the listener
+  raised one wake in five minutes for each session and topic, however often the session stopped, so
+  that message waited until something else woke the session. A busy topic still raises one wake
+  after each stop, not one for each message, so a session that stops soon after each wake can now be
+  woken more than once in five minutes.
+time: 2026-12-31T02:24:45Z
+custom:
+    Issue: followed-wake-after-each-stop

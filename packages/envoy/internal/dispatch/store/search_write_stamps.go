@@ -20,9 +20,11 @@ import (
 // DrainSearchItemsQueueIn applied to search_items, once the caller's commit has returned, with the
 // same attributes and read_at, the moment before the batch read its first item's text. A write pairs
 // with the first taken line of its item whose read_at is after the write's committed_at, and where
-// there is none, with the last whose committed_at is. That line's committed_at less the write's is
-// how long the keyword index took to answer it, or longer: never less. An edit that commits after a batch read its item is
-// not in that batch's row, though the batch commits after it, so it pairs with a later batch.
+// there is none, once search_items_queue holds no row of the item, with the last whose committed_at
+// is. That line's committed_at less the write's is how long the keyword index took to answer it, or
+// longer. Where a full log queue dropped that line, the write pairs with another batch, and the time
+// can also be too short. An edit that commits after a batch read its item is not in that batch's row,
+// though the batch commits after it, so it pairs with a later batch.
 const (
 	SearchWriteCommittedLine = "dispatch: committed a searchable write"
 	SearchWriteTakenLine     = "dispatch: the keyword index took a write"

@@ -9,6 +9,11 @@ import (
 
 const wordQuestionsVersion = 20261119050003
 
+const (
+	WordQuestionFromDefine = "define"
+	WordQuestionDone       = "done"
+)
+
 type recordRow struct {
 	Key, Person, State, Verdict, Day string
 	EventID                          int64
@@ -129,7 +134,7 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 		{Word: "store", Times: 1, Last: day.Add(30 * time.Minute)},
 	}
 	for login, want := range map[string][]ReaderWord{"alice": aliceWords, "bob": bobWords, "carol": {}} {
-		words, err := store.ReaderWords(ctx, login, time.Time{})
+		words, err := store.ReaderWords(ctx, login, time.Time{}, "")
 		if err != nil {
 			t.Fatalf("read %s's words: %v", login, err)
 		}
@@ -137,7 +142,7 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 			t.Errorf("%s's words = %+v, want %+v", login, words, want)
 		}
 	}
-	before, err := store.ReaderWords(ctx, "alice", day.Add(90*time.Minute))
+	before, err := store.ReaderWords(ctx, "alice", day.Add(90*time.Minute), "")
 	if err != nil {
 		t.Fatalf("read alice's words before %s: %v", day.Add(90*time.Minute), err)
 	}
@@ -158,7 +163,7 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 		{"bob", 50, 2, []ReaderWord{}, 2},
 		{"carol", 50, 1, []ReaderWord{}, 0},
 	} {
-		words, total, err := store.ReaderWordsPage(ctx, page.login, time.Time{}, page.limit, page.offset)
+		words, total, err := store.ReaderWordsPage(ctx, page.login, time.Time{}, WordsSeen{}, page.limit, page.offset)
 		if err != nil {
 			t.Fatalf("read %s's words, %d from %d: %v", page.login, page.limit, page.offset, err)
 		}

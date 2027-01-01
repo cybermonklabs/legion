@@ -1,0 +1,14 @@
+# nats-duties-takes-a-place-in-another-log: the comparison begins although a slice of fan-out has read only an older log.
+# package: ./internal/catchup/duties/
+# must fail: TestAllListsAreComparedAtOnceForANewStore
+--- a/packages/envoy/internal/catchup/duties/comparison.go
++++ b/packages/envoy/internal/catchup/duties/comparison.go
+@@ -206,7 +206,7 @@
+ 		if err != nil {
+ 			return err
+ 		}
+-		if place.LogID != log {
++		if place.LogID == "" {
+ 			return errNoPlace
+ 		}
+ 	}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -17,25 +19,6 @@ import (
 // update in each order, on the settlement's first read and on the stamp's read of a document whose
 // first read lacks block ids, on a closed issue and on an open one, and requires the same editor of
 // each in both orders.
-
-// editSourceUpdate is the kind of the update under test.
-type editSourceUpdate int
-
-const (
-	// emptyCredit is a content change the room takes with no connection at all, whose credit
-	// names no author and no sender (connectedCreditLocked).
-	emptyCredit editSourceUpdate = iota
-	// credited is bob's content change with bob the room's only connection, so its credit pins
-	// the edit on him (soleConnectedActor).
-	credited
-	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it
-	// carries no credit while no live write is open (unchangedCredit).
-	uncredited
-)
-
-func (update editSourceUpdate) String() string {
-	return [...]string{"empty credit", "credited", "uncredited"}[update]
-}
 
 // editSourcePath is the read of the room the settlement reconciles and versions.
 type editSourcePath int
@@ -67,23 +50,6 @@ func (order editSourceOrder) String() string {
 	return [...]string{"room first", "settlement first"}[order]
 }
 
-// editSourceWho is an actor a row wants, named by its part in the fixture: alice, whose edit the
-// row's pending row or kept editor names before the update under test, bob, the update's sole
-// connected peer, and SettlementActor. noVersion is a closed issue's settlement that writes no
-// version.
-type editSourceWho int
-
-const (
-	whoAlice editSourceWho = iota
-	whoBob
-	whoSettlement
-	noVersion
-)
-
-func (who editSourceWho) String() string {
-	return [...]string{"alice", "bob", "SettlementActor", "no version"}[who]
-}
-
 // editSourceRow is one row of the table. On a closed issue it wants kept, the editor the
 // settlement keeps (doc_closed_edit_sources), in whose name the reopen then moves the approval
 // request, and version, the actor of the new version's artifact.version event. On an open issue it
@@ -91,13 +57,14 @@ func (who editSourceWho) String() string {
 // ask.edited for the indexed ask, of its check block's refusal (actor and disturbed_by) and of
 // the approval request's move.
 type editSourceRow struct {
-	update  editSourceUpdate
-	path    editSourcePath
-	order   editSourceOrder
-	closed  bool
-	kept    editSourceWho
-	version editSourceWho
-	editor  editSourceWho
+	update         editSourceUpdate
+	path           editSourcePath
+	order          editSourceOrder
+	closed         bool
+	kept           editSourceWho
+	version        editSourceWho
+	editor         editSourceWho
+	storedAsChange bool
 }
 
 func (row editSourceRow) name() string {
@@ -105,7 +72,11 @@ func (row editSourceRow) name() string {
 	if row.closed {
 		issue = "closed"
 	}
-	return row.update.String() + "/" + row.path.String() + "/" + row.order.String() + "/" + issue
+	name := row.update.String() + "/" + row.path.String() + "/" + row.order.String() + "/" + issue
+	if row.storedAsChange {
+		name += "/stored as a change"
+	}
+	return name
 }
 
 var editSourceRows = []editSourceRow{
@@ -114,6 +85,7 @@ var editSourceRows = []editSourceRow{
 	{update: credited, path: firstRead, order: roomFirst, closed: true, kept: whoBob, version: whoBob},
 	{update: credited, path: stampRead, order: roomFirst, closed: true, kept: whoBob, version: whoBob},
 	{update: uncredited, path: firstRead, order: roomFirst, closed: true, kept: whoAlice, version: noVersion},
+	{update: uncredited, path: firstRead, order: roomFirst, closed: true, kept: whoAlice, version: noVersion, storedAsChange: true},
 	{update: uncredited, path: stampRead, order: roomFirst, closed: true, kept: whoAlice, version: whoSettlement},
 	{update: emptyCredit, path: firstRead, order: roomFirst, editor: whoAlice},
 	{update: emptyCredit, path: stampRead, order: roomFirst, editor: whoAlice},
@@ -358,6 +330,14 @@ func (f *editSourceFixture) requireClosedIssueValues(t *testing.T, row editSourc
 	}
 	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(f.who(row.kept)) {
 		t.Errorf("the settlement kept %+v as the document's closed edit source, want %s", kept, row.kept)
+	}
+	if row.storedAsChange {
+		if stored, err := service.store.Pool.Exec(context.Background(), `
+			update doc_updates set content_changed = true
+			where artifact_id = $1 and version = (select max(version) from doc_updates where artifact_id = $1) and not content_changed
+		`, artifactID); err != nil || stored.RowsAffected() != 1 {
+			t.Fatalf("store the update as a change of content: %v (%v), want one row", stored, err)
+		}
 	}
 	lastEvent := latestEventID(t, service.store)
 	reopenTestIssue(t, service)

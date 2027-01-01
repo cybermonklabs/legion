@@ -16,7 +16,8 @@ These are scratch-server prerequisites; do not change production flags or restar
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
 Every server build, the wrong builds and seed mode's main build included, carries `-tags testhooks`, without which a build of the current code refuses the `DISPATCH_TEST_*` settings.
-`dispatch-freeze-test` also starts each server with `DISPATCH_TEST_HOOKS=1`: seed mode's main build can be an older one, which turns its test hooks on only with that setting, and a build of the current code ignores it.
+`dispatch-freeze-test` carries the tag too, because it waits for the Legion facts with `legionfacts.Owed`, which only that build holds.
+It also starts each server with `DISPATCH_TEST_HOOKS=1`: seed mode's main build can be an older one, which turns its test hooks on only with that setting, and a build of the current code ignores it.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.
@@ -93,8 +94,8 @@ Each Warm tick first reads the real `/healthz` response once for its nullable co
 It resolves the unique live `processes.Live` row matching that commit once and returns the actual instance ID, commit and registry `StartedAt` without another health request.
 Missing or ambiguous identity, or a missing registry start, is an error.
 Registry `StartedAt` is not the facts loop's private `schedule.started`; the database and process clocks can differ, and no universal registration/start ordering is assumed.
-Warm also captures the first complete actual `dispatch: Legion facts pass started` line from this process's own `Process.Logs` once, using the existing complete-row and text-field log helpers.
-It parses that line's `started` field, not its header `time`, and adds one millisecond to round outward from the real text handler's millisecond truncation.
+Warm also captures the first complete actual `dispatch: Legion facts pass started` line from this process's own `Process.Logs` once, using the existing complete-row log helpers.
+It parses that line's `started` field, not its header `time`, and adds one millisecond to round outward from the millisecond truncation of an older build's text log.
 It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`, then never calls `Logs` again during that Warm invocation.
 The pass line follows capture of the private start, so this is a conservative upper bound, not an exact private timestamp.
 While the first complete line is absent, Warm records `facts_loop_start_missing` and not-quiet evidence, with no facts snapshot, and continues polling all the other completion predicates.
