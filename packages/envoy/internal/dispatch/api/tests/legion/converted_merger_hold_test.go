@@ -5,6 +5,7 @@ package legion_test
 import (
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -404,6 +406,9 @@ func TestAConvertedMergerThatAPlanRemovesReleasesTheHeldFailure(t *testing.T) {
 // In every row the workflow read names the producer's work as the work the removed merger merges
 // (merged_work) while its worker runs, so the daemon holds back its CI notice of the failure too:
 // no worker that can write to the pull request's branch hears of it before the merger stops.
+//
+// The plan write stores its plan.recorded alone, since no fix starts there; it announces and counts
+// it once and names it in its answer (wantPlanEvents). The same plan again stores nothing more.
 func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -425,7 +430,10 @@ func TestAPlanThatRemovesAConvertedMergerSettlesItsHeldFailure(t *testing.T) {
 			m, _ := heldConvertedMerger(t, nil)
 			m.publish("no", "fail", "failure")
 			m.requireHeldFailure(t)
-			m.SetPlan(t, tc.tasks...)
+			plan, body := "/plans/"+uuid.NewString(), map[string]any{"source": "default", "generation": 1, "tasks": tc.tasks}
+			wantPlanEvents(t, m.TaskWorkflowRig, map[string]int64{model.PlanRecorded.Type(): 1}, func() *httptest.ResponseRecorder {
+				return m.Call(t, http.MethodPut, plan, m.Daemon, body)
+			})
 			m.requireNoFix(t, "while the removed merger's worker runs")
 			if merged := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).MergedWork; merged != m.work {
 				t.Fatalf("the workflow read names %q as the work the removed merger merges while its worker runs, want %s", merged, m.work)

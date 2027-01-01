@@ -210,6 +210,8 @@ In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread.
 With a thread open beside the list, they act on that thread.
 Otherwise they act on the **focused** row.
+In the two-column layout the tab shows its first thread when it opens, as the Inbox shows its
+first item.
 
 | Keys | Action |
 | --- | --- |
@@ -224,7 +226,7 @@ Otherwise they act on the **focused** row.
 | `h` | Move the focus to **Snooze** on the open question |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
-| `Escape` | Leave the open thread, or a question's answer or Reply box, for the row, or the search box for the list. The words stay in the box. The reply box of any other thread keeps the caret. In the single-item layout, return to the list, unless the caret is in a text field |
+| `Escape` | Leave the open thread, or the answer or reply box of any thread, for the row, or the search box for the list. The words stay in the box. In the single-item layout, return to the list, unless the caret is in a text field |
 
 The keys of an open question, such as `n` to decline it, also work with the focus in the list.
 There `1`–`9` and `0` pick an option of the question, and open the focused question first when it is not open.
