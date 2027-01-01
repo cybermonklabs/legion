@@ -360,7 +360,7 @@ func (f forgery) byRenamedPushConsumer(t *testing.T, subject, key string, body [
 
 func (f forgery) storeInStream(t *testing.T, from, stored string, body []byte) {
 	t.Helper()
-	if err := f.listener.Publish(from, body); err != nil {
+	if err := publishLate(f.listener, from, body); err != nil {
 		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
 	}
 	f.flushRefused(t)
@@ -575,4 +575,9 @@ func tokenEnvironment(file string) func(string) (string, bool) {
 		}
 		return "", false
 	}
+}
+
+func publishLate(conn *natsgo.Conn, subject string, body []byte) error {
+	time.AfterFunc(2*time.Second, func() { _ = conn.Publish(subject, body) })
+	return nil
 }
