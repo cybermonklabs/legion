@@ -817,7 +817,7 @@ the `503` of a rule that cannot judge it included.
 For a caller from whom a project can be hidden, the list judges each session that it lists from its record once more just before it adds the row, by the entry and the record that the listener's copies hold then (`privateHold.hidesSession`): a session that registered under a hidden project while the list was made gets no row, and the `503` of a probe that failed does not name it.
 The topics and roles of the row are judged then too, so none of a project that turned private in the meantime is shown.
 Where the rule cannot judge a session then, the whole list answers `503`.
-The other selectors leave a session with no entry out before its probe only where the rule can judge its topics and roles: a selector turns no `503` of a running session into a list without it.
+The other selectors leave a session with no entry out before its probe only where the rule can judge its topics and roles: a selector turns no such `503` into a list without the session.
 A `404` for a session with no entry,
 in either view of `GET /v1/registry/<id>` and on the send route, names the session's last-seen
 time only where the private-project rule shows the caller the registration that time is of, which
