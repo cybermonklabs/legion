@@ -157,7 +157,7 @@ func (p *provenBlocks) held(markdown string, opensDocument bool) partRead {
 }
 
 func changedFrom(before, after []*Node) []changedWindow {
-	return withNeighbours(changedBlocks(before, after), len(after), func(block int) bool {
+	return withNeighbours(differingBlocks(before, after), len(after), func(block int) bool {
 		return writtenClass(after[block]) != blockEmptyParagraph
 	})
 }
@@ -217,7 +217,7 @@ func markersBefore(blocks []*Node, index int) listMarkers {
 
 const sharedBlockReach = 64
 
-func changedBlocks(before, after []*Node) []changedWindow {
+func differingBlocks(before, after []*Node) []changedWindow {
 	var changed []changedWindow
 	var was, now listMarkers
 	old, next := 0, 0
