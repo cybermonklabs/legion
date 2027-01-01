@@ -309,9 +309,12 @@ func lockWaitersOf(t *testing.T, hold *lockstep.Hold, process *turnProcess) int 
 	return standing
 }
 
+// The test has two busy issues more than places, so that the limit binds. The first writer of each busy
+// issue past the places tries again every 10 to 30 ms, and awaitPlaces waits for a moment when none of
+// them is in a try: with 12 of them, that wait took more than a minute in a busy shard.
 const (
 	turnPlaces     = 8
-	turnBusyIssues = 20
+	turnBusyIssues = turnPlaces + 2
 )
 
 // If this test fails because it is brittle, delete it.
