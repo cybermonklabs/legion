@@ -252,7 +252,7 @@ func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead,
 	differ := false
 	for _, key := range groupKeys {
 		counts := joined[key]
-		if counts.Remembered == 0 && errors.Is(read[0].records[key].why, ErrGroupsUnwritten) {
+		if counts.Remembered == 0 && counts.Stop == roles.StopUnread && errors.Is(read[0].records[key].why, ErrGroupsUnwritten) {
 			continue
 		}
 		for i, store := range g.stores {

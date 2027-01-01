@@ -268,6 +268,12 @@ func noRecordWasWritten(t *testing.T, r *rig) {
 		t.Errorf("a service that runs reads %+v (%v), want that the first store is not written yet", got, err)
 	}
 	s.alarms("while somebody installs the first store", false)
+	s.put(t, copyBucket, bus.RoleGroupRest, []byte(`{"v":2,"side":"listener"}`))
+	if got, err := s.stores.Groups.Read(testwait.Context(t)); !errors.Is(err, rolestore.ErrGroupsUnwritten) {
+		t.Errorf("with a record of a later release in the copy it reads %+v (%v), want that the first store is not written yet", got, err)
+	}
+	s.alarms("with a record of a later release in the copy", true)
+	s.deletes(copyBucket, bus.RoleGroupRest)
 	for _, key := range bothGroups {
 		s.writes(firstBucket, key, onListener(1))
 	}
