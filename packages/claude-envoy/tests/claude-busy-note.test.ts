@@ -35,7 +35,7 @@ import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-take
 import { claudeRowText } from "../src/claude-rows"
 import { createClaudeStop } from "../src/claude-stop"
 import { terminalNotifier } from "../src/envoy-channel-server"
-import { type ModLink, ModRequestUnansweredError } from "../src/mod-link"
+import { type ModLink, ModRequestLateError, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
@@ -168,6 +168,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   let appends = 0
   const prompts: WaitingPrompt[] = []
   const sleeping: (() => void)[] = []
+  const limits = new Set<() => Promise<void>>()
   const engine: WriterHost = {
     async append({ message }) {
       appends += 1
@@ -281,6 +282,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             return {
               armed: writer.withdraw(args as ModCallArguments["session.withdraw"]),
             } as never
+          case "session.take-back":
+            return {
+              end: writer.takeBack(args as ModCallArguments["session.take-back"]),
+            } as never
           case "session.message":
             break
           default:
@@ -293,13 +298,16 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
             ? writer.writeMessage(engine, input)
             : writer.writeOnce(engine, name, input)
         const late = Promise.withResolvers<never>()
-        const timer = setTimeout(
-          () => late.reject(new ModRequestUnansweredError("the mod did not answer in time")),
-          requestOptions?.timeoutMs,
-        )
-        return (await Promise.race([answer, late.promise]).finally(() =>
-          clearTimeout(timer),
-        )) as never
+        const reach = async (): Promise<void> => {
+          if ((await requestOptions?.isStillAtWork?.()) === true) return
+          late.reject(new ModRequestLateError("the mod did not answer in time"))
+        }
+        const timer = setTimeout(() => void reach(), requestOptions?.timeoutMs)
+        limits.add(reach)
+        return (await Promise.race([answer, late.promise]).finally(() => {
+          clearTimeout(timer)
+          limits.delete(reach)
+        })) as never
       },
     },
     warn: () => undefined,
@@ -395,6 +403,9 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     appends: () => appends,
     pass() {
       for (const wake of sleeping.splice(0)) wake()
+    },
+    reachLimit() {
+      for (const reach of limits) void reach()
     },
     told,
     delivery,
@@ -880,6 +891,29 @@ test("an append that never answers is settled by its row", async () => {
   expect(rows).toHaveLength(1)
   expect(await running.named(FIRST)).toBe(rows[0]?.uuid)
   expect(await running.outcomes()).toEqual(["conversation"])
+})
+
+test("a message whose append answers only after the limit holds back no later card, and shows once", async () => {
+  const at = await conversation()
+  const late = Promise.withResolvers<void>()
+  const running = busyProcess(at, {
+    async append(store) {
+      if (running.appends() === 1) await late.promise
+      return await store()
+    },
+  })
+  const sent = running.send(FIRST)
+  await until("Claude Code to get the message", () => running.appends() === 1)
+  running.reachLimit()
+  await waitSettled("the later card to end", running.card(CARD_WORDS))
+  expect(await at.showing(CARD_WORDS)).toHaveLength(1)
+  expect(await at.showing(WORDS)).toEqual([])
+
+  late.resolve()
+  await sent.settled
+  expect(sent.state.failed).toBe(false)
+  expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([false])
+  expect(await running.outcomes()).toEqual(["conversation", "conversation"])
 })
 
 test("a card to a busy terminal is saved as handed over before its write, and is found by its mark", async () => {
