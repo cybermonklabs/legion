@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
+--- a/packages/envoy/internal/fanout/route/copy.go
++++ b/packages/envoy/internal/fanout/route/copy.go
+@@ -64,9 +64,6 @@
+ 	if err := msg.load(); err != nil {
+ 		return Copy{}, err
+ 	}
+-	if err := msg.checkFirstName(); err != nil {
+-		return Copy{}, err
+-	}
+ 	b := msg.shown(cut, text)
+ 	if b.err != nil {
+ 		return Copy{}, b.err

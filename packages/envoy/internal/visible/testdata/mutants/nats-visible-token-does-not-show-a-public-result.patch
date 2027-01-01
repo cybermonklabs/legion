@@ -7,7 +7,7 @@
 # must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -363,7 +363,7 @@
+@@ -484,7 +484,7 @@
  	switch {
  	case project != "" && (project == owner || r.names(project)):
  		return seen
