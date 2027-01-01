@@ -21,8 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -113,7 +116,7 @@ func TestADefineReservesItsRunBeforeItsFirstCommit(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the Define reserved before the stop answered %d %s, want 201", response.Code, response.Body.String())
 		}
-		id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
+		id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response).ID
 		joined := joinParkedOn(t, rig.Served, "the Define's run was still held in its model call")
 		testwait.Until(t, "the Define's run to call the model", func() (int, bool) { calls := rig.DefineCalls(); return calls, calls == 1 })
 		release()
@@ -448,7 +451,7 @@ func TestARelatedRecordRetryTheStopRefusesStillLogsItsLoss(t *testing.T) {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
 	wrote := false
-	core.ServerRetryRecordForTest(served.Server, t.Context(), context.DeadlineExceeded, func(context.Context) error {
+	searchkit.ServerRetryRecordForTest(served.Server, t.Context(), context.DeadlineExceeded, func(context.Context) error {
 		wrote = true
 		return nil
 	}, message, "rows", 1)
@@ -508,8 +511,8 @@ func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testin
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
-	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), api.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})
-	if side := testwait.Receive(t, "the refused side question's answer", answers); api.SideAnswerAnswerForTest(&side).Text != "" || api.SideAnswerMessageForTest(&side) != "" {
+	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), asks.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})
+	if side := testwait.Receive(t, "the refused side question's answer", answers); asks.SideAnswerAnswerForTest(&side).Text != "" || asks.SideAnswerMessageForTest(&side) != "" {
 		t.Fatalf("the refused side question answered %+v, want no side answer", side)
 	}
 }
