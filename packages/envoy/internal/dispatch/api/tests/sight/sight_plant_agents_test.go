@@ -510,6 +510,9 @@ func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
 		}
 		own.run = p.plantOwnRun(who, login, own.bearer, above.Key)
 	}
+	for _, method := range []string{http.MethodDelete, http.MethodPatch} {
+		p.f.WalkValues[method+" /api/v1/me/agent-tokens/{id} {id}"] = past["member"].tokens[0]
+	}
 	words, path := search(times[sightAgentReader])
 	own := &sightPast{words: words}
 	past[sightAgentReader] = own

@@ -10,10 +10,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodDelete,
-	Pattern:    "/api/v1/me/agent-tokens/{id}",
-	Caller:     routing.Caller{Kind: routing.CallerPersonApprove},
-	Sight:      routing.SightOwn,
+	Method:  http.MethodDelete,
+	Pattern: "/api/v1/me/agent-tokens/{id}",
+	Caller:  routing.Caller{Kind: routing.CallerPersonApprove},
+	Sight:   routing.SightOwn, FullMembersOnly: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 	Description: "Revoke a personal agent token, read-only or not; a revoked token answers 401 TOKEN_REVOKED." +
 		" A token that does not exist, belongs to a different person or is one that GET leaves out of this request's list returns 404 NOT_FOUND. The " +

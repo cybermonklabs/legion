@@ -26,7 +26,7 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "a limited member's token", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token
+		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token
 	restricted := apicode.RestrictedMember.Name()
 	marked, secondAddresses, refused := 0, 0, map[string]int{}
 	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
