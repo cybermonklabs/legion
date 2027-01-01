@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -33,12 +34,37 @@ import (
 type MergeBotTeller struct {
 	s     *apiMoveCore.Server
 	pulls PullRequestComments
+	app   *appIdentity
 }
 
-// PullRequestComments writes a comment on a pull request on GitHub, as Dispatch's App.
+// PullRequestComments reads and writes the comments on a pull request on GitHub, as Dispatch's App.
 type PullRequestComments interface {
 	RepositoryPullRequestsToken(ctx context.Context, owner, repo string) (string, time.Time, error)
+	ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]githubapp.IssueComment, error)
 	CreateIssueComment(ctx context.Context, token, owner, repo string, number int, body string) (githubapp.IssueComment, error)
+	AppIdentity(ctx context.Context) (int64, string, error)
+}
+
+// appIdentity is the App's id and slug, kept once GitHub gave them: the teller knows its own
+// comments by them.
+type appIdentity struct {
+	mu   sync.Mutex
+	read bool
+	id   int64
+	slug string
+}
+
+func (a *appIdentity) of(ctx context.Context, pulls PullRequestComments) (int64, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.read {
+		id, slug, err := pulls.AppIdentity(ctx)
+		if err != nil {
+			return 0, "", err
+		}
+		a.read, a.id, a.slug = true, id, slug
+	}
+	return a.id, a.slug, nil
 }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
@@ -50,7 +76,7 @@ func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
 // OnPullRequests makes the teller write on the pull request itself what a pull request with no
 // Dispatch issue is told. Without it such a pull request is told nothing.
 func (t *MergeBotTeller) OnPullRequests(pulls PullRequestComments) *MergeBotTeller {
-	return &MergeBotTeller{s: t.s, pulls: pulls}
+	return &MergeBotTeller{s: t.s, pulls: pulls, app: &appIdentity{}}
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
@@ -149,22 +175,39 @@ func (t *MergeBotTeller) commentOnIssue(ctx context.Context, issueKey string, re
 	return told, nil
 }
 
+// pullRequestNotice is what a notice owes a pull request with no issue: the comment's body, the
+// marker that ends the comment, and the earliest time that the comment can have been written at.
+type pullRequestNotice struct {
+	body, marker string
+	since        time.Time
+}
+
+// pullRequestNoticeMarker ends each comment of a notice on a pull request, so that a later try finds a
+// comment whose answer GitHub lost.
+func pullRequestNoticeMarker(kind, key string) string {
+	return "<!-- dispatch-merge-bot-" + kind + ": " + key + " -->"
+}
+
 func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-	return t.commentThenRecord(ctx, left.Repo, left.Number, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+	return t.commentThenRecord(ctx, left.Repo, left.Number, func(ctx context.Context, tx pgx.Tx, refused string) (bool, pullRequestNotice, error) {
+		if refused != "" {
+			owed, err := mergebotstore.RefuseTellTx(ctx, tx, left, refused)
+			return owed, pullRequestNotice{}, err
+		}
 		mode, told := "", false
 		var err error
 		if mergeBotForkNotice(left) {
 			if told, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
-				return false, "", err
+				return false, pullRequestNotice{}, err
 			}
 		}
 		owed, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
 		if err != nil || !owed || told {
-			return owed, "", err
+			return owed, pullRequestNotice{}, err
 		}
 		if left.Reason != mergebot.LeftFromFork {
 			if mode, err = mergebotstore.StagingModeTx(ctx, tx, left); err != nil {
-				return false, "", err
+				return false, pullRequestNotice{}, err
 			}
 		}
 		shown := left
@@ -173,60 +216,117 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 			shown.Detail = "Dispatch holds them with this staging"
 		}
 		body, err := mergeBotTellBody(shown, mode)
-		return true, body, err
+		if err != nil {
+			return false, pullRequestNotice{}, err
+		}
+		started, err := mergebotstore.StagingStartedTx(ctx, tx, left.Repo, left.Staging)
+		return true, pullRequestNotice{body: body, marker: pullRequestNoticeMarker("left", left.Staging.String()+" "+left.Head), since: started}, err
 	})
 }
 
-const pullRequestCommentLimit = 10 * time.Second
+const (
+	pullRequestCommentLimit = 10 * time.Second
+	// pullRequestCommentSlack reads the comments of a pull request from this long before the staging
+	// started, since GitHub's clock and the database's can differ.
+	pullRequestCommentSlack = time.Minute
+)
 
-func (t *MergeBotTeller) commentThenRecord(ctx context.Context, repo string, number int, record func(context.Context, pgx.Tx) (bool, string, error)) (bool, error) {
-	owed, body, err := t.recordTell(ctx, record, pgx.Tx.Rollback)
+// commentThenRecord runs record in a transaction that it rolls back, comments on the pull request where
+// record owes a notice with a body, and then runs record again in a transaction that it commits. The
+// second run gets the words of a refusal where the comment can never be sent; the notice is then
+// owed no more, and not told.
+func (t *MergeBotTeller) commentThenRecord(ctx context.Context, repo string, number int, record func(context.Context, pgx.Tx, string) (bool, pullRequestNotice, error)) (bool, error) {
+	owed, notice, err := t.recordTell(ctx, record, "", pgx.Tx.Rollback)
 	if err != nil || !owed {
 		return false, err
 	}
-	if body != "" {
-		sending, cancel := context.WithTimeout(ctx, pullRequestCommentLimit)
-		defer cancel()
-		if err := t.commentOnPullRequest(sending, repo, number, body); err != nil {
+	refused := ""
+	if notice.body != "" {
+		if refused, err = t.commentOnPullRequest(ctx, repo, number, notice); err != nil {
 			return false, err
 		}
 	}
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullRequestCommentLimit)
 	defer cancel()
-	owed, _, err = t.recordTell(recording, record, pgx.Tx.Commit)
-	return owed && err == nil, err
+	owed, _, err = t.recordTell(recording, record, refused, pgx.Tx.Commit)
+	return owed && refused == "" && err == nil, err
 }
 
-func (t *MergeBotTeller) recordTell(ctx context.Context, record func(context.Context, pgx.Tx) (bool, string, error), end func(pgx.Tx, context.Context) error) (bool, string, error) {
+func (t *MergeBotTeller) recordTell(ctx context.Context, record func(context.Context, pgx.Tx, string) (bool, pullRequestNotice, error), refused string, end func(pgx.Tx, context.Context) error) (bool, pullRequestNotice, error) {
 	tx, err := t.s.Begin(ctx)
 	if err != nil {
-		return false, "", err
+		return false, pullRequestNotice{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	owed, body, err := record(ctx, tx)
+	owed, notice, err := record(ctx, tx, refused)
 	if err != nil {
-		return false, "", err
+		return false, pullRequestNotice{}, err
 	}
-	return owed, body, end(tx, ctx)
+	return owed, notice, end(tx, ctx)
 }
 
-func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, body string) error {
+// commentOnPullRequest writes notice on the pull request, unless the App's comment that ends with the
+// notice's marker is there already: GitHub can take a comment and lose its answer. It returns the
+// words of a refusal that each further try would get again, and an error where a further try can
+// succeed.
+func (t *MergeBotTeller) commentOnPullRequest(ctx context.Context, repo string, number int, notice pullRequestNotice) (string, error) {
 	owner, name, found := strings.Cut(repo, "/")
-	if t.pulls == nil || !found {
-		return nil
+	var refused string
+	switch {
+	case t.pulls == nil:
+		refused = "the merge bot has no GitHub client to comment with"
+	case !found:
+		refused = fmt.Sprintf("the repository name %q names no owner", repo)
+	default:
+		err := t.commentOnce(ctx, owner, name, number, notice)
+		if err == nil || !commentRefusedForGood(err) {
+			return "", err
+		}
+		refused = "GitHub refused the comment: " + err.Error()
 	}
+	slog.WarnContext(ctx, "dispatch: merge bot: a comment on a pull request with no issue cannot be sent, and the bot does not try it again", "repo", repo, "number", number, "refused", refused)
+	return refused, nil
+}
+
+// commentOnce writes notice on the pull request where the App's comment with its marker is not there.
+func (t *MergeBotTeller) commentOnce(ctx context.Context, owner, name string, number int, notice pullRequestNotice) error {
 	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
-	token, _, err := t.pulls.RepositoryPullRequestsToken(ctx, owner, name)
-	if err == nil {
-		_, err = t.pulls.CreateIssueComment(ctx, token, owner, name, number, body)
+	reading, cancel := context.WithTimeout(ctx, pullRequestCommentLimit)
+	defer cancel()
+	token, _, err := t.pulls.RepositoryPullRequestsToken(reading, owner, name)
+	if err != nil {
+		return err
+	}
+	id, slug, err := t.app.of(reading, t.pulls)
+	if err != nil {
+		return err
+	}
+	comments, err := t.pulls.ListIssueCommentsSince(reading, token, owner, name, number, notice.since.Add(-pullRequestCommentSlack))
+	if err != nil {
+		return err
+	}
+	for _, c := range comments {
+		own := c.AppID == id || c.AppID == 0 && c.UserLogin == slug+"[bot]"
+		if own && strings.HasSuffix(strings.TrimSpace(c.Body), notice.marker) {
+			return nil
+		}
+	}
+	sending, cancelSend := context.WithTimeout(ctx, pullRequestCommentLimit)
+	defer cancelSend()
+	_, err = t.pulls.CreateIssueComment(sending, token, owner, name, number, notice.body+"\n\n"+notice.marker)
+	return err
+}
+
+// commentRefusedForGood reports whether GitHub refused a comment, or the read before it, in a way
+// that each further try gets again: a status from 400 on that is neither 401 nor an outage, and no
+// rate limit, or an installation that may not write pull requests.
+func commentRefusedForGood(err error) bool {
+	if _, limited := githubapp.AsRateLimit(err); limited {
+		return false
 	}
 	var status *githubapp.StatusError
 	refused := errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status != http.StatusUnauthorized && !httpoutage.Is(status.Status)
-	if _, limited := githubapp.AsRateLimit(err); !limited && (refused || errors.Is(err, githubapp.ErrNoPullRequestsWrite)) {
-		slog.WarnContext(ctx, "dispatch: merge bot: GitHub refused a comment on a pull request with no issue, and the bot does not send it again", "repo", repo, "number", number, "error", err)
-		return nil
-	}
-	return err
+	return refused || errors.Is(err, githubapp.ErrNoPullRequestsWrite)
 }
 
 // TellMerge tells the issue of n's pull request, or the pull request where it has none, that its
@@ -244,9 +344,17 @@ func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) 
 }
 
 func (t *MergeBotTeller) tellMergeOnPullRequest(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
-	return t.commentThenRecord(ctx, n.Repo, n.Number, func(ctx context.Context, tx pgx.Tx) (bool, string, error) {
+	return t.commentThenRecord(ctx, n.Repo, n.Number, func(ctx context.Context, tx pgx.Tx, refused string) (bool, pullRequestNotice, error) {
+		if refused != "" {
+			owed, err := mergebotstore.RefuseMergeNoticeTx(ctx, tx, n, refused)
+			return owed, pullRequestNotice{}, err
+		}
 		owed, err := mergebotstore.TellMergeTx(ctx, tx, n)
-		return owed, mergeNoticeBody(n), err
+		if err != nil || !owed {
+			return owed, pullRequestNotice{}, err
+		}
+		started, err := mergebotstore.StagingStartedTx(ctx, tx, n.Repo, n.Staging)
+		return true, pullRequestNotice{body: mergeNoticeBody(n), marker: pullRequestNoticeMarker("merge", fmt.Sprintf("%d %d", n.Merge, n.Number)), since: started}, err
 	})
 }
 
