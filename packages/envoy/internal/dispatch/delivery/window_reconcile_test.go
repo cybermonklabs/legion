@@ -169,7 +169,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "latestOpinionatedReviews" {
+	if field != "latestOpinionatedReviews" && field != "stack" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
