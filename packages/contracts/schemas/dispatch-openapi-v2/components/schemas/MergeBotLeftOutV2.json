@@ -16,6 +16,10 @@
     "number": {
       "type": "integer"
     },
+    "own_readiness": {
+      "description": "Retired: present only on a row that an earlier build recorded with the reason stack_not_proven and an own readiness, ready or the reason the layer alone was not ready. No current build records it.",
+      "type": "string"
+    },
     "rank": {
       "$ref": "#/components/schemas/MergeBotRankV2"
     },

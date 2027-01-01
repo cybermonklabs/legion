@@ -158,7 +158,7 @@ func (e *mergeBotGitHubUnread) Unwrap() error { return e.err }
 
 func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotShadowReads, github *githubapp.Client, viewer model.Viewer, repo string, day, now time.Time) (mergeBotShadowV2, error) {
 	end := day.Add(24 * time.Hour)
-	groups, err := reads.DayGroups(ctx, repo, day)
+	groups, err := reads.DayRecordedGroups(ctx, repo, day)
 	if err != nil {
 		return mergeBotShadowV2{}, fmt.Errorf("read the merge bot's groups: %w", err)
 	}

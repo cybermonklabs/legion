@@ -141,18 +141,20 @@ type stagingRecord struct {
 }
 
 type pullRequest struct {
-	Number         int        `json:"number"`
-	NodeID         string     `json:"node_id"`
-	Head           string     `json:"head"`
-	HeadRef        string     `json:"head_ref,omitempty"`
-	Base           string     `json:"base,omitempty"`
-	Stack          *goalStack `json:"stack,omitempty"`
-	StackRead      bool       `json:"stack_read,omitempty"`
-	MergedBy       string     `json:"merged_by,omitempty"`
-	MergedByType   string     `json:"merged_by_type,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	MergedAt       *time.Time `json:"merged_at"`
-	MergeCommitSHA string     `json:"merge_commit_sha"`
+	Number          int        `json:"number"`
+	NodeID          string     `json:"node_id"`
+	Head            string     `json:"head"`
+	HeadRef         string     `json:"head_ref,omitempty"`
+	CrossRepository bool       `json:"cross_repository,omitempty"`
+	Base            string     `json:"base,omitempty"`
+	Stack           *goalStack `json:"stack,omitempty"`
+	StackRead       bool       `json:"stack_read,omitempty"`
+	MergedBy        string     `json:"merged_by,omitempty"`
+	MergedByType    string     `json:"merged_by_type,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	MergedAt        *time.Time `json:"merged_at"`
+	ClosedAt        *time.Time `json:"closed_at,omitempty"`
+	MergeCommitSHA  string     `json:"merge_commit_sha"`
 }
 
 type checkRun struct {

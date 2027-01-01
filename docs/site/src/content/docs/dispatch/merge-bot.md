@@ -1192,8 +1192,10 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. `stack_not_proven` is a retired reason that only groups
-  recorded by earlier builds hold; no current build records it. Issue rank and check details
-  require access to the linked project.
+  recorded by earlier builds hold; no current build records it. Such a row can also hold the
+  retired field `own_readiness`: `ready`, or the reason the layer alone was not ready, such as
+  `ci_ok_not_passed`. No other row holds it. Issue rank and check details require access to the
+  linked project.
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
@@ -1457,7 +1459,11 @@ retains the collected evidence, including an unsuccessful check.
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees. It reads a
   target that failed to build for a fault of the build service as unread, since the landed record
-  holds no member change to show that no member reaches it.
+  holds no member change to show that no member reaches it. It counts a ready layer of a chain
+  made by hand toward the branch the chain reaches. The layer below is the pull request from the
+  repository, not from a fork, whose head branch is the layer's base and that is open when the
+  layer is ready. A merged or closed pull request whose branch a later one reuses is not a layer.
+  Two such open pull requests make the layer's merge target unknown.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

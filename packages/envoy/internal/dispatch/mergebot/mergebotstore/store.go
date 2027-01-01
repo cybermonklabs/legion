@@ -101,14 +101,15 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 }
 
 type leftOutRow struct {
-	Number     int     `json:"number"`
-	Head       string  `json:"head,omitempty"`
-	Rank       rankRow `json:"rank"`
-	Reason     string  `json:"reason"`
-	Check      string  `json:"check,omitempty"`
-	Behind     int     `json:"behind,omitempty"`
-	Fact       string  `json:"fact,omitempty"`
-	NamesKnown bool    `json:"names_known,omitempty"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head,omitempty"`
+	Rank         rankRow `json:"rank"`
+	Reason       string  `json:"reason"`
+	Check        string  `json:"check,omitempty"`
+	Behind       int     `json:"behind,omitempty"`
+	Fact         string  `json:"fact,omitempty"`
+	OwnReadiness string  `json:"own_readiness,omitempty"`
+	NamesKnown   bool    `json:"names_known,omitempty"`
 }
 
 type verdictRow struct {
@@ -228,24 +229,40 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 
+// RecordedGroup is a group as its merge_bot_groups row holds it: the Group, and OwnReadiness, by
+// the place of each row in Group.LeftOut, the own readiness an earlier build recorded beside the
+// retired reason stack_not_proven ("ready", or the reason the layer alone was not ready), empty where
+// the row holds none. No current build records an own readiness.
+type RecordedGroup struct {
+	mergebot.Group
+	OwnReadiness []string
+}
+
 func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
+	g, err := scanRecordedGroup(row)
+	return g.Group, err
+}
+
+func scanRecordedGroup(row pgx.CollectableRow) (RecordedGroup, error) {
 	var (
-		g        mergebot.Group
+		g        RecordedGroup
 		members  []memberRow
 		leftOut  []leftOutRow
 		waits    string
 		verdicts []verdictRow
 	)
 	if err := row.Scan(&g.Repo, &g.ID, &g.PassAt, &g.BaseSHA, &members, &g.Size, &leftOut, &g.Mode, &g.Judgement, &waits, &verdicts); err != nil {
-		return mergebot.Group{}, err
+		return RecordedGroup{}, err
 	}
 	g.Waits = mergebot.LandingWait(waits)
 	g.PassAt = g.PassAt.UTC()
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
+	g.OwnReadiness = make([]string, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
 			Behind: l.Behind, Fact: l.Fact, NamesKnown: l.NamesKnown}
+		g.OwnReadiness[k] = l.OwnReadiness
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
@@ -289,18 +306,32 @@ func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, 
 }
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
+	recorded, err := s.DayRecordedGroups(ctx, repo, day)
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]mergebot.Group, len(recorded))
+	for k, g := range recorded {
+		groups[k] = g.Group
+	}
+	return groups, nil
+}
+
+// DayRecordedGroups is each group of repo whose pass falls on day's UTC date, in judgement order,
+// as its row holds it (RecordedGroup).
+func (s *Store) DayRecordedGroups(ctx context.Context, repo string, day time.Time) ([]RecordedGroup, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
 	if err != nil {
 		return nil, err
 	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
+	groups, err := pgx.CollectRows(rows, scanRecordedGroup)
 	if err != nil {
 		return nil, err
 	}
 	if groups == nil {
-		groups = []mergebot.Group{}
+		groups = []RecordedGroup{}
 	}
 	return groups, nil
 }

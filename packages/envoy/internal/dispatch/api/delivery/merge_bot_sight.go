@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,7 +174,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
 
-func mergeBotGroupPulls(groups []mergebot.Group) []mergebot.Member {
+func mergeBotGroupPulls(groups []mergebotstore.RecordedGroup) []mergebot.Member {
 	var pulls []mergebot.Member
 	for _, group := range groups {
 		pulls = append(pulls, group.Members...)

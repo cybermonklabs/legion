@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,7 +20,8 @@ type CoveredRepositoryForTest = coveredRepository
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {
-	return mergeBotGroupV2Of(group, mergeBotSightOf(viewer, map[int]bool{}, mergeBotGroupPulls([]mergebot.Group{group})))
+	recorded := mergebotstore.RecordedGroup{Group: group}
+	return mergeBotGroupV2Of(recorded, mergeBotSightOf(viewer, map[int]bool{}, mergeBotGroupPulls([]mergebotstore.RecordedGroup{recorded})))
 }
 
 type MergeBotGroupsV2ForTest = mergeBotGroupsV2

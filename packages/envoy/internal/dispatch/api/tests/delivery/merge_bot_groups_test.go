@@ -75,8 +75,27 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		}
 		return out
 	}
+	ownReadiness := func(body string) [][]any {
+		t.Helper()
+		var answer struct {
+			Groups []struct {
+				LeftOut []map[string]any `json:"left_out"`
+			} `json:"groups"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatal(err)
+		}
+		rows := make([][]any, len(answer.Groups))
+		for k, g := range answer.Groups {
+			for _, left := range g.LeftOut {
+				rows[k] = append(rows[k], left["own_readiness"])
+			}
+		}
+		return rows
+	}
+	wantOwn := [][]any{{nil, "ready"}, {nil, nil}}
 	want := []string{earlier.ID.String(), later.ID.String()}
-	seen, _ := read("alice", query)
+	seen, seenBody := read("alice", query)
 	if !reflect.DeepEqual(ids(seen), want) {
 		t.Fatalf("alice's groups of 2026-12-07 = %v; want %v, the day's two of cybermonklabs/legion in pass order", ids(seen), want)
 	}
@@ -86,6 +105,9 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	if got := seen[0].LeftOut; len(got) != 2 || got[1].Number != 12 || got[1].Head != "head-12" || got[1].Reason != "stack_not_proven" {
 		t.Fatalf("alice's earlier group left out %+v; want #12 as the earlier build recorded it, with the retired reason stack_not_proven", got)
 	}
+	if got := ownReadiness(seenBody); !reflect.DeepEqual(got, wantOwn) {
+		t.Fatalf("alice read the own readiness of each left-out row as %v; want %v, #12's ready as the earlier build recorded it beside stack_not_proven, and no own readiness on a row that holds none", got, wantOwn)
+	}
 	if seen[0].Waits != nil || seen[1].Waits == nil || *seen[1].Waits != "ruleset_not_cut_over" {
 		t.Fatalf("the groups wait for %v and %v; want nothing and ruleset_not_cut_over", seen[0].Waits, seen[1].Waits)
 	}
@@ -93,13 +115,16 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		got[1].Reason != "waits_for_layer" || got[1].Behind != 10 {
 		t.Fatalf("alice's stack rows = %+v; want #10's failed check and #11 waiting for #10", got)
 	}
-	hidden, _ := read("bob", query)
+	hidden, hiddenBody := read("bob", query)
 	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}) ||
 		hidden[0].LeftOut[0] != (delivery.MergeBotLeftOutV2ForTest{Number: 10, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
 		t.Fatalf("bob, who does not see PRIV, read %+v; want the same groups with nothing of PRIV's issue", hidden)
 	}
 	if got := hidden[1].LeftOut; len(got) != 2 || got[0].Reason != "check_not_passed" || got[0].Check != "" || got[1].Reason != "waits_for_layer" || got[1].Behind != 10 {
 		t.Fatalf("bob's stack rows = %+v; want #10's reason without the private check and #11 waiting for #10", got)
+	}
+	if got := ownReadiness(hiddenBody); !reflect.DeepEqual(got, wantOwn) {
+		t.Fatalf("bob read the own readiness of each left-out row as %v; want %v: it names no project's issue", got, wantOwn)
 	}
 	if none, body := read("alice", "repo=cybermonklabs/legion&day=2026-12-09"); len(none) != 0 || !strings.Contains(body, `"groups":[]`) {
 		t.Fatalf("a day with no group answered %s; want an empty list", body)

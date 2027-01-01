@@ -31,7 +31,7 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	groups, err := s.Deps.MergeBot.DayGroups(r.Context(), repo, day)
+	groups, err := s.Deps.MergeBot.DayRecordedGroups(r.Context(), repo, day)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -175,25 +175,29 @@ func (g goalReadiness) candidates(from, end time.Time) []int {
 	return slices.Sorted(maps.Keys(set))
 }
 
-func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, unknownAt time.Time, reason string) {
-	for _, at := range times {
-		if !goalUnmerged(pr, at) {
+func (g goalReadiness) inWindow(pr pullRequest, times []time.Time) (ready bool, at time.Time, reason string) {
+	for _, t := range times {
+		if !goalUnmerged(pr, t) {
 			break
 		}
-		switch mark := g.stateAt(pr.Number, at); mark.state {
+		switch mark := g.stateAt(pr.Number, t); mark.state {
 		case goalIsReady:
-			return true, time.Time{}, ""
+			return true, t, ""
 		case goalReadyUnknown:
-			if unknownAt.IsZero() {
-				unknownAt, reason = at, mark.reason
+			if at.IsZero() {
+				at, reason = t, mark.reason
 			}
 		}
 	}
-	return false, unknownAt, reason
+	return false, at, reason
 }
 
 func goalUnmerged(pr pullRequest, at time.Time) bool {
 	return pr.MergedAt == nil || pr.MergedAt.After(at)
+}
+
+func goalOpen(pr pullRequest, at time.Time) bool {
+	return !pr.CreatedAt.After(at) && goalUnmerged(pr, at) && (pr.ClosedAt == nil || pr.ClosedAt.After(at))
 }
 
 func goalMerged(pr pullRequest, from, end time.Time) bool {
@@ -210,7 +214,7 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
-func goalTarget(pr pullRequest, onMain map[string]int, facts map[int]pullRequest, byHeadRef map[string][]int, seen map[int]bool) (target, unknown string) {
+func goalTarget(pr pullRequest, at time.Time, onMain map[string]int, facts map[int]pullRequest, byHeadRef map[string][]int, seen map[int]bool) (target, unknown string) {
 	switch {
 	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
 		return goalMainBranch, ""
@@ -223,7 +227,7 @@ func goalTarget(pr pullRequest, onMain map[string]int, facts map[int]pullRequest
 	case pr.Stack != nil:
 		return pr.Stack.Trunk, ""
 	}
-	below := byHeadRef[pr.Base]
+	below := slices.DeleteFunc(slices.Clone(byHeadRef[pr.Base]), func(n int) bool { return !goalOpen(facts[n], at) })
 	switch {
 	case pr.MergedAt != nil || len(below) == 0 || slices.ContainsFunc(below, func(n int) bool { return seen[n] }):
 		return pr.Base, ""
@@ -235,7 +239,7 @@ func goalTarget(pr pullRequest, onMain map[string]int, facts map[int]pullRequest
 		return "", fmt.Sprintf("its base %s is the head branch of more than one pull request: %s", pr.Base, strings.Join(names, ", "))
 	}
 	seen[pr.Number] = true
-	if target, unknown = goalTarget(facts[below[0]], onMain, facts, byHeadRef, seen); unknown != "" {
+	if target, unknown = goalTarget(facts[below[0]], at, onMain, facts, byHeadRef, seen); unknown != "" {
 		return "", fmt.Sprintf("its base %s is the head branch of #%d, whose merge target is unknown: %s", pr.Base, below[0], unknown)
 	}
 	return target, ""
@@ -254,7 +258,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 	byHeadRef := map[string][]int{}
 	for _, pr := range r.PullRequests {
 		facts[pr.Number] = pr
-		if pr.HeadRef != "" {
+		if pr.HeadRef != "" && !pr.CrossRepository {
 			byHeadRef[pr.HeadRef] = append(byHeadRef[pr.HeadRef], pr.Number)
 		}
 	}
@@ -266,11 +270,11 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 			out.unread("#%d is ready in the window and has no GitHub facts", number)
 			continue
 		}
-		in, unknownAt, reason := readiness.inWindow(pr, times)
-		if !in && unknownAt.IsZero() {
+		in, at, reason := readiness.inWindow(pr, times)
+		if at.IsZero() {
 			continue
 		}
-		target, unknown := goalTarget(pr, onMain, facts, byHeadRef, map[int]bool{})
+		target, unknown := goalTarget(pr, at, onMain, facts, byHeadRef, map[int]bool{})
 		switch {
 		case unknown == "" && target != goalMainBranch:
 			if in {
@@ -279,7 +283,7 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 			continue
 		case !in:
 			ready++
-			out.unread("#%d's readiness at %s is unknown: the latest group left it out %s, and it is ready at no time in the window", number, unknownAt.Format(time.RFC3339), reason)
+			out.unread("#%d's readiness at %s is unknown: the latest group left it out %s, and it is ready at no time in the window", number, at.Format(time.RFC3339), reason)
 			continue
 		case unknown != "":
 			ready++
