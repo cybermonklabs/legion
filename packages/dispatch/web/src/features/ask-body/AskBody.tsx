@@ -883,7 +883,7 @@ export function AskBody({
               <AskAnswerNotes {...notes} />
               {answerClosed
                 ? null
-                : outline && !changing && !choiceShown && actionsSlot !== null
+                : outline && !changing && actionsSlot !== null
                   ? createPortal(drawActions({ reasonId, refusedPress }), actionsSlot)
                   : drawActions({ reasonId, refusedPress })}
             </>

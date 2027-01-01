@@ -166,7 +166,7 @@ export function pressState({
 } {
   const words = refusal ?? undefined;
   return {
-    pending: busy || (held && words === undefined),
+    pending: busy || held,
     refused: words === undefined || shownBy === undefined ? words : { id: shownBy, words },
   };
 }
