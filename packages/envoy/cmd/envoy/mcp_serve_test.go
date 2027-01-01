@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/slackpost/slackposttest"
+	"github.com/sjawhar/envoy/testcheckout"
+	"golang.org/x/mod/modfile"
 )
 
 func mcpServe(t *testing.T, env ...string) *exec.Cmd {
@@ -231,5 +233,66 @@ func TestVersionJSONNamesTheMCPSDKAndItsProtocolVersions(t *testing.T) {
 	}
 	if got.MCP.SDK != sdk || !slices.Equal(got.MCP.ProtocolVersions, mcp.SupportedProtocolVersions()) {
 		t.Errorf("%s; want go_sdk %q (debug.ReadBuildInfo) and protocol_versions %v (mcp.SupportedProtocolVersions)", out, sdk, mcp.SupportedProtocolVersions())
+	}
+}
+
+func goModRequirements(file *modfile.File, module string) (versions, replacements []string) {
+	for _, r := range file.Require {
+		if r.Mod.Path == module {
+			versions = append(versions, r.Mod.Version)
+		}
+	}
+	for _, r := range file.Replace {
+		if r.Old.Path == module {
+			replacements = append(replacements, r.New.Path+" "+r.New.Version)
+		}
+	}
+	return versions, replacements
+}
+
+func TestTheMCPSDKVersionIsTheOneRequirementOfGoMod(t *testing.T) {
+	const module = "github.com/modelcontextprotocol/go-sdk"
+	control, err := modfile.Parse("control", []byte("module m\n\nrequire "+module+" v1.0.0\n\nrequire (\n\t"+module+" v1.0.0 // indirect\n)\n\nreplace "+module+" => ../sdk\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if versions, replacements := goModRequirements(control, module); len(versions) != 2 || len(replacements) != 1 {
+		t.Fatalf("control: a go.mod with two requirements of the SDK and one replacement reads as %v and %v", versions, replacements)
+	}
+	path := testcheckout.In(t, "../../go.mod")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Module == nil || len(file.Require) == 0 {
+		t.Fatalf("%s names no module or no requirement, so the SDK pin was not read: UNKNOWN", path)
+	}
+	versions, replacements := goModRequirements(file, module)
+	if len(replacements) != 0 {
+		t.Errorf("%s replaces %s with %v; want the required version built", path, module, replacements)
+	}
+	if len(versions) != 1 {
+		t.Fatalf("%s requires %s %d times (%v); want one requirement", path, module, len(versions), versions)
+	}
+	cmd := exec.Command(cmdtest.Build(t, "envoy"), "--version", "--json")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("envoy --version --json: %v", err)
+	}
+	var printed struct {
+		MCP struct {
+			SDK *string `json:"go_sdk"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(out, &printed); err != nil || printed.MCP.SDK == nil {
+		t.Fatalf("envoy --version --json printed %q (%v); want mcp.go_sdk", out, err)
+	}
+	if *printed.MCP.SDK != versions[0] {
+		t.Errorf("envoy --version --json prints go_sdk %q; want %q, the one requirement of %s in %s", *printed.MCP.SDK, versions[0], module, path)
 	}
 }
