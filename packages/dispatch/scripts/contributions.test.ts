@@ -501,6 +501,9 @@ describe("the review kind", () => {
         '    ready: (page) => { const contributions = page.getByTestId("issue-contributions"); return [contributions]; } },\n' +
         "];\n" +
         "export type Three = (typeof contributions)[number];\n" +
+        "export type Count = { [contributions.length]: true };\n" +
+        "export type { contributions as Listed };\n" +
+        "export { type contributions as Named };\n" +
         "export const other = { contributions: 1 };\n",
       "web/src/features/settings/settings.review.ts":
         `export const contributions = [${entry("four", "/settings")}];\n` +

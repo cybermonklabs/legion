@@ -201,8 +201,9 @@ function importsOf(
  * The errors for each value reference to the exported binding outside its declaration. Such a
  * reference could change the contribution after the literal that the script reads, and the script
  * runs no file to see it. A checker of this one file resolves each identifier, so a local binding
- * of the same name is not a reference; a reference inside a type (`typeof contributions`) changes
- * nothing, and an expression that runs (a class's `extends`) is not a type.
+ * of the same name is not a reference. A reference inside a type (`typeof contributions`, a
+ * computed key of a type literal) or a type-only export runs nothing, but the expression of a
+ * class's `extends` clause runs, though its node is a type node.
  */
 function laterReferences(
   ts: TS,
@@ -234,10 +235,15 @@ function laterReferences(
     symbol === undefined ? undefined : checker.getExportSymbolOfSymbol(symbol);
   // Unresolved, each identifier of the name counts: the check refuses more, never less.
   const target = exported(checker.getSymbolAtLocation(binding));
-  // `typeof contributions` names the binding in a type and runs nothing.
-  const inTypeQuery = (node: TypeScript.Node): boolean => {
+  const classExtends = (node: TypeScript.Node): boolean =>
+    ts.isExpressionWithTypeArguments(node) &&
+    ts.isHeritageClause(node.parent) &&
+    node.parent.token === ts.SyntaxKind.ExtendsKeyword &&
+    ts.isClassLike(node.parent.parent);
+  const erased = (node: TypeScript.Node): boolean => {
     for (let at: TypeScript.Node | undefined = node.parent; at !== undefined; at = at.parent) {
-      if (ts.isTypeQueryNode(at)) return true;
+      if (ts.isExportSpecifier(at)) return at.isTypeOnly || at.parent.parent.isTypeOnly;
+      if (ts.isTypeNode(at) && !classExtends(at)) return true;
     }
     return false;
   };
@@ -250,7 +256,7 @@ function laterReferences(
           ? checker.getShorthandAssignmentValueSymbol(parent)
           : checker.getSymbolAtLocation(node);
       const refers = target === undefined || exported(symbol) === target;
-      if (refers && !ts.isPartOfTypeNode(node) && !inTypeQuery(node)) {
+      if (refers && !erased(node)) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
         errors.push(
           `${file}:${line + 1}: refers to ${binding.text} outside its declaration, so the file could change it after the literal that the script reads`
