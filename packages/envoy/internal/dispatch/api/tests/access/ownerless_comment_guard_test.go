@@ -434,6 +434,7 @@ func TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy(t *testing.
 		})
 	}
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
 	walk.answerAsMissing(t, false)
