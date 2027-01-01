@@ -226,21 +226,21 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
-A `-file` flag accepts up to 1,048,576 raw bytes from a file or standard input.
-`artifact --content-file` accepts up to 26,214,400 bytes (25 MiB), the largest stored object.
-`api --body-file` accepts up to 27,262,976 bytes, the largest upload request it can send.
+The default read limit for a `-file` flag is 1,048,576 raw bytes from a file or standard input.
+`artifact --content-file` has a read limit of 26,214,400 bytes (25 MiB), the largest stored object.
+`api --body-file` has a read limit of 27,262,976 bytes, the largest upload request it can send.
 With longer input, such as `--body-file /dev/zero`, the command stops reading at the first excess byte and exits 2 before any request.
 The refusal names the flag and its limit.
 
 The 1,048,576-byte limit also applies to inputs that can become smaller after the read.
 
 - `artifact --summary-file` uses the ordinary limit even though the multipart upload can carry more.
-- JSON files count their source bytes, including padding, before the command re-encodes the value.
+- JSON files count their source bytes, including padding, indentation and `\uXXXX` escapes, before the command re-encodes the value.
 - Values such as `plans --since-file`, `issues --project-file` and `requirement --under-file` count before the command trims them.
 - `result --project` cuts observed text to 2,000 characters from the start and end after reading it.
 - Values such as an `artifact --name-file` name or an `issues --parent-file` query count before Dispatch trims them on receipt.
 
-Markdown content has a separate 1,048,576-byte cap after a successful read.
+After a successful read, `artifact --content-file` exits 1 with `CAP_EXCEEDED` if the Markdown content exceeds 1,048,576 bytes.
 `--help` still prints the help in place of any refusal.
 `artifact --path` and `--image` keep their own bounds.
 

@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  `dispatch` reads at most 1,048,576 bytes through a `-file` flag such as `--body-file` or
-  `--anchor-json-file`, from a file or from standard input. It reads at most 26,214,400 bytes
-  (25 MiB, the most one stored file holds) through `artifact --content-file`, and at most
-  27,262,976 bytes (the most an upload route takes) through `api --body-file`. A longer input exits
-  2 before any request, and the refusal names the flag and its bound. The bound applies before
+  `dispatch` limits raw `-file` input from files or standard input to 1,048,576 bytes by default.
+  The read limit is 26,214,400 bytes (25 MiB, the largest stored object) for
+  `artifact --content-file` and 27,262,976 bytes (the largest upload request) for
+  `api --body-file`. The command stops at the first excess byte and exits 2 before any request.
+  The refusal names the flag and its bound. The bound applies before
   JSON is re-encoded or a value is trimmed. For example, Dispatch trims an `artifact --name-file`
   name and the query value from `issues --parent-file` after it receives them. Before, the
   command read the whole input first, so `--body-file /dev/zero` read until memory ran out.
