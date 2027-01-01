@@ -205,6 +205,7 @@ export function StepReason({ entry }: { entry: StepEntry }): ReactNode {
 export function ApprovalSteps({
   actions = true,
   actionsOn,
+  actionsTogether,
   entries,
   layout = "block",
   primaryArtifactId,
@@ -217,6 +218,7 @@ export function ApprovalSteps({
 }: {
   actions?: boolean;
   actionsOn?: readonly string[];
+  actionsTogether?: boolean;
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
@@ -260,7 +262,7 @@ export function ApprovalSteps({
             <StepState
               actions={actions}
               actionsOn={actionsOn}
-              actionsTogether={contents}
+              actionsTogether={actionsTogether ?? contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
               primaryPageVersion={primaryPageVersion}

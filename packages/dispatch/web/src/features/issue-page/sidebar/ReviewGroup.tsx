@@ -92,10 +92,9 @@ function ReviewRows({
         ) : (
           <ApprovalChip
             artifact={documentArtifact}
-            keepActionsTogether
             layout="contents"
             quietActions
-            showActions={requested.includes(documentArtifact.id)}
+            showActions
             size="compact"
             variant="header"
           />
@@ -109,7 +108,8 @@ function ReviewRows({
         )}
         {entries.length === 0 ? null : (
           <ApprovalSteps
-            actionsOn={requested}
+            actionsTogether={false}
+            actionsOn={[...new Set([...requested, issue.primary_artifact_id])]}
             entries={entries}
             layout="contents"
             primaryArtifactId={issue.primary_artifact_id}

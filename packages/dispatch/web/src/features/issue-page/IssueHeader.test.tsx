@@ -1474,6 +1474,12 @@ function reviewActions(review: HTMLElement): HTMLElement[] {
     );
 }
 
+function requestChangesAction(review: HTMLElement): HTMLElement | undefined {
+  return reviewActions(review).find((action) =>
+    ACTION_WORDS["request-changes"].test(action.textContent ?? "")
+  );
+}
+
 function documentChip(review: HTMLElement): HTMLElement {
   const chip = review.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
   if (chip === null) throw new Error("Review draws no approval chip for the document");
@@ -1503,7 +1509,7 @@ function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   };
 }
 
-test("a change request sent by Enter on the dialog's submit leaves the focus on the document's chip", async () => {
+test("a change request sent by Enter on the dialog's submit leaves the focus on Request changes, which stays on the primary document", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
   const view = renderPage();
@@ -1522,15 +1528,16 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(reviewActions(review)).toEqual([]);
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    await waitFor(() => expect(documentChip(review)).toHaveTextContent("Changes requested"));
+    expect(reviewActions(review).length).toBe(2);
+    await waitFor(() => expect(requestChangesAction(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("a change request sent by Ctrl+Enter in the dialog's text box leaves the focus on the document's chip", async () => {
+test("a change request sent by Ctrl+Enter in the dialog's text box leaves the focus on Request changes, which stays on the primary document", async () => {
   const user = userEvent.setup();
   const { createArtifactReview, restore } = answerChangeRequest();
   const view = renderPage();
@@ -1549,15 +1556,16 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(reviewActions(review)).toEqual([]);
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    await waitFor(() => expect(documentChip(review)).toHaveTextContent("Changes requested"));
+    expect(reviewActions(review).length).toBe(2);
+    await waitFor(() => expect(requestChangesAction(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
   }
 });
 
-test("a change request closed by Escape while its write is out leaves the focus on the document's chip once the answer removes Request changes", async () => {
+test("a change request closed by Escape while its write is out keeps the focus on Request changes, which takes a press again once the answer lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<void>();
   const { createArtifactReview, restore } = answerChangeRequest(landing.promise);
@@ -1591,8 +1599,10 @@ test("a change request closed by Escape while its write is out leaves the focus 
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(reviewActions(review)).toEqual([]));
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    await waitFor(() => expect(documentChip(review)).toHaveTextContent("Changes requested"));
+    expect(reviewActions(review).length).toBe(2);
+    await waitFor(() => expect(requestChanges).not.toHaveAttribute("aria-disabled"));
+    expect(requestChanges).toHaveFocus();
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
     landing.resolve();
@@ -1602,7 +1612,7 @@ test("a change request closed by Escape while its write is out leaves the focus 
 });
 
 test.each(["Cancel", "Escape"])(
-  "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip",
+  "the Request changes dialog shut by %s after its request was approved elsewhere leaves the focus on Request changes, which stays on the primary document",
   async (shutBy) => {
     const user = userEvent.setup();
     const restore = stubHeader(awaitingApprovalIssue());
@@ -1619,7 +1629,12 @@ test.each(["Cancel", "Escape"])(
         );
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(reviewActions(review)).toEqual([]));
+      await waitFor(() =>
+        expect(reviewActions(review).map((action) => action.textContent)).toEqual([
+          "Request changes",
+        ])
+      );
+      const requestChanges = requestChangesAction(review);
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1632,7 +1647,7 @@ test.each(["Cancel", "Escape"])(
       }
 
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      await waitFor(() => expect(documentChip(review)).toHaveFocus());
+      await waitFor(() => expect(requestChanges).toHaveFocus());
     } finally {
       view.unmount();
       restore();
@@ -1654,7 +1669,7 @@ test.each(["waits on the reader", "is answered"])(
       const status = within(stateActions).getByRole("combobox", STATUS);
       const review = await reviewGroup();
       await waitFor(() =>
-        expect(reviewActions(review).length).toBe(request === "is answered" ? 0 : 2)
+        expect(reviewActions(review).length).toBe(request === "is answered" ? 1 : 2)
       );
       const chip = documentChip(review);
       act(() => status.focus());
