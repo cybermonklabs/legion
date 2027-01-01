@@ -32,31 +32,32 @@ export function NewMessageThread({
   const [chosen, setChosen] = useState<string>();
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
-  const parties = useMemo((): readonly Party[] => {
-    if (!settled) return [];
+  const parties = useMemo((): ReadonlyMap<string, Party> => {
+    if (!settled) return new Map();
     const stopped = live.current
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
-    return [
+    const listed: readonly Party[] = [
       ...mentionOptions(live.agents, text).map((option) => ({
         delivery: plainDelivery([option.capabilities]),
         option,
       })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
+    return new Map(listed.map((one) => [one.option.target, one]));
   }, [collaborators.data, live.agents, live.current, settled, text]);
-  const party = parties.find((one) => one.option.target === chosen);
-  const rowId = (target: string) => `${listId}-${target}`;
+  const party = chosen === undefined ? undefined : parties.get(chosen);
+  const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
     labelOf: (target) => {
-      const option = parties.find((one) => one.option.target === target)?.option;
+      const option = parties.get(target)?.option;
       return option === undefined ? target : `${option.title}\n${option.detail}`;
     },
     normalize: (words) => words.toLocaleLowerCase(),
     onMark: (target) =>
       document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
     onPick: setChosen,
-    options: parties.map((one) => one.option.target),
+    options: [...parties.keys()],
     startOn: null,
   });
 
@@ -91,9 +92,10 @@ export function NewMessageThread({
             className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
             id={listId}
           >
-            {parties
-              .filter(({ option }) => list.visible.includes(option.target))
-              .map(({ option }) => (
+            {list.visible.map((target) => {
+              const option = parties.get(target)?.option;
+              if (option === undefined) return null;
+              return (
                 <ListboxOption
                   active={option.target === list.active}
                   data-thread-party={option.target}
@@ -112,7 +114,8 @@ export function NewMessageThread({
                     </span>
                   </span>
                 </ListboxOption>
-              ))}
+              );
+            })}
           </Listbox>
         </PaletteScope>
       </div>

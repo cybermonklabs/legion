@@ -91,6 +91,28 @@ test("a list that starts on no row marks none until words or an arrow mark one",
   expect(says("Marked")).toBe("Banana");
 });
 
+test("words show the row that they mark, and nothing where no row is left", () => {
+  render(<Fruit />);
+  press("ArrowUp");
+  type("a");
+  expect(says("Shown")).toBe("Cherry,Apple");
+  type("q");
+  expect(says("Shown")).toBe("Cherry,Apple");
+});
+
+test.each(["altKey", "ctrlKey", "metaKey"])(
+  "a key pressed with %s is left to the text box and to the caller",
+  (held) => {
+    render(<Fruit taken={{ ends: true, space: true }} />);
+    for (const key of ["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "]) {
+      expect(press(key, { [held]: true }), key).toBe(true);
+    }
+    expect(says("Marked")).toBe("Apple");
+    expect(says("Picked")).toBe("");
+    expect(says("Left")).toBe("ArrowDown,ArrowUp,Home,End,Enter, ");
+  }
+);
+
 test("words keep the rows that hold them, and mark the first", () => {
   render(<Fruit />);
   press("ArrowUp");
