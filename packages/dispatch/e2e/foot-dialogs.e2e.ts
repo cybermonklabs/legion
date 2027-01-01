@@ -440,7 +440,7 @@ test("under the update banner on a phone held sideways, each result of Search th
   browser,
 }) => {
   const { moves, path } = await blockState(searchDialogSeed);
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
   try {
     const page = await context.newPage();
     const { dialog, field, results } = await openManyResults(page, moves, path);
