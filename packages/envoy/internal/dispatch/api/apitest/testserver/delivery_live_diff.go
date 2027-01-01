@@ -4,8 +4,6 @@ package testserver
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,64 +31,11 @@ func liveDecoded(t *testing.T, encoded core.DeliveryLiveEncodedForTest) map[stri
 func LiveApply(t *testing.T, held core.DeliveryLiveEncodedForTest, delta core.DeliveryLiveDelta) apitest.LiveApplied {
 	t.Helper()
 	body := liveDecoded(t, held)
-	var wire struct {
-		Set   map[string]any `json:"set"`
-		Items map[string]struct {
-			Upsert []any
-			Remove []string
-		} `json:"items"`
-		Maps   map[string]map[string]any            `json:"maps"`
-		Counts map[string]map[string]map[string]any `json:"counts"`
-	}
-	raw, err := json.Marshal(delta)
-	if err != nil {
-		t.Fatalf("encode delta: %v", err)
-	}
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatalf("decode delta: %v", err)
-	}
-	for list, changes := range wire.Items {
-		byID := apitest.LiveByID(t, body[list])
-		for _, id := range changes.Remove {
-			delete(byID, id)
+	for name, raw := range delta.Set {
+		var value any
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("decode the delta's %s: %v", name, err)
 		}
-		for _, item := range changes.Upsert {
-			byID[apitest.LiveID(t, item)] = item
-		}
-		items := []any{}
-		for _, id := range slices.Sorted(maps.Keys(byID)) {
-			items = append(items, byID[id])
-		}
-		body[list] = items
-	}
-	for name, entries := range wire.Maps {
-		held, _ := body[name].(map[string]any)
-		for key, value := range entries {
-			if value == nil {
-				delete(held, key)
-			} else {
-				held[key] = value
-			}
-		}
-	}
-	for name, facets := range wire.Counts {
-		held, _ := body[name].(map[string]any)
-		for facet, counts := range facets {
-			values, _ := held[facet].(map[string]any)
-			if values == nil {
-				values = map[string]any{}
-				held[facet] = values
-			}
-			for key, count := range counts {
-				if count == nil {
-					delete(values, key)
-				} else {
-					values[key] = count
-				}
-			}
-		}
-	}
-	for name, value := range wire.Set {
 		body[name] = value
 	}
 	return apitest.LiveApplied{Kind: core.DeliveryLiveEncodedKindForTest(&held), Body: body}
@@ -117,21 +62,5 @@ func LiveComparable(t *testing.T, of any) map[string]any {
 			}
 		}
 	}
-	for _, list := range core.DeliveryLiveClassesListsForTest(&classes) {
-		body[list] = apitest.LiveByID(t, body[list])
-	}
 	return body
-}
-
-func LiveUpsertIDs(t *testing.T, delta core.DeliveryLiveDelta, list string) []string {
-	t.Helper()
-	ids := []string{}
-	for _, raw := range delta.Items[list].Upsert {
-		id, err := core.DeliveryLiveItemIDForTest(raw)
-		if err != nil {
-			t.Fatalf("%s upsert: %v", list, err)
-		}
-		ids = append(ids, id)
-	}
-	return ids
 }

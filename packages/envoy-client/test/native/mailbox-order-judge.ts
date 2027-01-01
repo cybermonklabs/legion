@@ -128,6 +128,9 @@ export class MailboxJudge {
     }
     if (duty === "must") this.fail("read", "a page that counts is not taken");
     this.#misses(store, page.copies);
+    for (const { gap_id, mailbox_id, last_lost: seq = -1n } of page.gaps)
+      if (mailbox_id === store && seq > (after ?? -1n) && this.#gaps.isNew(gap_id))
+        this.#known.missesGap(store, seq, this.#turns.asked, true);
     this.#rest.hears(page, this.store, question.id, now);
     if (store !== this.store) this.#names.names(store, this.store, false);
   }
@@ -139,6 +142,7 @@ export class MailboxJudge {
     if (copy.kind === "gap") {
       if (isTaken) this.fail("gated", "fan-out's gap");
       this.reading.hearsLive(store, copy.seq);
+      this.#known.missesGap(store, copy.seq, this.#turns.asked);
       return;
     }
     const { message_id: id, seq } = copy;
