@@ -81,8 +81,9 @@ type OpenTableCopyItem struct {
 
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
 // PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
-// same reason takes the new detail. One that stands there for another reason stays as it is, so the
-// caller logs the code of an error that it marks.
+// same reason takes the new detail, and one that says TableCopyToBuild becomes TableCopyFailed, so that
+// the code of its error stands somewhere. One that stands there for another reason stays as it is. The
+// triggers of a copy write the table themselves.
 func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []OpenTableCopyItem) error {
 	kinds, ids := make([]string, len(items)), make([]string, len(items))
 	whys, details := make([]string, len(items)), make([]string, len(items))
@@ -93,32 +94,21 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 		insert into public.table_copy_open as held (copy, kind, id, why, detail)
 		select $1, item.kind, item.id, item.why, item.detail
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as item(kind, id, why, detail)
-		on conflict (copy, kind, id) do update set detail = excluded.detail, at = excluded.at where held.why = excluded.why`,
+		on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+			where held.why = excluded.why or (held.why, excluded.why) = ('`+TableCopyToBuild+`', '`+TableCopyFailed+`')`,
 		name, kinds, ids, whys, details); err != nil {
 		return fmt.Errorf("mark items of the copy %s as open: %w", name, err)
 	}
 	return nil
 }
 
-// ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
-// reason why. Only TableCopyDiffers is safe here, because only the comparison writes it. With another
-// reason this also takes out the mark of a save that committed a moment ago, and no job does that item
-// again.
-func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {
-	if _, err := tx.Exec(ctx, `delete from public.table_copy_open where copy = $1 and why = $2`, name, why); err != nil {
-		return fmt.Errorf("clear the open items of the copy %s: %w", name, err)
-	}
-	return nil
-}
-
 // TableCopyCompared is what one batch of the comparison of a copy found. Next is where the next batch
-// goes on. Differs are the texts that are not the same on both sides, and Equal those that stand in
-// table_copy_open as different and are the same by now. Waits says that the comparison leaves a text
-// out that it has to read again later, so that this pass proves nothing. Counts are added up over a
-// pass. Done says that the batch was the last one of its pass.
+// goes on. Differs are the texts that are not the same on both sides. Waits says that the comparison
+// leaves a text out that it has to read again later, so that this pass proves nothing. Counts are added
+// up over a pass. Done says that the batch was the last one of its pass.
 type TableCopyCompared struct {
-	Next           json.RawMessage
-	Differs, Equal []OpenTableCopyItem
-	Waits, Done    bool
-	Counts         map[string]int64
+	Next        json.RawMessage
+	Differs     []OpenTableCopyItem
+	Waits, Done bool
+	Counts      map[string]int64
 }
