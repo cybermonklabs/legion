@@ -33,6 +33,7 @@ import {
   dragDividerTo,
   firstWordPlace,
   headControls,
+  headMenu,
   inboxPane,
   inboxRow,
   openCardMore,
@@ -276,7 +277,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     }
 
     await control.click();
-    const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
+    const menu = name === "More" ? headMenu(page) : listOf(control).first();
     await expect(menu, `${name} opens`).toBeVisible();
     for (const width of [1024, 1728]) {
       await cross(width);
@@ -542,7 +543,7 @@ for (const width of [2560, 1440, 1024, 390]) {
     const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
     if (width < 2560) {
       await more.click();
-      await card.getByRole("menuitem", { exact: true, name }).click();
+      await page.getByRole("menuitem", { exact: true, name }).click();
     } else await card.getByRole("button", { exact: true, name }).click();
 
     const note = card.locator("[data-ask-head-refusal]");
@@ -573,7 +574,7 @@ for (const { fits, width } of [
     const more = head.locator("[data-ask-more]");
     const name = { exact: true, name: `Assign ${key} to me` };
     const inHead = head.getByRole("button", name);
-    const inMenu = head.getByRole("menuitem", name);
+    const inMenu = page.getByRole("menuitem", name);
     await expect(inHead, "the button in the head").toHaveCount(fits ? 1 : 0);
     await openCardMore(card);
     await expect(inMenu, "the row of More").toHaveCount(fits ? 0 : 1);
@@ -590,14 +591,93 @@ for (const { fits, width } of [
       await expect(inHead, "Tab goes from the issue to Assign to me").toBeFocused();
     } else {
       await page.keyboard.press("Enter");
-      await page.keyboard.press("Tab");
-      await expect(inMenu, "Tab goes from More to its first row").toBeFocused();
+      await expect(inMenu, "Enter on More goes to its first row").toBeFocused();
     }
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await getIssue(key)).assignee).toBe("alice");
     if (!fits) await expect(more, "the landed write shuts More").toBeFocused();
   });
 }
+
+// SLOW(>=2s): one question seeded, then More of its head opened and shut by six keys.
+test("More of the card's head opens on its first row by Enter and ArrowDown and on its last by ArrowUp, the arrows go round, and Tab and Shift+Tab shut it @webkit @firefox", async ({
+  page,
+}) => {
+  const { id } = await seedQuestion();
+  const card = await openCard(page, 1440, id);
+  const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+  const rows = headMenu(page).getByRole("menuitem");
+  await more.focus();
+  for (const [key, row] of [
+    ["Enter", rows.first()],
+    ["ArrowDown", rows.first()],
+    ["ArrowUp", rows.last()],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(row, `${key} on More`).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(rows, "Escape shuts More").toHaveCount(0);
+    await expect(more, "Escape leaves the focus on More").toBeFocused();
+  }
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.first(), "ArrowDown goes round to the first row").toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(rows, "Shift+Tab shuts More").toHaveCount(0);
+  await expect(more, "Shift+Tab leaves the focus on More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(rows.first()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(rows, "Tab shuts More").toHaveCount(0);
+  await expect(more, "Tab goes on from More").not.toBeFocused();
+});
+
+// SLOW(>=2s): readings.
+test("zz readings of the head's More @webkit", async ({ browserName, page }) => {
+  const { id, key } = await seedQuestion();
+  const look = async (what: string, act: () => Promise<unknown>) => {
+    await act();
+    const menu = page.getByRole("menu", { name: /^More/ });
+    await expect(menu).toBeVisible();
+    const value = await page.evaluate(() => {
+      const more = document.querySelector('[data-ask-more][aria-expanded="true"]');
+      const menu = [...document.querySelectorAll('[role="menu"]')].find((m) => m.checkVisibility());
+      if (more == null || menu == null) return null;
+      const r = (e: Element) => {
+        const b = e.getBoundingClientRect();
+        return [b.left, b.top, b.width, b.height].map((n) => Math.round(n * 10) / 10);
+      };
+      const look = (e: Element) => {
+        const c = getComputedStyle(e);
+        return [c.fontSize, c.fontWeight, c.color, c.backgroundColor, c.borderRadius, c.boxShadow.slice(0, 60)];
+      };
+      const scroll = [innerWidth, innerHeight];
+      return {
+        menu: [r(menu), look(menu)],
+        more: [r(more), look(more)],
+        rows: [...menu.querySelectorAll('[role^="menuitem"]')]
+          .filter((e) => e.checkVisibility())
+          .map((e) => [e.getAttribute("aria-label") ?? e.textContent, r(e), look(e).slice(0, 3)]),
+        scroll,
+      };
+    });
+    console.log(`READING ${JSON.stringify({ value, what: `${browserName} ${what}` })}`);
+  };
+  for (const width of [1440, 1024, 390]) {
+    const card = await openCard(page, width, id);
+    const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+    await look(`inbox ${width}`, () => more.click());
+    await page.keyboard.press("Escape");
+    await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
+    const tab = page
+      .locator(`article[data-ask-card="${id}"]`)
+      .filter({ visible: true })
+      .locator("[data-ask-more]");
+    await look(`threads ${width}`, () => tab.click());
+    await page.keyboard.press("Escape");
+  }
+});
 
 // SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed under its focused control.
 test("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
@@ -623,7 +703,7 @@ test("a window that narrows until Assign to me moves into More gives More the fo
   await expect(inHead, "the head has no room for the button").toHaveCount(0);
   await expect(more, "the focus follows Assign to me to More").toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(head.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
+  await expect(page.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
 });
 
 // SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
@@ -647,7 +727,7 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
   await expect(more, "the focus follows Pin to More").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    head.getByRole("menuitem", { exact: true, name: "Pin" }),
+    page.getByRole("menuitem", { exact: true, name: "Pin" }),
     "Pin is a row of More"
   ).toBeVisible();
 });
@@ -843,7 +923,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
     } else {
       const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
       await more.click();
-      await card.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
+      await page.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
     }
     await expectWholeReason(card, at, reason);
     await expectNoteOverTheHead(page, card, at, still);
