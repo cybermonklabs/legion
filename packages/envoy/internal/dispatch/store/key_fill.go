@@ -66,17 +66,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 				add(parent.Table)
 			}
 		}
-		for _, parent := range table.edges() {
-			if !later(parent.Table) {
-				add(parent.Table)
-			}
-		}
-		if name == "search_opened_hits" {
-			add("search_records")
-		}
-		for _, twin := range []string{table.WriterFactsFrom, table.ErrorAuthorFrom} {
-			if twin != "" {
-				add(twin)
+		for _, source := range l.takesKeysFrom(name) {
+			if !later(source) {
+				add(source)
 			}
 		}
 		if receipt, written := errorReceipts[name]; written {
@@ -571,10 +563,17 @@ func (l RowSecurityList) changeStamps(source, name string) bool {
 	return slices.ContainsFunc(l[source].Changes, func(changed RowSecurityParent) bool { return changed.Table == name })
 }
 
+// takesKeysFrom are the tables that are filled before this one, and without which it is left out of a round: a row written
+// before its source has keys gets none, so a walk would find and write it again without end.
 func (l RowSecurityList) takesKeysFrom(name string) []string {
 	var tables []string
 	for _, edge := range l[name].edges() {
 		tables = append(tables, edge.Table)
+	}
+	for _, twin := range []string{l[name].WriterFactsFrom, l[name].ErrorAuthorFrom} {
+		if twin != "" {
+			tables = append(tables, twin)
+		}
 	}
 	if l[name].Writer || l[name].Recipient != "" || name == "search_records" {
 		tables = append(tables, "agent_sessions")
