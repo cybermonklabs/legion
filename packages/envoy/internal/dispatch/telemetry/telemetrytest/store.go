@@ -155,9 +155,6 @@ func Start(t testing.TB, options Options) *Store {
 	if natsURL == "" || clickHouse == "" && !replicated {
 		t.Fatal(noServers)
 	}
-	// Count the store before the first change to the servers, so that a test that goes on from a
-	// store an earlier test left (Continue) sees that this one took the servers even if it fails
-	// part way.
 	storesStarted.Add(1)
 	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
 	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops

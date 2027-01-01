@@ -15,7 +15,7 @@
 ["TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded"]	300
 ["TestACheckReportNamesNoStepToReturnTo"]	300
 ["TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused"]	300
-["TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded"]	300
+["TestACheckReportOfAPendingWithAWakeIsRefusedAndTheSameReportWithoutOneIsRecorded"]	300
 ["TestACheckReportOfAReplacedChecksLookIsRefused"]	300
 ["TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies"]	300
 ["TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants"]	300
@@ -147,7 +147,6 @@
 ["TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor"]	300
 ["TestARestartRefusedAfterTheForgetAnswersTheRefusal"]	300
 ["TestARestartThatFailsAfterTheForgetStaysAFailure"]	300
-["TestARetiredClaimsRefusalNamesTheBootTokenOperation"]	300
 ["TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry"]	300
 ["TestARetroReportWithNoRatingIsTaken"]	300
 ["TestARetryOfAFailedArchitectAnswersWhileItsStartRuns"]	300
@@ -407,7 +406,6 @@
 ["TestReleasedContractsGolden"]	300
 ["TestReplacedSessionLeavesAnotherAgentsSessionUnhanded"]	300
 ["TestReportDefectAnswersEachCase"]	300
-["TestRepositoryVisibilityRequiresCurrentLaunch"]	300
 ["TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch"]	300
 ["TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory"]	300
 ["TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree"]	300
@@ -424,7 +422,6 @@
 ["TestSettingsOfNamesAProjectsExperiments"]	300
 ["TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn"]	300
 ["TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet"]	300
-["TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone"]	300
 ["TestSettingsOfServesTheListedModels"]	300
 ["TestSettingsOfTheHooksNamesEachHookAndNoWords"]	300
 ["TestSettingsOfTheSandboxShowsEachMember"]	300

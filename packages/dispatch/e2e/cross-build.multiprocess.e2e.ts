@@ -1523,7 +1523,7 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
     })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
-    const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
+    const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
       headers: pinnedTo(process),
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);

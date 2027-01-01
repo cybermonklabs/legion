@@ -140,7 +140,7 @@ func TestDeclaredBinaryChild(t *testing.T) {
 	if os.Getenv(declaredChild) == "" {
 		t.Skip("runs only as the declared test executable of the declared fault tests")
 	}
-	if filepath.Base(os.Args[0]) == "fault.test" {
+	if filepath.Base(os.Args[0]) != "checks.test" {
 		t.Fatal("planted model disagreement")
 	}
 }
@@ -192,7 +192,7 @@ func declaredFaultFixture(t *testing.T, declaration map[string]any) (*session, m
 	if err := os.MkdirAll(runfiles, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, target := range map[string]string{"checks.test": exe, "fault.test": exe, "test2json": test2jsonPath(t)} {
+	for name, target := range map[string]string{"checks.test": exe, "fault.test": exe, "other.test": exe, "test2json": test2jsonPath(t)} {
 		if err := os.Symlink(target, filepath.Join(runfiles, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -225,19 +225,31 @@ func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, ran := declaredFaultFixture(t, goTestDeclaration(map[string]string{"break-agreement": tc.binary}))
+			file(t, s.work, "_main/wrapper.sh", "#!/bin/sh\nexec \"$@\"\n")
+			s.env["LEGION_MODELS_GO_EXEC"] = "_main/wrapper.sh"
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
 			s.model(t.Context(), selected(m, "go-tests"), nil)
 			rows := s.results.Rows
 			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
 				rows[1].Verdict.Status != tc.fault || s.results.ExitCode() != tc.exit {
 				t.Fatalf("rows %+v, exit %d, want the unpatched PASS, the fault %s and exit %d", rows, s.results.ExitCode(), tc.fault, tc.exit)
 			}
-			command := func(binary string) []string {
-				return []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage, filepath.Join(s.work, binary),
-					"-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=^TestDeclaredBinaryChild$"}
+			command := func(executable ...string) []string {
+				args := []string{filepath.Join(s.work, "_main/test2json"), "-t", "-p", goPackage}
+				for _, path := range executable {
+					args = append(args, filepath.Join(s.work, path))
+				}
+				return append(args, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run=^TestDeclaredBinaryChild$")
 			}
-			if len(*ran) != 2 || !slices.Equal((*ran)[0].Args, command("_main/checks.test")) || !slices.Equal((*ran)[1].Args, command(tc.binary)) ||
-				(*ran)[1].Dir != filepath.Join(s.Root, "mod/checks") {
-				t.Fatalf("ran %+v, want the unpatched executable and then %v in %s", *ran, command(tc.binary), filepath.Join(s.Root, "mod/checks"))
+			if len(*ran) != 2 || !slices.Equal((*ran)[0].Args, command("_main/wrapper.sh", "_main/checks.test")) ||
+				!slices.Equal((*ran)[1].Args, command(tc.binary)) || (*ran)[1].Dir != filepath.Join(s.Root, "mod/checks") {
+				t.Fatalf("ran %+v, want the unpatched executable in the case wrapper and then %v, without it, in %s", *ran, command(tc.binary), filepath.Join(s.Root, "mod/checks"))
+			}
+			alone := s.goFault(t.Context(), m, m.Faults[0], m.GoTests[0], "", "", m.Depths["ci"], rows[0])
+			starts := strings.Count(strings.Join(s.results.GoEvents, "\n"), `"Action":"start"`)
+			if len(*ran) != 3 || len(alone) != 1 || alone[0].Verdict.Status != tc.fault || starts != 1 {
+				t.Fatalf("with the fault checked again outside the model's lanes, %d commands ran, the check answered %+v and the report holds the events of %d test runs; want 3, the fault %s and the unpatched run's alone",
+					len(*ran), alone, starts, tc.fault)
 			}
 		})
 	}
@@ -396,7 +408,7 @@ func TestDeclaredFaultsRefuseAGoFaultTheyLeaveOut(t *testing.T) {
 	}{
 		{"a Go fault the object leaves out", map[string]string{"break-agreement": "_main/fault.test"}, leftOut("break-other")},
 		{"an empty object", map[string]string{}, leftOut("break-agreement")},
-		{"control: the object maps every Go fault", map[string]string{"break-agreement": "_main/fault.test", "break-other": "_main/fault.test"}, ""},
+		{"control: the object maps every Go fault", map[string]string{"break-agreement": "_main/fault.test", "break-other": "_main/other.test"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, ran := declaredFaultFixture(t, goTestDeclaration(tc.faults))
@@ -415,6 +427,75 @@ func TestDeclaredFaultsRefuseAGoFaultTheyLeaveOut(t *testing.T) {
 				t.Fatalf("ran %+v, rows %+v, want no command, agrees NORESULT with detail %q and each fault NORESULT", *ran, rows, tc.detail)
 			}
 		})
+	}
+}
+
+func TestDeclaredFaultsRefuseTwoFaultsOfOneExecutable(t *testing.T) {
+	t.Parallel()
+	const shared = `MODELS_GO_TEST_BINARY maps the faults "break-agreement" and "break-other" to one test executable, _main/fault.test, which is built from the patch of one of them at most`
+	for _, tc := range []struct{ name, other string }{
+		{"one path", "_main/fault.test"},
+		{"one path written two ways", "_main/./fault.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, ran := declaredFaultFixture(t, goTestDeclaration(map[string]string{"break-agreement": "_main/fault.test", "break-other": tc.other}))
+			m = withOtherGoFault(t, s, m)
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(*ran) != 0 || len(rows) != 3 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != shared ||
+				rows[1].Verdict.Detail != unpatched || rows[2].Verdict.Detail != unpatched || s.results.ExitCode() != 1 {
+				t.Fatalf("ran %+v, rows %+v, want no command, agrees NORESULT with detail %q and each fault NORESULT", *ran, rows, shared)
+			}
+		})
+	}
+}
+
+func TestDeclaredFaultsAreCheckedAgainstThePropertiesARunLeavesOut(t *testing.T) {
+	t.Parallel()
+	both := map[string]string{"break-agreement": "_main/fault.test", "break-other": "_main/other.test"}
+	leftOut := `MODELS_GO_TEST_BINARY has a faults object that leaves out the fault "break-other", on a property that a Go test of the package checks checks, so that fault would build its patched tree within the step's deadline`
+	for _, run := range []struct {
+		name               string
+		depths, properties []string
+	}{
+		{"--property leaves it out", nil, []string{"agrees"}},
+		{"the depth leaves it out", []string{"deep"}, nil},
+	} {
+		for _, tc := range []struct {
+			name   string
+			faults map[string]string
+			detail string
+		}{
+			{"the object maps its fault", both, ""},
+			{"the object leaves out its fault", map[string]string{"break-agreement": "_main/fault.test"}, leftOut},
+		} {
+			t.Run(run.name+"/"+tc.name, func(t *testing.T) {
+				s, m, ran := declaredFaultFixture(t, goTestDeclaration(tc.faults))
+				m = withOtherGoFault(t, s, m)
+				m.Properties = append(m.Properties, manifest.Property{Name: "alsoAgrees", Kind: "hold", GoTest: "comparison", Depths: run.depths})
+				m.Faults[1].Violates = "alsoAgrees"
+				models, err := selection.Select(t.Context(), s.Root, []manifest.Model{m},
+					selection.Options{Models: []string{m.ID}, Properties: run.properties, Depth: "ci", Stages: []string{"go-tests"}, Jobs: 1}, nil, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.model(t.Context(), models[0], nil)
+				rows := s.results.Rows
+				if len(rows) != 2 || rows[0].Property != "agrees" || rows[1].Fault != "break-agreement" {
+					t.Fatalf("rows %+v, want agrees and its fault alone", rows)
+				}
+				if tc.detail == "" {
+					if len(*ran) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Verdict.Status != verdict.Pass || s.results.ExitCode() != 0 {
+						t.Fatalf("ran %+v, rows %+v, want two declared runs, the unpatched PASS and the fault caught", *ran, rows)
+					}
+					return
+				}
+				if len(*ran) != 0 || rows[0].Verdict.Status != verdict.NoResult || rows[0].Verdict.Detail != tc.detail ||
+					rows[1].Verdict.Detail != unpatched || s.results.ExitCode() != 1 {
+					t.Fatalf("ran %+v, rows %+v, want no command, agrees NORESULT with detail %q and its fault NORESULT", *ran, rows, tc.detail)
+				}
+			})
+		}
 	}
 }
 
@@ -510,15 +591,10 @@ func TestDeclaredFaultsAreRefusedForAGoTestThatBuildsFromSource(t *testing.T) {
 func TestAMalformedDeclarationRefusesATaggedGoTest(t *testing.T) {
 	s, m, _ := declaredFaultFixture(t, goTestDeclaration(nil))
 	m.GoTests[0].Tags = []string{"linux_model"}
-	const malformed = `{"model":"fixture"`
-	s.env["MODELS_GO_TEST_BINARY"] = malformed
-	undecodable := json.Unmarshal([]byte(malformed), new(declaredGoTest))
-	if undecodable == nil {
-		t.Fatalf("%s decodes, want a declaration that does not", malformed)
-	}
+	s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture"`
 	runs := answerSourceBuilds(t, s)
 	s.model(t.Context(), selected(m, "go-tests"), nil)
-	checkDeclaredFaultRows(t, s, runs, "MODELS_GO_TEST_BINARY: "+undecodable.Error(), 0, 0)
+	checkDeclaredFaultRows(t, s, runs, "MODELS_GO_TEST_BINARY: unexpected end of JSON input", 0, 0)
 }
 
 func TestDeclaredGoTestBinaryRunsOnlyForTheTagsItWasBuiltWith(t *testing.T) {
@@ -878,16 +954,6 @@ func scriptedFaults(t *testing.T, count int) (Runner, selection.Model, *bytes.Bu
 
 var refused = checker.Output{Text: "\n  main\n    1) refusedTest failed after 1 test(s)\n\n  1 failed\n", Code: 1}
 
-func resultRows(printed string) []string {
-	var rows []string
-	for line := range strings.Lines(printed) {
-		if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
-			rows = append(rows, line)
-		}
-	}
-	return rows
-}
-
 func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 	const undecided = "NORESULT fixture mutex fault planted-0 test: unpatched tests did not pass: model/model.qnt"
 	for _, tc := range []struct {
@@ -941,7 +1007,13 @@ func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 					t.Errorf("status = %d, want %d, err = %v", status, tc.status, err)
 				}
 			})
-			if rows := resultRows(stdout.String()); !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
+			var rows []string
+			for line := range strings.Lines(stdout.String()) {
+				if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
+					rows = append(rows, line)
+				}
+			}
+			if !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
 				t.Errorf("rows = %q, want %q", rows, tc.want)
 			}
 		})
