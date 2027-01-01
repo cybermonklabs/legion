@@ -103,7 +103,8 @@ func TestNoPayloadGivesAnArmToAnEventMayAdmitArmTurnsAway(t *testing.T) {
 	const id = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	full := recipients.Payload{
 		ID: id, AskID: id, ReplyTo: id, InReplyTo: id, SessionID: "probe-session", ArtifactID: id,
-		AnchorArtifactID: id, NamedTargets: []string{"session:probe-party", "role:probe-role"},
+		PreviousSessionID: "probe-previous-session",
+		AnchorArtifactID:  id, NamedTargets: []string{"session:probe-party", "role:probe-role"},
 		PreviousClaimant: "probe-previous", Mentions: true, Under: "dispatch://PP-1", NodeAuthors: []string{"probe-node-author"},
 	}
 	for _, eventType := range contracts.DispatchEventTypes {

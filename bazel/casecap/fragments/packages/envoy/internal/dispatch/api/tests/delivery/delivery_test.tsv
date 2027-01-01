@@ -117,7 +117,6 @@
 ["TestMergeBotRankAnswersTheInputsCompareRankOrdersBy"]	300
 ["TestMergeBotShadowAStageDayIsNoPrintOnlyDay"]	300
 ["TestMergeBotStageAcceptanceRefusalStaysAReadinessReason"]	300
-["TestMergeBotStagingAndTreeChecksRefuseInvalidReads"]	300
 ["TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay"]	300
 ["TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList"]	300
 ["TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay"]	300
@@ -132,8 +131,6 @@
 ["TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold"]	300
 ["TestMergeBotTellerQuotesUntrustedEvidence"]	300
 ["TestMergeBotTellerRollsBackAQueuedCommentFailure"]	300
-["TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay"]	300
-["TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent"]	300
 ["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]	300
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
