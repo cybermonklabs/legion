@@ -178,8 +178,10 @@ A required `Dispatch verification` passes only with a passing run from Dispatch'
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
-The bot omits only `merge-bot` from its own App, and only for admission. The required check still
-applies to the merge. A stale or incomplete observation does not admit a candidate.
+The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
+window posts it with, and only for admission; the window's readiness omits them the same way, so a
+held pull request's own failed `merge-window` run does not make it unready. Both required checks
+still apply to the merge. A stale or incomplete observation does not admit a candidate.
 
 In every mode but off, the window publishes a verdict for each open pull request, draft or not.
 A draft holds nobody, and the window never admits it.
