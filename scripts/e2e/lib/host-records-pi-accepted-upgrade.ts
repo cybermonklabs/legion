@@ -10,8 +10,6 @@ import { piEntries, piRecords, piRows, piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { DeadlineError, type Json, Refusal, record, rowText, until } from "./host-records-runtime";
 
-const BASE = "06f2ab4dcf8e55502d9f8d943893a9fb95f4332f";
-const BASE_PIN = "18.18.6-sami.20261229-194819";
 const ATTEMPT = "envoy-dispatch-handled-attempt";
 const TAKEN = "envoy-dispatch-message-taken";
 const COMMAND = "envoy-dispatch-command-receipt";
@@ -269,7 +267,7 @@ async function cut(run: Run): Promise<Cut> {
     if (stoppedAt - ask.at >= 10_000)
       missed.push("old Pi's 10-second acceptance wait had already ended before SIGSTOP");
     writeJson(join(dir, "accepted-before-note.json"), {
-      complete: false, base: BASE, basePin: BASE_PIN, ...sent, before, stoppedAt, processes,
+      complete: false, base: scenarios.selection.base, basePin: scenarios.rig.baseOmpPin, ...sent, before, stoppedAt, processes,
       gateHeld: "answers-accepts-late", frozen, missed,
     });
   } finally {
@@ -283,7 +281,7 @@ async function cut(run: Run): Promise<Cut> {
   if (processesOf(host).length !== 0) missed.push("an old process remains alive");
   if (frozen.journalPath !== killed.journalPath) missed.push("the real journal path changed at the cut");
   writeJson(join(dir, "accepted-before-note.json"), {
-    complete: missed.length === 0, base: BASE, basePin: BASE_PIN, ...sent, before,
+    complete: missed.length === 0, base: scenarios.selection.base, basePin: scenarios.rig.baseOmpPin, ...sent, before,
     stoppedAt, killedAt, processes, gateHeldUntilAfter: killedAt,
     frozen, killed, missed, fabricatedJournalState: false,
   });
@@ -433,6 +431,8 @@ async function upgraded(run: Run, sent: Cut): Promise<ModeResult> {
   };
   await scenarios.changeBuild(host, next);
   const state = await host.state();
+  premise(String(state.omp).includes(scenarios.rig.ompPin.split("-")[0]!),
+    `The upgraded session does not run on the head's Oh My Pi: ${state.omp}`);
   assert.equal(state.session, host.id, "The upgrade opened another session");
   assert.notEqual(state.pid, sent.oldPid, "The upgrade did not start a new Pi process");
   await step("settlement", async () => {
@@ -493,13 +493,16 @@ async function inMode(scenarios: PiScenarios, dir: string, storage: Storage, kin
     try {
       await host.start(false, scenarios.rig.basePlugin);
       writeJson(join(dir, "old-release.json"), {
-        base: BASE, basePin: BASE_PIN, rigPin: scenarios.rig.ompPin,
+        base: scenarios.selection.base, basePin: scenarios.rig.baseOmpPin, rigPin: scenarios.rig.ompPin,
         plugin: scenarios.rig.basePlugin,
         pluginSha256: createHash("sha256").update(readFileSync(scenarios.rig.basePlugin!)).digest("hex"),
-        program: scenarios.rig.omp,
-        programSha256: createHash("sha256").update(readFileSync(scenarios.rig.omp)).digest("hex"),
+        program: scenarios.rig.baseOmp,
+        programSha256: createHash("sha256").update(readFileSync(scenarios.rig.baseOmp!)).digest("hex"),
         launch: host.launch(false, scenarios.rig.basePlugin), state: await host.state(),
       });
+      const { omp } = await host.state();
+      premise(String(omp).includes(scenarios.rig.baseOmpPin!.split("-")[0]!),
+        `The old session does not run on the base's Oh My Pi: ${omp}`);
       await warmUp(run);
       sent = await cut(run);
     } catch (error) {
@@ -527,13 +530,11 @@ async function inMode(scenarios: PiScenarios, dir: string, storage: Storage, kin
 
 /** Each mode creates a fresh real old-release conversation; no journal or Dispatch row is seeded or rewritten. */
 export async function piAcceptedUpgrade(scenarios: PiScenarios, dir: string, storage: Storage, kind: Kind): Promise<void> {
-  premise(scenarios.selection.placement === "local" && scenarios.rig.basePlugin && scenarios.selection.base === BASE,
-    `Pi accepted-upgrade requires local placement and --base ${BASE}`);
+  premise(scenarios.selection.placement === "local" && scenarios.rig.basePlugin && scenarios.rig.baseOmp,
+    "Pi accepted-upgrade requires local placement, --base and HOST_RECORDS_BASE_OMP=own");
   const sourcePin = readFileSync(join(scenarios.rig.work, "base-source", ".omp-pin"), "utf8").trim();
-  premise(sourcePin === `github:cybermonklabs/oh-my-pi@${BASE_PIN}`,
-    `The unpacked actual-main tree names another Oh My Pi pin: ${sourcePin}`);
-  premise(`github:cybermonklabs/oh-my-pi@${scenarios.rig.ompPin}` === sourcePin,
-    `The old-release cut requires actual main's Oh My Pi ${BASE_PIN}; the rig is ${scenarios.rig.ompPin}`);
+  premise(sourcePin === `github:cybermonklabs/oh-my-pi@${scenarios.rig.baseOmpPin}`,
+    `The old plugin does not run on the Oh My Pi that its own tree pins: ${sourcePin}`);
   const results: ({ mode: Mode; error?: unknown } & Partial<ModeResult>)[] = [];
   for (const mode of ["steer", "aside"] as const) {
     try { results.push({ mode, ...await inMode(scenarios, join(dir, mode), storage, kind, mode) }); }

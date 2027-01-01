@@ -33,7 +33,15 @@ import {
   writeJsonlFile,
 } from "./host-records-runtime";
 
-export type PiRig = Rig & { omp: string; natives: string; ompPin: string };
+export type PiRig = Rig & {
+  omp: string;
+  natives: string;
+  ompPin: string;
+  /** The Oh My Pi that the base's own tree pins. The base's plugin runs on it where it is there. */
+  baseOmp?: string;
+  baseNatives?: string;
+  baseOmpPin?: string;
+};
 export type PiStart = {
   storage?: "file" | "sql";
   environment?: Readonly<Record<string, string>>;
@@ -84,8 +92,13 @@ export class PiHost extends Host {
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
-    const { omp, natives, ompPin } = this.rig;
+    const { baseOmp, baseNatives, baseOmpPin, basePlugin } = this.rig;
+    const { omp, natives, ompPin } =
+      plugin === basePlugin && baseOmp !== undefined
+        ? { omp: baseOmp, natives: baseNatives!, ompPin: baseOmpPin! }
+        : this.rig;
     const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
+    record(join(this.dir, "launched-with.jsonl"), { at: Date.now(), resume, plugin, omp, ompPin });
     return {
       session: this.id,
       run: this.run,
