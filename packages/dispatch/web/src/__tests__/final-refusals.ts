@@ -22,6 +22,7 @@ export const FINAL_REFUSALS: readonly {
       [413, "CAP_EXCEEDED"],
       [400, "INVALID_ANSWER"],
       [400, "INVALID_ASK_BLOCK"],
+      [400, "INVALID_INPUT"],
       [400, "INVALID_MARKDOWN"],
       [400, "INVALID_OP"],
       [403, "NOT_ANSWERER"],

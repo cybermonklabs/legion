@@ -3763,6 +3763,7 @@ interface HeaderWrite {
   readonly field: string;
   readonly line: string;
   readonly method: string;
+  readonly refusal: string;
   readonly write: () => Promise<void>;
 }
 
@@ -3774,6 +3775,7 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
       field: "pinned",
       line: "the pin's",
       method: "PATCH",
+      refusal: "INVALID_STATE",
       write: async () => {
         await actionsControl(page).focus();
         await page.keyboard.press("Enter");
@@ -3788,6 +3790,7 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
       field: "title",
       line: "the issue's",
       method: "PATCH",
+      refusal: "INVALID_ISSUE",
       write: async () => {
         await editTitleButton(page).focus();
         await page.keyboard.press("e");
@@ -3800,9 +3803,9 @@ function headerWrites(page: Page, key: string): readonly HeaderWrite[] {
   ];
 }
 
-function refuseWrite(route: Route): Promise<void> {
+function refuseWrite(route: Route, refusal: string): Promise<void> {
   return route.fulfill({
-    body: JSON.stringify({ code: "INVALID_INPUT", error: "Dispatch refused the write" }),
+    body: JSON.stringify({ code: refusal, error: "Dispatch refused the write" }),
     contentType: "application/json",
     status: 400,
   });
@@ -3815,7 +3818,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
     const header = issueHeader(page);
-    for (const { address, line, method, write } of headerWrites(page, key)) {
+    for (const { address, line, method, refusal, write } of headerWrites(page, key)) {
       await gotoIssue(page, `/issues/${key}/conversation`);
       await expectOpeningLanded(page);
       await expectHeaderDrawn(page);
@@ -3828,7 +3831,7 @@ test("a keyboard Retry of a refused write keeps the focus in the header", async 
           return;
         }
         if (refusing) {
-          await refuseWrite(route);
+          await refuseWrite(route, refusal);
           return;
         }
         retried.resolve();
@@ -3876,7 +3879,7 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    for (const { address, field, line, method, write } of headerWrites(page, key)) {
+    for (const { address, field, line, method, refusal, write } of headerWrites(page, key)) {
       let refusing = true;
       let sentAgain = 0;
       await page.route(address, async (route) => {
@@ -3885,7 +3888,7 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
           request.method() === method &&
           field in (address === MARKS_ROUTE ? markFields(request) : request.postDataJSON());
         if (ours && refusing) {
-          await refuseWrite(route);
+          await refuseWrite(route, refusal);
           return;
         }
         if (ours) sentAgain += 1;

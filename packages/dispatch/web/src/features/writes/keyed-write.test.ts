@@ -6,11 +6,13 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
+import { markRefusalBody } from "../../__tests__/mark-refusals";
 import {
   ApiError,
   agentStateRequest,
   agreementRequest,
   askSnoozeRequest,
+  createApiClient,
   documentReadRequest,
   issueStateRequest,
   markItemsRequest,
@@ -26,6 +28,7 @@ import {
   MAX_BACKOFF_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
+  retryCanHelp,
   retryNote,
   SendExpiredError,
   SendInterruptedError,
@@ -146,6 +149,51 @@ async function verdictAfter(
     jest.useRealTimers();
   }
 }
+
+const snooze = askSnoozeRequest("ask-1", "2026-10-11T00:00:00Z");
+
+test.each([
+  [snooze, 400, "Bad Request", "SNOOZE_INPUT", "snoozed_until must be in the future", false],
+  [snooze, 400, "Bad Request", "INVALID_INPUT", "snoozed_until must be in the future", false],
+  [
+    agreementRequest(41, true),
+    409,
+    "Conflict",
+    "ANSWER_NOT_CURRENT",
+    "the answer event 41 records is no longer the answer of ask ask-1",
+    false,
+  ],
+  [
+    agreementRequest(41, true),
+    404,
+    "Not Found",
+    "ANSWER_NOT_FOUND",
+    "no answer has the id 41",
+    true,
+  ],
+  [snooze, 404, "Not Found", "ASK_NOT_FOUND", "no ask has the id ask-1", true],
+  [
+    documentReadRequest("doc-1", 3),
+    410,
+    "Gone",
+    "ARTIFACT_DELETED",
+    "the artifact with the id doc-1 was deleted",
+    true,
+  ],
+] as const)(
+  "the refusal of a mark %# with %i %s %s: %s, and whether a Retry can help is %p",
+  async (request, status, title, code, error, helps) => {
+    const client = createApiClient(async () =>
+      Response.json(markRefusalBody(status, title, code, error), {
+        headers: { "content-type": "application/problem+json" },
+        status,
+      })
+    );
+    const refusal = await client.send(request, { key: V7_KEY }).catch((thrown: unknown) => thrown);
+    expect(refusal).toMatchObject({ code, message: error, status });
+    expect(retryCanHelp(refusal)).toBe(helps);
+  }
+);
 
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
   const badInput = () =>

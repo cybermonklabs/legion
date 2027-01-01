@@ -2,7 +2,7 @@ import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { ApiError, agentStateRequest } from "../../api/client";
+import { agentStateRequest, apiErrorCodeIn } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserAgentState, UserAgentStates } from "../../api/types";
@@ -53,8 +53,14 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
   return pinned ? { ...rest, pinned_at: at } : rest;
 }
 
+const PIN_FAULTS: ReadonlySet<string> = new Set(["INVALID_INPUT", "INVALID_STATE"]);
+
+/**
+ * These codes name a fault and not the member that holds it. The request of a pin is one item whose kind and `pinned`
+ * the page fixes, so the fault can only be in the session's id.
+ */
 function cannotBeMarked(refusal: unknown): boolean {
-  return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
+  return apiErrorCodeIn(refusal, PIN_FAULTS);
 }
 
 const unaskedPinWrite = defineWriteKind<null>({
