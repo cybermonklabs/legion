@@ -1303,6 +1303,7 @@ func TestAClosedRootReadmitsFromItsListedTodoAcrossAHistoryGap(t *testing.T) {
 		{"whole: in_progress, todo, edit, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(6, "todo", "title"), move(7, "todo", "title")}, 7, 5},
 		{"gap: in_progress, todo, -, edit", []json.RawMessage{closed, move(4, "in_progress"), move(5, "todo"), move(7, "todo", "title")}, 7, 5},
 		{"gap: -, backlog, todo", []json.RawMessage{closed, move(5, "backlog"), move(6, "todo")}, 6, 6},
+		{"gap at cursor: reopen, in_progress, todo", []json.RawMessage{move(4, "todo", "status", "closed_at"), move(5, "in_progress"), move(6, "todo")}, 6, 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1416,9 +1417,22 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-541"
 	const filler = "LEGION-543"
-	for _, verified := range []bool{false, true} {
+	for _, tc := range []struct {
+		verified bool
+		history  string
+	}{
+		{},
+		{verified: true},
+		{history: "edit_after_todo"},
+		{history: "progress_before_stop"},
+	} {
+		verified := tc.verified
 		for _, queued := range []bool{false, true} {
-			t.Run(fmt.Sprintf("verified=%t/queued=%t", verified, queued), func(t *testing.T) {
+			name := fmt.Sprintf("verified=%t/queued=%t", verified, queued)
+			if tc.history != "" {
+				name += "/" + tc.history
+			}
+			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				r := newXPRig(t, xpShape{})
 				board := listedLinkedRootBoard{r.board}
@@ -1516,15 +1530,29 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 					t.Fatalf("premise: the root has not recorded its close at revision 2: %+v", before)
 				}
 				first := showRoot("todo", "issue.updated", gcPerson, []string{"status", "closed_at"}, map[string]any{"closed_at": nil})
+				noticeSeq, progressSeq := int64(4), int64(5)
+				var progress intake.IssueHint
+				if tc.history == "progress_before_stop" {
+					progress = showRoot("in_progress", "issue.updated", gcPerson, []string{"status"}, nil)
+					noticeSeq, progressSeq = 5, 4
+				}
 				r.board.setStatus(parent, "backlog")
 				park := r.board.store(parent, "issue.updated", gcPerson, map[string]any{"key": parent, "title": parent, "rank": "A", "resolved_repo": gcRepo,
 					"status": "backlog", "labels": []string{dispatch.LegionLabel}, "changed": []string{"status"}, "parent": nil, "ancestors": []string{}})
 				notice := r.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": parent, "by_seq": park.Revision, "cause": "backlog"})
-				progress := showRoot("in_progress", "issue.updated", gcPerson, []string{"status"}, nil)
+				if tc.history != "progress_before_stop" {
+					progress = showRoot("in_progress", "issue.updated", gcPerson, []string{"status"}, nil)
+				}
 				last := showRoot("todo", "issue.updated", gcPerson, []string{"status"}, nil)
-				if first.Revision != 3 || notice.Revision != 4 || progress.Revision != 5 || last.Revision != 6 {
-					t.Fatalf("premise: root events occupy revisions %d, %d, %d and %d, want 3, 4, 5 and 6",
-						first.Revision, notice.Revision, progress.Revision, last.Revision)
+				if first.Revision != 3 || notice.Revision != noticeSeq || progress.Revision != progressSeq || last.Revision != 6 {
+					t.Fatalf("premise: root events occupy revisions %d, %d, %d and %d, want 3, %d, %d and 6",
+						first.Revision, notice.Revision, progress.Revision, last.Revision, noticeSeq, progressSeq)
+				}
+				if tc.history == "edit_after_todo" {
+					edit := showRoot("todo", "issue.updated", gcPerson, []string{"title"}, map[string]any{"title": "A new title"})
+					if edit.Revision != 7 {
+						t.Fatalf("premise: latest title edit at revision %d, want 7", edit.Revision)
+					}
 				}
 				r.read(first)
 				settle()
