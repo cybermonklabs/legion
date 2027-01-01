@@ -2959,7 +2959,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-          'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
+          'scripts/e2e/lib/tmux-proof.sh:525: "$@": its name may be `source`: the arguments here are not known',
+          'scripts/e2e/lib/tmux-proof.sh:326: "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \\ --listener "http://127.0.0.1:$port_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl": its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
         ])
       );
