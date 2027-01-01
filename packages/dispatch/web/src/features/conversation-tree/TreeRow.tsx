@@ -34,6 +34,7 @@ import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
 import { NodeActor } from "./tree-names";
+import { type PointMark, pointLook } from "./tree-point";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
@@ -91,7 +92,7 @@ export interface TreeRowProps {
   readonly position: number;
   readonly siblings: number;
   readonly parentNode: string | null;
-  readonly here: boolean;
+  readonly here: PointMark | undefined;
   readonly answering: boolean;
   readonly asked: boolean;
   readonly menuOpen: boolean;
@@ -125,9 +126,6 @@ function answerShift(depth: number): CSSProperties {
     "--tree-answer-shift": `calc(var(--tree-step) * (min(${depth + 1}, var(--tree-cap)) - min(${depth}, var(--tree-cap))))`,
   } as CSSProperties;
 }
-
-/** The ring at the bullet of the row that the conversation stands on. */
-export const HERE_MARK = "shadow-[0_0_0_2px_var(--color-page-quiet)]";
 
 export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
@@ -517,6 +515,7 @@ function TreeRowView({
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
   useAnswersTap(words);
+  const point = pointLook(here);
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
@@ -550,7 +549,7 @@ function TreeRowView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
-      {...(here ? { "data-tree-here": "" } : {})}
+      {...point.row}
     >
       {hasChildren ? (
         // biome-ignore lint/plugin/native-control: the fold mark is an icon that takes no focus; the design Button takes only a string child
@@ -581,8 +580,8 @@ function TreeRowView({
           type="button"
         >
           <span
-            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
-            {...(here ? { "data-tree-here-mark": "" } : {})}
+            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${point.ring}`}
+            {...point.bullet}
           >
             <span
               className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
