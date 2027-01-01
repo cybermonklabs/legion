@@ -20,6 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -29,12 +30,12 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -71,6 +72,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",

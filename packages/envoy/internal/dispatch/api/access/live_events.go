@@ -383,7 +383,11 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	if person, judged := directConversationEventVisibleSQL(caller, &arguments); judged {
 		visible += ` and ` + person
 	}
-	rows, err := d.server.Deps.Store.Pool.Query(d.ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
+	ctx, pool := d.ctx, d.server.Deps.Store.Pool
+	if !seesAll {
+		ctx, pool = store.WithViewer(ctx, core.StoreViewerOf(d.viewer)), d.server.Deps.Requests.Pool
+	}
+	rows, err := pool.Query(ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
 		from unnest($1::bigint[], $2::timestamptz[]) as asked(id, created_at)
 		join events e on e.id = asked.id and e.created_at = asked.created_at
 	`, arguments...)
@@ -392,17 +396,26 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	}
 	var id int64
 	var seen bool
-	read, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+	judged := make([]int64, 0, len(asked))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+		judged = append(judged, id)
 		if !seen {
 			hidden = append(hidden, id)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
-	if read.RowsAffected() != int64(len(asked)) {
-		return nil, errSocketEventLogChanged
+	if len(judged) != len(asked) {
+		if !pool.IsRequest() {
+			return nil, errSocketEventLogChanged
+		}
+		slices.Sort(judged)
+		for _, id := range asked {
+			if _, found := slices.BinarySearch(judged, id); !found {
+				hidden = append(hidden, id)
+			}
+		}
 	}
 	slices.Sort(hidden)
 	return hidden, nil
