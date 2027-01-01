@@ -2506,16 +2506,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
-([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
-A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor: a build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
-A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
-Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
-Where you must, stop every process of this version first.
-Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
-Start the earlier build once they have succeeded.
+Each build from the rollback floor on reads the event log without that notification.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
