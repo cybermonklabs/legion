@@ -42,9 +42,7 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 	}
 	for _, step := range steps {
 		if run.CloseReads[step.Key] != nil {
-			if err := issuekit.Of(s).SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
-				return err
-			}
+			issuekit.Of(s).SettleIssueBeforeClose(run.Outliving, step.Key)
 		}
 	}
 	for _, step := range steps {
