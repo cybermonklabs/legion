@@ -504,6 +504,7 @@ describe("the review kind", () => {
         "export type Count = { [contributions.length]: true };\n" +
         "export type { contributions as Listed };\n" +
         "export { type contributions as Named };\n" +
+        "export interface Keyed {\n  [contributions.length]: true;\n}\n" +
         "export const other = { contributions: 1 };\n",
       "web/src/features/settings/settings.review.ts":
         `export const contributions = [${entry("four", "/settings")}];\n` +
