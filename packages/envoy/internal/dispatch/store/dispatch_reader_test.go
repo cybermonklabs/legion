@@ -413,6 +413,42 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 	return rows.Err()
 }
 
+// TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration: a migration that adds a column or a
+// table grants the read role the columns it may read. The read role dispatch_reader reads by
+// column, and only the columns a migration grants it by name
+// (20261224052013_dispatch_reader_columns); a deployment makes its operators' read-only login a
+// member. A column a migration adds, and a table or a view it makes, are unreadable to the role
+// until a migration grants them: write "grant select (<column>, ...) on <table> to
+// dispatch_reader;" in the migration that adds them. Grant no column that holds a credential, a
+// key, a token or its hash, and name it in dispatch_reader_test.go's dispatchReaderNeverRead; the
+// tests of that file whose names start with TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema
+// check withheld credentials and safe-column access in fresh and deployed-late migration order, and
+// with the cutover before a migration that has a lower number. Grant the role nothing else: no
+// table privilege, no write, no sequence, no default privilege and no membership. A table
+// privilege, a default privilege and a membership each reach a later column too.
+//
+// schema_migrations and index_build_declarations are the runner's tables, so the runner grants the
+// role their named columns after each run's migrations, also a run that applies none
+// (read_role.go). It grants only the columns it holds with grant option, so a migrating login that
+// neither owns a runner table nor holds its columns with grant option grants nothing on it, rather
+// than failing the run.
+//
+// The cutover grants the named columns of earlier migrations, and an approved later column where a
+// deployed database has it already. The later grant migrations grant the rest,
+// 20261226015608_dispatch_reader_task_run_starts, 20261227104800_dispatch_reader_run_report_columns
+// and 20261228233500_dispatch_reader_meaning_vector_columns among them, and no grants Job runs
+// after them. The newest baseline holds the cutover, so a fresh database, and a deployed one that
+// has run the cutover, run a migration that merges late, with a lower number than 20261224052013,
+// after the cutover, and the cutover grants nothing of what such a migration adds. So the migration
+// grants its columns itself where the role exists, as 20261223090100_event_recipients does, or a
+// later migration grants them. A deployed database that has not run the cutover runs such a
+// migration before it, and the cutover revokes the role's privileges on every table and sequence of
+// schema public, and its default privileges, before it grants its own columns, so there the
+// migration's columns stay readable only where the cutover names them or a later migration grants
+// them. A deployed database also keeps a column that only an earlier text of an edited migration
+// made, and a fresh database never shows it: grant it where it stands, and test the grant on a
+// database that holds the column. The cutover grants a table only where it stands, so a release
+// that first drops a table does not stop it.
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
