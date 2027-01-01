@@ -136,11 +136,12 @@ test("a count that goes keeps its room as an invisible pill that is not read, pr
     expect(documents.textContent).toBe("Documents");
     const kept = documents.querySelector("span");
     expect(kept).toHaveAttribute("aria-hidden", "true");
-    expect([...(kept?.classList ?? [])]).toEqual(
-      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
-    );
-    expect(kept).toHaveAttribute("data-kept", "12");
-    expect(kept?.querySelectorAll("*")).toHaveLength(0);
+    expect(kept).toHaveClass("invisible");
+    expect([...(kept?.firstElementChild?.classList ?? [])]).toEqual([
+      ...(shown?.classList ?? ["a pill"]),
+    ]);
+    expect(kept?.querySelector("[data-kept]")).toHaveAttribute("data-kept", "12");
+    expect(kept?.querySelectorAll("a, button, input, [tabindex]")).toHaveLength(0);
     await user.click(kept ?? documents);
     expect(documents).toHaveFocus();
 
