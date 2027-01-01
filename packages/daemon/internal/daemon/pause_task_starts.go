@@ -33,9 +33,9 @@ func (p *pausedTaskStarts) examinedAll() {
 
 // record writes what the reconcile found and returns its result. After a reconcile without a failure,
 // the rows are the issue's whole list. After a reconcile that checked every task and failed for some,
-// the rows of the failed tasks stay as an earlier read recorded them and every other row follows this
-// read: a task that Dispatch withdrew leaves the pause. A reconcile that stopped before it checked the
-// tasks changes nothing.
+// the rows of the failed tasks stay as an earlier read recorded them, also when this reconcile read a
+// task's start before its check failed, and every other row follows this read: a task that Dispatch
+// withdrew leaves the pause. A reconcile that stopped before it checked the tasks changes nothing.
 func (p *pausedTaskStarts) record(ctx context.Context, w *workflowRuntime, pause int64, issue string, result error) error {
 	switch {
 	case result == nil:

@@ -357,8 +357,9 @@ type PauseTaskStart struct {
 
 // ReplacePauseTaskStarts records all starts the issue's latest task reconcile found held by the
 // open pause. A repeat read of the same start keeps its row and waiting time. The rows of the kept
-// tasks, whose check failed in that reconcile, stay as an earlier read recorded them unless the
-// reconcile found them again; every other row the reconcile did not find is removed.
+// tasks, whose check failed in that reconcile, stay as an earlier read recorded them, also when the
+// reconcile read their start before the check failed; every other row the reconcile did not find is
+// removed.
 func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue string, starts []PauseTaskStart, kept []string, at time.Time) error {
 	tasks := make([]string, len(starts))
 	attempts := make([]string, len(starts))
@@ -379,11 +380,12 @@ func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue s
 		_, err = tx.Exec(ctx, `insert into project_pause_task_starts as previous (pause_id, issue, task, attempt, claim, since)
 			select $1, $2, start.task, start.attempt, start.claim, $6
 			from unnest($3::text[], $4::text[], $5::text[]) as start(task, attempt, claim)
+			where start.task <> all($7::text[])
 			on conflict (pause_id, issue, task) do update
 				set attempt = excluded.attempt, claim = excluded.claim,
 					since = case when previous.attempt = excluded.attempt then previous.since else excluded.since end
 			where (previous.attempt, previous.claim) is distinct from (excluded.attempt, excluded.claim)`,
-			pause, issue, tasks, attempts, claims, at)
+			pause, issue, tasks, attempts, claims, at, kept)
 		return err
 	})
 }
