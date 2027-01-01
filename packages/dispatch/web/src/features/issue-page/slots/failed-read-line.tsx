@@ -70,6 +70,7 @@ export function FailedReadLine({
     <div data-failed-read="" ref={line}>
       <QueryError
         alert={speaks}
+        callerMovesFocus
         failure={failure ?? next.failures}
         message={message}
         onRetry={onRetry}

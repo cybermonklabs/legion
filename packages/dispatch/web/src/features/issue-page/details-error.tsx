@@ -38,6 +38,7 @@ export function DetailsErrorLine({
   return (
     <QueryError
       {...line}
+      callerMovesFocus
       failure={failure}
       onRetry={
         onRetry &&

@@ -9,6 +9,7 @@ import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  callerMovesFocus?: boolean;
   children?: ReactNode;
   compact?: boolean;
   error?: unknown;
@@ -34,6 +35,7 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 export function QueryError({
   alert = true,
+  callerMovesFocus = false,
   children,
   compact = false,
   error,
@@ -82,7 +84,7 @@ export function QueryError({
               <Button
                 {...(onPage ? words?.pageChrome : undefined)}
                 aria-label={retryName}
-                onClick={onPage ? () => void onRetry() : readPress.onClick}
+                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
                 pending={retrying}
                 ref={retryRef}
                 refused={refused}
