@@ -350,6 +350,20 @@ func RoutesAndEntries(routes []ApiRoute) []ApiRoute {
 	return judged
 }
 
+// AddressesOf is each address, as in "GET /api/v2/issues", at which a client reaches a route that holds
+// what holds asks, in the order of routes and once. A route with cases is reached there where one of
+// its cases holds it.
+func AddressesOf(routes []ApiRoute, holds func(*ApiRoute) bool) []string {
+	var addresses []string
+	for route := range AnsweringRoutes(routes) {
+		method, pattern := route.CalledAddress()
+		if address := method + " " + pattern; holds(route) && !slices.Contains(addresses, address) {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
+}
+
 // AuthForAPI is what the descriptions of the routes say of the caller, and for a route with cases
 // each thing that one of its cases says.
 func (route ApiRoute) AuthForAPI() string {

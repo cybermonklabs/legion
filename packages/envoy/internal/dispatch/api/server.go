@@ -1216,51 +1216,33 @@ func pressesOnAPage(page core.PageCaller) bool {
 }
 
 func legionPublisherRefusalFor(routes []core.ApiRoute) string {
-	var listed []string
-	for _, route := range routes {
-		if route.PublisherReads {
-			listed = append(listed, route.Method+" "+route.Pattern)
-		}
-	}
+	listed := core.AddressesOf(routes, func(route *core.ApiRoute) bool { return route.PublisherReads })
 	return "this credential is Legion's staging publisher token, which must be read-only and may call only " +
 		strings.Join(listed, ", ") + " (repo=" + apidelivery.LegionPublisherStagingRepo + ", by=" + apidelivery.LegionPublisherStagingBy + ")" +
 		requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
 func deploysOnlyRefusal(routes []core.ApiRoute) string {
-	var listed []string
-	for _, route := range routes {
-		if route.DeploysScope {
-			listed = append(listed, route.Method+" "+route.Pattern)
-		}
-	}
+	listed := core.AddressesOf(routes, func(route *core.ApiRoute) bool { return route.DeploysScope })
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
 		strings.Join(listed, ", ") + ")" + requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method), followed by the mounted caller-introspection routes (CallerIntrospectionRefusalSuffix).
-// It is built once from the rows of the route table (register), so it names every such route a
-// running Dispatch mounts, and no other.
+// the routes that state ResultsScope, or one of whose cases does, in words, in the order routes()
+// mounts them (by pattern and then method), followed by the mounted caller-introspection routes
+// (CallerIntrospectionRefusalSuffix). It is built once from the rows of the route table (register), so
+// it names every such route a running Dispatch mounts, and no other.
 func resultsOnlyRefusal(routes []core.ApiRoute) string {
-	var listed []string
-	for _, route := range routes {
-		if route.ResultsScope {
-			listed = append(listed, route.Method+" "+route.Pattern)
-		}
-	}
+	listed := core.AddressesOf(routes, func(route *core.ApiRoute) bool { return route.ResultsScope })
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
 		strings.Join(listed, ", ") + ")" + requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
-	var refused []string
-	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly {
-			refused = append(refused, route.Method+" "+route.Pattern)
-		}
-	}
+	refused := core.AddressesOf(routes, func(route *core.ApiRoute) bool {
+		return route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly
+	})
 	message := "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads"
 	if len(refused) > 0 {
 		message += " (all but " + strings.Join(refused, ", ") + ")"

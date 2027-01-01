@@ -22,11 +22,12 @@ import (
 
 func ApproveOnlyRefusalFor(routes []core.ApiRoute) string {
 	var v1, v2 []string
-	for _, route := range routes {
+	for route := range core.AnsweringRoutes(routes) {
 		if !route.ApproveOnly || route.TestHook.Marked() {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
+		method, pattern := route.CalledAddress()
+		name := method + " " + pattern
 		if route.Version == core.ApiV1 {
 			v1 = append(v1, name)
 			continue
@@ -39,7 +40,7 @@ func ApproveOnlyRefusalFor(routes []core.ApiRoute) string {
 	slices.Sort(v1)
 	slices.Sort(v2)
 	return "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: " +
-		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + CallerIntrospectionRefusalSuffix(routes)
+		strings.Join(slices.Compact(v1), ", ") + "; on /api/v2: " + strings.Join(slices.Compact(v2), ", ") + ")" + CallerIntrospectionRefusalSuffix(routes)
 }
 
 func (s *Server) GateApproveOnlyStates(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
