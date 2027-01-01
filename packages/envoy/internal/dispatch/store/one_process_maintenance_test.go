@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -44,8 +43,7 @@ func TestEveryLoginStartsWithOneProcessForMaintenance(t *testing.T) {
 	owner, migrator, reader := "maintenance_owner_"+suffix, "maintenance_migrator_"+suffix, "maintenance_reader_"+suffix
 	password := randomDatabaseSuffix(t)
 	if _, err := s.Pool.Exec(ctx, "create role "+owner+" nologin"); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test server's login cannot create the roles the migration runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the role that owns the database: %v", err)
