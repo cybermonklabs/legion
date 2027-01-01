@@ -107,7 +107,7 @@ func (d Deps) watchActive(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 		}
-		read, done := d.clock().WithDeadline(ctx, passed.Add(holdTTL))
+		read, done := context.WithTimeout(ctx, holdTTL)
 		err := d.askMayRun(read, d.Leases)
 		done()
 		switch {

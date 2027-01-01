@@ -183,6 +183,9 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		rows = texts
 	}
 	result := embedRows(ctx, deps, rows)
+	if result.err != nil {
+		return 0, 0, false, false, result.err
+	}
 	if len(result.permanent) > 0 {
 		_, blocked = retryRows(ctx, deps, result.permanent, true)
 	}
