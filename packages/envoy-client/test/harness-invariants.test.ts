@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { LedgerState } from "../src/delivery-ledger";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
 import {
   type ActOutcome,
   type ExploreRun,
@@ -20,6 +19,7 @@ const ALPHA = "notifications.team.alpha";
 const BRAVO = "notifications.team.bravo";
 const QUALIFIED = "notifications.dispatch.issue.INFRA.INFRA-7";
 const LEGACY = "notifications.dispatch.issue.INFRA-7";
+const ALLOWANCE_MS = 2_000;
 const SHORT_KEY = "github.example-org.example-repo";
 const FULL_KEY = "notifications.github.example-org.example-repo";
 
@@ -339,8 +339,8 @@ describe("what a Dispatch removal may end", () => {
   test("it ends a follow made up to the clock allowance after the removal was stored, and no later one", () => {
     const ended = (storedAt: number) => removable([start("p1"), follow], [LEGACY], storedAt);
     expect({
-      within: ended(FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS),
-      beyond: ended(FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS - 1),
+      within: ended(FOLLOWED_AT - ALLOWANCE_MS),
+      beyond: ended(FOLLOWED_AT - ALLOWANCE_MS - 1),
     }).toEqual({ within: [LEGACY], beyond: [] });
   });
 
@@ -356,6 +356,70 @@ describe("what a Dispatch removal may end", () => {
       failedUnfollow: endedAfter("unfollow", "failed"),
       unfollow: endedAfter("unfollow", "removed"),
     }).toEqual({ failedFollow: [LEGACY], failedUnfollow: [LEGACY], unfollow: [] });
+  });
+});
+
+describe("a follow made while the message of an older removal still waits", () => {
+  const STORED_AT = 10_000;
+  const played = (
+    parts: {
+      readonly followedAt?: number;
+      readonly names?: readonly string[];
+      readonly arrival?: number;
+      readonly session?: string;
+      readonly again?: number;
+      readonly restarted?: boolean;
+    } = {}
+  ) => {
+    const { followedAt = STORED_AT + ALLOWANCE_MS, arrival = 2, again, restarted } = parts;
+    const unfollow = call(arrival, "p1", "unsubscribe", [T]);
+    const follow = call(arrival === 2 ? 1 : 2, "p1", "subscribe", [T], {
+      status: arrival === 2 ? 200 : 503,
+    });
+    return found({
+      schedule: [
+        start("p1"),
+        {
+          kind: "removal",
+          process: "p1",
+          session: parts.session ?? SESSION,
+          topics: [],
+          message: { topics: parts.names ?? [T], storedAt: STORED_AT },
+          at: STORED_AT,
+          calls: 1,
+        },
+        act("follow", "p1", arrival === 2 ? 1 : 2, [T], { at: followedAt }),
+        ...(again === undefined ? [] : [act("follow", "p1", 2, [T], { at: again })]),
+        ...(restarted === true ? [crash("p1"), start("p2")] : []),
+      ],
+      log: [call(0, "p1", "subscribe", []), follow, unfollow].sort((a, b) => a.index - b.index),
+      row: { topics: [AGENT] },
+      hosts: restarted === true ? [{ process: "p2", followed: [AGENT] }] : [],
+    });
+  };
+  const LOST = [["followed-survives", T]];
+
+  test("may be ended by it up to the allowance after the removal was stored, also as a restarted host shows it", () => {
+    expect({ live: played(), restarted: played({ restarted: true }) }).toEqual({
+      live: [],
+      restarted: [],
+    });
+  });
+
+  test("is a violation past the allowance, and where a later follow was made past it", () => {
+    const late = STORED_AT + ALLOWANCE_MS + 1;
+    expect({ late: played({ followedAt: late }), again: played({ again: late }) }).toEqual({
+      late: LOST,
+      again: LOST,
+    });
+  });
+
+  test("is a violation where the removal's call came before the follow, or the message names another topic or is another session's", () => {
+    expect({
+      before: played({ arrival: 1 }),
+      other: played({ names: [ALPHA] }),
+      elsewhere: played({ session: "ses_else" }),
+    }).toEqual({ before: LOST, other: LOST, elsewhere: LOST });
   });
 });
 
@@ -1052,6 +1116,21 @@ describe("the explorer", () => {
       played: 4,
       found: ["settles-what-was-sent"],
     });
+  });
+
+  test("leaves out only the finding that the caller knows, and plays on", async () => {
+    const { played, found: kept } = await explore({
+      depth: 3,
+      samples: 0,
+      length: 0,
+      seed: 1,
+      isKnown: ({ sequence }) => sequence.join() === "owe,answer",
+      open: async () => toy(),
+    });
+    const sequences = kept["settles-what-was-sent"]?.map(({ sequence }) => sequence.join());
+    expect({ played, known: sequences?.includes("owe,answer"), others: sequences?.length }).toEqual(
+      { played: 27, known: false, others: 5 }
+    );
   });
 
   test("a drain that did not come to its end is a finding of its schedule", async () => {

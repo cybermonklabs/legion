@@ -1300,6 +1300,10 @@ So a removal of a wide form ends its base topic in the judge's reading only wher
 Each follow and unfollow also says how many entries the schedule had when it ended (`entriesAtEnd`).
 So another process's unfollow excuses a lost follow only where it was asked for after that follow, or was still open when the follow was asked for.
 A Dispatch removal has no such end, so one that another process got always excuses.
+A follow made at most 2 s after a Dispatch removal was stored may be ended by that removal, where its message reached the host only after the follow.
+The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
+Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
+A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

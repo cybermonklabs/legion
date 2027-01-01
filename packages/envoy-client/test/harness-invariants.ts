@@ -1,7 +1,6 @@
 import { legacyTwin, normalizeSubscriptionTopic } from "@legion/contracts";
 import type { ConsumerDeliverySnapshot } from "../src/consumer-delivery";
 import type { LedgerState } from "../src/delivery-ledger";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../src/host/follows";
 import type { HostRecord } from "../src/host/records";
 import { followsAfter } from "../src/host/saved-follows";
 import { seededDraw } from "./harness-scheduler";
@@ -60,6 +59,9 @@ export type ScheduleEntry =
   | {
       readonly kind: "removal";
       readonly process: string;
+      readonly message?:
+        | { readonly topics: readonly string[]; readonly storedAt: number }
+        | undefined;
       readonly session?: string;
       readonly saves?: number;
       readonly topics: readonly string[];
@@ -130,6 +132,7 @@ export interface ExploreOptions {
   readonly length: number;
   readonly seed: number;
   readonly stopAt?: (finding: Finding) => boolean;
+  readonly isKnown?: (kept: Kept) => boolean;
   readonly open: () => Promise<ExploreRun>;
 }
 
@@ -155,6 +158,8 @@ type Life = {
 type Report = (finding: Finding) => void;
 
 const KEPT = 5;
+
+const CLOCK_ALLOWANCE_MS = 2_000;
 
 export function topicIdentity(topic: string): string {
   const normalized = normalizeSubscriptionTopic(topic);
@@ -224,7 +229,7 @@ export function removable(
     .filter((act) => act.kind === "removal" || !changedNothing(act));
   return topics.filter((topic) => {
     const last = acts.filter((act) => holds(act.topics, topicIdentity(topic))).at(-1);
-    return last?.kind === "follow" && last.at <= storedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
+    return last?.kind === "follow" && last.at <= storedAt + CLOCK_ALLOWANCE_MS;
   });
 }
 
@@ -343,10 +348,29 @@ function reading({ schedule, log }: Observation) {
     const second = lives.get(other) ?? forever;
     return one !== other && first.from < second.until && second.from < first.until;
   };
+  const mayBeEnded = (follow: Placed, topic: string): boolean =>
+    acts.some(
+      (act) =>
+        act.kind === "removal" &&
+        act.message !== undefined &&
+        act.position < follow.position &&
+        holds(act.message.topics, topic) &&
+        follow.at <= act.message.storedAt + CLOCK_ALLOWANCE_MS &&
+        log.some(
+          (arrival) =>
+            appliedRemoval(arrival) &&
+            arrival.process === act.process &&
+            arrival.index >= follow.calls &&
+            names(arrival, topic)
+        )
+    );
   const settledAs = (act: Placed, topic: string): Settled => {
     if (act.kind === "removal") return "removed";
     if (changedNothing(act)) return undefined;
-    if (act.outcome !== "pending") return act.kind === "follow" ? "followed" : "removed";
+    if (act.outcome !== "pending") {
+      if (act.kind !== "follow") return "removed";
+      return mayBeEnded(act, topic) ? "pending" : "followed";
+    }
     const life = lives.get(act.process);
     if (life?.end === undefined || isPending(life.end)) return "pending";
     if (holds((life.savedAtNextStart ?? life.end.saved)?.topics, topic)) return "followed";
@@ -492,7 +516,7 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
       log,
       topic
     );
-    if (since !== undefined && frame.storedAt < since.at - FOLLOW_CLOCK_ALLOWANCE_MS) {
+    if (since !== undefined && frame.storedAt < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
         topic,
@@ -508,7 +532,7 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
       .map(([, at]) => at);
     if (since === undefined || saved.length === 0 || undoneByOther(since.process, topic)) continue;
     const start = Math.min(...saved);
-    if (start < since.at - FOLLOW_CLOCK_ALLOWANCE_MS) {
+    if (start < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
         topic,
@@ -690,7 +714,9 @@ export function judge(observation: Observation): readonly Finding[] {
   const own = {
     ...observation,
     schedule: observation.schedule.map((entry) =>
-      isAct(entry) && (entry.session ?? judged) !== judged ? { ...entry, topics: [] } : entry
+      isAct(entry) && (entry.session ?? judged) !== judged
+        ? { ...entry, topics: [], message: undefined }
+        : entry
     ),
     log: observation.log.filter(({ session }) => session === judged),
   };
@@ -780,6 +806,7 @@ export async function explore(options: ExploreOptions): Promise<Exploration> {
     const seen = await playRun(await options.open(), length, judgedFrom, next);
     played += 1;
     for (const kept of seen) {
+      if (options.isKnown?.(kept) === true) continue;
       const shortest = found[kept.invariant] ?? [];
       found[kept.invariant] = shortest;
       keepShortest(shortest, kept);
