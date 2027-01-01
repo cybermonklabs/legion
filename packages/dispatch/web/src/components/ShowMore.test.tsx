@@ -4,9 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { LIST_MORE_WORDS } from "../features/issue-page/details-leaves";
 import { lastRowOf, useFirstNewRow } from "../features/issue-page/first-new-row";
 import { ListMoreControl } from "./ShowMore";
+import { SHOW_MORE_WORDS } from "./show-more-words";
 
 const PAGES = [["One", "Two"], ["Three", "Four"], ["Five"]] as const;
 
@@ -31,7 +31,7 @@ function Pages(): ReactNode {
         <li>
           <ListMoreControl
             marks={{ "data-list-more": "" }}
-            more={{ held: control.busy, left, onMore: control.onShow, words: LIST_MORE_WORDS }}
+            more={{ held: control.busy, left, onMore: control.onShow, words: SHOW_MORE_WORDS }}
             ref={control.ref}
           />
         </li>

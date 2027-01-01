@@ -45,6 +45,7 @@ import {
 } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
@@ -77,7 +78,6 @@ import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { stateForIssue } from "../issue/pins";
-import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
@@ -1218,7 +1218,7 @@ export default function ThreadsTab({
             held: firstNew.control.busy,
             left: list.left,
             onMore: firstNew.control.onShow,
-            words: LIST_MORE_WORDS,
+            words: SHOW_MORE_WORDS,
           }}
           ref={firstNew.control.ref}
         />

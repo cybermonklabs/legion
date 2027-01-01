@@ -13,7 +13,7 @@ export interface ListMoreValue {
   readonly held: boolean;
   readonly left: number | undefined;
   readonly onMore: () => void;
-  readonly words: MoreWords & Pick<PageWords, "authorText" | "pageChrome">;
+  readonly words: MoreWords & Partial<Pick<PageWords, "authorText" | "pageChrome">>;
 }
 
 export function ListMoreControl({
