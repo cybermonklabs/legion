@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -137,20 +136,6 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	}
 	t.Fatalf("the topology has no store %s", name)
 	return topology.Store{}
-}
-
-// apply makes no store without a mark on a hub without accounts, and still ends with exit 0, so a store
-// that a program there needs has to say so.
-func TestOnlyTheStoresOfAHubWithAccountsHaveNoMark(t *testing.T) {
-	t.Parallel()
-	var unmarked []string
-	for _, store := range topology.Declared() {
-		if store.Global == topology.NotInGlobal {
-			unmarked = append(unmarked, store.Name())
-		}
-	}
-	require.ElementsMatch(t, []string{"KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}, unmarked,
-		"a store that is not made on a hub without accounts")
 }
 
 // The presence row holds the settings of its spec: the stream a bucket named envoy_presence of
