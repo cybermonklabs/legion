@@ -7602,7 +7602,7 @@ function installAgentStream(
         const isTaken = queue.taken.includes(tag);
         const isBack = withdrawn.has(tag) && !(via === "card" && isTaken);
         if (isBack) removed.push({ delivery, from: { tag } });
-        else if (via === "typed" || isTaken) unplaced.push(tag);
+        else if (via === "typed") unplaced.push(tag);
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
