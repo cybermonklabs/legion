@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -436,4 +437,50 @@ func TestTheQuietBootReadIsTriedAgainUntilItIsRead(t *testing.T) {
 	if calls := sleeper.CallsOf("WakeIssue"); len(calls) != 1 {
 		t.Errorf("the runtime was called %q, want one resume of the issue recorded asleep", sleeper.Methods())
 	}
+}
+
+// heldBootRead holds the boot read of the issues recorded asleep until release, and says when it began. The read that it
+// then makes does not end with the daemon's life.
+type heldBootRead struct {
+	runtime.IssueSleeper
+	began   func()
+	release chan struct{}
+}
+
+func (h heldBootRead) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, error) {
+	h.began()
+	<-h.release
+	return h.IssueSleeper.IssueSleeps(context.WithoutCancel(ctx))
+}
+
+// A boot read that comes back after the decision has closed, as the daemon ends, ends the boot loop: nothing failed, so
+// nothing says that the read failed and is tried again.
+//
+// Control (run first): a loop that takes the close for a failed read logs that the read failed, and the case fails.
+func TestABootReadThatComesBackAfterTheCloseEndsTheLoopQuietly(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		failed := make(chan struct{})
+		logged := atLine{Handler: slog.NewTextHandler(io.Discard, nil), run: sync.OnceFunc(func() { close(failed) }),
+			message: "quiet: the boot read of the issues recorded asleep failed; it is tried again, and no wake is acknowledged until it is read"}
+		cfg, ok := quietConfig(admittingPods{Runtime: fake.NewRuntime(), launchers: &quiettest.Launchers{}}, &ownJobPods{}, slog.New(logged))
+		if !ok {
+			t.Fatal("the daemon runs no quiet decision for a pod runtime that puts an issue to sleep")
+		}
+		reading, release := make(chan struct{}), make(chan struct{})
+		cfg.Sleeper = heldBootRead{IssueSleeper: cfg.Sleeper, began: sync.OnceFunc(func() { close(reading) }), release: release}
+		cfg.Timers = &quiettest.ManualTimers{}
+		life, end := context.WithCancel(context.Background())
+		d := startQuiet(life, cfg, &ownJobPods{}, &taskwayRuns{})
+		<-reading
+		end()
+		d.Close()
+		close(release)
+		synctest.Wait()
+		select {
+		case <-failed:
+			t.Error("the boot read that came back after the close was logged as failed, to be tried again")
+		default:
+		}
+	})
 }
