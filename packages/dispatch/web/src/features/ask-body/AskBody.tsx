@@ -88,8 +88,10 @@ import { LateStatus } from "../writes/LateStatus";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
+import { AskAsker } from "./AskAsker";
 import { AskBlockLink } from "./AskBlockLink";
 import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCompletionCard";
+import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
 import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
@@ -102,7 +104,6 @@ import {
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
-import { CardAskHeader } from "./CardAskHeader";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
@@ -1221,6 +1222,7 @@ export function AskBody({
         </>
       ) : (
         <CardAskHeader
+          Asker={AskAsker}
           agentNames={agentNames}
           ask={displayedAsk}
           lead={
