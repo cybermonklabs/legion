@@ -1,0 +1,13 @@
+# nats-native-role-mail-without-a-number: the crossing of role mail without a number is back, and with it a program could mark where a hold of a numbered stream began.
+# package: ./natslayout/verify/
+# must fail: TestTheNativeLayoutPasses
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -131,6 +131,7 @@
+ 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
+ 	n.right(TopologyAccount, natsgrant.Topology().Publish)
+ 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
++	n.service(MailboxesAccount, RoleAccount, native.RoleMailboxPrefix+"*.*.*", Response{})
+ 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
+ 	for _, account := range nativeStoreAccounts {
+ 		for _, read := range natsgrant.JSRead().Publish {
