@@ -160,6 +160,65 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
 }
 
+// RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
+// The caller holds the issue owner lock and changes the repository in the same transaction.
+func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) error {
+	hasAttempts, err := IssueHasTaskAttempts(ctx, tx, issue)
+	if err != nil || !hasAttempts {
+		return err
+	}
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		task := w.Plan.TaskByKey(slot.Key)
+		a := w.Attempt(slot.Attempt)
+		if task == nil || !w.usesIssueRepository(*task) || a == nil || !a.Current ||
+			!w.usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
+			a.PassStands || a.Delivered || slot.CompletedWithoutCommit {
+			continue
+		}
+		launch := a.LatestLaunch()
+		placement := a.PreparedPlacement
+		if launch != nil && launch.Placement != nil {
+			placement = launch.Placement
+		}
+		if placement != nil && placement.Repository != "" && (strings.EqualFold(placement.Repository, corrected) ||
+			w.Repository == nil || !strings.EqualFold(placement.Repository, *w.Repository)) {
+			continue
+		}
+		if launch != nil && !launch.Retired {
+			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
+				return err
+			}
+		}
+		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
+		fix := ""
+		if unsettled {
+			fix = a.FixCheck
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
+		if err != nil {
+			return err
+		}
+		if unsettled {
+			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+				return err
+			}
+		}
+		changed = append(changed, slot.ID)
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
+	opening, _ := w.TaskOpeningPull(task)
+	return task.Repository == "" && task.PullRequest == 0 && opening == nil
+}
+
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
 	authority := TaskAuthority{}
 	if previous := w.Attempt(slot.Attempt); previous != nil {

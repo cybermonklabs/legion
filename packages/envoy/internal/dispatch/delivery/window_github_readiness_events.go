@@ -464,7 +464,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
+			case when proof.bootstrap then w.required_check_apps end,
+			case when $6 = 'policy' then coalesce((
+				select h.state = 'merged' and h.head_sha = seen.head
+					and h.base_ref = f.github_readiness->>'base_ref'
+					and h.pull_repository_id::text = f.github_readiness->>'repository_id'
+					and h.pull_request_id::text = f.github_readiness->>'pull_id'
+				from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number
+				order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1
+			), false) else false end
 		from pull_request_window_facts f
 		cross join lateral (
 			select f.github_readiness->>'head' as head,
@@ -493,7 +501,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			case when proof.verified then v.observation->'rules'->'required' ? $5
 				when proof.bootstrap then $5 = any(w.required_checks)
 				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+		order by f.number for update of f`, source.repo, number, branch, sha, contextName, kind)
 	if err != nil {
 		return err
 	}
@@ -505,10 +513,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		verified bool
 		required []string
 		apps     map[string][]int64
+		merged   bool
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
 		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
+		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps, &h.merged)
 		return h, err
 	})
 	if err != nil {
@@ -553,7 +562,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.NonCandidate = false
 			}
 		case "policy":
-			if h.o != nil {
+			if h.o != nil && !h.merged {
 				h.o.Rules = nil
 			}
 		case "checks":

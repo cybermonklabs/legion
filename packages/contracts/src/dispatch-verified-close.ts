@@ -222,7 +222,7 @@ export const PlanCancellationsSchema = /* @__PURE__ */ lazySchema("PlanCancellat
   z.object({ cancellations: z.array(PlanTaskCancellationSchema).optional() })
 );
 
-/** A task slot's stored cancellation reason; null while the task is not cancelled or was cancelled without one. */
+/** A restored task keeps its latest cancellation reason. Null means no reason is stored. */
 export const TaskSlotCancelReasonSchema = /* @__PURE__ */ lazySchema(
   "TaskSlotCancelReasonSchema",
   () => z.object({ cancel_reason: z.string().nullable() })
