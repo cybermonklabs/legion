@@ -302,7 +302,7 @@ _PARTS = {
     "cut_copies_test": _part(
         ["cut_copies"],
         check = _SKIPS_CHECK,
-        parallel = 3,
+        parallel = 2,
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],

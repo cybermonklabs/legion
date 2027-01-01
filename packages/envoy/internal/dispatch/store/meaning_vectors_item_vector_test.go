@@ -509,7 +509,7 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	p := seedPartitionedProject(t, db, "MVSNAP", 5)
-	const turned = `update embeddings set embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
+	const turned = `update embeddings set embedded_at = now(), embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
 	for n := 1; n <= 5; n++ {
 		execFixture(t, ctx, db, "turn a text from the query", turned, fmt.Sprintf("MVSNAP-%d", n), 0.1*float64(n))
 	}
@@ -536,17 +536,24 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 		t.Fatal(err)
 	}
 	defer func() { _ = search.Rollback(context.WithoutCancel(ctx)) }()
+	var snapshot string
+	if err := search.QueryRow(ctx, `select pg_current_snapshot()::text`).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
 	const nearest = `select coalesce(array_agg(n.id order by n.distance, n.id), '{}') from (select * from `
 	const arguments = `('issue', 'test', now() + interval '1 hour', $1, ('[1' || repeat(',0', 1535) || ']')::vector`
-	answers := func(project *string) (byCopies, byVectors []string) {
+	type querier interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	}
+	answers := func(reader querier, project *string) (byCopies, byVectors []string) {
 		t.Helper()
-		if err := search.QueryRow(ctx, `select (`+nearest+`public.search_texts_copied`+arguments+`, 3)) n), (`+nearest+`public.search_texts_nearest`+arguments+`) limit 3) n)`, project).Scan(&byCopies, &byVectors); err != nil {
+		if err := reader.QueryRow(ctx, `select (`+nearest+`public.search_texts_copied`+arguments+`, 3)) n), (`+nearest+`public.search_texts_nearest`+arguments+`) limit 3) n)`, project).Scan(&byCopies, &byVectors); err != nil {
 			t.Fatal(err)
 		}
 		return byCopies, byVectors
 	}
 	want := []string{"MVSNAP-1", "MVSNAP-5", "MVSNAP-4"}
-	if byCopies, byVectors := answers(&p.key); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
+	if byCopies, byVectors := answers(db.Pool, &p.key); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
 		t.Fatalf("before the partition is attached the nearest texts are %q by the copies and %q by every vector, want %q", byCopies, byVectors, want)
 	}
 	p.record(t, "public", 2, "cancelled")
@@ -555,7 +562,7 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 		t.Fatal("the partition is not attached, so the search meets nothing new")
 	}
 	for _, project := range []*string{&p.key, nil} {
-		if byCopies, byVectors := answers(project); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
+		if byCopies, byVectors := answers(search, project); !slices.Equal(byCopies, want) || !slices.Equal(byVectors, want) {
 			t.Errorf("of the project %v the nearest texts are %q by the copies and %q by every vector, want %q", project, byCopies, byVectors, want)
 		}
 	}
@@ -570,7 +577,7 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	if _, err := search.Exec(ctx, strings.Replace(function, condition, "true", 1)); err != nil {
 		t.Fatal(err)
 	}
-	if byCopies, _ := answers(&p.key); slices.Equal(byCopies, want) {
+	if byCopies, _ := answers(search, &p.key); slices.Equal(byCopies, want) {
 		t.Errorf("the control, which counts the copies of every partition, answers %q too, so the old copy shows nothing", byCopies)
 	}
 }

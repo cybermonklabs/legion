@@ -302,6 +302,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_to_on_purpose",
 		"refs_from_on_purpose",
 		"comment_block_refs_to_on_purpose",
+		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
