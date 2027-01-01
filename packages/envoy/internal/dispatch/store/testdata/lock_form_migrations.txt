@@ -129,4 +129,3 @@
 20261231073900_agent_token_revoked_by.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101100535_merge_bot_landing_wait.up.sql
-20270101100536_merge_bot_untold_layers.up.sql

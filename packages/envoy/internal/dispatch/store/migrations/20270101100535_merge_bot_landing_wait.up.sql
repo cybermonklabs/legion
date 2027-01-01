@@ -9,11 +9,13 @@
 -- 20270101100536_merge_bot_untold_layers adds the column of merge_bot_merges.
 set local lock_timeout = '3s';
 alter table public.merge_bot_stagings add column landing_wait jsonb;
+alter table public.merge_bot_merges add column untold_layers bigint[] not null default '{}'::bigint[];
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (landing_wait) on public.merge_bot_stagings to dispatch_reader;
+    grant select (untold_layers) on public.merge_bot_merges to dispatch_reader;
   end if;
 end
 $$;
