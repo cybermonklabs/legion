@@ -46,7 +46,7 @@ func newUpkeepSwitchBuilds(t *testing.T, title string, prepared bool) *upkeepSwi
 	t.Helper()
 	previous := openUpkeepBuild(t, upkeepExpandedBuildVariable, upkeepExpandedCommit, "the supported complete-A rollback build")
 	database := storetest.OpenFrom(t, fmt.Sprintf("upkeep switch before activation %s prepared=%t", previous.dir, prepared), func(url string) error {
-		migration := startLaneMigrate(t, previous.executable(), url, previous.path("web"))
+		migration := startLaneMigrate(t, previous.executable(), url, previous.path("web"), nil)
 		finishLaneMigrate(t, migration, 0)
 		if prepared {
 			database, err := store.Open(testwait.Context(t), url)
@@ -120,7 +120,7 @@ func seedUpkeepSwitchVectors(t *testing.T, run *upkeepSwitchBuilds) {
 func migrateUpkeepSwitchBesideEarlier(t *testing.T, run *upkeepSwitchBuilds) {
 	t.Helper()
 	_, activated := readUpkeepState(t, run.database)
-	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t))
+	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil)
 	finishLaneMigrate(t, migration, 0)
 	run.head = run.startCurrent(t, switchWithoutEmbedder())
 	requireUpkeepSwitchState(t, run.database, activated)
@@ -330,7 +330,7 @@ func TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt(t *testing.T) {
 	run.turnOn()
 	waitForUpkeepGate(t, run.database, true)
 	waitForNoUpkeepMarks(t, run.database)
-	finishLaneMigrate(t, startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t)), 0)
+	finishLaneMigrate(t, startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil), 0)
 	env, refusals := upkeepModel(t, switchRefusedText)
 	env[blockIndexWakeSetting] = "1"
 	run.head = run.startCurrent(t, env)
