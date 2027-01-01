@@ -152,6 +152,11 @@ The one is a row that was saved a moment ago, because it is scored on its own an
 The other, in a search for one word, is a text of more than 65,536 words: the index takes it for a shorter one and sets it too high, so its exact score can only move it down.
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
+That scan names no limit to pg_textsearch, which then scores the 1,000 best rows first, and scores the whole index again for twice as many each time the scan goes on.
+The index tests no status, author or date, so a search that names one passes many rows before it has its hundred.
+So does a search that names kinds without comments in the index over every kind, because most of its rows are comments.
+Such a search takes 16,000 rows at first (`searchKeywordListFirstBatch`), and 100,000 where both hold (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
+What decides is only what the reader typed, and the setting for it ends with the keyword read.
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
