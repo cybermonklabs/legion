@@ -265,6 +265,23 @@ PY
   jq -cn --arg time "$ts" --arg phase "$phase" --rawfile metrics "$DATA/metrics.txt" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
     '{time: $time, phase: $phase, metrics: $metrics, consumer: $consumer, stream: $stream, live: $live}' >> "$OUT/samples.jsonl"
 }
+# read_waits writes the waits of phase $1's sends, read from $OUT/$1-sent.jsonl, to $OUT/$1-waits.json.
+# psql reads the sends file on descriptor 3, not by its name, so a DATA that starts with ~ names the
+# file the script wrote, not one under HOME.
+read_waits() {
+  local name=$1
+  jq -r 'select(.event | IN("workflow_job", "check_run", "workflow_run", "check_suite")) | select(.status >= 200 and .status < 300) | [.guid, .time] | @tsv' \
+    "$OUT/$name-sent.jsonl" > "$DATA/$name-sent.tsv"
+  pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 3< "$DATA/$name-sent.tsv" > "$OUT/$name-waits.json" << SQL || unknown "the waits of phase $name were not read"
+CREATE TEMP TABLE sends (delivery text, sent_at timestamptz);
+\copy sends FROM '/dev/fd/3'
+SELECT json_build_object('phase', '$name', 'events', count(*), 'not_applied', count(*) FILTER (WHERE a.applied_at IS NULL),
+  'median_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'p99_seconds', percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
+  'most_seconds', max(extract(epoch FROM a.applied_at - s.sent_at)))
+FROM sends s LEFT JOIN applied_deliveries a ON a.delivery_id = s.delivery AND a.effect LIKE 'ci\_%';
+SQL
+}
 PHASE_FILE=$DATA/phase
 printf '%s' setup > "$PHASE_FILE"
 start_sampler() {
@@ -379,20 +396,6 @@ print(calendar.timegm(time.strptime(stamp[1], "%Y-%m-%dT%H:%M:%S")) * 1000000 + 
   wait "$REPLAY" || failed "the ordinary events beside the answers fell short; see $OUT/answers-replay.log"
   forget_pid "$REPLAY"
   phase answers end
-  read_waits() {
-    local name=$1
-    jq -r 'select(.event | IN("workflow_job", "check_run", "workflow_run", "check_suite")) | select(.status >= 200 and .status < 300) | [.guid, .time] | @tsv' \
-      "$OUT/$name-sent.jsonl" > "$DATA/$name-sent.tsv"
-    pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 > "$OUT/$name-waits.json" << SQL || unknown "the waits of phase $name were not read"
-CREATE TEMP TABLE sends (delivery text, sent_at timestamptz);
-\copy sends FROM '$DATA/$name-sent.tsv'
-SELECT json_build_object('phase', '$name', 'events', count(*), 'not_applied', count(*) FILTER (WHERE a.applied_at IS NULL),
-  'median_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
-  'p99_seconds', percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM a.applied_at - s.sent_at)),
-  'most_seconds', max(extract(epoch FROM a.applied_at - s.sent_at)))
-FROM sends s LEFT JOIN applied_deliveries a ON a.delivery_id = s.delivery AND a.effect LIKE 'ci\_%';
-SQL
-  }
   settled_by=$((SECONDS + SETTLE_SECONDS))
   while :; do
     read_waits quiet

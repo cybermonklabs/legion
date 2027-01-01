@@ -26,10 +26,10 @@ cleanup() {
 trap cleanup EXIT
 admin -c "create database $database"
 pg_url_run "$url" psql -X -qAt -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE applied_deliveries (delivery_id text, effect text);
+CREATE TABLE applied_deliveries (delivery_id text, effect text, applied_at timestamptz);
 CREATE TABLE ci_event_held (delivery_id text, effect text);
 CREATE TABLE ci_event_parked (delivery text);
-INSERT INTO applied_deliveries VALUES ('00000000-0000-4000-8000-000000000001', 'ci_workflow_job');
+INSERT INTO applied_deliveries VALUES ('00000000-0000-4000-8000-000000000001', 'ci_workflow_job', '2026-12-31T00:00:05Z');
 SQL
 
 rows() {
@@ -47,6 +47,7 @@ fail() {
 
 mkdir -p "$tmp/home/x" "$tmp/work/~/x" "$tmp/work/it's"
 rows 1 >"$tmp/home/x/live.tsv"
+printf '00000000-0000-4000-8000-000000000001\t2026-12-31T00:00:01Z\n' >"$tmp/home/x/quiet-sent.tsv"
 rows 3 >"$tmp/work/~/x/live.tsv"
 rows 3 >"$tmp/work/it's/live.tsv"
 cd "$tmp/work"
@@ -69,6 +70,7 @@ repo_root=$(cd -- "$here/../../../.." && pwd)
 # shellcheck source=bazel/sh/load-function.sh
 source "$repo_root/bazel/sh/load-function.sh"
 load_function "$here/load.sh" sample
+load_function "$here/load.sh" read_waits
 unset -f live_snapshot
 tree=$tmp/tree
 mkdir -p "$tree/packages/envoy/loadtest/cievents" "$tree/packages/envoy/scripts/lib" "$tree/scripts/e2e/lib"
@@ -141,6 +143,27 @@ for data in "$tilde/x" "$tmp/sample/plain"; do
     printf "PASS: load.sh's sample with DATA=%s reads the 3 sends it wrote to its live.tsv, 2 of them pending\n" "$data"
   else
     fail "load.sh's sample with DATA=$data answered $rc and read [${got:-nothing}], want {\"count\":3,\"pending\":2}, the sends it wrote to $data/live.tsv: $(tr '\n' ' ' <"$tmp/said")"
+  fi
+done
+
+unknown() { printf 'UNKNOWN: %s\n' "$*" >&2; return 2; }
+mkdir -p "$tmp/waits"
+cd "$tmp/waits"
+for data in "$tilde/x" "$tmp/waits/plain"; do
+  n=$((n + 1))
+  # shellcheck disable=SC2034 # read by load.sh's read_waits
+  OUT=$tmp/out.$n DATA=$data
+  mkdir -p -- "$OUT" "$data"
+  for ((i = 1; i <= 3; i++)); do
+    printf '{"guid":"00000000-0000-4000-8000-%012d","event":"workflow_job","status":202,"time":"2026-12-31T00:00:0%dZ"}\n' "$i" "$i"
+  done >"$OUT/quiet-sent.jsonl"
+  rc=0
+  HOME=$tmp/home read_waits quiet >"$tmp/said" 2>&1 || rc=$?
+  got=$(jq -c '{phase, events, not_applied, most_seconds_4: (.most_seconds == 4)}' "$OUT/quiet-waits.json" 2>/dev/null) || got=""
+  if [[ $rc == 0 && $got == '{"phase":"quiet","events":3,"not_applied":2,"most_seconds_4":true}' ]]; then
+    printf "PASS: load.sh's read_waits with DATA=%s reads the 3 sends it wrote to its quiet-sent.tsv, 2 of them not applied\n" "$data"
+  else
+    fail "load.sh's read_waits with DATA=$data answered $rc and read [${got:-nothing}], want {\"phase\":\"quiet\",\"events\":3,\"not_applied\":2,\"most_seconds_4\":true}, the sends it wrote to $data/quiet-sent.tsv, and not the 1 send of \$HOME/x/quiet-sent.tsv: $(tr '\n' ' ' <"$tmp/said")"
   fi
 done
 ((failures == 0)) || { printf '%d checks failed\n' "$failures" >&2; exit 1; }
