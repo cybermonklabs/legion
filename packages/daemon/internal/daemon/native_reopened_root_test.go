@@ -98,8 +98,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 			root, child := r.key(1), r.key(2)
 			spec := docID("reopened-ancestor-spec")
-			person := whoMakers()[0]
-			r.board.approvals.showBody(spec, artifactShown(root, person.shown("approved", 1, 1)))
+			r.board.approvals.approve(spec, 1, 1)
 			now := time.Now().UTC()
 			lingers := now.Add(24 * time.Hour)
 			closedRoot := r.rootAt(root, phase.Done)
@@ -240,7 +239,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				commit()
 			}
 			recordOutboxWrites(t, r.st.Pool())
-			r.boot()
+			register := bootReopenedAncestor(t, r)
 			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 				return strings.Contains(r.logs.String(), bootPassLine)
 			})
@@ -312,7 +311,6 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			if queued := outboxWrites(t, r.st.Pool(), root, record.OutboxKindDispatchStatus); queued != 0 {
 				t.Fatalf("the daemon queued %d status writes of %s; an active issue reserves its slot without moving its status again (R48)", queued, root)
 			}
-			architect := r.registerArchitect(root)
 			// With the gate open, a labelled child takes its slot, writes its plan and starts within the first passes
 			// after the root's re-admission; the shut gate must hold it through this window.
 			startedEarly := func() bool {
@@ -324,9 +322,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					child, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
 			if tc.labelledChild {
-				if status, failure := r.registerGate(t, architect, registerBody("reopened-ancestor-spec", 1, "", 0)); status != http.StatusOK {
-					t.Fatalf("register the approved spec of %s: HTTP %d %s", root, status, failure)
-				}
+				register(root, spec)
 				testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
 					"the reopened child to receive its slot after the design gate opens", func() bool {
 						return taskAdmissionSlot(t.Context(), t, r, child)
@@ -343,6 +339,22 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				}
 			}
 		})
+	}
+}
+
+func bootReopenedAncestor(t *testing.T, r *busRig) func(string, string) {
+	t.Helper()
+	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	r.boot(func(o *overrides) {
+		o.supervising = func(_ *supervisor, take func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			apply = take
+		}
+	})
+	return func(issue, artifact string) {
+		t.Helper()
+		if err := registerGateFact(t.Context(), apply, r.cfg.DispatchURL, workflowDispatchToken, issue, record.DesignStepSpec, artifact, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

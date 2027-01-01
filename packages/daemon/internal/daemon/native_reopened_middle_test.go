@@ -57,8 +57,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 			}
 			root, middle, leaf := r.key(1), r.key(2), r.key(3)
 			spec := docID("reopened-middle-spec")
-			person := whoMakers()[0]
-			r.board.approvals.showBody(spec, artifactShown(root, person.shown("approved", 1, 1)))
+			r.board.approvals.approve(spec, 1, 1)
 			lingers := time.Now().UTC().Add(24 * time.Hour)
 			closedRoot := r.rootAt(root, phase.Done)
 			closedRoot.Status, closedRoot.DispatchStatus, closedRoot.LastDispatchSeq, closedRoot.LingerUntil = record.DoneStatus, record.DoneStatus, 2, &lingers
@@ -205,7 +204,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				commit()
 			}
 			recordOutboxWrites(t, r.st.Pool())
-			r.boot()
+			register := bootReopenedAncestor(t, r)
 			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 				return strings.Contains(r.logs.String(), bootPassLine)
 			})
@@ -263,7 +262,6 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 					t.Fatalf("the daemon queued %d status writes of %s; an active issue keeps its place without moving its status again (R48)", queued, key)
 				}
 			}
-			architect := r.registerArchitect(root)
 			// With the gate open, the leaf and the middle issue each take a slot, the leaf writes its plan, and both start,
 			// within the first passes after the root's re-admission; the shut gate must hold both through this window.
 			startedEarly := func() bool {
@@ -276,9 +274,7 @@ func TestAPersonsReopenOfADoneGrandchildReentersTheMiddleIssueDispatchReopensWit
 				t.Fatalf("leaf %s or middle issue %s took a slot, wrote a plan or started before the design gate of %s opened; slots %v\nlog:\n%s",
 					leaf, middle, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
-			if status, failure := r.registerGate(t, architect, registerBody("reopened-middle-spec", 1, "", 0)); status != http.StatusOK {
-				t.Fatalf("register the approved spec of %s: HTTP %d %s", root, status, failure)
-			}
+			register(root, spec)
 			testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
 				"the reopened leaf to receive its slot after the design gate opens", func() bool {
 					return taskAdmissionSlot(t.Context(), t, r, leaf)
