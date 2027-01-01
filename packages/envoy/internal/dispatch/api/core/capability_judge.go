@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type StepReason string
@@ -68,6 +69,11 @@ func (q RefusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error)
 
 func (q RefusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	return RefusedBatch{Err: q.Err}
+}
+
+// WithOwnerReads refuses a read as the tables' owner with Err too.
+func (q RefusedQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
 }
 
 type RefusedBatch struct {

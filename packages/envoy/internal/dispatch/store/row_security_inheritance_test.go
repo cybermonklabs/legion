@@ -332,6 +332,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
 		{"public.dispatch_session_recorded(text)", "s"},
+		{"public.dispatch_session_hidden(text,jsonb)", "s"},
 		{"public.dispatch_session_visible(text)", "u"},
 		{"public.dispatch_session_content_visible(text)", "u"},
 		{"public.session_clause_visible(text,jsonb,boolean)", "u"},

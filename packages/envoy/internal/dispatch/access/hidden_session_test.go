@@ -7,11 +7,29 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestEachPlacementOfASessionInBothRules judges each placement with row security on, and with it off and nobody limited. Both
+// forms of the hidden rule answer alike, whoever asks.
 func TestEachPlacementOfASessionInBothRules(t *testing.T) {
+	t.Run("row security on", func(t *testing.T) {
+		database := seedAccess(t)
+		judgeEachPlacement(t, database, storetest.Request(t, database))
+	})
+	t.Run("row security off and nobody limited", func(t *testing.T) {
+		database := seedAccessAsReleased(t)
+		if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'full'`); err != nil {
+			t.Fatalf("make bob a full member: %v", err)
+		}
+		judgeEachPlacement(t, database, storetest.RequestAsReleased(t, database))
+	})
+}
+
+func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
+	t.Helper()
 	ctx := t.Context()
-	database := seedAccess(t)
 	const tie = `insert into session_owners (session_id, login) values ($1, $2)`
 	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
 		t.Fatalf("fill session_projects: %v", err)
@@ -31,15 +49,6 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 		{
 			session: "reached", person: alice,
 			placed: []string{`insert into session_reached_projects (session_id, project_key) values ('reached', 'PRIV')`},
-			hidden: answers{alice: true}, content: answers{carol: true},
-		},
-		{
-			session: "listed", person: alice,
-			placed: []string{
-				`insert into route_roster (answered, sessions, sent_at, expires_at)
-					values (true, '[{"session_id":"listed","projects":["PRIV"]}]', now(), now() + interval '1 hour')`,
-				`delete from session_reached_projects where session_id = 'listed'`,
-			},
 			hidden: answers{alice: true}, content: answers{carol: true},
 		},
 		{
@@ -114,6 +123,46 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 			if want := test.hidden.alice || test.unfound.carol; got != want {
 				t.Errorf("the shared token: the session is unfound = %t, want %t", got, want)
 			}
+			hidden := func(who string, q store.Queryer, clause func(sessionExpr, viewerParam string) string, viewer model.Viewer, want bool) {
+				t.Helper()
+				var got bool
+				if err := q.QueryRow(store.WithViewer(ctx, requestViewer(viewer)), `select `+clause("$2::text", "$1"), viewerArg(t, viewer), test.session).Scan(&got); err != nil {
+					t.Fatalf("%s: ask whether the session is hidden: %v", who, err)
+				}
+				if got != want {
+					t.Errorf("%s: the session is hidden = %t, want %t", who, got, want)
+				}
+			}
+			for _, reader := range []struct {
+				name  string
+				actor model.Actor
+				sees  bool
+			}{
+				{"a full member outside the project", cookie(alice), false},
+				{"a full member who sees it", cookie(carol), true},
+				{"bob, who sees it", cookie(bob), true},
+				{"bob's token that names another project", personalToken(bob, "OTHER"), false},
+				{"carol's token that names no project", personalToken(carol), false},
+				{"the shared agent token", model.Actor{Credential: &model.Credential{}}, false},
+				{"the session itself", model.Actor{Kind: "session", ID: test.session, Owner: new(alice), Credential: &model.Credential{Scopes: model.Scopes, Session: test.session}}, true},
+			} {
+				viewer, err := Resolve(ctx, database.Pool, reader.actor)
+				if err != nil {
+					t.Fatalf("%s: Resolve: %v", reader.name, err)
+				}
+				want := test.hidden.alice && !reader.sees
+				hidden(reader.name+", asked as the owner", database.Pool, HiddenSessionClause, viewer, want)
+				hidden(reader.name+", asked as the owner by the request's form", database.Pool, HiddenSessionOfRequestClause, viewer, want)
+				hidden(reader.name+", asked in a request", requests.Pool, HiddenSessionOfRequestClause, viewer, want)
+				if err := store.AsOwnerIn(ctx, requests.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+					hidden(reader.name+", asked as the owner for a request", q, HiddenSessionClause, viewer, want)
+					return nil
+				}); err != nil {
+					t.Errorf("%s: ask as the owner for a request: %v", reader.name, err)
+				}
+			}
+			hidden("the server", database.Pool, HiddenSessionClause, *model.ServerViewer, false)
+			hidden("the server by the request's form", database.Pool, HiddenSessionOfRequestClause, *model.ServerViewer, false)
 		})
 	}
 }

@@ -754,7 +754,7 @@ func postOwnerJoins(post, viewer string, atCut bool) string {
 func outOfSightJoin(project, session, viewer string) string {
 	return `
 	left join lateral (
-		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+		select true where ` + project + ` is null and ` + access.HiddenSessionOfRequestClause(session, viewer) + ` offset 0
 	) out_of_sight (hides) on true`
 }
 
@@ -943,7 +943,7 @@ var outOfSightQuery = `select ` + access.HiddenSessionClause("$1::text", "$2")
 // OutOfSight reports whether session works in a private project that viewer does not see
 // (access.HiddenSessionClause). Such a session lists nothing to viewer, as one Dispatch holds nothing
 // for.
-func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+func OutOfSight(ctx context.Context, q store.Queryer, viewer model.Viewer, session string) (bool, error) {
 	return judgeSession(ctx, q, outOfSightQuery, viewer, session)
 }
 
@@ -951,17 +951,19 @@ var unfoundQuery = `select ` + access.UnfoundSessionClause("$1::text", "$2")
 
 // Unfound reports whether session is one that OutOfSight reports, or one that Dispatch has no record of
 // (access.UnfoundSessionClause).
-func Unfound(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+func Unfound(ctx context.Context, q store.Queryer, viewer model.Viewer, session string) (bool, error) {
 	return judgeSession(ctx, q, unfoundQuery, viewer, session)
 }
 
-func judgeSession(ctx context.Context, q queryRower, query string, viewer model.Viewer, session string) (bool, error) {
+func judgeSession(ctx context.Context, q store.Queryer, query string, viewer model.Viewer, session string) (bool, error) {
 	if access.SeesEveryRow(viewer) {
 		return false, nil
 	}
 	defer access.Span(ctx)()
 	var passes bool
-	if err := q.QueryRow(asof.WithoutCut(ctx), query, session, access.VisibilityArgument(viewer)).Scan(&passes); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(asof.WithoutCut(ctx), query, session, access.VisibilityArgument(viewer)).Scan(&passes)
+	}); err != nil {
 		return false, fmt.Errorf("read whether the reader finds the session: %w", err)
 	}
 	return passes, nil
@@ -976,10 +978,10 @@ func judgeSession(ctx context.Context, q queryRower, query string, viewer model.
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
-// A session that a session_projects pair, a session_reached_projects pair, a credential it used
-// (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
-// for the messages with no issue that viewer may not read (readableMessage).
+// A session that a session_projects pair, a session_reached_projects pair or a credential it used
+// (agent_sessions) places in a private project viewer does not see lists nothing, unless viewer is
+// that session; one that none of them places there keeps its list but for the messages with no issue
+// that viewer may not read (readableMessage).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.

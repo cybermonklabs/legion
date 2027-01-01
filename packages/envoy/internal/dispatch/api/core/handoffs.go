@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ProjectHandoffIdentities uses the same snapshot for the issue, reader and saved identities.
@@ -38,17 +39,20 @@ func ProjectHandoffIdentities(ctx context.Context, q Queryer, issue string, rows
 		return nil
 	}
 	viewer, _ := ViewerFrom(ctx)
-	visibleRows, err := q.Query(ctx, access.RosterSessionsSQL, sessions, access.VisibilityArgument(viewer))
-	if err != nil {
-		return fmt.Errorf("read handoff session visibility: %w", err)
-	}
 	visible := make(map[string]bool, len(sessions))
-	var session string
-	if _, err := pgx.ForEachRow(visibleRows, []any{&session}, func() error {
-		visible[session] = true
-		return nil
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		visibleRows, err := q.Query(ctx, access.RosterSessionsSQL, sessions, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var session string
+		_, err = pgx.ForEachRow(visibleRows, []any{&session}, func() error {
+			visible[session] = true
+			return nil
+		})
+		return err
 	}); err != nil {
-		return fmt.Errorf("collect visible handoff sessions: %w", err)
+		return fmt.Errorf("read handoff session visibility: %w", err)
 	}
 	for _, row := range rows {
 		if row.StepSession != nil && !visible[*row.StepSession] {

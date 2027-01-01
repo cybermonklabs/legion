@@ -75,6 +75,10 @@ func TestStatementsSplitsAtTheSemicolonsOutsideQuotesAndComments(t *testing.T) {
 		{"select 1 -- why\n;create function f() returns int language sql as $$ -- kept; as psql keeps it\nselect 1 $$;",
 			[]string{"select 1", "create function f() returns int language sql as $$ -- kept; as psql keeps it\nselect 1 $$"}},
 		{"  ;\n-- only a comment\n;", nil},
+		{"Create Or Replace Function f() returns int language sql\nbegin atomic select case when true then 1 end; select 2; end;\nselect 3; commit;",
+			[]string{"Create Or Replace Function f() returns int language sql\nbegin atomic select case when true then 1 end; select 2; end", "select 3", "commit"}},
+		{"create procedure p() language sql begin atomic select 1; end; begin; create table function (a text); end;",
+			[]string{"create procedure p() language sql begin atomic select 1; end", "begin", "create table function (a text)", "end"}},
 	} {
 		if got := Statements(tc.text); !slices.Equal(got, tc.want) {
 			t.Errorf("Statements(%q) = %q, want %q", tc.text, got, tc.want)

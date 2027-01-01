@@ -324,16 +324,15 @@ func PersonClause(loginExpr, viewerParam string) string {
 //
 // While a project is private, an open viewer is passed no session that a record of Dispatch puts in
 // a project that the viewer does not see: a project the session wrote in (session_projects) or
-// reached (session_reached_projects), one that its own row names (agent_sessions: the project that
-// the session belongs to, and each project that a credential of the session listed), or one that the
-// listener lists for it (route_roster_session_projects). Every other session that Dispatch has a
-// record of passes, and no other does: one with a pair, or one that dispatch_session_recorded finds.
-// A row that a migration made for a listed session is no such record. An id longer than
-// store.MaxSessionIDBytes has no row to say what it used, so it does not pass either.
+// reached (session_reached_projects), or one that its own row names (agent_sessions: the project
+// that the session belongs to, and each project that a credential of the session listed). Every
+// other session that Dispatch has a record of passes, and no other does: one with a pair, or one
+// that dispatch_session_recorded finds. A row that a migration made for a listed session is no such
+// record. An id longer than store.MaxSessionIDBytes has no row to say what it used, so it does not
+// pass either.
 //
 // A viewer that is not open is passed a session that acted in a project the viewer sees, and never
-// one that acted in a private project the viewer does not see. While a project is private, a session
-// with no pair passes when the listener lists a project for it and the viewer sees each one listed.
+// one that acted in a private project the viewer does not see.
 //
 // While a project is private and session_projects_filled holds no row, no session passes but the
 // viewer's own: a pair that hides a session can still be missing.
@@ -356,8 +355,9 @@ func SessionClause(sessionExpr, viewerParam string) string {
 }
 
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
-// stays in place for indexed callers; a roster can read its project pairs
-// and unpack the listener's single JSON record once instead.
+// stays in place for indexed callers; a roster can read its project pairs once
+// instead. It reads tables that are closed to a request, so it runs as their
+// owner (store.OwnerReadsAccess), and gives back ids alone.
 //
 // It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
 // slower, and a roster of thousands of ids makes several for each id and table. The indexes
@@ -413,26 +413,15 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		) unrecorded
 		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
 			or id in (select id from placed) and public.dispatch_session_recorded(id collate "default")
-	), listener as materialized (
-		select entry.key collate "C" as id
-		from viewer
-		cross join lateral jsonb_each((
-			select case when jsonb_typeof(projects) = 'object' then projects else '{}'::jsonb end
-			from public.route_roster_session_projects where id = true
-		)) entry
-		where viewer.has_private and viewer.check_projects and case
-			when viewer.open_viewer then not entry.value <@ viewer.sees
-			else entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end
 	)
 	select listed.id from listed cross join viewer
 	where viewer.all_sessions or listed.id = viewer.session
 		or (viewer.open_viewer and not viewer.has_private)
 		or (viewer.check_projects and case
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
-				and listed.id not in (select id from placed where not seen) and listed.id not in (select id from listener)
+				and listed.id not in (select id from placed where not seen)
 				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
 			when listed.id in (select id from placed where seen) then not viewer.has_private or listed.id not in (select id from placed where hidden)
-			when listed.id not in (select id from placed) then listed.id in (select id from listener)
 			else false end)`
 
 const rosterIDs = `(select $1::text[])::text[]`
@@ -446,10 +435,9 @@ const rosterIDs = `(select $1::text[])::text[]`
 //     keeps each project listed, so what the session's person sees does not count.
 //   - A viewer that is not open is passed its own session, and otherwise only one that no
 //     session_projects or session_reached_projects pair puts in a project the viewer does not see,
-//     and that is tied to the viewer's own person and to nobody else. Where a listener answer that
-//     has not expired (route_roster) lists the session's projects, the viewer must see each one.
-//     Where none does, the viewer must see every project that its person sees, since a wider
-//     credential of the same person can have served the session.
+//     and that is tied to the viewer's own person and to nobody else. The viewer must also see
+//     every project that its person sees, since a wider credential of the same person can have
+//     served the session.
 //
 // The arms that read no table are SessionClause's. Every other row asks session_content_visible
 // once, whose declared cost serves as session_clause_visible's does.
