@@ -34,7 +34,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
 	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
-	"as one Dispatch holds nothing for; the deployment's shared token and a " +
+	"as one Dispatch holds nothing for, and every Legion daemon's session, known or not; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
 const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
@@ -59,11 +59,16 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if core.CredentialProvesSession(caller) && caller.ID == session {
 		return false, nil
 	}
+	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
+	if !holdsPerson && core.NamesDaemonSession(session) {
+		if err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session); err != nil {
+			return false, err
+		}
+	}
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
 	var refusal error
 	if !holdsPerson || personal && !access.SeesEveryRow(viewer) {
 		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
