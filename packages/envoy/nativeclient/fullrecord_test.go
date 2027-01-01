@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -211,21 +212,26 @@ func (w *coreCase) signsForNames() {
 
 func TestFullRecord_GP2_ThePageThatComesOnceThereIsRoomWaitsForTheSignIn(t *testing.T) {
 	t.Parallel()
-	w := newInboxCase(t, 16)
-	w.page(pageOf(1, 1))
-	w.says(1, boxHandled)
-	w.settles(nil)
-	w.b.listDue = true
-	w.b.needsRoom()
-	w.after(time.Second)
-	p := pageOf(2, 2)
-	p.Gaps = pageGaps(caseGap(7))
-	w.page(p)
-	w.hears("copy 1")
-	w.b.listDue = false
-	w.after(time.Second)
-	w.page(p)
-	w.hears("copy 1; " + gapKey(callID(7)) + "; copy 2")
+	for _, isStored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the sign-in is stored before it comes %t", isStored), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			w.page(pageOf(1, 1))
+			w.says(1, boxHandled)
+			w.settles(nil)
+			w.b.listDue = true
+			w.b.needsRoom()
+			w.after(time.Second)
+			p := pageOf(2, 2)
+			p.Gaps = pageGaps(caseGap(7))
+			w.b.listDue = !isStored
+			w.page(p)
+			w.hears("copy 1")
+			w.b.listDue = false
+			w.after(time.Second)
+			w.page(p)
+			w.hears("copy 1; " + gapKey(callID(7)) + "; copy 2")
+		})
+	}
 }
 
 func TestFullRecord_FO29_OnlyTheOrdinaryPageAfterTheListEndsTheMark(t *testing.T) {

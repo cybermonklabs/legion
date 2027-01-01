@@ -817,7 +817,7 @@ func (b *inbox) keeps(i *boxItem) {
 }
 
 func (b *inbox) keepsPage(p native.SessionMailPage) {
-	if p.MailboxID != b.store || !b.mayRead() {
+	if p.MailboxID != b.store || !b.mayRead() || b.readForRoom {
 		return
 	}
 	for _, c := range p.Copies {
