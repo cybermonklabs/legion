@@ -94,7 +94,7 @@ func warmForMigrate(ctx context.Context, url string, sessions int, report func(w
 					return err
 				}
 				defer func() { _ = conn.Close(context.Background()) }()
-				return conn.QueryRow(reading, read.sql, sessions, part).Scan(&rows[part], &found[part])
+				return conn.QueryRow(reading, read.sql, sessions+1, part).Scan(&rows[part], &found[part])
 			})
 		}
 		if err := group.Wait(); err != nil {
