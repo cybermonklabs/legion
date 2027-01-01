@@ -23,7 +23,7 @@ type readAnswer struct {
 }
 
 func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
-	judged := p.connections()
+	judged := p.connectionsUnlessEnded(ctx)
 	ctx, end := context.WithCancel(ctx)
 	defer end()
 	defer context.AfterFunc(s.running, end)()
