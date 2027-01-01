@@ -17,8 +17,8 @@ var RouteDeleteV1CommentsId = core.DeclareRoute(core.RouteDecl{
 		" The successor is DELETE /api/v2/comments/{id}. It uses the same delete and returns 404 " +
 		"COMMENT_NOT_FOUND for a missing comment. " +
 		core.PlanDocumentWriteText("A delete that removes a pending insert suggestion's text from"),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).deleteComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).deleteComment(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodDelete, "/comments/{id}"),
 	WriteClass: core.ScopeProjectForAPI,
