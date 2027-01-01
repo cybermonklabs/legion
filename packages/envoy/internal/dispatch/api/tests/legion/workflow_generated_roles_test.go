@@ -30,6 +30,7 @@ import (
 )
 
 func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -75,6 +76,7 @@ func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T)
 }
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -250,6 +252,7 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 }
 
 func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
@@ -338,6 +341,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 }
 
 func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	t.Parallel()
 	contract := testserver.NewTourContract(t)
 	for _, tc := range []struct {
 		name string
@@ -347,6 +351,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 		{name: "protected finalization", base: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t,
 				map[string]any{"id": "work", "role": "implementer", "merges": true},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -923,6 +928,7 @@ func generatedRoleOccurrence(t *testing.T, f testserver.TaskSettlementFixture, s
 }
 
 func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		tasks []map[string]any
@@ -948,6 +954,7 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			unrelated := map[string]any{"id": "unrelated", "role": "reviewer"}
 			rig.SetPlan(t, unrelated)
@@ -969,6 +976,7 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	}
 
 	t.Run("review waits through a join that uses ready work", func(t *testing.T) {
+		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		rig.SetPlan(t,
 			map[string]any{"id": "source", "role": "implementer", "merges": true},
@@ -1069,6 +1077,7 @@ func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T)
 }
 
 func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md",
 		":::plan_task{#join}\nJoin the work.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n\n"+
@@ -1161,6 +1170,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 }
 
 func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.Database)
