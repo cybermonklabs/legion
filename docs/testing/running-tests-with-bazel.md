@@ -20,8 +20,9 @@ A part is in the suite by its tag `part-of:<test>`.
 To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
 The suite would start each of its parts for that one test.
 
-A Go test without `shards` is one target.
-Where its args leave tests to other targets, those run by their own names.
+A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
+A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
+So the name of a part is that part's own tests alone.
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 

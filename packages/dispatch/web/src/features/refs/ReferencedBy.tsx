@@ -1,5 +1,5 @@
 import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
-import { Button } from "@legion/design/ui";
+import { Button, DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -237,17 +237,29 @@ export function ReferencedByToggle({
   controls,
   count,
   expanded,
+  look = "link",
   onToggle,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
+  look?: "link" | "quiet";
   onToggle: () => void;
 }): ReactNode {
+  const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
+  if (look === "quiet") {
+    return (
+      <div className={`text-xs font-medium ${textMutedOnSurface}`}>
+        <DisclosureButton aria-controls={controls} dense onClick={onToggle} open={expanded}>
+          {words}
+        </DisclosureButton>
+      </div>
+    );
+  }
   return (
     <div className="flex items-center xl:any-pointer-coarse:min-h-11">
       <Button aria-controls={controls} aria-expanded={expanded} onClick={onToggle} variant="link">
-        {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+        {words}
       </Button>
     </div>
   );

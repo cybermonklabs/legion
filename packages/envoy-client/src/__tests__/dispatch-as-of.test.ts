@@ -142,6 +142,7 @@ describe("each read command with and without --as-of", () => {
         "GET /api/v1/issues/{key}/coverage",
         "GET /api/v1/references",
         "GET /api/v2/issues/{key}/reference-summary",
+        "GET /api/v2/references",
       ],
       parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
       fields: ISSUE_FIELDS,
