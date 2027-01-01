@@ -40,7 +40,7 @@ def option_key(options):
             continue
         if name == "build_metadata" and value.partition("=")[0] in {"BASE_SHA", "COMMIT_SHA", "REPO_URL"}:
             continue
-        if name == "repo_env" and value.partition("=")[0] in {"LEGION_BASE_SHA", "LEGION_BASE_SNAPSHOTS", "REGISTRY_BASE_SHA", "REGISTRY_HEAD_SHA"}:
+        if name == "repo_env" and value.partition("=")[0] in {"LEGION_BASE_SHA", "LEGION_BASE_SNAPSHOTS"}:
             continue
         if name == "deleted_packages":
             deleted.extend(item for item in value.split(",") if item)
