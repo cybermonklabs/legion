@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
-import type { RefreshTarget } from "./query-refresh";
+import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 const VIEWER = "alice";
@@ -259,3 +259,26 @@ test.each([
   expect(refreshesAskCountsOrThreads(client, targets)).toBe(false);
   expect(refreshes(client, targets, ONE_READ_COUNT)).toBe(false);
 });
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s drops each answer about what links to an item, and keeps a node's own read and the question maps",
+  (type) => {
+    const client = new QueryClient();
+    const item = "dispatch://CORE-1/comment/11111111-2222-4333-8444-666666666666";
+    const dropped = [
+      ["referenced-by", "dispatch://CORE-1", "details"],
+      ["referenced-by", "dispatch://CORE-1", "header"],
+      ["referenced-by-count", "dispatch://CORE-1", "details"],
+      ["references", "to", item],
+    ];
+    const kept = [
+      ["references", "to", item, "node"],
+      ["references", "questions", "comment", "comment-1"],
+    ];
+    for (const queryKey of [...dropped, ...kept]) client.setQueryData(queryKey, { held: true });
+    refreshQueries(client, eventRefreshTargets(eventOf(type, PAYLOAD_BASE), VIEWER));
+    expect(dropped.filter((key) => client.getQueryData(key) !== undefined)).toEqual([]);
+    expect(kept.filter((key) => client.getQueryData(key) === undefined)).toEqual([]);
+    client.clear();
+  }
+);

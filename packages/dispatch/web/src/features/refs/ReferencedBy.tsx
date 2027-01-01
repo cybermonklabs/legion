@@ -381,7 +381,7 @@ export function ListDrawing({
   const rowsMark = useId();
   const rowAt: RowAt = (index) => {
     const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
-    const row = document.querySelectorAll(marked)[index];
+    const row = [...document.querySelectorAll(marked)].at(index);
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };

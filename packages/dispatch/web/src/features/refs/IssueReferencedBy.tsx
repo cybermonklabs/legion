@@ -41,14 +41,17 @@ export function IssueReferencedBy({
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
 
-  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
-    press({
+  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) => {
+    const pressed = document.activeElement;
+    return press({
       focusTarget: (answer) => {
         if (answer === false) return nextRetry.current;
-        return answer === true ? rowAt(drawn.rows) : undefined;
+        if (answer !== true) return undefined;
+        return rowAt(drawn.rows) ?? (pressed?.isConnected === false ? rowAt(-1) : undefined);
       },
       read,
     });
+  };
   return (
     <ListDrawing
       {...drawing}

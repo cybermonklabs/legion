@@ -576,23 +576,41 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
-  "access loss: a person taken off a project reads none of these reads, none of which is scoped by project":
+  "access loss: a person taken off a project reads every reference list, each of which may name what they lost":
     {
       event: event(
         "project.access_changed",
         { change: "person_removed", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: {
+        citedPanel: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specPanel: 1,
+        unrelatedPanel: 1,
+      },
     },
-  "access gain: a person given a project reads none of these reads, none of which is scoped by project":
+  "access gain: a person given a project reads every reference list, each of which may leave out what they gained":
     {
       event: event(
         "project.access_changed",
         { change: "person_added", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: {
+        citedPanel: 1,
+        draftPanel: 1,
+        issuePanel: 1,
+        notesPanel: 1,
+        otherProjectPanel: 1,
+        parentPanel: 1,
+        specPanel: 1,
+        unrelatedPanel: 1,
+      },
     },
   "access: a change of a project's Slack channels moves what nobody may see, and reads nothing": {
     event: event(

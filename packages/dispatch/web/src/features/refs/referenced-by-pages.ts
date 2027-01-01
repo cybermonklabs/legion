@@ -13,9 +13,8 @@ import {
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
-import { lastReadContext } from "../../api/query-client";
+import { lastReadContext, onRemoveReaderReads } from "../../api/query-client";
 import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-purpose";
-import { referencedByOwners } from "../../api/referenced-by-owners";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 
@@ -340,6 +339,14 @@ export function referencedByView(
   };
 }
 
+function discarded(event: QueryCacheNotifyEvent): boolean {
+  return (
+    event.type === "updated" &&
+    event.action.type === "setState" &&
+    event.query.state.data === undefined
+  );
+}
+
 interface Ask {
   readonly window: number;
   again: ReferencedByReadAgain | undefined;
@@ -512,7 +519,7 @@ export class ReferencedByReads implements ReferencedByRead {
       }
       return;
     }
-    if (event.type === "removed") {
+    if (event.type === "removed" || discarded(event)) {
       this.#release();
       this.#set({ refreshFailed: false });
       return;
@@ -523,12 +530,17 @@ export class ReferencedByReads implements ReferencedByRead {
     else this.#hold();
     const next = query.state.fetchMeta?.fetchMore !== undefined;
     if (action.type === "fetch") {
+      const held = this.#held();
       this.#reach = this.#target();
-      this.#awaited = stopsShort(this.#held(), this.#reach);
+      this.#awaited =
+        held === undefined ? this.#reach > this.#drawn() : stopsShort(held, this.#reach);
     }
     if (action.type === "error") {
       this.#settled += 1;
-      if (query.state.data === undefined) return;
+      if (query.state.data === undefined) {
+        if (this.#awaited) this.#fail();
+        return;
+      }
       if (next) {
         this.#fail();
         query.setState({ ...query.state, isInvalidated: false });
@@ -564,9 +576,14 @@ export class ReferencedByReads implements ReferencedByRead {
     );
   }
 
-  #target(): number {
+  #drawn(): number {
     let window = 0;
     for (const list of this.#lists) window = Math.max(window, list.drawn.rows);
+    return window;
+  }
+
+  #target(): number {
+    let window = this.#drawn();
     for (const ask of this.#asks) window = Math.max(window, ask.window);
     return window;
   }
@@ -637,7 +654,7 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
-      if (before !== undefined && asks.some((ask) => ask.pressed)) this.#fail();
+      if (this.#held() !== undefined && asks.some((ask) => ask.pressed)) this.#fail();
       return "failed";
     }
     if (answer.data?.pages[0]?.sent === before?.pages[0]?.sent) {
@@ -692,6 +709,8 @@ export class ReferencedByReads implements ReferencedByRead {
 
 const ownersByQuery = new WeakMap<QueryClient, Map<string, ReferencedByReads>>();
 
+onRemoveReaderReads((client) => ownersByQuery.get(client)?.clear());
+
 function ownerOf(
   client: QueryClient,
   reference: string,
@@ -708,7 +727,6 @@ function ownerOf(
       }
     });
     ownersByQuery.set(client, made);
-    referencedByOwners.set(client, made);
     byQuery = made;
   }
   const hash = hashKey(referencedByPagesQuery(reference, surface).queryKey);

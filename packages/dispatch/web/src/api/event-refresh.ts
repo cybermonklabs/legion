@@ -1349,6 +1349,13 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
   { queryKey: ["handoff"], discardData: true },
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key.length === 3,
+    discardData: true,
+  },
   {
     queryKey: ["events"],
     matchesKey: (key) =>
@@ -1459,12 +1466,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
+    // Who sees a project does not follow from its Slack channels.
+    const sensitive =
+      payloadString(event, "change") === "slack_channels" ? [] : accessSensitiveReads;
     return project === undefined
-      ? [...accessSensitiveReads]
+      ? [...sensitive]
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
-          ...accessSensitiveReads,
+          ...sensitive,
         ];
   }
   if (event.type === "access_group.changed") {
