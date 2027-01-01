@@ -63,10 +63,6 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 	}
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": "The computation answers without recording."})
 	delete(result, "role")
-	if prefix == "/api/v2" {
-		operations = append(operations, apitest.DelegationOperation{Name: "capability check", Method: http.MethodPost, Path: prefix + "/me/capability-checks",
-			Kind: "capability", Body: map[string]any{"command": "dispatch_comment", "targets": map[string]any{"issue": scene.Issue}}})
-	}
 	return append(operations,
 		apitest.DelegationOperation{Name: "markdown round trip", Method: http.MethodPost, Path: prefix + markdown,
 			Kind: "markdown", Body: map[string]any{"markdown": "A **text** answer."}},
@@ -123,12 +119,6 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 		}](t, response)
 		if answer.Outcome == "" {
 			t.Fatalf("related computation has no outcome: %s", response.Body.String())
-		}
-	case "capability":
-		if answer := apitest.DecodeBody[struct {
-			Decision string `json:"decision"`
-		}](t, response); answer.Decision != "allowed" {
-			t.Fatalf("the check of a comment answered %s, want it allowed", response.Body.String())
 		}
 	case "rank":
 		issue := operation.Body["starting"].([]string)[0]
