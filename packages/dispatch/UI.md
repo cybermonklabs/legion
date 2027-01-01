@@ -15,20 +15,20 @@ Go server, database or build. `README.md` has each command's full behaviour.
    - `unanswered`: a request the fake does not model got 501. Add the read to the fake (below)
      before you trust what the page shows; a 501 draws an error state, not your change.
    - `offContract`: an answer that the API contract does not hold, or that lacks a header the page
-     needs. Fix the fake's answer, not the page.
+     needs. Check the response and its contract before changing the page.
    - `hidden`: an endpoint that never answers because one listed before it takes its requests.
 
 ## Adding to the fake
 
 - The fake is shared: `bun run ui` and the stubbed browser rows (`e2e/stub/README.md`) answer from
   the same endpoints, worlds and live frames in `e2e/fake/`.
-- Each read has one implementation, in the group file of its area under `e2e/fake/endpoints/`.
-  Every scenario that needs the read lists that group. Do not add a scenario-only copy of a read
-  that a group answers: it hides the shared one for every request it takes. For a deliberately
-  different answer, list `...replacing(group, own)` (`e2e/fake/hidden.ts`).
-- Answer from the world (`e2e/fake/world.ts`), so a write the page makes shows in every later read.
-  Refuse what the server refuses, with its status and code, and leave every other form of the
-  request unanswered so the report names it.
+- Put each shared read in the endpoint file for its area under `e2e/fake/endpoints/`.
+  A scenario includes the endpoint directly or through a group.
+  A scenario-only copy can hide the shared endpoint. For a deliberately different answer, list
+  `...replacing(group, own)` (`e2e/fake/hidden.ts`).
+- Answer from the world (`e2e/fake/world.ts`) and keep writes with that world's data so later reads
+  see them. Refuse what the server refuses, with its status and code, and leave every other form of
+  the request unanswered so the report names it.
 - A new world goes in `e2e/fake/scenarios/<name>.ts` and in the list in
   `e2e/fake/scenarios/index.ts`.
 - Check with `bun test e2e/fake/` and `bun run typecheck`.
@@ -38,12 +38,15 @@ Go server, database or build. `README.md` has each command's full behaviour.
 The fake shows what the page does with the answers you model. Before you call a change done,
 repeat the same steps against a real Dispatch with synthetic data:
 
-- `bun run dispatch:local` starts a seeded local Dispatch and prints its address (`README.md`,
-  "Local instance"). Give it a disposable database in `DATABASE_URL`, since it empties the database.
+- `bun run dispatch:local` starts a seeded local Dispatch and prints its address.
+  It empties its database. Set `DATABASE_URL` to a disposable loopback database, or use the Docker
+  database described in `README.md` under "Local instance".
 - `DISPATCH_API=<that address> bun run dev` draws the same working tree against it.
-- Where this machine cannot build the Go server, build the test server elsewhere from the same
-  commit (`go build -tags testhooks -o <file> ./cmd/dispatch` in `packages/envoy`) and name it in
-  `DISPATCH_E2E_SERVER_BIN` (`e2e/README.md`).
+  On the Vite address it prints, open `/auth/_dev/signin?login=alice&next=/` to sign in as the synthetic user `alice`.
+- If `go` is available but the build exceeds this machine's resources, build the server elsewhere from the same commit
+  (`go build -tags testhooks -o <file> ./cmd/dispatch` in `packages/envoy`).
+  Start the local instance with `DISPATCH_E2E_SERVER_BIN=<file> bun run dispatch:local`
+  (`e2e/README.md`). This command still needs `go` on PATH.
 
-Compare what a person sees at each step and width, and the status and shape of each answer. A
-difference means the fake or the page is wrong; fix it before the pull request.
+Compare what a person sees at each step and width, and the status and shape of each answer.
+Investigate differences against the synthetic data and the responses before opening the pull request.
