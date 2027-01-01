@@ -176,21 +176,22 @@ func nodeArm(first int, states bool) string {
 	return written + `,
 graph_node_attributes as (
 	insert into graph_tuples (` + tupleWriteColumns + `)
-	select written.kind, written.id, attribute.kind, '` + KindValue + `', attribute.value,
-	       written.made_at, written.made_by, written.source_event, null, true
-	from graph_nodes_written written
-	cross join lateral (values
-		('` + AttributeVisibility + `', written.visibility), ('` + AttributeState + `', written.state),
-		('` + AttributeProject + `', written.project_key), ('` + AttributeParties + `', array_to_string(written.parties, ' ')))
-		as attribute(kind, value)
-	where attribute.value is not null
-	order by written.kind, written.id, attribute.kind` + repeatKey + `
+	select ` + storedTupleColumns + ` from ` + storedTuples(`select written.kind as from_kind, written.id as from_id, attribute.kind, '`+KindValue+`' as to_kind, attribute.value as to_id,
+			       written.made_at as at, written.made_by as who, written.source_event, null::bigint as legacy_source_seq, true as asserted,
+			       written.project_key as project
+			from graph_nodes_written written
+			cross join lateral (values
+				('`+AttributeVisibility+`', written.visibility), ('`+AttributeState+`', written.state),
+				('`+AttributeProject+`', written.project_key), ('`+AttributeParties+`', array_to_string(written.parties, ' ')))
+				as attribute(kind, value)
+			where attribute.value is not null`, projectInRow) + `
+	order by from_kind, from_id, kind` + repeatKey + `
 )`
 }
 
 func claimArms(first int, where string) string {
 	if where != "" {
-		where = "\n\t  and " + where
+		where = "\n\t\t\t  and " + where
 	}
 	return `graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,
@@ -229,19 +230,19 @@ graph_claims_stated (` + tupleWriteColumns + `, position, step) as (
 ),
 graph_claims_written as (
 	insert into graph_tuples (` + tupleWriteColumns + `)
-	select ` + tupleWriteColumns + ` from (
-		select stated.*, bool_or(exists (
-			select 1 from graph_tuples once
-			where once.from_kind = stated.from_kind and once.from_id = stated.from_id
-				and once.kind = stated.kind and once.to_kind = stated.to_kind and once.to_id = stated.to_id
-				and once.source_event = stated.source_event and once.asserted = stated.asserted
-				and ` + repeatDigest("once.") + ` = ` + repeatDigest("stated.") + `
-				and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
-			offset 0
-		)) over (partition by stated.position) as restated
-		from graph_claims_stated stated
-	) stated
-	where not stated.restated` + where + `
+	select ` + storedTupleColumns + ` from ` + storedTuples(`select stated.* from (
+				select stated.*, bool_or(exists (
+					select 1 from graph_tuples once
+					where once.from_kind = stated.from_kind and once.from_id = stated.from_id
+						and once.kind = stated.kind and once.to_kind = stated.to_kind and once.to_id = stated.to_id
+						and once.source_event = stated.source_event and once.asserted = stated.asserted
+						and `+repeatDigest("once.")+` = `+repeatDigest("stated.")+`
+						and once.to_kind <> '`+KindValue+`' and once.source_event <> 0
+					offset 0
+				)) over (partition by stated.position) as restated
+				from graph_claims_stated stated
+			) stated
+			where not stated.restated`+where, projectOfNode) + `
 	order by position, step` + repeatKey + `
 )`
 }
@@ -279,12 +280,12 @@ func nodeArrays(first int) string {
 
 func tupleInsert(first int, where string) string {
 	if where != "" {
-		where = "\n\twhere " + where
+		where = "\n\t\t\twhere " + where
 	}
 	return `insert into graph_tuples (` + tupleWriteColumns + `)
-	select ` + tupleSelect + `
-	from unnest(` + tupleArrays(first) + `)
-		with ordinality as tuple(` + tupleWriteColumns + `, position)` + where + `
+	select ` + storedTupleColumns + ` from ` + storedTuples(`select `+tupleSelect+`, position
+			from unnest(`+tupleArrays(first)+`)
+				with ordinality as tuple(`+tupleWriteColumns+`, position)`+where, projectOfNode) + `
 	order by position`
 }
 
