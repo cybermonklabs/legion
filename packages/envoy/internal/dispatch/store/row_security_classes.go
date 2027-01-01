@@ -1239,6 +1239,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_import_continuations":     {Class: RowSecurityOpen},
 	"workflow_task_imports":                  {Class: RowSecurityOpen},
 	"workflow_task_issue_lifecycle":          {Class: RowSecurityLink, View: true},
+	"workflow_task_pending_ci_failures":      {Class: RowSecurityOpen},
 	"workflow_task_pull_requests":            {Class: RowSecurityOpen},
 	"workflow_task_readiness_base_tips":      {Class: RowSecurityOpen},
 	"workflow_task_readiness_repositories":   {Class: RowSecurityOpen},

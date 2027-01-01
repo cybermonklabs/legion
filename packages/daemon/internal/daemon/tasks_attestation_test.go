@@ -289,7 +289,7 @@ Implement B.
 				plan = producers + fmt.Sprintf(":::plan_task{#joined role=\"joiner\" needs=%q merges=\"false\" workspace=\"worktree\"}\nJoin A and B.\n:::\n\n", inputs)
 				plan += review(inputs+" "+block+"joined", "")
 			}
-			if edited := r.document("plan.md", plan); edited != artifact {
+			if edited := r.upload("plan.md", plan, r.live(artifact).Token).id; edited != artifact {
 				t.Fatalf("plan edit wrote artifact %s, want %s", edited, artifact)
 			}
 			if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
