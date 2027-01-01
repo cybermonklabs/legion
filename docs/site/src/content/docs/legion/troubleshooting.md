@@ -2876,12 +2876,14 @@ A person can end the repeated line with an edit or move that writes the issue's 
     after the same 10 minutes, or sooner for a re-run of some jobs, and asks again on waits that
     double up to 6 hours. It logs `checks asked Dispatch to read a held head from GitHub` with
     `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
-    recorded and that only waits for a run or a suite to finish: Dispatch's passes read that one.
-  - Dispatch answers those requests only while its legacy polling loops run
-    ([CI lane controls](/legion/dispatch/server/ci-lane/)). Ask a server that has the GitHub App's
-    configuration and the `worker` role: `github.ci_reconcile.state` in its `GET /healthz` is `off`
-    when the loops do not run. On any other server `github` is `null`, which says nothing about them.
-    Without the loops, a held head still settles if a later webhook or a repair answer brings the
+    recorded and that only waits for a run or a suite to finish: before `ci-lane serve`, the
+    passes of Dispatch's CI reconcile read that one.
+  - Dispatch's CI verify loop answers those requests, also after `ci-lane serve`
+    ([CI lane controls](/legion/dispatch/server/ci-lane/)). It runs in a server that has NATS, the
+    GitHub App's configuration and the `worker` role. That server's rate reading counts its calls
+    under `ci_verify`. `github.ci_reconcile.state` in `GET /healthz` says nothing about it: that is
+    the CI reconcile, which is `off` while the lane serves.
+    Without that loop, a held head still settles if a later webhook or a repair answer brings the
     missing fact. A webhook cannot bring every fact: a re-run of only the failed jobs keeps the
     others, and GitHub sends no webhook for a job that it keeps.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
