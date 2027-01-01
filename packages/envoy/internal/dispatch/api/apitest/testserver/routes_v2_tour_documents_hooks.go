@@ -188,6 +188,17 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/artifacts/{id}/decisions/{block_id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				document, block, sum := tour.DocumentDecision(t, tour.Issue(t))
+				return TourRequest{
+					Path: map[string]string{"id": document, "block_id": block},
+					Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+				}
+			},
+			Missing: append([]TourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Status: http.StatusOK,
 			Setup: onSpec(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A line the tour adds."}}}

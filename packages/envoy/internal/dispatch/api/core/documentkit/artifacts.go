@@ -236,7 +236,6 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input Artifa
 	}
 	header = files[0]
 	contentType := UploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return ArtifactUploadInput{
 		Name:         name,
 		Precondition: precondition,
@@ -245,7 +244,7 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input Artifa
 		Summary:      strings.TrimSpace(r.FormValue("summary")),
 		Supplied:     input.Supplied,
 		File:         true,
-		FilePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		FilePicker:   core.MarksFilePicker(r.MultipartForm),
 	}, header, true, nil
 }
 
@@ -488,7 +487,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		for index, artifactID := range artifactIDs {
 			text, err := s.DocumentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
-				return nil, err
+				return nil, core.UnreadDocument(artifactID, err)
 			}
 			texts[index] = text
 		}
@@ -505,7 +504,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		return nil, err
 	}
 	if askErr != nil {
-		return nil, askErr
+		return nil, core.UnreadDocument(artifactIDs[len(asked)], askErr)
 	}
 	return texts, nil
 }

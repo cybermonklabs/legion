@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -176,18 +177,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -331,11 +335,6 @@ type IssueDecisionsV2 struct {
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
 	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
-}
-
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
 }
 
 type issueReferencesV2Query struct {
@@ -500,7 +499,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -531,7 +530,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -647,40 +646,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	issuekit.Of(s.Server).KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -1100,9 +1068,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -1294,6 +1260,16 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		return
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		shared := []any{
+			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
+		}
+		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery)
 		return
 	}
 	noProjectSeen := false

@@ -159,6 +159,7 @@ class Site:
                 "client": headers.get("User-Agent"), "shape": shape, "fallback_reason": fallback, "steps": steps,
                 "embedder": EMBEDDER, "pipeline_version": self.pipeline}))
         body["items"] = [hit(key) for key in self.results(text, keywords, arms)]
+        body["total"] = len(body["items"])
         if self.search_ids:
             body["search_id"] = search_id
         if self.after_search is not None:
@@ -387,6 +388,20 @@ class PairedRunTest(SidesTest):
                     for line in read_saved_run(self.root / "unavailable.gz").lines]
         self.assertEqual(statuses.count([503, 503]), 1)
         self.assertEqual(statuses.count([200]), len(self.ids) - 1)
+
+    def test_a_search_through_dispatch_proxy_that_says_the_program_is_wrong_ends_the_run_at_its_first_answer(self):
+        environment = self.proxy()
+        for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
+            with self.subTest(code=code):
+                self.site.arrivals.clear()
+                self.site.proxy_fault = lambda path, _query: (
+                    (status, problem(status, code)) if path == RESULTS else None)
+                out = self.root / f"{code}.gz"
+                with environment:
+                    _, err = self.run_command(out=out, bearer=False, status=1)
+                self.assertRegex(err, r"^search row 1 query \S+: invalid response\n$")
+                self.assertEqual([path for _, path, _ in self.site.arrivals].count(RESULTS), 1)
+                self.assertFalse(out.exists())
 
     def test_a_run_without_a_bearer_file_goes_through_dispatch_proxy_and_reads_healthz_from_the_server(self):
         with self.proxy():

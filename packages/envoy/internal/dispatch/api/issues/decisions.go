@@ -188,32 +188,10 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 			}
 			continue
 		}
-		if !onNode {
-			// kept for one release: heading-keep
-			if decision.Kept, err = headingKeep(ctx, s.Deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, displaymodel.Decision{}, false, err
-			}
-		}
 		return document, decision, onNode, nil
 	}
 	if deleted != nil {
-		return *deleted, displaymodel.Decision{}, false, nil
+		return model.Artifact{}, displaymodel.Decision{}, false, core.ArtifactDeletedError(*deleted)
 	}
 	return model.Artifact{}, displaymodel.Decision{}, false, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
-}
-
-// kept for one release: heading-keep
-func headingKeep(ctx context.Context, q core.Queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
-	keep := model.DecisionKeep{ArtifactID: artifactID}
-	err := q.QueryRow(ctx, `
-		select block_id, text_sha256, changed_version, kept_by, kept_at
-		from decision_keeps where artifact_id = $1::uuid and block_id = $2
-	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
-	}
-	return &keep, nil
 }
