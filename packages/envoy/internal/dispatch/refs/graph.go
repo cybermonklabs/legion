@@ -251,24 +251,10 @@ func itemBlockIDs(kind ItemKind, param string) string {
 	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
 }
 
-// itemBlockLinks and itemBlockCurrent are the rule that a link a block of an item holds stands
-// while that block is one of the item's current ones. itemBlockLinks is the from of a read of
-// the links the blocks of an item of kind hold, its link table aliased r joined to its blocks
-// table aliased b by the item and the block id, and itemBlockCurrent the condition on b. A
-// removed block keeps its row with no position, so the links it held drop out until a revision
-// holds the block again. The words are graph_edges' own for its three arms over these tables; the
-// caller selects its columns and writes its own conditions beside itemBlockCurrent. An ask's own
-// refs row holds the links of its question alone, so a link written in an option or in the answer
-// is in ask_block_refs and in no edge of the ask's row, where a comment's or a message's row holds
-// every link its blocks hold.
-func itemBlockLinks(kind ItemKind) string {
-	tables, _ := kind.tables()
-	return tables.refs + ` r join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
-}
-
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
-// ones: itemBlockLinks' reader writes it on the block holding a link, and itemBlockIDs on the
-// blocks it selects.
+// ones. A removed block keeps its row with no position. A read of the links that an item's blocks
+// hold does not ask for it: a write that removes a block deletes the links that the block held, in
+// the same transaction.
 const itemBlockCurrent = `b.position is not null`
 
 // keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
@@ -276,9 +262,8 @@ const itemBlockCurrent = `b.position is not null`
 // ends at one of those blocks, at that block, narrowed by source, the read's filter of a source
 // written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
 // of graph_edges that can end at a block of that kind through its own index of targets, keyed by
-// to_kind and to_id (a reply by replies_to_block), each with the view's own rule for a current
-// block (migration 20261105014808): a block's pointer while block_ref_listed lists it, a link an
-// item's block holds while that block is current (itemBlockLinks), and a reply to an ask's part
+// to_kind and to_id (a reply by replies_to_block), each with the view's own rule (migration
+// 20261105014808): a block's pointer while block_ref_listed lists it, and a reply to an ask's part
 // told from one to a comment's block by its prefix. The view's arm over block_refs answers only
 // the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
 // (keyedTupleArm), so this reads both, each by the row's target, as the view answers them; and the
@@ -295,9 +280,10 @@ func keyedBlockArm(blockKind, ids, source string) string {
 				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
 	}
 	for _, item := range itemKinds {
+		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from `+itemBlockLinks(item)+`
-				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id and `+itemBlockCurrent)
+				from `+tables.refs+` r
+				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id`)
 	}
 	// A reply names a block of an item, never a document's block.
 	for _, item := range itemKinds {
@@ -773,8 +759,8 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
-			from ` + itemBlockLinks(item) + `
-			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent +
+			from ` + tables.refs + ` r
+			where r.` + tables.item + ` = ` + blocks + `::uuid` +
 			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind

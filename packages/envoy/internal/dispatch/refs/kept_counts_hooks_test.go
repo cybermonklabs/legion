@@ -167,17 +167,21 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.exec(`vacuum full refs`)
 			})
 		}},
-		{"a cited block removed by an edit and restored", func(w *keptWorld) {
+		{"a citing block removed with its link by an edit and restored", func(w *keptWorld) {
 			c := w.ids.comment
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
+			both := keptChecks{noMarkCheck: true, noPendingCheck: true}
+			w.change(both, func() {
+				w.write(`with unlinked as (delete from comment_block_refs where comment_id = $1::uuid)
+					update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
 			})
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c)
+			w.change(both, func() {
+				w.write(`with linked as (insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+						values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask', $2, 'mentions'))
+					update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c, w.ids.ask)
 			})
-			w.change(pending, func() { w.write(`delete from comment_blocks where comment_id = $1::uuid`, c) })
-			w.change(pending, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
+			w.change(both, func() {
+				w.write(`with unlinked as (delete from ask_block_refs where ask_id = $1::uuid)
+					update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
 			})
 		}},
 		{"a pointed block's node gone", func(w *keptWorld) {
