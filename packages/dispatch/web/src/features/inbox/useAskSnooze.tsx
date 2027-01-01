@@ -22,7 +22,7 @@ import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import type { WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { refusedByDispatch, SendStoppedError, writeFailure } from "../writes/keyed-write";
+import { endedWithoutVerdict, refusedByDispatch, writeFailure } from "../writes/keyed-write";
 import { keptNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
@@ -288,7 +288,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
 
 export type AskSnoozeFailure =
   | { readonly askId: string; readonly reason: string; readonly stopped: false }
-  | { readonly askId: string; readonly stopped: true };
+  | { readonly askId: string; readonly refusal: Error; readonly stopped: true };
 
 export interface AskSnoozeManyWrite {
   pending: boolean;
@@ -339,7 +339,9 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
           const result = results[index];
           if (result === undefined || result.status !== "rejected") return [];
           const reason: unknown = result.reason;
-          if (reason instanceof SendStoppedError) return [{ askId, stopped: true }];
+          if (reason instanceof Error && endedWithoutVerdict(reason)) {
+            return [{ askId, refusal: reason, stopped: true }];
+          }
           return [
             {
               askId,
