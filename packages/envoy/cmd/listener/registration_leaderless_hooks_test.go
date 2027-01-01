@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -76,13 +77,13 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1")), &registration); err != nil {
 			t.Fatalf("decode the registration: %v", err)
 		}
-		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		outcome, refused, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 		unlock()
-		if refusal == nil || outcome.answer != nil {
-			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refusal)
+		if refused == nil || outcome.answer != nil {
+			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refused)
 		}
-		if refusal.unanswered != nil || refusal.filtered || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refusal, refusedConsumerError)
+		if refused.unanswered != nil || refused.filtered || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.ConsumerError {
+			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refused, refusal.ConsumerError)
 		}
 		if got := reads.Load(); got > 2 {
 			t.Fatalf("the registration read its consumer %d times; want no read once its context ended", got)
