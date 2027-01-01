@@ -416,6 +416,36 @@ def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
     assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
 
 
+def test_what_others_put_into_a_directory_that_it_empties_first_does_not_count(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """Two stages that empty the same directory and then list it start each other for nothing."""
+
+    def work() -> None:
+        shutil.rmtree("work", ignore_errors=True)
+        os.makedirs("work/deep")
+        (root / "work/one.txt").write_text("x")
+        os.listdir("work")
+        os.listdir("work/deep")
+
+    nobody_was_there = {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
+    assert used(stage(work)) == nobody_was_there
+    (root / "work/other.txt").write_text("x")
+    assert used(stage(work)) == {}
+
+
+def test_what_others_put_into_a_directory_that_it_lists_and_then_empties_counts(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        os.makedirs("work", exist_ok=True)
+        os.listdir("work")
+        shutil.rmtree("work")
+        os.mkdir("work")
+
+    assert used(stage(work)) == {"others_in": {"work": []}}
+
+
 def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
     root: pathlib.Path, stage: Finish
 ) -> None:
