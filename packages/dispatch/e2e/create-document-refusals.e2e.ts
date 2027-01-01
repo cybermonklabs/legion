@@ -16,6 +16,7 @@ import {
   listIssueArtifacts,
   patchIssue,
 } from "./api";
+import { viewAtRest } from "./board-drag";
 import { barAction } from "./filters";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
@@ -270,4 +271,40 @@ test("a new document reaches the open Documents and leaves the focus where it wa
   await createProjectDocument("CORE", { content: "# New\n\nWritten now.\n", name: "New" });
   await expect(page.getByRole("list", { name: "56 project documents" })).toBeVisible();
   await expect(last).toBeFocused();
+});
+
+function rowTops(list: Locator): Promise<Record<string, number>> {
+  return list.locator(":scope > li").evaluateAll((rows) =>
+    Object.fromEntries(
+      rows.flatMap((row) => {
+        const { bottom, top } = row.getBoundingClientRect();
+        return bottom > 0 && top < window.innerHeight
+          ? [[row.getAttribute("aria-label") ?? "", Math.round(top)] as const]
+          : [];
+      })
+    )
+  );
+}
+
+// SLOW(>=2s): a list walked down past its second page read, a document opened, and Back
+test("Back from a document draws the rows of a scrolled Documents where they were @webkit @firefox", async ({
+  page,
+}) => {
+  const { loaded } = await openEntries(page, 120);
+  const list = page.getByRole("list", { name: "120 project documents" });
+  for (let top = 400; top <= 2_000; top += 400) {
+    await page.evaluate((to) => window.scrollTo(0, to), top);
+    await viewAtRest(list);
+  }
+  await expect.poll(() => loaded.length).toBe(2 * DOCUMENT_PAGE_ROWS);
+  await viewAtRest(list);
+  const before = await rowTops(list);
+  const opened = Object.entries(before).find(([, top]) => top > 300 && top < 500)?.[0] ?? "";
+  expect(opened, "no row is in the middle of the screen").not.toBe("");
+  await page.getByRole("link", { exact: true, name: opened }).click();
+  await expect(page).toHaveURL(/\/projects\/CORE\/documents\/entry-\d+$/);
+  await expect(list).toHaveCount(0);
+  await page.goBack();
+  await expect(list).toBeVisible();
+  await expect.poll(() => rowTops(list)).toEqual(before);
 });

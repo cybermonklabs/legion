@@ -74,7 +74,10 @@ function uploadResponse() {
   return { artifact, version };
 }
 
-function renderList(artifacts: ArtifactV2[]) {
+function renderList(
+  artifacts: ArtifactV2[],
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
     async (_key, query) => {
       const offset = query.offset ?? 0;
@@ -95,7 +98,6 @@ function renderList(artifacts: ArtifactV2[]) {
     listProjectArtifacts.mock.calls.flatMap(([, query]) =>
       query.reference === undefined ? [query.offset] : []
     );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -115,25 +117,25 @@ afterEach(() => {
   for (const restore of restores.splice(0)) restore();
 });
 
-function scrollToRow(index: number): void {
+function scrollToRow(index: number, rowPx = ROW_PX): void {
   Object.defineProperty(window, "scrollY", {
     configurable: true,
-    value: index * ROW_PX,
+    value: index * rowPx,
     writable: true,
   });
   window.dispatchEvent(new Event("scroll"));
 }
 
-function layOutRows(): void {
+function layOutRows(rowPx = ROW_PX): void {
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
     const index = this.getAttribute("data-index");
     return new DOMRect(
       0,
-      Number(index ?? 0) * ROW_PX - window.scrollY,
+      Number(index ?? 0) * rowPx - window.scrollY,
       100,
-      index === null ? 0 : ROW_PX
+      index === null ? 0 : rowPx
     );
   });
   const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -207,6 +209,31 @@ test("Documents mounts one window of its documents and reads the next 50 near th
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
+  }
+});
+
+test("Documents opened again at the same scroll shows the rows that it showed", async () => {
+  const rowPx = 40;
+  layOutRows(rowPx);
+  const documents = others(120);
+  const left = renderList(documents);
+  let shown: (string | null)[] = [];
+  try {
+    await screen.findByRole("list", { name: "120 project documents" });
+    act(() => scrollToRow(48, rowPx));
+    await waitFor(() => expect(mountedNames()).toContain("Other 60"));
+    shown = mountedNames();
+  } finally {
+    left.view.unmount();
+    left.listProjectArtifacts.mockRestore();
+  }
+
+  const back = renderList(documents, left.queryClient);
+  try {
+    await waitFor(() => expect(mountedNames()).toEqual(shown));
+  } finally {
+    back.view.unmount();
+    back.listProjectArtifacts.mockRestore();
   }
 });
 

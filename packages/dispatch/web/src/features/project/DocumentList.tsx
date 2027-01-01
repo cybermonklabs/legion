@@ -105,6 +105,8 @@ const DOCUMENTS_NOT_LOADED = "Could not load documents.";
 
 const DOCUMENT_ROW_PX = 64;
 
+const documentHeights = new WeakMap<ArtifactV2, number>();
+
 const MORE_DOCUMENTS = {
   loading: "Loading…",
   more: "Load more documents",
@@ -187,6 +189,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           label={`${total} project documents`}
           rowKey={({ id }) => id}
           rows={rows}
+          sharedScroll={documentHeights}
           total={total}
           words={MORE_DOCUMENTS}
         >
