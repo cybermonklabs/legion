@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
@@ -2298,6 +2300,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
+	{job: jobAccessLosses, seed: (*workerAloneRig).seedAccessLoss, check: (*workerAloneRig).checkAccessLoss},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2419,6 +2422,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	r := workerAloneRig{
 		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
 		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
+		told: new(atomic.Pointer[cipherwire.AccessLosses]),
 	}
 	r.seedIssues()
 	for _, row := range workerAloneWork {
@@ -2429,6 +2433,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, devEmbedderOptions.Env)
 	maps.Copy(env, listener.quickSweepEnv())
 	maps.Copy(env, pushSenderEnv(t, r.push))
+	maps.Copy(env, r.serveAccessLosses())
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
@@ -2521,6 +2526,7 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
+	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
@@ -2644,6 +2650,36 @@ func (r *workerAloneRig) checkTableSizes() {
 		served := scrapeSizes(r.t, r.ctx, r.p)
 		return served.tables["issues"] > 0 && len(served.indexes) > 0
 	})
+}
+
+func (r *workerAloneRig) serveAccessLosses() map[string]string {
+	r.t.Helper()
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var losses cipherwire.AccessLosses
+		if req.URL.Path != "/v1/access-losses" || json.NewDecoder(req.Body).Decode(&losses) != nil {
+			http.NotFound(w, req)
+			return
+		}
+		r.told.Store(&losses)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	r.t.Cleanup(broker.Close)
+	token := filepath.Join(r.t.TempDir(), "broker-token")
+	if err := os.WriteFile(token, []byte("account-token"), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return map[string]string{"DISPATCH_AGENT_SECRETS_URL": broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": token}
+}
+
+func (r *workerAloneRig) seedAccessLoss() {
+	r.exec(`insert into access_losses (person, project) values ('lost@example.com', 'ACME')`)
+}
+
+func (r *workerAloneRig) checkAccessLoss() {
+	r.waitSQL(`select not exists (select from access_losses)`)
+	if told := r.told.Load(); told == nil || len(told.Losses) != 1 || told.Losses[0].Person != "lost@example.com" || told.Losses[0].Project != "ACME" {
+		r.t.Errorf("the worker deleted the note of a lost project and told the broker %+v", told)
+	}
 }
 
 func (r *workerAloneRig) publishCICopy() {

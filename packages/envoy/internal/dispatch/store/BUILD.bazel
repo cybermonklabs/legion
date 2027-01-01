@@ -178,7 +178,6 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",

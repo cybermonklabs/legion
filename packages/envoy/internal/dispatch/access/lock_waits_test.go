@@ -22,8 +22,8 @@ import (
 // names for share (OwnerAllowed) through its own, which a change of that person's kind waits
 // behind (storetest.RequireLockWaitsPastTheRolesDefault). A session's tie waits so for both its
 // locks: behind a change that holds its person's sessions exclusive, as
-// recordReachedProjects does, and behind another proof of the same session. So does each change that
-// takes a project from people the sessions of those people.
+// accessrule.RecordReachedProjects does, and behind another proof of the same session. The session
+// owners' lock that accessrule.RecordReachedProjects takes is held to the same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -35,9 +35,6 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
-	reached := func(ctx context.Context, tx pgx.Tx) error {
-		return recordReachedProjects(ctx, tx, []string{"WAIT"}, []string{"reached@example.test"})
-	}
 	ownerWrite := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := OwnerAllowed(ctx, tx, member)
 		return err
@@ -55,7 +52,6 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	tie := func(ctx context.Context, tx pgx.Tx) error { return lockSessionTie(ctx, tx, "ses_waits", login) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "a person's sessions (recordReachedProjects)", Hold: reached, Wait: reached},
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},

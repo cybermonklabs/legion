@@ -48,7 +48,7 @@ func TestContentSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 			}
 			initial := contentReaderGrantColumns(t, tx)
 			for _, producer := range producers {
-				if _, err := tx.Exec(t.Context(), producer.SQL); err != nil {
+				if _, err := pgxConnOf(tx).Exec(t.Context(), producer.SQL); err != nil {
 					t.Fatalf("run %s: %v", producer.Name, err)
 				}
 				var gotPresent bool

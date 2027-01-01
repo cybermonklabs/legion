@@ -3674,15 +3674,8 @@ export default function routeProbe(pi) {
         }).toEqual({ enough: true, listed: reading.selectors });
       }
       expect(control.off.length).toBeGreaterThan(0);
-      const offIds = new Set(control.off.map((entry) => entry.id));
-      expect({
-        rows: gpt.read.rows.map((entry) => entry.id).sort(),
-        off: gpt.off,
-      }).toEqual({
-        rows: control.read.rows
-          .filter((entry) => !offIds.has(entry.id))
-          .map((entry) => entry.id)
-          .sort(),
+      expect({ models: gpt.selectors, off: gpt.off }).toEqual({
+        models: control.selectors,
         off: [],
       });
       const row = gpt.read.rows.find((entry) => entry.id === gpt.runs);

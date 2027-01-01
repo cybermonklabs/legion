@@ -54,6 +54,11 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
+// PeopleSeeingProjectsSQLForTest is the set form of accessrule.PersonSeesProjectSQL, whose package holds the two equal.
+func PeopleSeeingProjectsSQLForTest(schema, projects string) string {
+	return peopleSeeingProjectsSQL(schema, projects)
+}
+
 // PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
 func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
 

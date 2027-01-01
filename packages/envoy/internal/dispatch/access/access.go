@@ -14,7 +14,7 @@
 // every caller did before.
 //
 // One home. The rule is written once in SQL (accessrule.PersonSeesProjectSQL, which
-// recordReachedProjects reads too, and VisibleProjectsSQL). Its part over a credential's
+// accessrule.RecordReachedProjects reads too, and VisibleProjectsSQL). Its part over a credential's
 // list is written once in Go too (CredentialCovers), and a test holds the two equal over every
 // combination. The outside sign-in's question, whether some project names an email directly, is
 // listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this

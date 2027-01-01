@@ -182,7 +182,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 				}
 			}
 			var paged []string
-			for full := true; full; {
+			for full := true; full && len(paged) <= len(wantListed); {
 				last := ""
 				if len(paged) > 0 {
 					last = paged[len(paged)-1]

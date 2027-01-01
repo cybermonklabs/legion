@@ -436,7 +436,7 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
-// owners' lock last (access.recordReachedProjects); a pull request's head write takes its
+// owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
 // repository's default-branch lock, shared, and then its link-read lock, before any owner lock
 // (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
 // repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a

@@ -22,6 +22,7 @@
 # repositories (with deliveries, workflows, references and priorities) and operations.
 access_group_members none issues
 access_groups none issues
+access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
