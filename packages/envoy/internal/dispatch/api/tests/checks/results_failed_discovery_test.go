@@ -330,8 +330,7 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("commit-pulls answers 500, which is not asked again, so the read answers as at a 502 after one request", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
 			read, asked := rig.Read(t, caller, "the read whose discovery GitHub answers 500")
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
@@ -387,8 +386,7 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("commit-pulls answers 403 with no rate limit in a repository whose other reads answer, so its result reads unknown for read_failed and not other_commit", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryRefused)
 			read, asked := rig.Read(t, caller, "the read whose discovery GitHub refuses")
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
@@ -437,8 +435,7 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("the read of the heads Dispatch stores at the commit fails, so its result reads unknown for read_failed and never as a commit no head names", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			(*api.ServerStoredHeadsReadContextForTest(rig.served)) = func(ctx context.Context, _, sha string) context.Context {
 				if sha != unheadedCommit {
 					return ctx
@@ -483,8 +480,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 		})
 		t.Run("a read-only read alone reads it from its own answer", func(t *testing.T) {
 			t.Parallel()
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.namesUnattributedPull()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryServerError)
 			read, asked := rig.Read(t, discoveryReadOnly, "the read-only read whose commit-message read fails")
@@ -538,8 +534,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("control: a complete write of the row from another writer makes its head a subject", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.namesUnattributedPull()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryServerError)
 			rig.Read(t, discoveryWriter, "the writer's read that stores the row without its attribution")
@@ -552,8 +547,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("a pull request GitHub names for the commit, headed past it, whose commit messages GitHub fails to list reads unknown for read_failed, and a read inside the writer's failed claim asks GitHub nothing and reads the same", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.namesPullPast()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryServerError)
 			read, asked := rig.Read(t, caller, "the read whose pull request past the commit is attributed without its commit messages")
@@ -582,8 +576,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("control: a pull request GitHub names for the commit, headed past it, whose commit messages name the issue is a subject, and the check answers from it", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.namesPullPast()
 			rig.github.Answer(messagesKey(parityRepo, 62), discoveryAnswered(fmt.Sprintf(`[{"sha":%q,"commit":{"message":%q}}]`, pastHeadCommit, rig.issue+": the work")))
 			read, asked := rig.Read(t, caller, "the read whose pull request past the commit its commit messages attribute")
@@ -610,8 +603,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-					rig, head := newDiscoveryIssue(t, appKey, false)
-					rig.recordUnheaded(t)
+					rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 					baseline, _ := rig.Read(t, discoveryReadOnly, "the read before GitHub names the closed pull request")
 					closed := strings.Replace(parityOpenPullTitled(62, row.head, "Tidy the build"),
 						`"state":"open"`, `"state":"closed"`, 1)
@@ -663,8 +655,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-					rig, head := newDiscoveryIssue(t, appKey, false)
-					rig.recordUnheaded(t)
+					rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 					row.place(t, rig)
 					read, _ := rig.Read(t, caller, "the read of the commit's row")
 					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
@@ -687,8 +678,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("a deleted fork's pull request at the result's commit, whose read names no head repository, is attributed for good: the check answers from that attribution, reads no read_failed, and a later read asks GitHub nothing for it", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+deletedForkPull(63, unheadedCommit, rig.issue+" the work")+"]"))
 			read, asked := rig.Read(t, caller, "the read whose discovery names a deleted fork's pull request at the commit")
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
@@ -715,8 +705,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 		t.Run("commit-pulls answers 500 for a result whose discovery could add an open head, so the check reads unknown for read_failed, its merged basis and subject kept", func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-				rig, head := newDiscoveryIssue(t, appKey, true)
-				rig.recordUnheaded(t)
+				rig, head := newDiscoveryIssueWithUnheaded(t, appKey, true)
 				rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
 				read, asked := rig.Read(t, caller, "the read whose discovery GitHub answers 500")
 				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
@@ -726,8 +715,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 		t.Run("control: the discovery answers, naming no pull request, and the check keeps its answer", func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-				rig, head := newDiscoveryIssue(t, appKey, true)
-				rig.recordUnheaded(t)
+				rig, head := newDiscoveryIssueWithUnheaded(t, appKey, true)
 				read, asked := rig.Read(t, caller, "the read whose discovery answers")
 				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
 				keptAnswer(t, rig, read, head)
@@ -744,8 +732,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("control: a read with no failed discovery, whose discoveries name no pull request, keeps other_commit", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			read, asked := rig.Read(t, caller, "the read whose discoveries answer")
 			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
 			wantAsked(t, asked, pullsKey(parityRepo, secondUnheadedCommit), 1)
@@ -756,8 +743,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("control: a result at a stored head keeps at_basis while another commit's discovery fails", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
 			read, _ := rig.Read(t, caller, "the read whose discovery GitHub answers 500")
 			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
@@ -768,8 +754,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("the read of the repository answers 500, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read after GitHub recovers asks the repository again", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			repository := parityRepository + " of " + parityRepo
 			rig.github.Answer(repository, discoveryServerError)
 			read, asked := rig.Read(t, caller, "the read whose read of the repository GitHub answers 500")
@@ -787,8 +772,7 @@ func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
 	t.Run("the read of the repository answers a rate limit, so every result no basis names reads unknown for read_failed and so does each check whose heads its discovery could add to, and the read once the limit lapses asks the repository again", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
+			rig, head := newDiscoveryIssueWithUnheaded(t, appKey, false)
 			repository := parityRepository + " of " + parityRepo
 			rig.github.Answer(repository, apitest.DiscoveryRateLimited)
 			read, asked := rig.Read(t, caller, "the read whose read of the repository GitHub answers a rate limit")
@@ -1529,8 +1513,13 @@ type discoveryRig struct {
 
 func newDiscoveryRig(t *testing.T, appKey, project, verification string) *discoveryRig {
 	t.Helper()
+	return newDiscoveryRigFrom(t, appKey, project, discoveryIssueFilled(t, appKey, project, verification, 0, false))
+}
+
+func newDiscoveryRigFrom(t *testing.T, appKey, project string, fixture storetest.Filled) *discoveryRig {
+	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, discoveryIssueFilled(t, appKey, project, verification)))
+	stack := identity.stackOn(t, "the row's Dispatch", parityWriterToken, storetest.OpenFilled(t, fixture))
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]apitest.DiscoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	return &discoveryRig{
@@ -1543,11 +1532,23 @@ func discoveryIssueKey(project string) string {
 	return project + "-1"
 }
 
-func discoveryIssueFilled(t *testing.T, appKey, project, verification string) storetest.Filled {
+const (
+	discoveryOpenHead   = 41
+	discoveryMergedHead = 51
+)
+
+func discoveryIssueFilled(t *testing.T, appKey, project, verification string, headNumber int, withUnheaded bool) storetest.Filled {
 	t.Helper()
+	key := fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
+		discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification)))
+	if headNumber != 0 {
+		key += fmt.Sprintf(", pull request %d and its results", headNumber)
+	}
+	if withUnheaded {
+		key += ", with results at both unheaded commits"
+	}
 	return storetest.Filled{
-		Key: fmt.Sprintf("issue %s of %s whose verification.md has the sha256 %x (discoveryIssueFilled)",
-			discoveryIssueKey(project), parityRepo, sha256.Sum256([]byte(verification))),
+		Key: key,
 		Fill: func(_ context.Context, database *store.Store) error {
 			counter := parityStandIn(t, &parityGitHub{}, &parityCalls{counts: map[string]int{}})
 			documentClock := clocktest.New(time.Now())
@@ -1564,6 +1565,22 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 			}
 			apitest.AwaitNoSettlementOwedOn(t, database, documentClock)
 			testserver.AwaitBackgroundWrites(t, served)
+			switch headNumber {
+			case discoveryOpenHead:
+				storeParityHead(t, database, headNumber, apitest.HeadCommit, issue.Key, time.Now().UTC().Truncate(time.Second).Add(-time.Hour))
+			case discoveryMergedHead:
+				apitest.WriteKnownMergeOnBase(t, database, parityRepo, headNumber, apitest.HeadCommit, issue.Key, "main", apitest.MergeCommit)
+			}
+			if headNumber != 0 {
+				recordDiscoveryResult(t, handler, issue.Key, passAtHead, "k1", "pass", apitest.HeadCommit)
+				recordDiscoveryResult(t, handler, issue.Key, failAtHead, "k3", "fail", apitest.HeadCommit)
+				testserver.AwaitBackgroundWrites(t, served)
+			}
+			if withUnheaded {
+				recordDiscoveryResult(t, handler, issue.Key, passAtUnheaded, "k1", "pass", unheadedCommit)
+				recordDiscoveryResult(t, handler, issue.Key, passAtSecond, "k1", "pass", secondUnheadedCommit)
+				testserver.AwaitBackgroundWrites(t, served)
+			}
 			return nil
 		},
 	}
@@ -1571,17 +1588,46 @@ func discoveryIssueFilled(t *testing.T, appKey, project, verification string) st
 
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
-	rig := newDiscoveryRig(t, appKey, "FDQ", siblingChecks)
-	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
+	return newDiscoveryIssueWithFixture(t, appKey, merged, false)
+}
+
+func newDiscoveryIssueWithUnheaded(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
+	t.Helper()
+	return newDiscoveryIssueWithFixture(t, appKey, merged, true)
+}
+
+func newDiscoveryIssueWithFixture(t *testing.T, appKey string, merged, withUnheaded bool) (*discoveryRig, string) {
+	t.Helper()
+	const project = "FDQ"
+	headNumber := discoveryOpenHead
 	if merged {
-		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)
-		head = fmt.Sprintf("pull request 51 at %.7s", apitest.HeadCommit)
-	} else {
-		storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
+		headNumber = discoveryMergedHead
 	}
-	rig.Record(t, passAtHead, "k1", "pass", apitest.HeadCommit)
-	rig.Record(t, failAtHead, "k3", "fail", apitest.HeadCommit)
-	return rig, head
+	rig := newDiscoveryRigFrom(t, appKey, project, discoveryIssueFilled(t, appKey, project, siblingChecks, headNumber, withUnheaded))
+	// Resolve the IDs from this clone so the assertions still identify each recorded result.
+	var pass, fail string
+	var first, second *string
+	if err := rig.stack.rig.Database.Pool.QueryRow(t.Context(), `
+		with recorded as (select id, commit_sha, verdict from check_results where issue_key = $1)
+		select (select id::text from recorded where commit_sha = $2 and verdict = 'pass'),
+		       (select id::text from recorded where commit_sha = $2 and verdict = 'fail'),
+		       (select id::text from recorded where commit_sha = $3 and verdict = 'pass'),
+		       (select id::text from recorded where commit_sha = $4 and verdict = 'pass')
+	`, rig.issue, apitest.HeadCommit, unheadedCommit, secondUnheadedCommit).Scan(&pass, &fail, &first, &second); err != nil {
+		t.Fatalf("find the seeded results of pull request %d: %v", headNumber, err)
+	}
+	if withUnheaded != (first != nil) || withUnheaded != (second != nil) {
+		t.Fatalf("expected both unheaded results: %t, found first: %t, second: %t", withUnheaded, first != nil, second != nil)
+	}
+	rig.ids[passAtHead], rig.names[pass] = pass, passAtHead
+	rig.ids[failAtHead], rig.names[fail] = fail, failAtHead
+	if withUnheaded {
+		rig.ids[passAtUnheaded], rig.names[*first] = *first, passAtUnheaded
+		rig.ids[passAtSecond], rig.names[*second] = *second, passAtSecond
+		// The live writes warmed this caller's installation token before its first read.
+		testserver.ProbeGitHubOf(t, rig.served, parityRepo)
+	}
+	return rig, fmt.Sprintf("pull request %d at %.7s", headNumber, apitest.HeadCommit)
 }
 
 func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) string) *discoveryRig {
@@ -1599,16 +1645,21 @@ func (r *discoveryRig) Upload(t *testing.T, verification string) {
 
 func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string) {
 	t.Helper()
+	id := recordDiscoveryResult(t, r.stack.rig.Handler, r.issue, name, check, verdict, commit)
+	r.ids[name], r.names[id] = id, name
+}
+
+func recordDiscoveryResult(t *testing.T, handler http.Handler, issue, name, check, verdict, commit string) string {
+	t.Helper()
 	var fields map[string]any
 	if verdict == "fail" {
 		fields = map[string]any{"failed": 1}
 	}
-	response := testserver.RecordResult(t, r.stack.rig.Handler, r.issue, apitest.ResultBody(check, verdict, commit, fields))
+	response := testserver.RecordResult(t, handler, issue, apitest.ResultBody(check, verdict, commit, fields))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}
-	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
-	r.ids[name], r.names[id] = id, name
+	return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 }
 
 func (r *discoveryRig) recordUnheaded(t *testing.T) {
