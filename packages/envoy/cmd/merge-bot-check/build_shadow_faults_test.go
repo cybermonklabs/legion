@@ -126,6 +126,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"set-omits-a-target-whose-record-is-at-another-commit":     "UNKNOWN: Dispatch lists no accepted run of main at base " + shadowBaseCommit + " that ended before the bot decided on staging " + g + ", so the train's new failures are unknown",
 		"set-omits-a-target-whose-base-run-was-accepted-after-the-second-run": "UNKNOWN: Dispatch lists no accepted run of main at base " + shadowBaseCommit +
 			" that ended before the bot decided on staging " + g + " at 2026-12-24T10:02:00Z: its accepted run with Job mbm-0000-1-p1 ended at 2026-12-24T10:05:00Z, so the train's new failures are unknown",
+		"second-run-omits-a-target-of-its-set": "UNKNOWN: Dispatch lists 2 accepted runs of main at base " + shadowBaseCommit + " that ended before the bot decided on staging " + g +
+			", and the bot uses none, so the train's new failures are unknown",
 	} {
 		several[name] = struct {
 			lines int
@@ -330,6 +332,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, 1, "run " + g + "/2: part mbb-0001-2-p1's BEP names commit \"" + shadowOther + "\", not the staging commit " + shadowGroupCommit},
 		{"second-run-omits-a-target-of-its-set", newShadowWorldC, func(w *shadowWorld) {
+			w.mainRun(2, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
 			w.resetPushes(g)
 			w.firstRunB(1)
 			w.secondRunB(2, 1)
