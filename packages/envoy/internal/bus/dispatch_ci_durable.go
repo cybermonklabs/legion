@@ -84,13 +84,6 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 	return fmt.Errorf("bus: create %s's %s: %w", Stream, want.Durable, response.Error)
 }
 
-// UpdateCIDurable updates an existing notification consumer without recreating it.
-func (c *Client) UpdateCIDurable(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
-	info, err := c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
-	eventline.APIError("Client.UpdateCIDurable", "CONSUMER.CREATE", err)
-	return info, err
-}
-
 func CIDurableDifferences(deployed, want nats.ConsumerConfig) []string {
 	filters := slices.Clone(deployed.FilterSubjects)
 	if deployed.FilterSubject != "" {
