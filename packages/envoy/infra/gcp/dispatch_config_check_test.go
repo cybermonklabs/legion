@@ -73,11 +73,15 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
 			a.AppPdbMinAvailable = pulumi.IntRef(1)
 			a.ConsumerNames = "fresh"
-			a.RoleDelivery = "service"
+			a.RoleDelivery, a.SessionDelivery = "service", "envoy"
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
-		{"service identity", dispatchServiceIdentityArgs, nil},
+		{"service identity", func() *gcp.DispatchArgs {
+			args := dispatchServiceIdentityArgs()
+			args.DispatchEndpoints = true
+			return args
+		}, nil},
 		{"listener alarms", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ListenerAlarms = &gcp.ListenerAlarmsArgs{
 				Project:              "example-observability",
