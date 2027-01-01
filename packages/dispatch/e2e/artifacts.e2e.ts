@@ -1193,7 +1193,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   const detail = `/api/v1/issues/${issue.key}`;
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
-  page.on("response", (response) => {
+  const readBody = (response: Response) => {
     const { pathname, search } = new URL(response.url());
     if (response.request().method() === "GET" && /^\/(api|auth)\//u.test(pathname)) {
       reads.push(
@@ -1204,7 +1204,8 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
         }))
       );
     }
-  });
+  };
+  page.on("response", readBody);
   const issueResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === detail
   );
@@ -1216,6 +1217,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   const answer = await issueResponse;
   const payload = await answer.json();
   const answers = await Promise.all(reads);
+  page.off("response", readBody);
   console.log(
     JSON.stringify({
       issue_read: (await answer.body()).length,
