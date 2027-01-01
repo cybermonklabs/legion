@@ -19,8 +19,10 @@ The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
 The log reader is the provisioned durable of the slice, since fan-out makes no consumer.
 When another reading sets that durable back, the slice reads its claim before it opens the durable again.
-With `Dependencies.LogDial` a refusal of the reader's requests ends its reading: the slice logs the refusal and opens the durable again after `Config.RetryEvery`.
-Without it the reader asks again on its own connection, and no refusal reaches the slice.
+`Dependencies.LogDial` gives the reader connections of its own, under the identity of `Dependencies.Log`.
+A request of the reader that goes unanswered goes out again on one, and a pull whose heartbeat goes missing gets a probe on one.
+A refusal there ends the reading: the slice logs the refusal and opens the durable again after `Config.RetryEvery`.
+Without it a refusal ends the reading only where the client returns it as the answer to the reader's own request.
 
 ## One goroutine
 

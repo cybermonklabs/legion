@@ -119,9 +119,11 @@ type OwnCopies interface {
 }
 
 // Dependencies are what a slice works with. Mailboxes carries only leader reads of single entries. Without Wakes
-// the slice wakes nobody and owes no delivery_ready. LogDial gives the log reader connections of its own, on which
-// a refusal of its requests ends its reading (logread.WithDial): the slice logs the refusal and opens the reader
-// again. Without LogDial the reader asks again on Log alone, and no refusal reaches the slice.
+// the slice wakes nobody and owes no delivery_ready. LogDial gives the log reader connections of its own, under
+// the identity of Log (logread.WithDial): a request that goes unanswered goes out again on one, a pull whose
+// heartbeat goes missing gets a probe on one, and a refusal there ends the reading, so the slice logs the refusal
+// and opens the reader again. Without LogDial a refusal ends the reading only where the client returns it as the
+// answer to the reader's own request.
 type Dependencies struct {
 	Log       jetstream.JetStream
 	LogDial   bus.DefiniteDial
