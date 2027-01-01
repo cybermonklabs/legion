@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A new Verification version of an issue with a task workflow no longer keeps the issue locked
+  until the check states of all its heads are written. Dispatch writes them in transactions of
+  about 50 events, and writes to the issue go in between. Each transaction keeps the issue
+  locked for at most 5 seconds.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-7423
