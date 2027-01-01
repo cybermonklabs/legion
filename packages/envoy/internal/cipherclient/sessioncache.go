@@ -109,15 +109,16 @@ type sessionCacheEntry struct {
 }
 
 type sessionCacheToken struct {
-	AccessToken string    `json:"access_token"`
-	TokenType   string    `json:"token_type"`
-	Expiry      time.Time `json:"expiry"`
-	RenewsAt    time.Time `json:"renews_at"`
-	Scope       string    `json:"scope"`
+	AccessToken  string    `json:"access_token"`
+	TokenType    string    `json:"token_type"`
+	Expiry       time.Time `json:"expiry"`
+	RenewsAt     time.Time `json:"renews_at"`
+	Scope        string    `json:"scope"`
+	CredentialID string    `json:"credential_id"`
 }
 
 func cacheSessionToken(t *Token) sessionCacheToken {
-	return sessionCacheToken{AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, RenewsAt: t.renewsAt, Scope: t.Scope}
+	return sessionCacheToken{AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, RenewsAt: t.renewsAt, Scope: t.Scope, CredentialID: t.CredentialID}
 }
 
 func (t sessionCacheToken) restore() *Token {
