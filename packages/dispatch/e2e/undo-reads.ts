@@ -32,13 +32,12 @@ import {
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import {
-  choiceButton,
-  loadThreads,
-  openRow,
-  pickChoice,
-  recordBox,
+  openedThread,
+  threadReplyBox,
   threadRow,
-} from "./issue-page-threads";
+  threadsAt,
+  threadsSection,
+} from "./issue-threads-pages";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
@@ -250,15 +249,18 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   await expectUnread([root], issue);
   await withIssuePage(page.context(), "alice");
   const held = await holdThreadRead(page);
-  await loadThreads(page, issue);
-  await pickChoice(page, "waiting");
+  await page.goto(threadsAt(issue));
+  const waiting = threadsSection(page, /^Waiting on me/);
+  await waiting.click();
+  await expect(waiting).toHaveAttribute("aria-pressed", "true");
   const target = threadRow(page, root);
   await expect(target).toBeVisible();
-  await openRow(page, issue, root);
-  await expect(choiceButton(page, "waiting")).toHaveAttribute("aria-pressed", "true");
+  await target.locator("time").first().click();
+  await expect(openedThread(page, root)).toBeVisible();
+  await expect(waiting).toHaveAttribute("aria-pressed", "true");
   const route = await held();
   return {
-    field: recordBox(page, "foot").getByRole("textbox", { exact: true, name: "Reply" }),
+    field: threadReplyBox(page),
     read: () => route.continue(),
     target,
   };

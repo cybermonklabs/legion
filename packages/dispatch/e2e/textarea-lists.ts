@@ -6,6 +6,7 @@ import { askCard } from "./inbox-pane";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { newThreadButton, newThreadPane, threadKind, threadsAt } from "./issue-threads-pages";
 import { expect, type Locator, type Page } from "./test";
 import { ANCHOR, type BoxWorld, SESSION } from "./writing-boxes";
 
@@ -63,10 +64,12 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
     field = scope.getByRole("textbox", { name: "Broadcast message" });
   } else if (box === "message") {
     await withIssuePage(page.context(), "alice");
-    await page.goto(`/issues/${world.host}/threads`);
-    await page.getByRole("button", { exact: true, name: "New thread" }).click();
-    await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
-    scope = page.locator('[data-thread-box="new"]');
+    await page.goto(threadsAt(world.host));
+    await newThreadButton(page).click();
+    await threadKind(page, "Message").click();
+    const pane = newThreadPane(page);
+    await pane.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
+    scope = pane.locator('[data-thread-box="new"]');
     field = scope.getByRole("textbox", { exact: true, name: "Message" });
   } else if (box === "issue page composer") {
     await withIssuePage(page.context(), "alice");

@@ -19,6 +19,7 @@ import { viewportAt } from "./issue-page";
 import { focusRow, openIssue } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { openedThread, threadPane, threadReplyBox, threadsAt } from "./issue-threads-pages";
 import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, type Page } from "./test";
 import { chords, liveComposer, pressKey, type Reading, reading } from "./undo-reading";
@@ -293,13 +294,13 @@ export async function quoteBox(
     };
   } else if (box === "message reply") {
     await withIssuePage(page.context(), "alice");
-    const record = page.locator(`[data-thread-record="${world.message}"]`);
     reached = {
       open: async () => {
-        await page.goto(`/issues/${world.host}/threads/${world.message}`);
-        return record.locator('[data-thread-box="foot"] textarea');
+        await page.goto(threadsAt(world.host, world.message));
+        await expect(openedThread(page, world.message)).toBeVisible();
+        return threadReplyBox(page);
       },
-      source: record,
+      source: threadPane(page),
       words: "The session answers it.",
     };
   } else {
