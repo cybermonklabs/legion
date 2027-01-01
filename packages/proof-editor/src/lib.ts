@@ -145,6 +145,7 @@ import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -269,6 +270,7 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export type { EditorLineHosts, LineHost } from "./line-hosts";
 export type { LinkPreviewDrawer } from "./link-previews";
 export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
@@ -385,6 +387,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   setActiveBlocks(blockIds: readonly string[]): void;
   setBlockMarks(marks: readonly BlockMark[]): void;
   setChangeDecorations(decorations: ChangeDecorations): void;
+  setLineHosts(hosts: EditorLineHosts | null): void;
   setReferences(references: EditorReferences | null): void;
   setReferencePicker(picker: EditorReferencePicker | null): void;
   insertReference(insertion: ReferenceInsertion): boolean;
@@ -663,6 +666,7 @@ async function theConstruction(
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
+    .use(lineHostsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
@@ -909,6 +913,9 @@ async function theConstruction(
     },
     setChangeDecorations(decorations: ChangeDecorations): void {
       applyChangeDecorations(view, decorations);
+    },
+    setLineHosts(hosts) {
+      setLineHosts(view, hosts);
     },
     setReferences(references: EditorReferences | null): void {
       applyReferences(view, references);

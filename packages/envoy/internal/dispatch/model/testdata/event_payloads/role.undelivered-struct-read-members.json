@@ -8,8 +8,6 @@
     "kept_at": "2026-12-20T10:00:00Z",
     "dropped_at": "2026-12-20T11:00:00Z",
     "reason": "expired",
-    "event_projects": [
-      "ACME"
-    ]
+    "event_projects": ["ACME"]
   }
 }
