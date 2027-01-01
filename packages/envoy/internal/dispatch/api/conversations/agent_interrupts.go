@@ -200,7 +200,7 @@ func (s *Server) answerIfSeen(ctx context.Context, w http.ResponseWriter, r *htt
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
-		seen, err = s.SeesAgent(ctx, sessionID)
+		seen, err = s.SeesAgent(ctx, w, sessionID)
 	}
 	switch {
 	case err != nil:

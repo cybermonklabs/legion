@@ -110,6 +110,13 @@ const UPLOAD_FORM = exclusions(
 
 const SCOPED_BODY = [
   {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions([
+      "thinking",
+      "the agent's thinking level, one of the values its program lists, not person-written prose",
+    ]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
@@ -215,7 +222,7 @@ const SCOPED_BODY = [
         "references to other records",
       ],
       [
-        "production_check_role tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
+        "tasks.[].agent tasks.[].model tasks.[].role tasks.[].type",
         "agent, model and role selectors",
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
@@ -242,7 +249,6 @@ const SCOPED_BODY = [
         "state or routing tags",
       ],
       ["notices.[].owed_at waits.[].wake_at", "timestamps and cursors"],
-      ["plan.production_check_role", "agent, model and role selectors"],
       [under("plan.tasks.[]", "agent model role type"), "agent, model and role selectors"],
       [
         under(
@@ -620,7 +626,10 @@ const SCOPED_BODY = [
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
-      ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
+      [
+        "ops.[].op ops.[].kind ops.[].of",
+        "state or routing tags (the operation, the node's kind and what a supersession supersedes)",
+      ],
       [
         "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
         "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",

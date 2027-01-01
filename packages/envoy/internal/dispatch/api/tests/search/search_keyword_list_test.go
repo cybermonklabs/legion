@@ -37,24 +37,24 @@ const (
 	pathOneNarrow    = "one-narrow"
 	pathOneAuthor    = "one-author"
 
-	kindLists = core.SearchKindListsForTest
-	oneList   = core.SearchOneKeywordListForTest
+	kindLists = searchkit.SearchKindListsForTest
+	oneList   = searchkit.SearchOneKeywordListForTest
 )
 
 var keywordListKinds = []string{"issue", "document", "ask", "comment", "message"}
 
-func pathOf(lists core.SearchKeywordListsForTest, path string) string {
+func pathOf(lists searchkit.SearchKeywordListsForTest, path string) string {
 	if lists == oneList && path != "" {
 		return "one-" + path
 	}
 	return path
 }
 
-func serverOnLists(lists core.SearchKeywordListsForTest) testserver.TestServerOptions {
+func serverOnLists(lists searchkit.SearchKeywordListsForTest) testserver.TestServerOptions {
 	return testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchOneKeywordList: lists == oneList, SearchOneListRestricted: lists == oneList}}
 }
 
-func onLists(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest, lists core.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
+func onLists(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest, lists searchkit.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
 	t.Helper()
 	engine, err := searchkit.ReadSearchEngineForTest(context.Background(), database.Pool, *searchkit.SearchParametersTextForTest(&parameters))
 	if err != nil {
@@ -104,8 +104,19 @@ func randomKeywordRows(draw *rand.Rand, counts map[string]int) []keywordRow {
 	return rows
 }
 
+func withoutListsAndThreads(t testing.TB, database *store.Store) {
+	t.Helper()
+	// These triggers keep the lists and the threads of a reader, which no search reads, and cost more
+	// for thousands of rows than everything that the search takes from them.
+	apitest.SeedExec(t, database, "comments without their lists and threads", `alter table comments
+		disable trigger comments_scope_marks, disable trigger comments_watermark, disable trigger user_threads_comment`)
+	apitest.SeedExec(t, database, "messages without their lists and threads", `alter table messages
+		disable trigger messages_scope_marks, disable trigger user_threads_message, disable trigger user_agent_thread_dismissed_clear`)
+}
+
 func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {
 	t.Helper()
+	withoutListsAndThreads(t, database)
 	statements := map[string]string{
 		"issue": `insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
 			select s.project || '-' || (1000 + s.n), s.project, 1000 + s.n, s.text, '{"kind":"user","id":"alice"}', 'L' || lpad(s.n::text, 6, '0'), s.at, s.at`,
@@ -327,7 +338,7 @@ type keywordListSearch struct {
 	conditions bool
 }
 
-func (wanted keywordListSearch) parameters(t testing.TB, lists core.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
+func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
 	t.Helper()
 	fields := wanted.fields
 	if len(wanted.kinds) > 0 {
@@ -449,7 +460,7 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 			if counted := *searchkit.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (search.path == pathOneWide && len(search.kinds) == 0) {
 				t.Errorf("%s: the read's own scan counted the rows: %t, want it of the wide read of every kind alone among the searches without a condition", search.name, counted)
 			}
-			for _, lists := range []core.SearchKeywordListsForTest{oneList, kindLists} {
+			for _, lists := range []searchkit.SearchKeywordListsForTest{oneList, kindLists} {
 				*searchkit.SearchParametersListsForTest(&parameters) = lists
 				counted, err := searchkit.CountBM25ForTest(ctx, tx, parameters, read)
 				*searchkit.SearchBM25ReadMatchedForTest(&read) = nil
@@ -481,7 +492,7 @@ func TestASearchOfConditionsAloneListsTheNewestRowsUpToTheListsCut(t *testing.T)
 	database := newKeywordListWorld(t, rows, "HOME")
 	for _, search := range []struct {
 		keywordListSearch
-		lists core.SearchKeywordListsForTest
+		lists searchkit.SearchKeywordListsForTest
 		rows  int
 	}{
 		{keywordListSearch{name: "every kind"}, oneList, core.SearchKeywordListRows},
@@ -879,7 +890,7 @@ func TestASearchForANumberLeadsWithTheIssuesOfThatNumber(t *testing.T) {
 		rows  []string
 		total int
 	}
-	read := func(search totalSearch, lists core.SearchKeywordListsForTest, change func(*searchkit.SearchParametersFieldsForTest)) answer {
+	read := func(search totalSearch, lists searchkit.SearchKeywordListsForTest, change func(*searchkit.SearchParametersFieldsForTest)) answer {
 		t.Helper()
 		response := search.answer(t, lists, change)
 		rows := make([]string, len(response.Results))

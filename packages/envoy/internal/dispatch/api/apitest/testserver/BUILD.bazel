@@ -435,7 +435,6 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
     visibility = [
-        "//packages/envoy/internal/dispatch/acpview/rights:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
     deps = [
@@ -556,6 +555,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/telemetry",
