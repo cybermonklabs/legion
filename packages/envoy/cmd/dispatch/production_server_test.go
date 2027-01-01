@@ -53,7 +53,7 @@ func TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment(t *testing
 			if want.Label != "" {
 				env["DISPATCH_NEW_ISSUE_LABEL"], env["DISPATCH_NEW_ISSUE_SESSION"] = want.Label, want.Session
 			}
-			answer := startProductionServer(t, env).send(t, http.MethodGet, "/api/v2/settings/new-issue", "", asUser(dispatchTestLogin))
+			answer := startProductionServer(t, env).send(t, http.MethodGet, "/api/v1/settings/new-issue", "", asUser(dispatchTestLogin))
 			got := want
 			got.Label, got.Session = "unread", "unread"
 			if err := json.Unmarshal(answer.body, &got); err != nil || answer.status != http.StatusOK || got != want {

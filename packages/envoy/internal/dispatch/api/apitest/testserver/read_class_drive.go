@@ -73,7 +73,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {Target: "/api/v1/projects/$project/plans",
 		Statement: apitest.StatementOf(`\bwith\s+finished\s+as\b`)},
-	"GET /api/v2/settings/new-issue":           {Target: "/api/v2/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
+	"GET /api/v1/settings/new-issue":           {Target: "/api/v1/settings/new-issue", Statement: apitest.StatementOf(`\bfrom\s+new_issue_settings\b`)},
 	"GET /api/v1/settings/delivery":            {Target: "/api/v1/settings/delivery", Statement: apitest.StatementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",

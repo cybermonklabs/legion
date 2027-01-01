@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/settings/new-issue", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:      core.SightFilteredForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsNewIssueSettings},
-		Read:       core.ReadNoHistory,
+		Read:       s.DeclaredRead("GET /api/v1/settings/new-issue"),
 		Description: "What the dashboard's search bar files a person's unmatched typed words as: " +
 			"the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, " +
 			"DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, " +

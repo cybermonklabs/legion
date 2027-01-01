@@ -4,11 +4,11 @@ body: |-
   `GET /credential-grants`, `POST /credential-grants/{id}/revoke`, `POST /credential-requests/machine-lookup`,
   `POST /credential-requests/{id}/deny`, `POST /credential-requests/{id}/dismiss`, `GET /credentials/capabilities`,
   `GET` and `POST /me/agent-tokens`, `PATCH` and `DELETE /me/agent-tokens/{id}`, `GET /people`, `GET /people/{login}/nodes`,
-  `GET /repositories/{owner}/{repo}/snippet`, `GET /settings/new-issue`,
+  `GET /repositories/{owner}/{repo}/snippet`, 
   `GET /settings/project-default-assignees` and `GET /users`.
   `@legion/contracts` no longer exports the types that only they used:
   - `ApproverGrantsResponse`, `DirectoryPerson`, `DispatchUser`, `ListUsersResponse` and `PersonNodes` are gone. The `/api/v2` answers have types of their own.
-  - Import `AgentToken`, `ApproverGrantResp`, `CreateAgentTokenInput`, `CreatedAgentToken`, `CredentialCapabilities`, `DismissResponse`, `GitHubSnippetAnswer`, `GitHubSnippetLines`, `MachineLookupRequest`, `NewIssueSettings`, `PersonNode`, `RecordDecisionResp`, `RecordEnrollmentResp`, `RecordResponse` and `UpdateAgentTokenScopesInput` from `@legion/contracts/dispatch-api-v2`.
+  - Import `AgentToken`, `ApproverGrantResp`, `CreateAgentTokenInput`, `CreatedAgentToken`, `CredentialCapabilities`, `DismissResponse`, `GitHubSnippetAnswer`, `GitHubSnippetLines`, `MachineLookupRequest`, `PersonNode`, `RecordDecisionResp`, `RecordEnrollmentResp`, `RecordResponse` and `UpdateAgentTokenScopesInput` from `@legion/contracts/dispatch-api-v2`.
 time: 2027-01-01T06:00:00Z
 custom:
   Issue: INFRA-10470

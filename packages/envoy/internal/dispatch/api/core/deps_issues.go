@@ -7,7 +7,7 @@ import (
 type IssuesDeps struct {
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
-	// (GET /api/v2/settings/new-issue; cmd/dispatch:
+	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
 	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
 	NewIssueLabel   string

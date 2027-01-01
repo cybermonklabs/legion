@@ -62,16 +62,18 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld},
 		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named},
 	}
-	const path = "/api/v2/settings/new-issue"
+	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
 	for _, reader := range readers {
-		answer := reader.read(path)
-		apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
-		if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != reader.private {
-			t.Errorf("beside a private project %s reads %+v at %s, want %+v", reader.name, got, path, reader.private)
+		for _, path := range paths {
+			answer := reader.read(path)
+			apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
+			if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != reader.private {
+				t.Errorf("beside a private project %s reads %+v at %s, want %+v", reader.name, got, path, reader.private)
+			}
 		}
 	}
 	f.Rig.Served.Hooks.NewIssueOverride.Store(&named)
-	if got := apitest.DecodeBody[core.NewIssueSettings](t, asPerson(apitest.SightOutsider)(path)); got != withheld {
+	if got := apitest.DecodeBody[core.NewIssueSettings](t, asPerson(apitest.SightOutsider)(paths[0])); got != withheld {
 		t.Errorf("a person off the project reads %+v from one process's own setting, want %+v", got, withheld)
 	}
 	f.Rig.Served.Hooks.NewIssueOverride.Store(nil)
@@ -81,9 +83,11 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer := reader.read(path)
-		if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
-			t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
+		for _, path := range paths {
+			answer := reader.read(path)
+			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
+				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
+			}
 		}
 	}
 }
