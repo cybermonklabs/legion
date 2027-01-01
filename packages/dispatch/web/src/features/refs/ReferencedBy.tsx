@@ -25,7 +25,8 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
-import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { referencesQuery } from "./reference-queries";
+import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import {
   blockItem,

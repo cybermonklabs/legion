@@ -10,8 +10,8 @@ import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { useWholeRouteRead } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
 interface SelectedItem {

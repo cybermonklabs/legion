@@ -26,7 +26,7 @@ import {
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";

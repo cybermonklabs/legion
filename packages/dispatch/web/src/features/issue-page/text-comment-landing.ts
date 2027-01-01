@@ -5,7 +5,8 @@ import { useMemo, useState } from "react";
 import type { IssueDetails } from "../../api/types";
 import type { ItemRoute } from "../issue/useItemLanding";
 import { commentThreads, type Thread } from "../margin/useMarginItems";
-import { commentQuery, EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { commentQuery, standsFailed } from "../refs/reference-target";
 import { pathToTarget } from "./issue-address";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 

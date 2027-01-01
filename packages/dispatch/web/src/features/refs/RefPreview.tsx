@@ -43,14 +43,16 @@ import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-pre
 import { ReferenceHostIs } from "./reference-host";
 import {
   artifactTextQuery,
+  REFERENCE_READ,
+  useBlockDocument,
+  useReferenceQuery,
+} from "./reference-queries";
+import {
   blockText,
   blockTextTree,
   prefetchReference,
-  REFERENCE_READ,
-  useBlockDocument,
   useReferenceData,
   useReferenceHref,
-  useReferenceQuery,
 } from "./reference-target";
 import {
   type DispatchReferenceRoute,
