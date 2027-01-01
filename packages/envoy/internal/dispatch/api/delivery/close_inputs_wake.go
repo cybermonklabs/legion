@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +38,6 @@ func (c *checkStatesSettler) wakeRefusedClose(ctx context.Context, issue string)
 			return c.events.LockOwners(ctx, tx, owner)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
-			tx = docs.FenceTransactionSchema(ctx, tx)
 			var inputs []string
 			var request, code *string
 			if err := tx.QueryRow(ctx, `

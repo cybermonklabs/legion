@@ -18,7 +18,7 @@ import (
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"deploy-fan-out", "deployed-event", "merge-bot-tell", "pull-request-close",
+	"close-inputs-wake", "deploy-fan-out", "deployed-event", "merge-bot-tell", "pull-request-close",
 	"pull-request-heads", "role-copies", "stored-attribution",
 }
 
