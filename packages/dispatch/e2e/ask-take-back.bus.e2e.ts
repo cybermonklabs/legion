@@ -72,11 +72,12 @@ test("an answer taken back reaches the session that asked as the ask opened agai
     await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    await page
+    const takeBack = page
       .locator(`[data-ask-record="${ask.id}"] >> visible=true`)
       .first()
-      .getByRole("button", { name: "Take back answer" })
-      .click();
+      .getByRole("button", { name: "Take back answer" });
+    await expect(takeBack).toBeVisible();
+    await takeBack.click();
     await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("open");
   } finally {
     await alice.close();
