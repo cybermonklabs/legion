@@ -34,8 +34,8 @@ This package has no `AGENTS.md`.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
   `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Other sets stand beside them: the filled signs of `KindGlyph`, and in Dispatch the icons of `refs/kind-icons.tsx` in the search and the reference picker and those of `ArtifactsTab.tsx`.
-  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
   The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
