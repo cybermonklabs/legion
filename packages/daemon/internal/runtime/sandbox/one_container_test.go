@@ -272,8 +272,10 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 		}
 	}
 	delete(opts.Pod.Env, "OPERATOR_SETTING")
-	if !maps.Equal(got, opts.Pod.Env) {
-		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	want := maps.Clone(opts.Pod.Env)
+	want[launcher.ProbeAddressVariable] = ":8170"
+	if !maps.Equal(got, want) {
+		t.Errorf("launcher plain environment = %v, want only %v", got, want)
 	}
 }
 
