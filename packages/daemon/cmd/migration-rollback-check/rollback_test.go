@@ -2081,16 +2081,16 @@ func taskwayFixtureFixes(sql, recordSHA256 string) string {
 	// the fixture holds it, so a copy edited together with the record is still not the blob. The
 	// advice is right only while blob holds that ID. Set to another blob's ID, such as main's e16648e2,
 	// the advice restores that blob; with another last character, "git show 70cf357e" changes nothing
-	// and the advice loops; with other first eight characters, git show finds no object. The package
-	// still fails after each such edit: TestTheTaskwayFixtureCheckSaysWhichLiteralToSet checks the copy
-	// with constants of its own.
+	// and the advice loops; with other first eight characters, git show may find no object, or another
+	// object: 8b9b553e, for one, is #19038's commit on main. The package still fails after each such
+	// edit: TestTheTaskwayFixtureCheckSaysWhichLiteralToSet checks the copy with constants of its own.
 	const blob = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
 	name := blob[:8]
 	sum, id := fileSum(sql), gitBlobID(sql)
 	var fix string
 	switch {
 	case id != blob:
-		fix = "taskwaySQL is not blob " + name + ": restore it from the blob (git show " + name + "), then run the test again to check the other literals"
+		fix = "taskwaySQL is not blob " + name + ": restore it from the blob (git show " + name + "), then run the test again to check taskwayRecord against it"
 	case recordSHA256 != sum:
 		fix = "taskwayRecord's fileSHA256 is wrong: set it to " + sum + ", the SHA-256 of blob " + name
 	default:
@@ -2323,8 +2323,10 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 // purpose: the constants check the copy a second time, so an edit of taskwaySQL fails this test (its
 // count of the link, or its case "nothing changed") whatever taskwayRecord holds. With blob in place,
 // a test that took them from the fixture would still fail on an edit of the copy. What these constants
-// add is that their check does not depend on blob, the constant in taskwayFixtureFixes: an edit of
-// blob, alone or with the copy, also fails this test.
+// add is that their check does not depend on blob, the constant in taskwayFixtureFixes. So they catch
+// an edit that no other test in this package fails: blob, the copy and the record's SHA-256 edited
+// together to agree. With #19038's edit of the copy, for one, the_taskway_record, another_path and
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord all pass.
 func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2332,7 +2334,7 @@ func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 		blobID    = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
 		editedSum = "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a"
 		editedID  = "e16648e2104d68fb9bb0d07888b976a74d169433"
-		restore   = "taskwaySQL is not blob 70cf357e: restore it from the blob (git show 70cf357e), then run the test again to check the other literals"
+		restore   = "taskwaySQL is not blob 70cf357e: restore it from the blob (git show 70cf357e), then run the test again to check taskwayRecord against it"
 		setRecord = "taskwayRecord's fileSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e"
 	)
 	link := " (docs/kubernetes/the-ways-back-a-rollback-runs.md)"
