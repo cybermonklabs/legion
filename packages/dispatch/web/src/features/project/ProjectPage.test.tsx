@@ -31,6 +31,7 @@ import {
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
@@ -2388,6 +2389,10 @@ function heldFinishedPage(
       );
     },
     redraw: page.redraw,
+    refresh: () =>
+      act(async () => {
+        await client.invalidateQueries({ queryKey: projectPlansQuery("CORE", 0).queryKey });
+      }),
     restore: () => {
       again.resolve();
       page.restore();
@@ -2510,6 +2515,29 @@ test.each(RETRY_CASES)(
       await act(async () => finished.again.resolve());
       await retryAnswered(answer);
       expect(heading).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test.each(RETRY_CASES)(
+  "after an ordinary refresh of a Finished page fails, $way on its Retry gives the heading the focus once the read $outcome and Retry leaves, and never before",
+  async ({ answer, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage(["Export invoices", null], answer);
+    try {
+      await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+      await finished.refresh();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await press(user, retry);
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      expect(retry).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      if (answer === null) expect(retry).toHaveFocus();
+      else expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
     } finally {
       finished.restore();
     }

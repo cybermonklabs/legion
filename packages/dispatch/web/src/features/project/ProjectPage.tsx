@@ -108,8 +108,7 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  const readAgain = query.data === undefined && query.isFetched && !query.isError;
-  const focus = useReadAgainFocus({ holder: heading, readingAgain: readAgain });
+  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
   useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
   if (denied) {
     return <NotFoundPage />;
