@@ -57,7 +57,7 @@ func (c createCall) sendAs(t *testing.T, rig *testserver.StoreWriterRig, fixture
 }
 
 var v2CreateCalls = map[string]createCall{
-	"POST /api/v2/members/{email}/passkey-links":    {postCall: noObject},
+	"POST /api/v2/people/{email}/passkey-links":     {postCall: noObject},
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
@@ -182,6 +182,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues/{key}/results":                                {postCall: noObject},
 	"POST /api/v2/issues/{key}/risks":                                  {postCall: noObject},
 	"POST /api/v2/issues/{key}/results/dry-run":                        {postCall: noObject},
+	"POST /api/v2/issues/{key}/role-failures":                          {postCall: noObject},
 	"POST /api/v2/machine-login-lookups":                               {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":                                {postCall: noObject},

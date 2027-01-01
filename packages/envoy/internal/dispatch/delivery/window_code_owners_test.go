@@ -357,7 +357,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if !ok {
 				changed = max(len(g.paged[number]), len(g.files[number]))
 			}
-			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
+			fullName := req.PathValue("owner") + "/" + req.PathValue("repo")
+			pullID := testPullRequestID(fullName, number)
+			updatedAt := pull["updatedAt"]
+			if updatedAt == nil {
+				updatedAt = windowTestStart
+			}
+			answer := map[string]any{"number": number, "id": pullID, "state": "open", "updated_at": updatedAt,
+				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", fullName, number), "title": "the work",
+				"head": map[string]any{"sha": head, "ref": pull["headRefName"]},
 				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed}
 			for _, count := range []string{"changed_files", "additions", "deletions"} {
 				if value, ok := pull[count]; ok {
@@ -1345,10 +1353,9 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 	}
 	rules := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
 	if why == "uncertain base" {
-		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
-		if err != nil || !wrote {
-			t.Fatalf("record the first uncertain base: wrote=%t, err=%v", wrote, err)
-		}
+		// A move the repair pass finds is a confirmed rewrite, so the uncertain move is the mark a push
+		// without a force flag leaves.
+		markWindowMove(t, r, true, nil)
 		codeOwnersPass(t, r)
 		initial = codeOwnersPass(t, r)
 		if _, err := r.pool.Exec(t.Context(), `
@@ -1452,10 +1459,7 @@ func checkCodeOwnersAfterBaseInvalidation(t *testing.T, why string) {
 			t.Fatal(err)
 		}
 	case "uncertain base":
-		wrote, err := markWindowLostBaseMove(t.Context(), r.pool, repo, "main", before)
-		if err != nil || !wrote {
-			t.Fatalf("record an uncertain base: wrote=%t, err=%v", wrote, err)
-		}
+		markWindowMove(t, r, true, nil)
 	}
 	var metadataUpdatedAt time.Time
 	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&metadataUpdatedAt); err != nil {
@@ -1626,6 +1630,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	ctx := t.Context()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
+	seedPublicWindowRead(t, ctx, r.pool, repo)
 	backlog := make([]int, 0, 20)
 	for n := 20; n < 40; n++ {
 		backlog = append(backlog, n)
@@ -1634,9 +1639,6 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	codeOwnersPass(t, r)
 	migrateSavedWindowLists(t, r.pool)
-	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","forced":"true","after":"replacement"}`); err != nil {
-		t.Fatal(err)
-	}
 	pageFiles := make([]any, 2000)
 	for i := range pageFiles {
 		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
@@ -1815,7 +1817,7 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 		drop view merge_window_current_file_lists;
 		drop table merge_window_base_force_pushes;
 		drop table if exists merge_window_file_bootstrap_budget;
-		delete from schema_migrations where version = 20261222175400`); err != nil {
+		delete from schema_migrations where version in (20261222175400, 20261230194435)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(t.Context()); err != nil {

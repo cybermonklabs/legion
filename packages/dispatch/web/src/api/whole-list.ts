@@ -1,3 +1,5 @@
+import { claimAhead, readContext, readingAs } from "./read-purpose";
+
 const PAGES_IN_FLIGHT = 4;
 export const WALKS = 3;
 
@@ -54,17 +56,22 @@ export function wholeList<Page extends { readonly total: number }, Row>({
     readPage: (page: PageRequest) => Promise<Page>
   ): Promise<{ first: Page; rows: Row[] }> => {
     const withPageSlot = pageSlot ?? pageSlots();
+    const context = readContext();
     let failure: { error: unknown } | undefined;
-    const read = (offset: number) =>
+    const readInSlot = (offset: number) =>
       withPageSlot(async () => {
         if (failure !== undefined) throw failure.error;
         try {
-          return await readPage({ limit, offset });
+          return await readingAs(context, () => readPage({ limit, offset }));
         } catch (error) {
           failure ??= { error };
           throw error;
         }
       });
+    const read = (offset: number) => {
+      const start = claimAhead(context);
+      return start === undefined ? readInSlot(offset) : start.then(() => readInSlot(offset));
+    };
     let lastOrder: string | undefined;
     let lastWalk: { first: Page; rows: Row[] } | undefined;
     for (let walk = 0; walk < WALKS || (walk === WALKS && lastOrder !== undefined); walk += 1) {

@@ -27,11 +27,13 @@ go_test(
         "forms_test.go",
         "live_test.go",
         "natsproof_test.go",
+        "readers_live_test.go",
         "readings_test.go",
         "rig_test.go",
     ],
     data = ["//packages/envoy/infra/core:authorization_goldens"],  # keep
     embed = [":natsproof"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -39,6 +41,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )

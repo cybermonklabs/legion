@@ -827,13 +827,17 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	const node = "/opt/codegraph/node"
 	const script = "/opt/codegraph/bin/codegraph"
 	const codegraphJS = "/opt/codegraph/lib/dist/bin/codegraph.js"
+	const python = "/usr/bin/python3.13"
+	const lockHelper = "/opt/codegraph/libexec/codegraph-build-lock.py"
+	const cli = "/opt/codegraph/libexec/codegraph"
 	const (
-		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit = 730, 731, 732, 733, 734, 735
-		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode    = 736, 737, 738, 739
-		reviewerInit, reviewerShim, reviewerAgent, warmUpShell               = 740, 741, 742, 743
-		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild   = 744, 745, 746, 747, 748
-		checkerInit, checkerShim, checkerAgent                               = 750, 751, 752
-		checkerNamespace                                                     = "pid:[4026532300]"
+		testerInit, testerShim, testerAgent, testerHelper, warmUp, warmUpGit  = 730, 731, 732, 733, 734, 735
+		testerRenewer, warmUpGitChild, agentCodegraph, agentCodegraphNode     = 736, 737, 738, 739
+		reviewerInit, reviewerShim, reviewerAgent, warmUpShell                = 740, 741, 742, 743
+		copyBuild, copyBuildNode, copyBuildGit, workingCopy, startingBuild    = 744, 745, 746, 747, 748
+		checkerInit, checkerShim, checkerAgent                                = 750, 751, 752
+		lockedWarmUp, lockedWarmUpNode, agentLocked, shimPython, scriptPython = 753, 754, 755, 756, 757
+		checkerNamespace                                                      = "pid:[4026532300]"
 	)
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
@@ -846,6 +850,14 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		guardProcess{pid: warmUp, ppid: testerShim, exe: node, args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", codegraphJS, "index"}, ns: testerNamespace, anon: 523 * guardMiB},
 		guardProcess{pid: warmUpGit, ppid: warmUp, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: testerNamespace},
 		guardProcess{pid: warmUpGitChild, ppid: warmUpGit, exe: "/usr/bin/git", args: []string{"git", "submodule--helper"}, ns: testerNamespace},
+		// The image's codegraph execs its lock helper for init and index, and the helper runs the CLI as its child.
+		guardProcess{pid: lockedWarmUp, ppid: testerShim, exe: python, args: []string{"python3", "-I", lockHelper, cli, "init", "-i"}, ns: testerNamespace},
+		guardProcess{pid: lockedWarmUpNode, ppid: lockedWarmUp, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "init", "-i"}, ns: testerNamespace, anon: 400 * guardMiB},
+		guardProcess{pid: agentLocked, ppid: testerAgent, exe: python, args: []string{"python3", "-I", lockHelper, cli, "index"}, ns: testerNamespace},
+		// CONTROL: a python program of the shim's that names the helper only as a later argument.
+		guardProcess{pid: shimPython, ppid: testerShim, exe: python, args: []string{"python3", "-I", "/opt/legion/bin/tool.py", lockHelper}, ns: testerNamespace},
+		// CONTROL: a python program that names the helper right after its own script, with no -I.
+		guardProcess{pid: scriptPython, ppid: testerShim, exe: python, args: []string{"python3", "/opt/legion/bin/tool.py", lockHelper}, ns: testerNamespace},
 		guardProcess{pid: agentCodegraph, ppid: testerAgent, exe: "/usr/bin/dash", args: []string{"/bin/sh", script, "query", "Guard"}, ns: testerNamespace},
 		guardProcess{pid: agentCodegraphNode, ppid: testerAgent, exe: node, args: []string{node, "--liftoff-only", codegraphJS, "query", "Guard"}, ns: testerNamespace, anon: 200 * guardMiB},
 		guardProcess{pid: reviewerInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "reviewer"}, ns: reviewerNamespace},
@@ -876,6 +888,11 @@ func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 		{warmUpGitChild, memoryguard.Class{Role: "tester", WarmUp: warmUp}, "a grandchild of the warm-up"},
 		{agentCodegraph, memoryguard.Class{Role: "tester"}, "the agent's own codegraph command"},
 		{agentCodegraphNode, memoryguard.Class{Role: "tester"}, "the agent's own node command on codegraph.js"},
+		{lockedWarmUp, memoryguard.Class{Role: "tester", Session: true, WarmUp: lockedWarmUp}, "the warm-up, the image's codegraph lock helper"},
+		{lockedWarmUpNode, memoryguard.Class{Role: "tester", WarmUp: lockedWarmUp}, "the CLI that the warm-up's lock helper runs"},
+		{agentLocked, memoryguard.Class{Role: "tester"}, "the agent's own codegraph index, through the lock helper"},
+		{shimPython, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "CONTROL: a python program that names the helper only after its own script"},
+		{scriptPython, memoryguard.Class{Role: "tester", Protected: true, Session: true}, "CONTROL: a python program that names the helper right after its own script"},
 		{reviewerAgent, memoryguard.Class{Role: "reviewer", Protected: true, Session: true}, "the reviewer's Oh My Pi"},
 		{warmUpShell, memoryguard.Class{Role: "reviewer", Session: true, WarmUp: warmUpShell}, "the warm-up, the codegraph script under its shell"},
 		{copyBuild, memoryguard.Class{Role: "reviewer", WarmUp: copyBuild}, "a task's working copy's build that the reviewer's role-init took over, a set of its own"},
@@ -1806,6 +1823,38 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 	step("below the mark", 3400*guardMiB, 0)
 	step("at the mark", guardHigh, 0, ctlEval)
 	step("after a fall that stays at the mark", 3550*guardMiB, 0, ctlEval, ctlKernel)
+	reports, ended := waitingReports(m), guardLines(log, "ended ")
+	if len(reports) != 2 || len(ended) != 2 {
+		t.Fatalf("the controller queued %d reports and wrote %d ended lines, want two of each: %s", len(reports), len(ended), log.String())
+	}
+	for i, want := range []struct {
+		pid     int
+		reading uint64
+		rule    string
+		sizes   string
+	}{
+		{ctlEval, guardHigh, "new", "reread"},
+		{ctlKernel, 3550 * guardMiB, "largest", "reading"},
+	} {
+		report := reports[i]
+		if report.PID != want.pid || report.ReadingBytes != want.reading {
+			t.Errorf("report %d has pid=%d reading=%d, want pid=%d reading=%d", i+1, report.PID, report.ReadingBytes, want.pid, want.reading)
+		}
+		fields, _, hasExecutable := strings.Cut(ended[i], ` executable="`)
+		if !hasExecutable {
+			t.Errorf("the guard's ended line %q is missing the quoted executable field", ended[i])
+		}
+		logFields := strings.Fields(fields)
+		for _, field := range []string{fmt.Sprintf("pid=%d", report.PID), fmt.Sprintf("reading=%d", report.ReadingBytes),
+			"rule=" + want.rule, "sizes=" + want.sizes, "warm_up=none", "first=yes"} {
+			if !slices.Contains(logFields, field) {
+				t.Errorf("the guard's ended line %q is missing %q", ended[i], field)
+			}
+		}
+	}
+	if started, off := guardLines(log, "started "), guardLines(log, "off "); len(started) != 1 || len(off) != 0 {
+		t.Errorf("the controller logged %q and %q, want one started line and no off line", started, off)
+	}
 	step("while the wait lasts with no fall", 3550*guardMiB, 0, ctlEval, ctlKernel)
 	step("once the wait has passed with no fall", 3550*guardMiB, memoryguard.ControllerStart().Wait, ctlEval, ctlKernel)
 	if stopped := guardLines(log, "stopped for this rise reason=not fallen "); len(stopped) != 1 {
@@ -1815,6 +1864,26 @@ func TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall(t *
 	step("at the mark before the reading has been below it", guardHigh, 0, ctlEval, ctlKernel)
 	step("below the mark", guardLow, 0, ctlEval, ctlKernel)
 	step("at the mark after the reading has been below it", guardHigh, 0, ctlEval, ctlKernel, ctlCommand)
+}
+
+func TestControllerPodMemoryGuardEndsTheLargestWhenTheReadingJumpsAboveTheMark(t *testing.T) {
+	t.Parallel()
+	pod := controllerTree(t, map[int]uint64{ctlOmp: 2 * guardGiB, ctlEval: 900 * guardMiB, ctlKernel: 700 * guardMiB, ctlCommand: 500 * guardMiB})
+	rig := useGuardPod(t, pod, nil)
+	m, log := controllerManager()
+	serveControllerGuard(t, m, &pidGuard{})
+	rig.started()
+	const reading = 3700 * guardMiB
+	pod.setAnon(reading)
+	rig.tick()
+	if kills := rig.signal.kills(); !slices.Equal(kills, []int{ctlEval}) {
+		t.Fatalf("the guard killed %v, want [%d]; its log:\n%s", kills, ctlEval, rig.log())
+	}
+	ended := guardLines(log, "ended ")
+	if len(ended) != 1 || !strings.Contains(ended[0], fmt.Sprintf("ended pid=%d ", ctlEval)) ||
+		!strings.Contains(ended[0], fmt.Sprintf(" reading=%d ", reading)) {
+		t.Errorf("the guard wrote %q, want one ended line for pid %d at %d bytes", ended, ctlEval, reading)
+	}
 }
 
 func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {

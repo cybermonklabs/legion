@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -393,7 +394,7 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, core.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
+		id, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil ||
@@ -441,7 +442,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
-		id, uuid.NewString(), person, original, core.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
+		id, uuid.NewString(), person, original, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("start a run as the build before starts one: %d rows, %v", tag.RowsAffected(), err)
 	}
 	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
@@ -457,12 +458,12 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 	)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval, heartbeat_at = heartbeat_at - $2::interval
-		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, core.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
+		where ask_id = $1::uuid returning started_at, heartbeat_at`, id, conversationkit.IntervalOfForTest(back)).Scan(&startedAt, &heartbeatAt); err != nil {
 		t.Fatalf("date the run back past its bound: %v", err)
 	}
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		update events set created_at = created_at - $2::interval where type = 'ask.edited' and payload->>'id' = $1`,
-		id, core.IntervalOfForTest(back)); err != nil {
+		id, conversationkit.IntervalOfForTest(back)); err != nil {
 		t.Fatalf("date the finished run's edit back with the run: %v", err)
 	}
 	want := startedAt.Add(core.AskRewriteBoundForTest())

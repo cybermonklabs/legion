@@ -41,9 +41,7 @@
     "artifact_name": "",
     "suppress_route": true,
     "suppressed_route": "session:01a13dca-e979-7264-af32-f654ef57a6f5",
-    "suppressed_authors": [
-      "01a13dca-e979-7264-af32-f654ef57a6f5"
-    ],
+    "suppressed_authors": ["01a13dca-e979-7264-af32-f654ef57a6f5"],
     "suppressed_route_session_id": "01a13dca-e979-7264-af32-f654ef57a6f5"
   }
 }

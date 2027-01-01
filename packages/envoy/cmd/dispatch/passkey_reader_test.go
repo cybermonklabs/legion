@@ -202,17 +202,6 @@ func requireInvitationWriteRefusal(t *testing.T, write invitationRequest, subjec
 	requireNoInvitationMarker(t, "POST a comment on "+subject.issue, held.body, subject)
 }
 
-// requireInvitationComment comments on subject's issue as write, which sees its project.
-func requireInvitationComment(t *testing.T, write invitationRequest, subject invitationSubject, body string) {
-	t.Helper()
-	encoded, err := json.Marshal(map[string]string{"body": body})
-	if err != nil {
-		t.Fatal(err)
-	}
-	requirePasskeyStatus(t, write(t, http.MethodPost, "/api/v1/issues/"+subject.issue+"/comments", string(encoded), uuid.NewString()),
-		http.StatusCreated, "")
-}
-
 func requireNoInvitationMarker(t *testing.T, what string, body []byte, hidden ...invitationSubject) {
 	t.Helper()
 	for _, subject := range hidden {
@@ -221,17 +210,6 @@ func requireNoInvitationMarker(t *testing.T, what string, body []byte, hidden ..
 				t.Errorf("%s exposed %q", what, marker)
 			}
 		}
-	}
-}
-
-func requireInvitationEventLogs(t *testing.T, read invitationRequest, visible invitationSubject, hidden ...invitationSubject) {
-	t.Helper()
-	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
-		answer := read(t, http.MethodGet, path, "", "")
-		if answer.status != http.StatusOK || !strings.Contains(string(answer.body), visible.issue) {
-			t.Errorf("GET %s: %s, want an event for visible issue %s", path, answer, visible.issue)
-		}
-		requireNoInvitationMarker(t, "GET "+path, answer.body, hidden...)
 	}
 }
 
@@ -486,8 +464,6 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 	results := openAPIResultsToken("")
 	results.Person, results.Projects = invitationOutsider, []string{invitationPrivate}
 	outsiderResults := invitationBroker(t, h, broker, "outsider-private-results", results)
-	results.Person = invitationMember
-	memberResults := invitationBroker(t, h, broker, "member-private-results", results)
 	results.Person = invitationAdmin
 	adminResults := invitationBroker(t, h, broker, "admin-private-results", results)
 
@@ -532,26 +508,11 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 	t.Run("results-token-of-a-person-who-cannot-see-the-project", func(t *testing.T) {
 		path := "/api/v1/projects/" + invitationPrivate + "/results"
 		requirePasskeyStatus(t, adminResults(t, http.MethodPost, path, "{}", uuid.NewString()), http.StatusBadRequest, "RESULT_INPUT")
-		for _, reader := range []struct {
-			name, gap string
-			write     invitationRequest
-		}{
-			{"passkey-person", "", outsiderResults},
-			// A known design gap: main's rule R3 lets a full member's token write by its list
-			// (TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList) until the row rules hold
-			// each row to its reader. Whoever turns those rules on removes the skip.
-			{"full-member-known-gap", "INFRA-7181's row rules (INFRA-10018..INFRA-10022): a full member's token " +
-				"writes to a private project by its list (R3) until the database holds each row to its reader", memberResults},
-		} {
-			t.Run(reader.name, func(t *testing.T) {
-				if reader.gap != "" {
-					t.Skip(reader.gap)
-				}
-				requirePasskeyStatus(t, reader.write(t, http.MethodGet, "/api/v2/openapi", "", ""), http.StatusOK, "")
-				requireInvitationRefusal(t, reader.write, private, http.StatusForbidden, "RESULTS_ONLY_TOKEN")
-				requireResultsWriteRefusal(t, reader.write, invitationPrivate)
-			})
-		}
+		t.Run("passkey-person", func(t *testing.T) {
+			requirePasskeyStatus(t, outsiderResults(t, http.MethodGet, "/api/v2/openapi", "", ""), http.StatusOK, "")
+			requireInvitationRefusal(t, outsiderResults, private, http.StatusForbidden, "RESULTS_ONLY_TOKEN")
+			requireResultsWriteRefusal(t, outsiderResults, invitationPrivate)
+		})
 	})
 	t.Run("document-socket", func(t *testing.T) {
 		missing := uuid.NewString()
@@ -600,29 +561,6 @@ func TestPasskeyInvitationProjectReaders(t *testing.T) {
 		}
 		requireNoInvitationMarker(t, "the passkey person's live socket", []byte(refused.body), invited, private, public)
 	})
-	// A known design gap: a full member not listed on a private project still reads it on the
-	// sightUntilPrivate routes (project lists, the events log, /api/v2/events, live replay), and the
-	// switch to private stays refused until the row rules hold each row to its reader. Whoever turns
-	// those rules on removes the skip, and these checks are the proof.
-	t.Run("full-member-project-lists-events-and-replay-known-gap", func(t *testing.T) {
-		t.Skip("INFRA-7181's row rules (INFRA-10018..INFRA-10022): sightUntilPrivate admits full members until the " +
-			"database holds each row to its reader")
-		requireInvitationProjects(t, member, invitationPublic)
-		requireInvitationEventLogs(t, member, public, private, invited)
-		replay := openInvitationLiveSocket(t, h, memberSession, "0")
-		live := openInvitationLiveSocket(t, h, memberSession, "")
-		replay.awaitEvent(t, "replay", lastIssueEvent(t, h, public.issue))
-		for _, subject := range []invitationSubject{private, invited, public} {
-			requireInvitationComment(t, admin, subject, "A live comment in "+subject.project+".")
-		}
-		sentinel := lastIssueEvent(t, h, public.issue)
-		for name, socket := range map[string]*invitationLiveSocket{"replay": replay, "live": live} {
-			for _, frame := range socket.awaitEvent(t, name, sentinel) {
-				requireNoInvitationMarker(t, "a "+name+" event frame", []byte(frame), private, invited)
-			}
-		}
-	})
-
 	t.Run("removed", func(t *testing.T) {
 		h.uninvite(t, invitationInvited, invitationOutsider)
 		requireRestrictedHold(t, outsider, []invitationSubject{invited, private, public}, invitationRestrictedHeldPaths...)

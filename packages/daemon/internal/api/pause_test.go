@@ -398,8 +398,12 @@ func TestPauseRoutes(t *testing.T) {
 			t.Fatalf("the flag reads %d, %t after the pause the finished release let through, want pause %d", id, open, began.ID)
 		}
 		var stops int
-		if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from project_pause_stops where claim = $1`, string(implementer)).Scan(&stops); err != nil || stops != 1 {
-			t.Fatalf("the pause after the release asked %d stops of %s (%v), want one", stops, implementer, err)
+		if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from project_pause_stops where claim = $1`, string(implementer)).Scan(&stops); err != nil || stops != 0 {
+			t.Fatalf("the pause after the release asked %d stops of %s (%v), want none", stops, implementer, err)
+		}
+		kept, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
+		if err != nil || !reflect.DeepEqual(kept, before) {
+			t.Fatalf("the pause after the release changed the claims: before %+v, after %+v (%v)", before, kept, err)
 		}
 	})
 
@@ -587,8 +591,8 @@ func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
 	if open == nil || last != nil || open.ID != began.ID || open.Reason != "an outage" {
 		t.Fatalf("while paused the state reads %+v and %+v, want pause %d and no last pause", open, last, began.ID)
 	}
-	if len(open.WaitsOn) != 1 || open.WaitsOn[0].Claim != "legion-legion-legion-208-implementer" || open.WaitsOn[0].Role != claim.RoleImplementer {
-		t.Fatalf("the pause waits on %+v, want the implementer's stop", open.WaitsOn)
+	if len(open.WaitsOn) != 0 {
+		t.Fatalf("the pause waits on %+v, want no stopped claim", open.WaitsOn)
 	}
 	var startHeld bool
 	for _, row := range open.Held {

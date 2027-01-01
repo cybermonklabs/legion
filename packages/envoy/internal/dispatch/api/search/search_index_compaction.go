@@ -88,19 +88,24 @@ type searchIndexCompactor interface {
 // which it does not note, the next pass writes the indexes out at once, and so does the first pass of
 // a process after any such fill. A database without the notes has nothing to write out, and its joins go
 // on.
-func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
+//
+// Where oneList is false, no search reads the notes, while new searches of an index wait behind a
+// write-out that waits for a long one. So a pass then writes out only at store.SearchItemsUnwrittenKept
+// notes, whatever a fill moved. The first pass of a process with oneList writes out at once what that
+// left, where the sequence has moved or the notes are many.
+func RunSearchIndexCompaction(ctx context.Context, database *store.Store, oneList bool) {
 	ranking, err := database.SearchRanking(ctx, database.Pool)
 	if err != nil {
 		slog.Error(searchIndexCompactionRankingLine, "error", err)
 		return
 	}
 	if ranking.Ranker() == store.RankerBM25 {
-		runSearchIndexCompactionOn(ctx, clock.Real(), database)
+		runSearchIndexCompactionOn(ctx, clock.Real(), database, oneList)
 	}
 }
 
-func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor searchIndexCompactor) {
-	pass := newSearchIndexCompaction(c, compactor)
+func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor searchIndexCompactor, oneList bool) {
+	pass := newSearchIndexCompaction(c, compactor, oneList)
 	retry := duty.Backoff{First: searchIndexCompactionInterval, Max: searchIndexCompactionRetryMax}
 	for ctx.Err() == nil {
 		wait := searchIndexCompactionInterval
@@ -118,6 +123,7 @@ func runSearchIndexCompactionOn(ctx context.Context, c clock.Clock, compactor se
 type searchIndexCompaction struct {
 	clock     clock.Clock
 	compactor searchIndexCompactor
+	oneList   bool
 	settled   map[string]searchIndexSettled
 	cuts      map[string]int
 	paused    map[string]time.Time
@@ -136,8 +142,8 @@ type searchIndexSettled struct {
 	at     time.Time
 }
 
-func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return &searchIndexCompaction{clock: c, compactor: compactor,
+func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor, oneList bool) *searchIndexCompaction {
+	return &searchIndexCompaction{clock: c, compactor: compactor, oneList: oneList,
 		settled: map[string]searchIndexSettled{}, cuts: map[string]int{}, paused: map[string]time.Time{}, vacuumed: map[string]searchIndexVacuum{}}
 }
 
@@ -149,6 +155,9 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 
 func (p *searchIndexCompaction) writeOut(ctx context.Context) (ok bool) {
 	unwritten, err := p.compactor.SearchItemsUnwritten(ctx)
+	if err == nil && !p.oneList && unwritten.Rows < store.SearchItemsUnwrittenKept {
+		return true
+	}
 	if moved := unwritten.Moved != p.moved; err == nil && (moved || unwritten.Rows > 0) {
 		now := p.clock.Now()
 		if p.unwritten.IsZero() {

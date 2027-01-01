@@ -54,9 +54,7 @@
     "resolved_by": null,
     "artifact_name": "",
     "artifact_slug": "lorem ipsum dolor sit",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": false,
     "thread_root_id": "3669596d-6c7a-4b2a-ab5a-e5b386b82568"
   }

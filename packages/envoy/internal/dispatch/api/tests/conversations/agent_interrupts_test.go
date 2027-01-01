@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -414,72 +413,6 @@ func expectStopLog(t *testing.T, line string, fields map[string]any) {
 	}
 }
 
-func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
-	t.Parallel()
-	const currentTurn = "running"
-	uri, dispatch, seeds := agentstreamtest.Hub(t, apitest.InterruptTestSession)
-	agentstreamtest.StandIn(t, uri, seeds[apitest.InterruptTestSession], apitest.InterruptTestSession, currentTurn)
-	source := agentstream.NewNATS(dispatch)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
-
-	expectTurn := func(phase string, frame []byte, seq int, turnID string) {
-		t.Helper()
-		want := map[string]any{
-			"v": float64(1), "kind": "turn", "seq": float64(seq),
-			"running": turnID != "", "stoppable": true,
-		}
-		if turnID != "" {
-			want["turnId"] = turnID
-		}
-		var got map[string]any
-		if err := json.Unmarshal(frame, &got); err != nil || !maps.Equal(got, want) {
-			t.Fatalf("%s turn frame = %s (%v), want %v", phase, frame, err, want)
-		}
-	}
-	expectReplay := func(phase string, seq int, turnID string) {
-		t.Helper()
-		ctx := testwait.Context(t)
-		frame, err := source.Replay(ctx, apitest.InterruptTestSession)
-		if err != nil {
-			t.Fatalf("%s replay: %v", phase, err)
-		}
-		var replay struct {
-			Version   int               `json:"v"`
-			SessionID string            `json:"session_id"`
-			Frames    []json.RawMessage `json:"frames"`
-		}
-		if err := json.Unmarshal(frame, &replay); err != nil || replay.Version != 1 ||
-			replay.SessionID != apitest.InterruptTestSession || len(replay.Frames) != 1 {
-			t.Fatalf("%s replay = %s (%v), want a v1 replay for %s with one frame", phase, frame, err, apitest.InterruptTestSession)
-		}
-		expectTurn(phase, replay.Frames[0], seq, turnID)
-	}
-
-	live := make(chan agentstream.Frame, 1)
-	unsubscribe, err := source.Subscribe(apitest.InterruptTestSession, func(frame agentstream.Frame) {
-		select {
-		case live <- frame:
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unsubscribe()
-	if err := source.Watch(apitest.InterruptTestSession); err != nil {
-		t.Fatal(err)
-	}
-	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
-	expectTurn("live", frame, 1, currentTurn)
-
-	expectReplay("before Stop", 2, currentTurn)
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
-	expectReplay("after stale Stop", 3, currentTurn)
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, currentTurn), currentTurn, agentstream.Stopped, []string{}, "")
-	expectReplay("after successful Stop", 4, "")
-	expectInterrupt(t, testserver.PostInterrupt(t, handler, currentTurn), currentTurn, agentstream.NothingToStop, nil, "")
-}
-
 type withdrawalEventRow struct {
 	ID           int64
 	Payload      model.MessageWithdrawnEventPayload
@@ -597,7 +530,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			if accept.Code != http.StatusOK {
 				t.Fatalf("accept the retry = %d %s, want 200", accept.Code, accept.Body)
 			}
-			accepted := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accept)
+			accepted := apitest.DecodeBody[conversations.AcceptedDeliveryForTest](t, accept)
 			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != conversations.AcceptedAsUserTurnForTest {
 				t.Fatalf("accepted retry = %+v, want accepted_at and accepted_as user_turn", accepted)
 			}

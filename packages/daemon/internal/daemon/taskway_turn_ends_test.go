@@ -153,7 +153,7 @@ func TestATurnEndOfAnAgentThatIsGoneIsSaved(t *testing.T) {
 	t.Parallel()
 	recorder := &endRecorder{}
 	runs, token := turnEndRuns(t, recorder, time.Now())
-	runs.Forgot(token)
+	runs.Forgot(token, false)
 	if err := runs.TurnEnded(t.Context(), token, "pod-8", turnEnd(8, "ses-8", "last-turn", 1)); err != nil {
 		t.Fatalf("the agent died before its launcher could tell the end of its turn, and no run of it comes any more: %v", err)
 	}

@@ -44,7 +44,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		name, entry, connection string
 		dial                    func(hub *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error)
 	}{
-		{"the stream's client", shared, "envoy-listener " + listenerTryInstance, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the stream's client", shared, listenerConnectionName(listenerTryInstance, noSettings), func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, nil, listenerTryInstance, start))
 		}},
 		{"the session consumers", shared, "envoy-session-consumers", func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
@@ -65,7 +65,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			}
 			return dialled{conn.IsConnected, conn.Close}, nil
 		}},
-		{"an edge's client", edgeOnly, "envoy-listener " + listenerTryInstance, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
+		{"an edge's client", edgeOnly, listenerConnectionName(listenerTryInstance, noSettings), func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, edge, listenerTryInstance, start))
 		}},
 		{"an edge's session sockets", edgeOnly, "envoy-relay-sockets", func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {

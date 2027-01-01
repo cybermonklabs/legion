@@ -27,7 +27,6 @@
 ["TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand"]	300
 ["TestAProjectScopedCallerNamesAParentOrABlockedByTargetOfAnotherProject"]	300
 ["TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck"]	300
-["TestAProjectionRowCommitsOnlyWithItsNode"]	300
 ["TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly"]	300
 ["TestARecordWriteRolledBackAppendsNoEventAndNoRecord"]	300
 ["TestARefillOneServerMetIsARefillOnTheOther"]	300

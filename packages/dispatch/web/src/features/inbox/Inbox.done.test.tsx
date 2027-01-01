@@ -252,7 +252,8 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("Answered by keeps the answers an agent made through the reader's approve token, as its Filter row says", async () => {
+  const user = userEvent.setup();
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -277,14 +278,24 @@ test("Answered by keeps the answers an agent made through the reader's approve t
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byAn agent, through your token");
   } finally {
     unmount();
   }
   const you = renderInbox("/?show=done&answered_by=you");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byYou");
   } finally {
     you.unmount();
     restoreViewport();
@@ -1140,12 +1151,18 @@ function before(first: Element, second: Element): boolean {
 
 for (const [surface, pane] of DONE_SURFACES) {
   for (const dismissed of [false, true]) {
-    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
+    test(`an answered item in Done whose ask read fails keeps its head, with More's Open page and Copy reference${dismissed ? " and Move to Inbox" : ""}, the row's question, and its record, with the failure and Retry between them, in ${surface}${dismissed ? ", its thread dismissed" : ""}`, async () => {
       const user = userEvent.setup();
       const widthWas = widenToReadingPane();
       doneReads({
         answers: () => answersPage([answerEntry({ event_id: 101 })]),
-        dismissed: dismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [],
+        dismissed: dismissed
+          ? [
+              dismissedAskThread("ask-1", "2026-10-08T04:00:00Z", {
+                subject: "Which release path?",
+              }),
+            ]
+          : [],
         issue: async () => CORE_1_READ,
       });
       const getAsk = spyOn(api, "getAsk").mockRejectedValue(
@@ -1174,6 +1191,11 @@ for (const [surface, pane] of DONE_SURFACES) {
         );
         expect(before(head, alert)).toBe(true);
         expect(before(alert, record)).toBe(true);
+        expect(
+          screen
+            .getAllByText("Which release path?")
+            .filter((question) => before(head, question) && before(question, alert))
+        ).not.toHaveLength(0);
         const kind = head.querySelector("[data-ask-kind]");
         if (dismissed) expect(kind).toHaveTextContent("Question");
         else expect(kind).toBeNull();
@@ -1395,7 +1417,10 @@ test("Show more reads the next page of answers and draws it", async () => {
       list.dispatchEvent(new Event("scroll"));
     });
     await waitFor(() => expect(rowIds()).toContain("ask-last"));
-    expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    expect(listMyAnswers).toHaveBeenLastCalledWith(
+      { limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(shortRow("ask-last")).toHaveAttribute("aria-setsize", "51");
     expect(rowIds().length).toBeLessThan(51);
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
@@ -1869,7 +1894,10 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
     expect(screen.queryByText("Nothing matches these filters")).toBeNull();
     await user.click(more);
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
+    expect(listMyAnswers).toHaveBeenLastCalledWith(
+      { limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
     unmount();

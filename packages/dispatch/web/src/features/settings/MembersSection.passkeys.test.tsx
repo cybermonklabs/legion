@@ -8,7 +8,7 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { PasskeyLinkForm } from "./PasskeyLinkForm";
 
-const path = "/api/v2/members/:email/passkey-links";
+const path = "/api/v2/people/:email/passkey-links";
 const link = "https://dispatch.example/enroll#once-only-secret";
 const expires = "2026-12-18T12:00:00Z";
 

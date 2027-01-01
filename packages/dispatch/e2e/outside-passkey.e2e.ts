@@ -157,7 +157,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       const requestLink = async (email: string) => {
         await emailField.fill(email);
         const [answer] = await Promise.all([
-          postAnswer(adminPage, `/api/v2/members/${email}/passkey-links`),
+          postAnswer(adminPage, `/api/v2/people/${email}/passkey-links`),
           createLink.click(),
         ]);
         return answer;
@@ -240,6 +240,15 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         expect(await sqlAt(database, [linkHashes]), "only the original link remains").toBe(stored);
       });
 
+      // A first enrollment makes a limited member, which Dispatch refuses while a request can
+      // still run without the row policies; in production an operator turns the switch on first.
+      await test.step("the operator turns row security on", async () => {
+        await sqlAt(database, [
+          "update row_security_switch set turned_on_at = coalesce(turned_on_at, clock_timestamp())",
+          "update row_security_switch set seen_at = coalesce(seen_at, clock_timestamp())",
+        ]);
+      });
+
       const outsiderContext = await browser.newContext({ baseURL });
       contexts.push(outsiderContext);
       const outsiderPage = await outsiderContext.newPage();
@@ -294,7 +303,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
 
       await test.step("admin deletion ends the session and refuses the old passkey", async () => {
         const answer = await adminPage.request.delete(
-          `/api/v2/members/${encodeURIComponent(outsider)}/passkey-set`,
+          `/api/v2/people/${encodeURIComponent(outsider)}/passkey-set`,
           { headers: { Origin: baseURL }, maxRedirects: 0 }
         );
         expect(answer.status(), "delete the invited member's passkeys").toBe(204);

@@ -27,7 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -42,6 +44,7 @@ import (
 type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
+	Docs                        *docs.Service
 	Served                      *api.ServerForTest
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
@@ -57,6 +60,7 @@ type RouteTour struct {
 	RewriteModel                *modeltest.Model
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
+	commentIssue                apitest.TourIssue
 	RouteRequests               *apitest.RouteRequests
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
@@ -166,7 +170,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
 	eventStore := NewSightEventStore(t)
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -182,8 +186,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              agentStream,
 		PodView:                  &apitest.FakePodReader{},
-		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		DashboardAssets:          HoldingSourceMap(apitest.TourSourceMap),
+		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		PasskeyLinksAvailable:    true,
@@ -197,7 +200,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
@@ -215,22 +218,20 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
+	return v2BoundRoutes(ServedRoutes(served))
 }
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
 	t.Helper()
-	name := method + " /api/v2" + pattern
+	return tour.requireRoute(t, method+" /api/v2"+pattern)
+}
+
+func (tour *RouteTour) requireRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
 	route, mounted := tour.Routes[name]
 	if !mounted {
-		t.Fatalf("the test calls %s, which is no /api/v2 route the tour walks: a route the server does not mount, "+
-			"a row of the INFRA-979 tree, or a test hook", name)
+		t.Fatalf("the test calls %s, which is no route the tour walks: a route the server does not mount, "+
+			"the second address of a row, a row of the INFRA-979 tree, or a test hook", name)
 	}
 	return route
 }
@@ -257,6 +258,21 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
+}
+
+// ShareCommentIssue keeps ordinary comment fixtures on one issue while each
+// request still gets its own comment. The setups that change a spec use Issue.
+func (tour *RouteTour) ShareCommentIssue(t *testing.T) {
+	t.Helper()
+	tour.commentIssue = tour.Issue(t)
+}
+
+func (tour *RouteTour) CommentIssue(t *testing.T) apitest.TourIssue {
+	t.Helper()
+	if tour.commentIssue.Key != "" {
+		return tour.commentIssue
+	}
+	return tour.Issue(t)
 }
 
 func (tour *RouteTour) Ask(t *testing.T, issue apitest.TourIssue) string {

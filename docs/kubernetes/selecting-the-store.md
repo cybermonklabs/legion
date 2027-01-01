@@ -377,6 +377,14 @@ Where that row is the list's, the keeper reads it again and reconciles it with e
 A divergent list gets a durable incomplete entry, so neither a lost save answer nor a restored older database can make the transcript advance beside falsely whole evidence.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
+For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect hears when its conversation stays unsaved.
+When each pass of one minute left new lines of the conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first failure and the error of the last one.
+The daemon then queues one `message-refused` notice for the architect.
+The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
+A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
+Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
+Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
+
 The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
 It names transcript rows, or a handled-message prefix, by position and SHA-256.
 The keeper saves, reads the named bytes back from the table and compares them before answering that they are saved.
@@ -420,6 +428,7 @@ A Claude Code worker reports only at its Stop hook, so its newest report is olde
 
 The recreated-workspace notice reaches a Claude Code role too:
 its own MCP server (`packages/claude-envoy`) reads `LEGION_WORKSPACE_RECREATED` at start and writes the same text into the session over the bridge's inbox, once per launch, recorded beside the phase reminder's state so a restarted server does not repeat it.
+A Claude Code role that takes its tasks by command always has `LEGION_WORKSPACE_RECREATED=false`: its launcher makes the same comparison with the conversation that the run goes on with, and says it once, in front of the next prompt.
 
 The variables are a generation's, but the store a pod was created under is the pod's:
 the providers volume's session item under `postgres`, and under `cloudsql-iam` the session-proxy flags the pod's launcher container carries: three, a fourth when `impersonate_service_account` is set, and a fifth when `writer_audience` is set (`sessionStoreInPod`).
@@ -443,7 +452,8 @@ An image update does not replace kept pods, and an earlier worker binary refuses
 The setting defaults to `false`.
 Leave it off in production: the prompt and turn records can contain private data.
 
-For each Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
+A role that the pod's launcher runs has no worker shim and records no evidence.
+For each other Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
 The `composed_prompt` row has sequence `0` and holds the exact appended prompt file.
 Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, including any child session pointers, after transport reassembly and before normalization.
 `payload` is `bytea`, and `captured_at` is the database's timestamp for the write.

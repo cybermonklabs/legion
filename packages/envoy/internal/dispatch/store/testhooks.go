@@ -54,6 +54,11 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
 
+// PeopleSeeingProjectsSQLForTest is the set form of accessrule.PersonSeesProjectSQL, whose package holds the two equal.
+func PeopleSeeingProjectsSQLForTest(schema, projects string) string {
+	return peopleSeeingProjectsSQL(schema, projects)
+}
+
 // PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
 func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
 
@@ -185,6 +190,23 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 	return waiting
 }
 
+// StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
+// wait on p and let the writes go first, and how many wait at their place in the order.
+func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+		switch {
+		case !turn.step || turn.state == turnWorking:
+		case turn.number == stepWithoutNumber:
+			givingWay++
+		default:
+			placed++
+		}
+	}
+	return givingWay, placed
+}
+
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {
@@ -254,6 +276,26 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 		}
 		return results, nil
 	}
+}
+
+// EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
+func EventKeyFunctionsForTest() []string {
+	names := make([]string, len(eventKeyReads))
+	for index, read := range eventKeyReads {
+		names[index] = read.function
+	}
+	return names
+}
+
+// SendRequestStatementForTest runs sql with args on q from a production file of package store,
+// so the request index check sees it as a statement that the server sent.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 // SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its

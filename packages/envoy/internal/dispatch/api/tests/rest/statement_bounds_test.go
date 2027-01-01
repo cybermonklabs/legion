@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,8 +38,8 @@ func TestTheBackgroundTransactionsRunUnderTheirOwnBounds(t *testing.T) {
 		begin func(context.Context, *store.Pool) (pgx.Tx, error)
 		bound time.Duration
 	}{
-		{"a page of the suggestion outcome sweep", api.BeginSuggestionPageForTest, api.SuggestionPageStatementTimeoutForTest},
-		{"a project's refresh of its term statistics", core.BeginSearchTermRefreshForTest, core.SearchTermRefreshStatementTimeoutForTest},
+		{"a page of the suggestion outcome sweep", asks.BeginSuggestionPageForTest, asks.SuggestionPageStatementTimeoutForTest},
+		{"a project's refresh of its term statistics", search.BeginSearchTermRefreshForTest, search.SearchTermRefreshStatementTimeoutForTest},
 	} {
 		if before := storetest.StatementTimeoutIn(t, database.Pool, "on the pool before "+transaction.name); before != store.RoleStatementTimeout {
 			t.Fatalf("statement_timeout = %s on the pool before %s, want the role's default %s, or this test reads nothing",
@@ -161,7 +163,7 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 
 	counter := &apitest.StatementCounter{}
 	since := counter.Mark()
-	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, false); err != nil {
+	if _, _, err := api.ServerReadPrioritiesForTest(testserver.DirectServer(core.Deps{Store: storetest.TracedStore(t, database, counter)}), ctx, nil, nil, false); err != nil {
 		t.Fatalf("read the priorities: %v", err)
 	}
 	counter.Mu.Lock()
