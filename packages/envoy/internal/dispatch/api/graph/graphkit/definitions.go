@@ -130,17 +130,17 @@ func ReadingAs(credential string) string {
 	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
 }
 
-// DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
-// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
-func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+// DefinitionsOf reads the newest definitions that a person keeps and the request's caller may see, at
+// most limit of them, and how many there are. Each statement decides the access in its own snapshot.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, limit int) (items []DefinitionRead, total int, err error) {
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
 	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
-		order by created_at desc, id desc limit $4 offset $5`,
-		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
+		order by created_at desc, id desc limit $4`,
+		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -156,7 +156,7 @@ func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.Pag
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
+	if limit == 0 {
 		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
 			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
 	}

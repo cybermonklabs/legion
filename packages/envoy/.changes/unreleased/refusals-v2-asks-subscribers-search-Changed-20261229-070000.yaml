@@ -16,6 +16,5 @@ body: |-
   `PUT /api/v1/settings/delivery` and `PUT /api/v2/settings/delivery` answer
   `DELIVERY_SETTINGS_ACCESS` with Dispatch's words for the missing App key, installation or
   contents read, and `GITHUB_UNREADABLE` and the workflows' `DELIVERY_SETTINGS_ACCESS` without
-  GitHub's reason, which goes to the log. `POST /asks/{id}/rewrites` refuses an unreadable body
-  without the read's error.
+  GitHub's reason, which goes to the log.
 time: 2026-12-29T07:00:00Z
