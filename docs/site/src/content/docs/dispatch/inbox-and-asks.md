@@ -744,9 +744,9 @@ whatever page you're on, and so does a header button, which differs by screen wi
 
 - **On a phone or a narrow window**, the sidebar collapses into a top header whose **Inbox**
   badge (or **Inbox N**, once something is waiting) opens the drawer instead of navigating.
-- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and keeps
-  its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
-  instead.
+- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and shows
+  its own count. Point at it or focus it, and a **Peek** button takes the count's place; it opens
+  the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
 answer, ask back, snooze, read a thread or open a row
