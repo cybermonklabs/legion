@@ -456,32 +456,42 @@ const untriedCommentAttemptSQL = `exists (
 func (s *Server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim AttemptClaim,
 ) (model.CommentDelivery, error) {
-	return settleDeliveryAttempt(ctx, s.Server, bound,
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
-			return conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries set state = 'failed', claimed_at = null,
-				       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
-				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-				  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
-				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText,
-			))
-		},
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
+	var attempt model.CommentDelivery
+	var receipt *model.Event
+	err := s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, actor, bound), func(ctx context.Context, tx pgx.Tx) (err error) {
+		attempt, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries set state = 'failed', claimed_at = null,
+			       error = case when `+untriedCommentAttemptSQL+` then $5 else $6 end
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
+			  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+` and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, bound.Target, claim.attempt, claim.claimedAt, untriedSupersededText, possiblySentSupersededText))
+		if errors.Is(err, pgx.ErrNoRows) {
 			var mine bool
-			answered, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
+			attempt, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 				select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
 				from comment_deliveries
 				where comment_id = $1 and target = $2 and attempt = $3
 			`, comment.ID, bound.Target, claim.attempt, claim.claimedAt), &mine)
-			return answered, mine, answered.ReplyID, err
-		},
-		func(settled model.CommentDelivery) model.Event {
-			return commentDeliveryReceipt(comment, actor, settled)
-		},
-		nil,
-	)
+			if err == nil && (!mine || attempt.ReplyID == nil) {
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+		written, err := s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, actor, attempt))
+		receipt = &written
+		return err
+	})
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	if receipt != nil {
+		s.Publish(ctx, *receipt)
+	}
+	return attempt, nil
 }
 
 func (s *Server) mentionResolutionFor(
@@ -853,10 +863,9 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.answerCommentDelivery(w, r, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.answerCommentDelivery(w, r, input)
+	}) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)

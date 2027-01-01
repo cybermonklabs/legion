@@ -67,6 +67,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
+	readinessWaitMu     sync.Mutex
+	readinessWaitWarned map[string]time.Time
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
@@ -209,6 +211,7 @@ type windowPassCost struct {
 type windowUnreadCause struct {
 	message string
 	fields  []any
+	err     error
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -217,7 +220,7 @@ func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts
 
 func (c *windowPassCost) leftUnreadError(repo string, number int, cause string, err error, fact string) {
 	fields := append(apirefusal.LogFields(err), "cause", cause)
-	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields}, fact)
+	c.keepUnread(repo, number, windowUnreadCause{message: cause, fields: fields, err: err}, fact)
 }
 
 func init() {
@@ -442,7 +445,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -1355,6 +1358,7 @@ type windowDirectRepository struct {
 	Pulls         map[string]*windowGitHubPull
 	refusals      map[string]string
 	failures      map[string]error
+	stackFailures map[string]error
 }
 
 // UnmarshalJSON reads the repository's nameWithOwner and every other field as an aliased pull
@@ -1805,9 +1809,9 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
 		windowReviewPageVariables{Owner: repo.owner, Name: repo.name, Number: number, Cursor: cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
+			return nil, windowReadFailure{fmt.Errorf("read reviews of #%d: %w", number, err)}
 		}
-		return nil, err
+		return nil, windowReadFailure{err}
 	}
 	if data.Repository == nil {
 		return nil, nil
@@ -2489,6 +2493,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			case data.Repository.failures[alias] != nil:
 				continue
 			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+				if refused == "stack" && e.Type != "NOT_FOUND" {
+					data.Repository.refuseStack(alias, windowGraphQLRefusal(e))
+				}
 			case len(e.Path) == 2 && pull == nil:
 				var failure error
 				if e.Type != "NOT_FOUND" {
@@ -2527,4 +2534,11 @@ func (d *windowDirectRepository) refuse(alias, answer string, failure error) {
 		}
 		d.failures[alias] = failure
 	}
+}
+
+func (d *windowDirectRepository) refuseStack(alias string, failure error) {
+	if d.stackFailures == nil {
+		d.stackFailures = map[string]error{}
+	}
+	d.stackFailures[alias] = failure
 }
