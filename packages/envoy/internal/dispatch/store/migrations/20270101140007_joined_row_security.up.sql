@@ -4,6 +4,7 @@
 -- their graph nodes.
 set local lock_timeout = '500ms';
 lock table "public"."events",
+  "public"."artifacts",
   "public"."ask_block_refs",
   "public"."block_refs",
   "public"."branch_commits",
@@ -16,6 +17,7 @@ lock table "public"."events",
   "public"."ci_workflow_jobs",
   "public"."ci_workflow_runs",
   "public"."comment_block_refs",
+  "public"."comments",
   "public"."commit_holds",
   "public"."commit_pull_reads",
   "public"."components",
@@ -45,6 +47,7 @@ lock table "public"."events",
   "public"."merge_window_repositories",
   "public"."merge_window_stack_lending",
   "public"."message_block_refs",
+  "public"."messages",
   "public"."priority_members",
   "public"."priority_nodes",
   "public"."priority_tuples",
@@ -177,12 +180,15 @@ create or replace trigger zz_row_security_stamp before insert or update of "id",
 create or replace trigger zz_row_security_stamp_unfilled before update on public.workflow_nodes for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.workflow_nodes_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "from_id", "from_kind", "owner", "parties", "project_key", "target_owner_required", "target_parties", "target_project_keys", "to_id", "to_kind", "who" on public.workflow_tuples for each row execute function public.workflow_tuples_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.workflow_tuples for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.workflow_tuples_row_security_stamp();
+create or replace trigger zz_row_security_propagate_insert after insert on public.artifacts for each row when (true or true or true or true or true or true or true) execute function public.artifacts_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.ci_workflow_runs for each row execute function public.ci_workflow_runs_row_security_propagate();
+create or replace trigger zz_row_security_propagate_insert after insert on public.comments for each row when (true) execute function public.comments_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert on public.components for each row execute function public.components_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.deploys for each row execute function public.deploys_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.graph_nodes for each row execute function public.graph_nodes_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_bot_stagings for each row execute function public.merge_bot_stagings_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_window_merge_groups for each row execute function public.merge_window_merge_groups_row_security_propagate();
+create or replace trigger zz_row_security_propagate_insert after insert on public.messages for each row when (new.broadcast_id is not null or true) execute function public.messages_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.priority_nodes for each row execute function public.priority_nodes_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert on public.projects for each row execute function public.projects_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.pull_request_item_heads for each row execute function public.pull_request_item_heads_row_security_propagate();

@@ -9,7 +9,9 @@ drop trigger zz_row_security_propagate on public.merge_window_merge_groups;
 drop trigger zz_row_security_propagate on public.merge_bot_stagings;
 drop trigger zz_row_security_propagate on public.graph_nodes;
 drop trigger zz_row_security_propagate on public.deploys;
+drop trigger zz_row_security_propagate_insert on public.comments;
 drop trigger zz_row_security_propagate on public.ci_workflow_runs;
+drop trigger zz_row_security_propagate_insert on public.artifacts;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_tuples;
 drop trigger zz_row_security_stamp on public.workflow_tuples;
 drop trigger zz_row_security_stamp_unfilled on public.workflow_nodes;
@@ -72,6 +74,7 @@ create or replace trigger pull_request_window_checks_version
 create or replace trigger pull_request_event_window_checks_version
   before insert or update on public.pull_request_event_window_checks
   for each row execute function public.pull_request_window_checks_version();
+create or replace trigger zz_row_security_propagate_insert after insert on public.messages for each row when (new.broadcast_id is not null) execute function public.messages_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.components for each row execute function public.components_row_security_propagate();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_window_files for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.pull_request_window_files_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.pull_request_window_files for each row execute function public.pull_request_window_files_row_security_stamp();

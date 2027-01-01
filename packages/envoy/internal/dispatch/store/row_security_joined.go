@@ -147,12 +147,19 @@ create or replace trigger pull_request_event_window_checks_version
   for each row execute function public.pull_request_window_checks_version();
 `
 
+var propagatedFirstHere = []string{"delivery_runs", "issues"}
+
 // RowSecurityJoinedMigrations renders each function and trigger of the registry that the migrations before them make in
-// another form, or not at all. Each Down restores that form.
+// another form, or not at all. Each Down restores that form. releasedRegistry gives delivery_runs and issues a
+// propagation, and no migration before these installs one, so it counts as absent.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 	_, before, err := joinedObjects(releasedRegistry)
 	if err != nil {
 		return nil, err
+	}
+	for _, name := range propagatedFirstHere {
+		delete(before, "function public."+name+"_row_security_propagate()")
+		delete(before, "trigger zz_row_security_propagate on public."+name)
 	}
 	names, texts, err := joinedStage(RowSecurityClasses)
 	if err != nil {

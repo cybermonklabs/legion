@@ -106,6 +106,7 @@ func analyseTrigger(function, table, definition string, transitions []string) (a
 		if len(records) != 0 {
 			member := `\b(?:` + strings.Join(records, "|") + `)\.\w+`
 			sql = regexp.MustCompile(member+`(\s*(?:->|\?))`).ReplaceAllString(sql, "null::jsonb$1")
+			sql = regexp.MustCompile(`\bcardinality\(`+member).ReplaceAllString(sql, "cardinality(null::text[]")
 			sql = regexp.MustCompile(member).ReplaceAllString(sql, "null")
 		}
 		if typedNull != nil {

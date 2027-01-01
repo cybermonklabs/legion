@@ -104,6 +104,7 @@ func seedStampSources(t *testing.T, database *Store) {
 		}
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
+	contentExec(t, database, `delete from graph_nodes where kind = 'interaction' and id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
 	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
 		update graph_tuples set kind = kind where project_key is null and owner is null`)
@@ -298,7 +299,7 @@ var stampStates = map[string][]string{
 	"message_block_refs": {namesOtherIssue},
 	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
 	"priority_tuples":    {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
-	"graph_nodes":        {`kind = 'interaction', id = '` + unusedID + `'`, `kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', made_by = '{"kind":"user","id":"carol"}'`},
+	"graph_nodes":        {`kind = 'interaction', id = '` + unusedID + `'`, `kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', project_key = null, made_by = '{"kind":"user","id":"carol"}'`},
 	"graph_tuples": {
 		`from_kind = 'handoff', from_id = '` + movedHandoff + `', ` + namesOtherIssue,
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,

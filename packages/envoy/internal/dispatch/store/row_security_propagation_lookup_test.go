@@ -385,6 +385,8 @@ type propagationPlanner struct {
 
 const everyRoleNode = "(kind = 'role'::text)"
 
+const factsOfIssue = "(issue_key = ($1).key)"
+
 func newPropagationPlanner(t *testing.T, database *Store) propagationPlanner {
 	t.Helper()
 	connection, err := database.Pool.Acquire(t.Context())
@@ -403,8 +405,11 @@ func (p propagationPlanner) problems(t *testing.T, lookup propagationLookup) []s
 	}
 	plan := explaintest.GenericPlan(t, t.Context(), p.session, "propagation_lookup", statement,
 		[]string{"public." + lookup.source}, []string{"null"}, "set local enable_seqscan = off")
-	if lookup.source == "projects" && lookup.child == "graph_nodes" {
+	switch {
+	case lookup.source == "projects" && lookup.child == "graph_nodes":
 		p.enough = everyRoleNode
+	case lookup.source == "issues" && lookup.child == "issue_facts":
+		p.enough = factsOfIssue
 	}
 	problems := p.unsearched(t, plan, lookup.alias, changedRowColumn)
 	if lookup.upper != "" {
@@ -480,25 +485,47 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 }
 
 // TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow plants rows in the graph's tables: with few rows, an index
-// on the kind alone costs the planner no more than the index on the owner.
+// on the kind alone costs the planner no more than the index on the owner. A new issue searches the primary key of
+// issue_facts by its second column, and PostgreSQL skips from one project to the next. The searches of every other table
+// are judged by TestEveryTriggerFunctionFindsItsRowsByIndex (storetest).
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
-	database, classes := openTestStore(t), RowSecurityClasses
+	database, searched := openTestStore(t), graphPropagationClasses()
 	changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
 			(values ('document_block', ''), ('comment_block', 'comment/'), ('ask_part', 'ask/'), ('message_block', 'message/')) windows(kind, prefix);
 		analyze embeddings`)
+	const tuples = `(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'planted', n::text, 'planted', 'planted', n::text, now(), '{}', 0`
+	for table, rows := range map[string]string{
+		"graph_nodes": `(kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'planted', n::text, 'planted-' || n, 'project', 'live', now(), '{}', 0`,
+		"priority_tuples": tuples,
+		"workflow_tuples": tuples,
+	} {
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user;
+			insert into %[1]s %[2]s from generate_series(1, 2000) n;
+			alter table %[1]s enable trigger user;
+			analyze %[1]s`, table, rows))
+	}
 	planner := newPropagationPlanner(t, database)
-	lookups := installedPropagationLookups(t, database)
-	for _, lookup := range lookups {
-		if reason := classes[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" && !lookup.insert {
+	planned := 0
+	for _, lookup := range installedPropagationLookups(t, database) {
+		if reason := RowSecurityClasses[lookup.source].FixedKeys; reason != "" && lookup.alias == "t" && !lookup.insert {
 			t.Errorf("%s passes a change of its keys on, although its keys are fixed: %s", lookup.source, reason)
 		}
+		if !searched[lookup.child].installed() {
+			continue
+		}
+		planned++
 		for _, problem := range planner.problems(t, lookup) {
 			t.Errorf("%s\ndoes not search an index with the changed row: %s", lookup, problem)
 		}
 	}
-	t.Logf("planned %d lookups", len(lookups))
+	if planned == 0 {
+		t.Fatal("no lookup was planned")
+	}
+	t.Logf("planned %d lookups", planned)
 }
 
 func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
