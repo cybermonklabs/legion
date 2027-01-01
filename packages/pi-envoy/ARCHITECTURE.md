@@ -24,17 +24,31 @@ claude-envoy is the same design for Claude Code.
   A start that names no path has none of this: it asks for no path and takes its mail from the relay.
   Who names the path also says whether this build asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
 
+- The check-in reminders (`extensions/check-in-reminders.ts`): the timer of `@legion/pi-shared/check-in-timer` for the Dispatch check-ins that name the session.
+  It runs in the terminal user interface of Oh My Pi.
+  A session that Legion launched (`LEGION_ROLE`) or manages starts no timer, and neither does a subagent.
+  Where the machine has a broker route, each Dispatch call carries the session's own broker token, bound to the session that the timer serves, also when `envoy.json` holds a token: a shared or personal token cannot see a check-in in a project its holder cannot read.
+  A checkout's own server and token stay as they are.
+  Without a broker route the calls carry the written token, and each record names the session as its actor, so the timer reminds of each check-in that token can see.
+  At a due time the reminder reaches the agent as an aside that starts or joins a turn, so it arrives during a running turn.
+  It takes its delivery from the card wake (`src/card-wake.ts`), as an Envoy card does, so a reminder that the host files with no turn gets the same hidden wake.
+  The timer serves its session only while the host's own session is that session, so a reminder that Dispatch records after the host has moved on, before the switch reaches the plugin, goes to no agent.
+  A `check_in.changed` event for the session, taken before the card step renders or drops it, and each new connection to Envoy make the timer read the check-ins again; neither shows a card or reaches the model.
+  `extensions/envoy.ts` only builds it and calls it from its session, inbound and connection steps, so the Dispatch plugin can take it over when the plugins split.
+
 ## Invariants
 
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
   The list that a move brings over from the relay names the session's own address too, and Envoy refuses only the direct names of other sessions.
   The records do not say who a topic is for, so the entry `envoy-borrowed-follows` in the session file names the topics that are there only for a subagent or a role, and a move to the relay leaves them out of what the session itself follows.
+  The plugin saves that entry before such a topic goes into the list.
   Without a list yet, a start takes the open follows as the session's own on either path (`unlistedFollows`).
   A relay saves them as its list before it registers them, since the listener's answer closes them.
 
 - One session has one way at a time, and only one path of it is open.
   Before a change of conversation the old session's way stops and its records are read once more.
+  A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
   A role stays with the session when the program ends, since the same session can come back for it.
   Mail of the session that a new conversation replaced, and mail of a topic that no subagent takes, shows in the conversation itself.
@@ -43,6 +57,10 @@ claude-envoy is the same design for Claude Code.
 - Whether a message is a repeat, handled or stopped is the mail host's word on the native path: the plugin shows, types and runs what it is given.
   A shell command whose start is being saved as the path moves, in either direction, runs where it began: the copy on the other path waits for it, and its person reads one answer.
   Where the path moves before the relay's side has carried a person's message out, the native copy carries it out, and the relay's side tells the person nothing: only a session that was left or ended tells of it.
+  A card or a typed message that still waits in Oh My Pi from an earlier path of the session is taken over where it waits (`UnwrittenFrames.adopt`), and is not handed in again.
+  A person's message is taken over before Dispatch is asked for it, and only with the same words: a corrected text is a message of its own.
+  A command that the relay's side typed runs there, and the native copy waits for its end (`keepTypedCommands` in `extensions/envoy.ts`).
+  As the path goes back to the relay, native takes back what Oh My Pi has not begun and ends the rest itself, and the relay's copy waits for that end before it does anything.
 
 - On the native path the records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
   A message that Oh My Pi took and did not show ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.

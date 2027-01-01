@@ -11,7 +11,7 @@ import (
 func TestPageKeepsOriginalFirstOnResend(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var pages []Answer[fullText]
 	answer := func(page Answer[fullText]) { pages = append(pages, page) }
@@ -39,7 +39,7 @@ func TestPageKeepsOriginalFirstOnResend(t *testing.T) {
 func TestForeignQuestionCannotChangeMailbox(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](100, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](100, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("current")
 	request := Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 20, Last: 10, Mailbox: "current"}
 	var page Answer[fullText]
@@ -65,7 +65,7 @@ func TestForeignQuestionCannotChangeMailbox(t *testing.T) {
 func TestMailboxChangeDropsOldWorkAndLookups(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](100, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](100, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var answers []Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{10}, Whole: true, Old: 20, Last: 10, Mailbox: "first"}, func(answer Answer[fullText]) { answers = append(answers, answer) })
@@ -100,7 +100,7 @@ func TestMailboxChangeDropsOldWorkAndLookups(t *testing.T) {
 func TestPagesReleaseCopiesAtTheLimit(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](2, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](2, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	for id := 1; id <= 3; id++ {
 		m.Ask(now, id, Request{SID: playSID(id), Listed: []uint64{uint64(id)}, Whole: true, Old: 4, Last: 3, Mailbox: "first"}, func(Answer[fullText]) {})
@@ -116,6 +116,36 @@ func TestPagesReleaseCopiesAtTheLimit(t *testing.T) {
 	work = m.Work(now)
 	if work.From != 3 || work.Count != 1 || m.Stats().Held != 0 {
 		t.Fatalf("work after sent pages make room: %+v, held %d", work, m.Stats().Held)
+	}
+}
+
+func TestCopiesThatWaitForTheirNextOneGiveTheirRoomBack(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	m := New[fullText](2, 1, 100, 100, playWait, func(string, string) {})
+	m.SetMailbox("first")
+	const early, late = 2, 1
+	answers := map[int][]Answer[fullText]{}
+	for i, id := range []int{early, late} {
+		m.Ask(now.Add(time.Duration(i)*time.Millisecond), id, Request{SID: playSID(id), Listed: []uint64{uint64(10 + id), uint64(id)}, Whole: true, Old: 13, Last: 12, Mailbox: "first"}, func(answer Answer[fullText]) { answers[id] = append(answers[id], answer) })
+	}
+	now = now.Add(time.Second)
+	m.Brought(now, m.Work(now), []Read[fullText]{{Session: late, Text: fullText{Number: 1}}, {Session: early, Text: fullText{Number: 2}}}, 2, 1)
+	if work, held := m.Work(now.Add(PageKeep-1)), m.Stats().Held; work.Count != 0 || held != 2 || len(answers) != 0 {
+		t.Fatalf("a full reader asks for %+v, holds %d copies and answers %+v, want it to wait with both", work, held, answers)
+	}
+	now = now.Add(PageKeep)
+	m.Work(now)
+	if got := answers[late]; len(got) != 1 || got[0].RetryAfter == 0 || len(answers[early]) != 0 {
+		t.Fatalf("the answers are %+v, want a wait for the session that came last alone", answers)
+	}
+	work := m.Work(now)
+	if work.Count != 1 || work.Until != 12 {
+		t.Fatalf("the reader goes on with %+v, want one copy up to 12", work)
+	}
+	m.Brought(now, work, []Read[fullText]{{Session: early, Text: fullText{Number: 12, Before: 2}}}, 12, 1)
+	if got := answers[early]; len(got) != 1 || !slices.Equal(got[0].Texts, []fullText{{Number: 2}, {Number: 12, Before: 2}}) {
+		t.Fatalf("the session that stayed gets %+v, want its copies 2 and 12", got)
 	}
 }
 
@@ -143,7 +173,7 @@ func TestPageReleaseThreshold(t *testing.T) {
 func TestOnlyOldCopiesEnterTheReader(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var page Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{12, 9, 3}, Whole: true, Old: 10, Last: 12, Mailbox: "first"}, func(answer Answer[fullText]) { page = answer })
@@ -160,7 +190,7 @@ func TestOnlyOldCopiesEnterTheReader(t *testing.T) {
 func TestQuestionWithoutOldCopiesWaits(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
-	m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+	m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 	m.SetMailbox("first")
 	var page Answer[fullText]
 	m.Ask(now, 1, Request{SID: "one", Listed: []uint64{12, 10}, Whole: true, Old: 10, Last: 12, Mailbox: "first"}, func(answer Answer[fullText]) { page = answer })

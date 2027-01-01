@@ -20,6 +20,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import * as listUnderField from "../refs/list-under-field";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
 import {
@@ -234,11 +235,15 @@ test("the highlighted row stays in the list's view when agents that come later m
   await type(user, input, "@");
   await waitFor(() => expect(drawnRows()).toEqual(["People: alice@example.com", "Date"]));
   const chosen = screen.getByRole("option", { selected: true });
-  const shown = spyOn(chosen, "scrollIntoView");
-  agents.resolve([planner]);
-  await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
-  expect(screen.getByRole("option", { selected: true })).toBe(chosen);
-  await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: "nearest" }));
+  const shown = spyOn(listUnderField, "showInList");
+  try {
+    agents.resolve([planner]);
+    await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
+    expect(screen.getByRole("option", { selected: true })).toBe(chosen);
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(chosen));
+  } finally {
+    shown.mockRestore();
+  }
 });
 
 test("as the window changes its height, a list keeps the highlighted row in its view, and a list that the person scrolled by hand stays where it is", async () => {

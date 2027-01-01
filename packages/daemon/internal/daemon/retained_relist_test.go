@@ -77,7 +77,7 @@ func (r relistRig) unarmed(what string) {
 // listing. The issue reconcile reads LEGION-7 again five minutes later, not before, and the timer is gone. The listing
 // that read queues fails six more owed passes, 12 s, and is dropped again: the next read comes five minutes after that
 // drop. A listing that keeps failing gets one read per drop, five minutes after that drop where no read is pending,
-// with one line per read (INFRA-9179).
+// with one line per read.
 func TestADroppedListingsIssueIsListedAgainFiveMinutesAfterEachDropAndNoSooner(t *testing.T) {
 	t.Parallel()
 	r := newRelistRig(t)
@@ -110,7 +110,7 @@ func TestADroppedListingsIssueIsListedAgainFiveMinutesAfterEachDropAndNoSooner(t
 
 // TestASecondDropWhileAReadIsPendingJoinsItAndArmsNoSecondTimer: LEGION-7's listing is dropped, and a minute later
 // LEGION-8's. The second drop moves no deadline and arms no second timer: one read of both issues comes five minutes
-// after the first drop, with one line (INFRA-9179).
+// after the first drop, with one line.
 func TestASecondDropWhileAReadIsPendingJoinsItAndArmsNoSecondTimer(t *testing.T) {
 	t.Parallel()
 	r := newRelistRig(t)
@@ -134,8 +134,8 @@ func TestASecondDropWhileAReadIsPendingJoinsItAndArmsNoSecondTimer(t *testing.T)
 }
 
 // TestARelistDueWhenTheDaemonStopsAsksForNoRead: LEGION-7's read is due when the daemon's context ends, before the
-// relist loop waits. The loop returns, asks the issue reconcile for no read and writes no line. The case runs 64 times:
-// where a due timer could win the wait over the ended context, one run would ask for the read (INFRA-9179).
+// relist loop waits. The loop returns, asks the issue reconcile for no read and writes no line. The case runs 64 times,
+// so that a due timer has many chances to win the wait over the ended context.
 func TestARelistDueWhenTheDaemonStopsAsksForNoRead(t *testing.T) {
 	t.Parallel()
 	for run := range 64 {

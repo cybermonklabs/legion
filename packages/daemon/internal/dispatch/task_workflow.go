@@ -88,6 +88,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -236,6 +237,7 @@ type WorkflowAttempt struct {
 	Definition        WorkflowTask      `json:"definition"`
 	RoleType          string            `json:"role_type,omitempty"`
 	Previous          string            `json:"previous_attempt,omitempty"`
+	HeldWork          *string           `json:"held_work,omitempty"`
 	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
@@ -253,6 +255,8 @@ type WorkflowAttempt struct {
 	Delivered         bool              `json:"delivered"`
 	Independent       []string          `json:"independent_for"`
 	Findings          []string          `json:"findings"`
+
+	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
 }
 
 type WorkflowInput struct {
@@ -626,8 +630,6 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 }
 
 // TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
-// The route never answers with the text itself: the worker reads that on its own route, and the
-// times here say only when it was saved and when it was first read.
 func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")

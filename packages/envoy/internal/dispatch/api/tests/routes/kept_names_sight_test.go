@@ -13,7 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -116,7 +117,7 @@ func TestAKeptCarryOrDryRunOfAHiddenCheckIsNotRepeated(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "the person leaves HIDDEN", `with gone as (delete from project_access where project_key = $1)
 		update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
 	limited := agentHolding(t, rig, "a token limited to the project that its person left", func(says *ciphertoken.Introspection) {
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{repeatsHidden}
+		says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{repeatsHidden}
 	})
 	for _, write := range writes {
 		requireWithheld(t, limited, write.path, write.body, write.key, write.status)

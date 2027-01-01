@@ -86,10 +86,14 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 		}
 		tuples := func(what string, held []graphstore.Tuple, err error) {
 			t.Helper()
-			stated := []graphstore.Tuple{}
+			type named struct {
+				graphstore.Tuple
+				Kind string
+			}
+			stated := []named{}
 			for _, tuple := range held {
-				if tuple.Kind != refs.TupleInDocument {
-					stated = append(stated, tuple)
+				if tuple.Kind != graphstore.LinkInDocument {
+					stated = append(stated, named{Tuple: tuple, Kind: tuple.Kind.String()})
 				}
 			}
 			record(what, stated, err)
@@ -200,7 +204,7 @@ func TestEveryReadAnswersAStoreWithoutTheRowsThatAnotherRowHolds(t *testing.T) {
 		kind, which string
 		want        []int
 	}{
-		{refs.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
+		{graphstore.TupleInDocument, "each return, and each join whose time is not its part_of's", []int{0, 1, 0, 1, 1, 1}},
 		{graphstore.AttributeState, "each state gone and each return", []int{0, 2, 1, 2, 0, 0}},
 	} {
 		kept := make([]int, len(addresses))

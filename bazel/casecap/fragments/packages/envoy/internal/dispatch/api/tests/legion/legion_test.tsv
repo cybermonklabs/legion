@@ -21,7 +21,7 @@
 ["TestAnIssuesHandoffBodiesRead"]	300
 ["TestAnIssuesLegionLiveView"]	300
 ["TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString"]	300
-["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt"]	300
+["TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsNotFound"]	300
 ["TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState"]	300
 ["TestAnIssuesLegionReadCountsTheRunsRevision"]	300
 ["TestAnIssuesLegionReadLogsAWaitItCannotRead"]	300

@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -59,6 +60,9 @@ type Kube struct {
 	byJob    []string
 	refused  map[string]int
 	early    int
+	stuck    []corev1.ContainerStatus
+	shownOf  int
+	lost     bool
 	raced    int
 	readings int
 	end      func()
@@ -176,6 +180,22 @@ func (k *Kube) EndJobsLate(reads int) {
 	k.early = reads
 }
 
+// StopJobsAt has Kubernetes run no container of each Job's pod to its end from now on. Each read of the Job
+// brings the pod to the next of states. The Job has failed in the last of them, but where a container waits there:
+// then the Job runs until its deadline, and its pod is gone. No state ends this.
+func (k *Kube) StopJobsAt(states ...corev1.ContainerStatus) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.stuck = states
+}
+
+// LosePodsAtTheEnd fails the first list of the next Job's pods after that Job has ended.
+func (k *Kube) LosePodsAtTheEnd() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.lost = true
+}
+
 func read[T any, P interface {
 	*T
 	object
@@ -275,14 +295,49 @@ func roleGives(r *http.Request) bool {
 
 func (k *Kube) shown(held object) object {
 	job, ok := held.(*batchv1.Job)
-	if !ok || k.early == 0 || k.logs[job.UID] == "" {
+	if !ok || job.Name != accountgate.JobName || len(job.Status.Conditions) == 0 {
 		return held
 	}
-	k.early--
+	if k.ended(job) {
+		return held
+	}
 	job = job.DeepCopy()
 	job.Status = batchv1.JobStatus{Active: 1}
 	return job
 }
+
+func (k *Kube) ended(job *batchv1.Job) bool {
+	if len(k.stuck) == 0 {
+		if k.early == 0 {
+			return true
+		}
+		k.early--
+		return false
+	}
+	if k.shownOf == len(k.stuck) {
+		if k.stuck[k.shownOf-1].State.Waiting != nil {
+			k.take(job)
+		}
+		return true
+	}
+	state := k.stuck[k.shownOf]
+	k.shownOf++
+	pod := k.objects[pathOf("pods", job.Namespace, podName(job))].(*corev1.Pod)
+	pod.Status = corev1.PodStatus{}
+	if state.Name == pod.Spec.Containers[0].Name {
+		for _, done := range pod.Spec.InitContainers {
+			pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{Name: done.Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Completed"}}})
+		}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{state}
+	} else {
+		waits := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{state}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: pod.Spec.Containers[0].Name, State: waits}}
+	}
+	return k.shownOf == len(k.stuck) && state.State.Waiting == nil
+}
+
+func podName(job *batchv1.Job) string { return job.Name + "-example" }
 
 func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 	var job batchv1.Job
@@ -302,11 +357,21 @@ func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 		own = map[string]string{}
 	}
 	own[batchv1.ControllerUidLabel] = uid
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-example", Namespace: job.Namespace, Labels: own,
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName(&job), Namespace: job.Namespace, Labels: own,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&job, batchv1.SchemeGroupVersion.WithKind("Job"))}}, Spec: job.Spec.Template.Spec}
 	pod.Spec.Containers = append(slices.Clone(pod.Spec.Containers), corev1.Container{Name: "example-of-the-cluster"})
 	k.put(pod)
 	started := job.DeepCopy()
+	if len(k.stuck) > 0 {
+		k.shownOf = 0
+		reason := batchv1.JobReasonBackoffLimitExceeded
+		if k.stuck[len(k.stuck)-1].State.Waiting != nil {
+			reason = batchv1.JobReasonDeadlineExceeded
+		}
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason}}
+		k.answer(out, http.StatusCreated, started)
+		return
+	}
 	var output strings.Builder
 	code := func() int {
 		k.mu.Unlock()
@@ -328,6 +393,11 @@ func (k *Kube) pods(out http.ResponseWriter, r *http.Request) {
 		k.fail(out, http.StatusBadRequest, err.Error())
 		return
 	}
+	if k.lost && len(k.stuck) > 0 && k.shownOf == len(k.stuck) {
+		k.lost = false
+		k.fail(out, http.StatusInternalServerError, "the test loses it")
+		return
+	}
 	list := &corev1.PodList{}
 	for _, at := range slices.Sorted(maps.Keys(k.objects)) {
 		if pod, ok := k.objects[at].(*corev1.Pod); ok && path.Dir(at) == r.URL.Path && matches.Matches(labels.Set(pod.Labels)) {
@@ -345,6 +415,10 @@ func (k *Kube) log(out http.ResponseWriter, at, container string) {
 	}
 	if len(pod.Spec.Containers) > 1 && container != pod.Spec.Containers[0].Name {
 		k.fail(out, http.StatusBadRequest, "the pod has more than one container, and the request names none that ran")
+		return
+	}
+	if len(pod.Status.ContainerStatuses) > 0 {
+		k.fail(out, http.StatusBadRequest, "the container "+container+" waits to start")
 		return
 	}
 	_, _ = io.WriteString(out, k.logs[pod.OwnerReferences[0].UID])
@@ -382,12 +456,16 @@ func (k *Kube) remove(out http.ResponseWriter, r *http.Request, held object) {
 		return
 	}
 	delete(k.objects, r.URL.Path)
+	k.take(held)
+	k.answer(out, http.StatusOK, held)
+}
+
+func (k *Kube) take(owner metav1.Object) {
 	for at, object := range k.objects {
-		if metav1.IsControlledBy(object, held) {
+		if metav1.IsControlledBy(object, owner) {
 			delete(k.objects, at)
 		}
 	}
-	k.answer(out, http.StatusOK, held)
 }
 
 func (k *Kube) decode(out http.ResponseWriter, r *http.Request, into runtime.Object) bool {

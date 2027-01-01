@@ -14,6 +14,7 @@ import type {
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { blockWords } from "../refs/block-reference";
+import { referencesOfKindQuery } from "../refs/reference-queries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 export const STALE_BLOCK_TITLE = "A decision that shaped this block changed after it.";
@@ -157,9 +158,8 @@ export function useSpecMarks({
   const readVersion = readAtOpen?.version ?? null;
   const specReference = `dispatch://${issueKey}/spec`;
   const parts = useQuery({
+    ...referencesOfKindQuery(specReference, "part_of"),
     enabled: enabled && readVersion !== null,
-    queryFn: () => api.getReferences(specReference, { kind: "part_of" }),
-    queryKey: ["references", "to", specReference, "part_of"],
   });
   const blocks = useQuery({
     enabled: enabled && readVersion !== null,

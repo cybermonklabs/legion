@@ -16,6 +16,8 @@ const (
 	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
+	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
+	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -29,7 +31,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: fmt.Sprintf("How many meaning slots a process has, a whole number of at least %d. A search by meaning holds one slot from its embedding until its page is read, and a related-item check holds one for each of its embedding and its meaning reads. "+
 				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
-				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
+				"Searches read on the system pool, the larger part of the shared pool (`DISPATCH_POOL_SIZE_SHARED`), and the holder of a slot can have %d of its connections at once. So a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED` less the request pool's connections (4, and fewer in a shared pool of less than 7), and less the %[3]d of the background index builds where they also include `worker`. "+
 				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
@@ -42,6 +44,13 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
+		{Name: searchPagesWarmBytesSetting, Default: "PostgreSQL's `effective_cache_size`", Required: "no",
+			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, such as 107374182400"},
+			Description: "How many bytes of the pages of `search_items` are read into the memory of the database's machine after each start of the database, at most. With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one process whose roles include `worker` reads them once for each start, so that the first searches with quotes do not wait for the disk: the index of the long texts, the table, the long texts and the index by words, in this order, and the one that no longer fits as far as there is room. " +
+				"They go into the operating system's page cache and not into shared buffers. So set it to the memory that the machine has left for that cache, less a reserve: with more, the last pages read push out the first ones. Its log line names in `left_out` what it did not read. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot."},
+		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
+			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
+				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},
 	},
 })
 
@@ -56,28 +65,39 @@ func searchOneKeywordList(env settingValues, name string) (bool, error) {
 	}
 }
 
+func searchLiveMean(env settingValues) (bool, error) {
+	switch value := env.get(searchKeywordMeanSetting); value {
+	case "", "index":
+		return false, nil
+	case "live":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected index or live)", searchKeywordMeanSetting, value)
+	}
+}
+
 func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 	const poolSetting = "DISPATCH_POOL_SIZE_SHARED"
 	if !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, poolSetting) {
 		return
 	}
-	pool, names := defaultSharedPoolSize, []string{meaningSlotsSetting}
-	if size := boot.PoolSizes.Shared; size != nil {
-		pool, names = *size, append(names, poolSetting)
+	names := []string{meaningSlotsSetting}
+	if boot.PoolSizes.Shared != nil {
+		names = append(names, poolSetting)
 	}
-	setting := "of " + poolSetting
+	requests, pool := store.SharedPartsFor(boot.Roles, boot.PoolSizes)
+	beside := fmt.Sprintf("the %d of the request pool", requests)
 	if boot.Roles.Has(roles.Worker) {
-		pool -= store.IndexBuildConnections
-		setting = fmt.Sprintf("that %s leaves the shared pool beside the %d of the background index builds", poolSetting, store.IndexBuildConnections)
+		beside += fmt.Sprintf(" and the %d of the background index builds", store.IndexBuildConnections)
 	}
 	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
 	switch {
 	case slots <= pool/searchkit.MeaningSlotConnections:
 	case boot.MeaningSlots == 0:
-		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the shared pool has",
-			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "shared_pool", pool)
+		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the system pool has",
+			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "system_pool", pool)
 	default:
-		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
-			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, setting), names...)
+		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d that %[5]s leaves the system pool beside %[6]s: lower the slots, or give the system pool at least %[3]d connections for each",
+			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, poolSetting, beside), names...)
 	}
 }
