@@ -218,7 +218,7 @@ test("a first read of the pinned agents that fails stands in place of the rows, 
   expect(retry).toBeInTheDocument();
   expect(document.activeElement).toBe(retry);
   expect(retry).toHaveAttribute("aria-busy", "true");
-  expect(within(region).getByRole("status")).toHaveTextContent("Loading pinned agents…");
+  expect(retry).toHaveTextContent("Retrying…");
 
   await act(async () => answer.resolve(pins));
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
