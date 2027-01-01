@@ -241,6 +241,74 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 	}
 }
 
+// TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain: the person approves the close
+// of an issue, which withdraws its one open question, and a second question opens before the close is
+// written. The write withdraws nothing: the row says what the close does now and waits for approval
+// again. Where an earlier row of the plan landed first, the close is written as approved, since that
+// row may change what the close does.
+func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *testing.T) {
+	t.Parallel()
+	for name, earlier := range map[string]bool{"alone": false, "after_an_earlier_row": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			ask := func(question string) {
+				changedSinceWrite(t, w, "ask on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated)
+			}
+			ask("Is the pier open?")
+			changes := []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})}
+			if earlier {
+				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+					map[string]any{"body": "The ferry work is finished."})}, changes...)
+			}
+			closing := len(changes) - 1
+			path, client := w.Propose(t, "close the ferry work", changes...)
+			shown := w.ReadPlan(t, path)
+			if len(shown.Rows) != len(changes) || shown.Rows[closing].Also != "Also withdraws 1 open question." {
+				t.Fatalf("control: the plan shows %+v, want its close to say that it withdraws the one open question", shown.Rows)
+			}
+			var ticks []apitest.CommandTick
+			var rows []int
+			for row := range changes {
+				ticks, rows = append(ticks, apitest.CommandTick{Row: row, Tick: true}), append(rows, row)
+			}
+			apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, shown, ticks...), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), rows)
+			call := func(at int) (agentwire.CallAnswer, error) {
+				row := run.Rows[at]
+				return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step + at, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			}
+			if earlier {
+				if answer, err := call(0); err != nil || answer.Status != http.StatusCreated {
+					t.Fatalf("the earlier row answered %d %s, %v, want it written", answer.Status, answer.Body, err)
+				}
+			}
+			ask("Is the ramp repaired?")
+			answer, err := call(closing)
+			var read struct{ Status string }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil {
+				t.Fatal(err)
+			}
+			if earlier {
+				if err != nil || answer.Status != http.StatusOK || read.Status != "done" {
+					t.Fatalf("the close after an earlier row answered %d %s, %v, and the issue is %q, want it closed as approved", answer.Status, answer.Body, err, read.Status)
+				}
+				return
+			}
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			if read.Status == "done" {
+				t.Fatalf("the issue is closed, want the close that would withdraw a question the person never saw left unwritten")
+			}
+			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Rows[0].Also != "Also withdraws 2 open questions." {
+				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Also)
+			}
+		})
+	}
+}
+
 // TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite: a rename of a priority that lies
 // past the pages of the priorities list that a plan reads. The plan the page reads shows nothing of
 // the priority as it is, says in fixed words that Dispatch could not read it, and is not refused as
