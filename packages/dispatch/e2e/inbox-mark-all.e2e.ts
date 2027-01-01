@@ -6,31 +6,15 @@ import { createAsk, createIssue, createProject, getAgentStates, listMyReplies } 
 import { controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import { selectedRow } from "./inbox-pane";
-import {
-  agentRowId,
-  asSession,
-  compactInboxLink,
-  expectInboxCount,
-  expectSidebarInboxCount,
-  holdReadMarks,
-  replyRowId,
-  seedAcceptedSend,
-  seedAgentThread,
-  seedBulkAgentThreads,
-  seedBulkReplyThreads,
-  seedCommentThread,
-  THREAD_SESSION,
-  unreadThreadRows,
-} from "./inbox-threads";
-import { holdPosts, refusePosts } from "./sends";
+import { agentRowId, asSession, compactInboxLink, expectInboxCount, expectSidebarInboxCount, holdReadMarks, replyRowId, seedAcceptedSend, seedAgentThread, seedBulkAgentThreads, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
+import { MARKS_ROUTE, marksAllRead } from "./mark-requests";
+import { holdPosts, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const REPLY_THREADS = 600;
 const AGENT_THREADS = 21;
 const ASKS = 2;
-
-const MARK_ALL = "**/api/v1/me/inbox/read";
 
 interface Seeded {
   readonly issueKey: string;
@@ -97,7 +81,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
     await expect(accepted).toHaveCount(1);
     await expect(accepted.locator("[aria-label='Unread']")).toHaveCount(1);
 
-    const held = await holdPosts(page, MARK_ALL);
+    const held = await holdPosts(page, MARKS_ROUTE, marksAllRead);
     await pressMarkAll(page);
     await expect(moreOf(page)).toHaveCount(0);
     await expect(unreadMarks).toHaveCount(0);
@@ -170,7 +154,7 @@ test("the drawer's Mark all read clears the same counts and keeps its rows @phon
     await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
     await expect(drawer.locator("[data-inbox-row]")).toHaveCount(GROUP_PAGE);
 
-    const held = await holdPosts(page, MARK_ALL);
+    const held = await holdPosts(page, MARKS_ROUTE, marksAllRead);
     await pressMarkAll(page, drawer);
     await moreOf(drawer).click();
     await expect(page.getByRole("menu", { name: "More" })).toBeVisible();
@@ -211,7 +195,7 @@ test("a refused Mark all read brings the marks and the counts back and says noth
     const unreadBefore = await page.locator("[data-inbox-row] [aria-label='Unread']").count();
     expect(unreadBefore).toBeGreaterThan(0);
 
-    const refuse = await refusePosts(page, MARK_ALL);
+    const refuse = await refusePosts(page, MARKS_ROUTE, WRITE_REFUSED, marksAllRead);
     const unreadMarks = page.locator("[data-inbox-row] [aria-label='Unread']");
     await pressMarkAll(page);
     await expect(unreadMarks).toHaveCount(0);

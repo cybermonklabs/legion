@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-const ROUND_TRIP_READ = "/api/v1/me/state";
+const ROUND_TRIP_READ = "/api/v2/me/marks?kind=issue&limit=1";
 
 const ROUND_TRIP_SOCKET = "/ws/round-trip";
 

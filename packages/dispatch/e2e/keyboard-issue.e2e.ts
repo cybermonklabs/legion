@@ -7,6 +7,7 @@ import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
+import { markFields, MARKS_ROUTE, writesMark } from "./mark-requests";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -16,7 +17,7 @@ const session = {
 };
 
 function isPinWrite(request: Request): boolean {
-  return request.method() === "PUT" && "pinned" in (request.postDataJSON() ?? {});
+  return writesMark("issue")(request) && "pinned" in markFields(request);
 }
 
 test("the issue scope reaches the header controls and the tab chords, and ? lists them under Issue", async ({
@@ -52,9 +53,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await focusThePage(page);
 
     const pinned = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
+      (response) => writesMark("issue", issue.key)(response.request())
     );
     await page.keyboard.press("Shift+P");
     await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();
@@ -417,7 +416,7 @@ test.describe("issue page", () => {
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
 
       let pinned = 0;
-      await page.route(`**/api/v1/me/issues/${issue.key}/state`, (route) => {
+      await page.route(MARKS_ROUTE, (route) => {
         if (isPinWrite(route.request())) pinned += 1;
         return route.fallback();
       });
@@ -464,7 +463,7 @@ test.describe("issue page", () => {
         return route.fallback();
       });
       let pinned = 0;
-      await page.route(`**/api/v1/me/issues/${issue.key}/state`, (route) => {
+      await page.route(MARKS_ROUTE, (route) => {
         if (isPinWrite(route.request())) pinned += 1;
         return route.fallback();
       });

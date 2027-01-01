@@ -1,22 +1,8 @@
 /** @stack real pins/unpins and asserts the refetched margin; pins first, then asserts on the
  *  server's stored body */
-import {
-  answerAsk,
-  claimIssue,
-  createAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createMessage,
-  createProject,
-  editAsk,
-  getIssueEvents,
-  patchIssue,
-  putIssueState,
-  resolveAsk,
-  resolveComment,
-} from "./api";
+import { answerAsk, claimIssue, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createProject, editAsk, getIssueEvents, patchIssue, putIssueState, resolveAsk, resolveComment } from "./api";
 import { describeFocus, frameAndTask } from "./focus";
+import { writesMark } from "./mark-requests";
 import { expectNoneOf } from "./none-of";
 import { sql } from "./psql";
 import { expectMountedRows, mountedKeys, readsOf, WINDOW_VIEWPORT } from "./row-window";
@@ -168,12 +154,7 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
     const page = await alice.newPage();
     let stateWrites = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
-      ) {
-        stateWrites += 1;
-      }
+      if (writesMark("issue", issue.key)(request)) stateWrites += 1;
     });
     await page.goto(`/issues/${issue.key}/activity`);
 

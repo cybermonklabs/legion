@@ -162,16 +162,16 @@ describe("unknownMisses", () => {
 
   test("names a write whose body changed, and passes the body it was measured with", () => {
     const measured = {
-      body: '{"version":2}',
-      method: "PUT",
-      url: `${origin}/api/v1/me/documents/${document}/read`,
+      body: `{"items":[{"id":"${document}","kind":"artifact","read_version":2}]}`,
+      method: "PATCH",
+      url: `${origin}/api/v2/me/marks`,
     };
     const reads = knownMisses({
       project: "stub",
       request: requestKey(measured.method, measured.url, measured.body),
       row: "a document opens at its version",
     });
-    const changed = { ...measured, body: '{"version":3}' };
+    const changed = { ...measured, body: measured.body.replace(":2}", ":3}") };
     expect(unknownMisses([measured], reads, "stub", "a document opens at its version")).toEqual([]);
     expect(unknownMisses([changed], reads, "stub", "a document opens at its version")).toEqual([
       changed,

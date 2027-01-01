@@ -3,20 +3,11 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { PHONE_VIEWPORT_QUERY } from "../web/src/features/shell/useDialog";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import {
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  getComment,
-  getIssue,
-  getMyState,
-  patchIssue,
-  resolveComment,
-} from "./api";
+import { createComment, createIssue, createMessage, createProject, getComment, getIssue, getMyState, patchIssue, resolveComment } from "./api";
 import { setDefaultFont } from "./default-font";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { routeMarkWrites, writesMark } from "./mark-requests";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -957,12 +948,7 @@ test("on a phone, a thread over an older conversation holds the issue's read mar
     await pauseClock(page);
     const marks: string[] = [];
     page.on("request", (request) => {
-      if (
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
-      ) {
-        marks.push(request.postData() ?? "");
-      }
+      if (writesMark("issue", issue.key)(request)) marks.push(request.postData() ?? "");
     });
     await page.goto(`/issues/${issue.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
@@ -970,7 +956,7 @@ test("on a phone, a thread over an older conversation holds the issue's read mar
 
     await openThread(page, earlier.id);
     await page.clock.runFor(DWELL_MS * 3);
-    await page.evaluate(() => fetch("/api/v1/me/state").then(({ status }) => status));
+    await page.evaluate(() => fetch("/api/v2/me/marks?kind=issue").then(({ status }) => status));
     expect(await mark()).toBe(0);
     expect(marks).toEqual([]);
 
@@ -1004,12 +990,7 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     await pauseClock(page);
     const marks: string[] = [];
     page.on("request", (request) => {
-      if (
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
-      ) {
-        marks.push(request.postData() ?? "");
-      }
+      if (writesMark("issue", issue.key)(request)) marks.push(request.postData() ?? "");
     });
     await page.goto("/projects/CORE/issues");
     const issueLink = page
@@ -1026,9 +1007,7 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     expect(await mark()).toBe(0);
 
     const written = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
+      (response) => writesMark("issue", issue.key)(response.request())
     );
     await expect
       .poll(async () => {
@@ -1059,8 +1038,7 @@ test("on a phone, the newest conversation's read mark moves nothing under a pres
     await page.setViewportSize(phone);
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     let sent = false;
-    await page.route(`**/api/v1/me/issues/${issue.key}/state`, async (route) => {
-      if (route.request().method() !== "PUT") return route.fallback();
+    await routeMarkWrites(page, writesMark("issue", issue.key), async (route) => {
       sent = true;
       await held;
       return route.fallback();
@@ -1076,9 +1054,7 @@ test("on a phone, the newest conversation's read mark moves nothing under a pres
     await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
     await page.mouse.down();
     const written = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/v1/me/issues/${issue.key}/state`
+      (response) => writesMark("issue", issue.key)(response.request())
     );
     release();
     await written;

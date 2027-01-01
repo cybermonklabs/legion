@@ -7,22 +7,15 @@ import { inboxThreadRow } from "@legion/contracts";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, listMyReplies, userHeaders } from "./api";
+import { createIssue, createProject, listMyReplies, patchMarks } from "./api";
 import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
-import {
-  headControls,
-  inboxList,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  readingView,
-  selectRow,
-} from "./inbox-pane";
+import { headControls, inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { dismisses, MARKS_URL } from "./mark-requests";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -162,25 +155,19 @@ for (const { editorOf, issuePages, labelOf } of PAGES) {
   }
 }
 
-const dismissPath = "/api/v1/me/inbox/dismiss";
-
 async function seedDismissedRows(expected: number) {
   const { rows } = await listMyReplies({ kind: ["reply", "agent"], state: "inbox" });
-  const entries = (rows ?? [])
+  const items = (rows ?? [])
     .map(inboxThreadRow)
     .flatMap((row) =>
-      row.kind === "agent" ? [] : [[replyRowId(row.thread_id), { version: row.version }] as const]
+      row.kind === "agent"
+        ? []
+        : [{ dismissed: true, id: row.thread_id, kind: "thread" as const, version: row.version }]
     );
-  expect(entries, "Move to Inbox: every seeded thread can be dismissed").toHaveLength(expected);
-  const response = await fetch(new URL(dismissPath, baseUrl), {
-    body: JSON.stringify({
-      seen_replies: Object.fromEntries(entries),
-      threads: entries.map(([id]) => id),
-    }),
-    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
-    method: "POST",
-  });
-  expect(response.ok, `Move to Inbox: seed dismissed threads (${response.status})`).toBe(true);
+  expect(items, "Move to Inbox: every seeded thread can be dismissed").toHaveLength(expected);
+  expect((await patchMarks({ items })).updated, "Move to Inbox: seed dismissed threads").toBe(
+    expected
+  );
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
@@ -221,7 +208,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         const button = surfaceRoot.locator(`[data-inbox-dismiss="${id}"]`);
         await expect(button, `${label}: row action is visible`).toHaveText(action);
         await page.mouse.move(0, 0);
-        const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
+        const held = await holdRequests(page, "PATCH", MARKS_URL, dismisses);
         try {
           await button.press("Enter");
           await expect
@@ -277,7 +264,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         if (!inReadingView) await row.focus();
         await page.mouse.move(0, 0);
 
-        const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
+        const held = await holdRequests(page, "PATCH", MARKS_URL, dismisses);
         try {
           if (inReadingView) {
             const button = (await headControls(page)).locator(`[data-inbox-dismiss="${id}"]`);
@@ -325,11 +312,10 @@ for (const reader of ["stays on the Inbox list", "leaves for New message"] as co
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Replay budget" });
     const id = replyRowId(await seedCommentThread(issue.key, "How far back?", "One hour."));
-    const path = new RegExp(`${dismissPath}$`);
     const gate = Promise.withResolvers<void>();
     let sent = 0;
     const refuse = async (route: Route) => {
-      if (route.request().method() !== "POST") {
+      if (!dismisses(route.request())) {
         await route.fallback();
         return;
       }
@@ -337,7 +323,7 @@ for (const reader of ["stays on the Inbox list", "leaves for New message"] as co
       await gate.promise;
       await route.fulfill({ json: { error: "not found" }, status: 404 });
     };
-    await page.route(path, refuse);
+    await page.route(MARKS_URL, refuse);
     try {
       await page.goto("/");
       const rows = inboxList(page).locator("[data-inbox-row]");
@@ -369,10 +355,7 @@ for (const reader of ["stays on the Inbox list", "leaves for New message"] as co
           timeout: 1000,
         });
       }
-      const answered = page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" && new URL(response.url()).pathname === dismissPath
-      );
+      const answered = page.waitForResponse((response) => dismisses(response.request()));
       gate.resolve();
       const response = await answered;
       expect(response.status(), `${label}: the dismiss is refused over HTTP`).toBe(404);
@@ -391,7 +374,7 @@ for (const reader of ["stays on the Inbox list", "leaves for New message"] as co
       expect(sent, `${label}: restoration sends no second dismiss`).toBe(1);
     } finally {
       gate.resolve();
-      await page.unroute(path, refuse);
+      await page.unroute(MARKS_URL, refuse);
     }
   });
 }
@@ -466,7 +449,7 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
         await expect(scroller, `${label}: ${surface} holds focus before e`).toBeFocused();
         if (inReadingPane) await page.mouse.move(0, 0);
 
-        const held = await holdRequests(page, "POST", new RegExp(`${dismissPath}$`));
+        const held = await holdRequests(page, "PATCH", MARKS_URL, dismisses);
         try {
           await page.keyboard.press("e");
           await expect

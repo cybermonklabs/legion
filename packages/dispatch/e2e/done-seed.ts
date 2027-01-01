@@ -1,24 +1,8 @@
 import { expect } from "@playwright/test";
 
-import type { Actor, CreatedAgentToken, MyAgreementsResponse } from "../web/src/api/types";
+import type { Actor, CreatedAgentToken } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  baseUrl,
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  deleteComment,
-  dismissInbox,
-  editComment,
-  getInbox,
-  handAskOn,
-  listMyAnswers,
-  requestApproval,
-  userHeaders,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, baseUrl, createAsk, createComment, createIssue, createProject, deleteComment, dismissThreadsOn, editComment, getAgreements, getInbox, handAskOn, listMyAnswers, requestApproval, userHeaders, withOpenedAsk } from "./api";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { changeItems } from "./hand-written-rows";
 import { replyRowId, seedAskThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
@@ -117,26 +101,14 @@ export async function answerEvents(askId: string): Promise<number[]> {
 }
 
 export interface Mark {
-  readonly change: number | null;
   readonly current: boolean;
   readonly event: number;
 }
 
-export async function marksOn(askId: string): Promise<Mark[]> {
-  const url = new URL("/api/v1/me/agreements", baseUrl);
-  url.searchParams.set("ask", askId);
-  const response = await fetch(url, { headers: await userHeaders("alice") });
-  if (!response.ok) {
-    throw new Error(
-      `GET /api/v1/me/agreements?ask=${askId}: ${response.status} ${await response.text()}`
-    );
-  }
-  const { rows }: MyAgreementsResponse = await response.json();
-  return (rows ?? []).map((row) => ({
-    change: row.change?.answer_event_id ?? null,
-    current: row.current,
-    event: row.answer_event_id,
-  }));
+/** An answer that a later one replaced is no row of the answers read, so `replaced` names it. */
+export async function marksOn(askId: string, replaced: readonly number[] = []): Promise<Mark[]> {
+  const marks = await getAgreements([...new Set([...(await answerEvents(askId)), ...replaced])]);
+  return marks.map(({ current, id }) => ({ current: current === true, event: Number(id) }));
 }
 
 export interface DoneItems {
@@ -194,10 +166,7 @@ export async function seedDoneItems(): Promise<DoneItems> {
     "Should the mirror keep retrying?",
     "It stops after three attempts."
   );
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: threads.key,
-  });
+  const dismissed = await dismissThreadsOn(threads.key);
   if (dismissed !== 1)
     throw new Error(`dismissing ${threads.key}'s one thread changed ${dismissed}`);
   await seedDismissedThreads({ count: FILLERS, issueKey: fill.key, prefix: "Filler" });
@@ -292,10 +261,7 @@ async function blockAsk(block: string): Promise<string> {
 }
 
 async function dismissIssue(issueKey: string, count: number): Promise<void> {
-  const { dismissed } = await dismissInbox({
-    dismiss_through: new Date().toISOString(),
-    issue: issueKey,
-  });
+  const dismissed = await dismissThreadsOn(issueKey);
   if (dismissed !== count) {
     throw new Error(`dismissing ${issueKey}'s ${count} threads changed ${dismissed}`);
   }

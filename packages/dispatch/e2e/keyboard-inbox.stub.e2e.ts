@@ -12,26 +12,10 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { listTrigger, pickFromList } from "./filters";
-import {
-  assigneeFilter,
-  assigneeOptions,
-  closeAssigneeFilter,
-  openAssigneeFilter,
-  pickAssignee,
-} from "./inbox-filter";
+import { assigneeFilter, assigneeOptions, closeAssigneeFilter, openAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxPane, paneScroller, selectedRow } from "./inbox-pane";
-import {
-  askIdOf,
-  goToRow,
-  markFromKeyboard,
-  openInbox,
-  openPane,
-  RETRY_QUESTION,
-  rowSnooze,
-  seedInbox,
-  seedPane,
-  session,
-} from "./keyboard-inbox";
+import { askIdOf, goToRow, markFromKeyboard, openInbox, openPane, RETRY_QUESTION, rowSnooze, seedInbox, seedPane, session } from "./keyboard-inbox";
+import { routeMarkWrites, writesMark } from "./mark-requests";
 import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { stubbed } from "./stub/stub-test";
 
@@ -112,14 +96,14 @@ test.describe("inbox selection", () => {
     const first = await askIdOf(page, 0);
     const second = await askIdOf(page, 1);
 
-    await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
+    await routeMarkWrites(page, writesMark("ask", first), (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",
         status: 400,
       })
     );
-    await page.route(`**/api/v2/me/marks/ask/${second}`, (route) =>
+    await routeMarkWrites(page, writesMark("ask", second), (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
         contentType: "application/json",
@@ -266,7 +250,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
 
       let wrote = false;
-      await page.route("**/api/v2/me/marks/ask/*", (route) => {
+      await routeMarkWrites(page, writesMark("ask"), (route) => {
         wrote = true;
         return route.fallback();
       });
@@ -314,7 +298,7 @@ test.describe("inbox selection", () => {
 
   test("Escape dismisses a refusal the reader has already unticked", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
-    await page.route("**/api/v2/me/marks/ask/*", (route) =>
+    await routeMarkWrites(page, writesMark("ask"), (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",

@@ -1,63 +1,25 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
+import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
 import AxeBuilder from "@axe-core/playwright";
-import {
-  dueDateControlName,
-  dueDateTextControlName,
-} from "../web/src/features/issue/DueDateControl";
+import { dueDateControlName, dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import {
-  blockedByControlName,
-  referencedByControlName,
-} from "../web/src/features/issue-page/details-names";
+import { blockedByControlName, referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  PHASE_WORDS,
-  PROGRESS_NOUNS,
-  ROLE_STATE_WORDS,
-  STATE_LINES,
-} from "../web/src/features/issue-page/page-words";
+import { ANSWER_LINES, CONTROL_LABELS, PHASE_WORDS, PROGRESS_NOUNS, ROLE_STATE_WORDS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import {
-  priorityTriggerName,
-  savingPriorityTriggerName,
-} from "../web/src/features/priorities/IssuePriorityLine";
+import { priorityTriggerName, savingPriorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
-import {
-  createComment,
-  createIssue,
-  createPriority,
-  createProject,
-  getIssue,
-  getIssueLegion,
-  getMyState,
-  patchIssue,
-  putIssueState,
-  putProjectDefaultRepository,
-} from "./api";
+import { changePins, createComment, createIssue, createPriority, createProject, getIssue, getIssueLegion, patchIssue, putProjectDefaultRepository } from "./api";
 import { listOf } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import {
-  closeDetails,
-  filterRow,
-  gotoIssue,
-  issuePage,
-  issueRead,
-  marginShell,
-  openDetails,
-  openMenu,
-  phase,
-  presetToggle,
-  viewportAt,
-} from "./issue-page";
+import { closeDetails, filterRow, gotoIssue, issuePage, issueRead, marginShell, openDetails, openMenu, phase, presetToggle, viewportAt } from "./issue-page";
 import {
   addControl,
   asPlanner,
@@ -2392,18 +2354,13 @@ test("an Unpin in Details' Pinned that another device takes away, with no press 
     async () => {
       await createProject({ key: "PINS", name: "Pins" });
       const issue = await createIssue({ project: "PINS", title: "Twenty-one pins" });
-      const markers: string[] = [];
+      const pins: PinnedItemV2[] = [];
       for (let n = 1; n <= 21; n += 1) {
         const made = await createComment(issue.key, { body: `Pinned comment ${n}.` });
-        markers.push(`pinned_items:comment:${made.id}`);
+        pins.push({ id: made.id, kind: "comment" });
       }
-      const state = (await getMyState("alice"))[issue.key];
-      await putIssueState(
-        issue.key,
-        { dismissed: [...(state?.dismissed ?? []), ...markers], seq: (state?.seq ?? 0) + 1 },
-        { login: "alice" }
-      );
-      return { key: issue.key, markers };
+      await changePins(issue.key, (held) => [...held, ...pins]);
+      return { key: issue.key, pins };
     },
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
@@ -2414,8 +2371,8 @@ test("an Unpin in Details' Pinned that another device takes away, with no press 
       const drawn = await rows.evaluateAll((items) =>
         items.map((item) => item.getAttribute("data-pin") ?? "")
       );
-      const held = seeded.markers
-        .map((marker) => marker.slice("pinned_items:".length))
+      const held = seeded.pins
+        .map(({ id, kind }) => `${kind}:${id}`)
         .filter((pin) => !drawn.includes(pin));
       expect(held, "the first page did not hold back exactly one pin").toHaveLength(1);
       const reader = drawn[1] ?? "";
@@ -2427,14 +2384,8 @@ test("an Unpin in Details' Pinned that another device takes away, with no press 
       const offsets = await scrollOffsets(page);
       const before = await offsets();
 
-      const now = (await getMyState("alice"))[seeded.key];
-      await putIssueState(
-        seeded.key,
-        {
-          dismissed: (now?.dismissed ?? []).filter((marker) => marker !== `pinned_items:${reader}`),
-          seq: (now?.seq ?? 0) + 1,
-        },
-        { login: "alice" }
+      await changePins(seeded.key, (held) =>
+        held.filter(({ id, kind }) => `${kind}:${id}` !== reader)
       );
       await expect(readerRow).toHaveCount(0);
       await expect(pins.locator(`li[data-pin="${next}"]`)).toHaveCount(1);

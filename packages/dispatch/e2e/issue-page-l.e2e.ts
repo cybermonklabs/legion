@@ -5,30 +5,10 @@ import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  CURRENT_POINT,
-  NODE_TYPE_NAMES,
-  PRESET_NAMES,
-} from "../web/src/features/issue-page/page-words";
+import { ANSWER_LINES, CONTROL_LABELS, CURRENT_POINT, NODE_TYPE_NAMES, PRESET_NAMES } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  deleteComment,
-  getArtifactBlocks,
-  getIssueEvents,
-  getMessage,
-  getMyState,
-  listComments,
-  patchIssue,
-} from "./api";
+import { answerAsk, createAsk, createComment, createIssue, createMessage, createProject, deleteComment, getArtifactBlocks, getIssueEvents, getMessage, getMyState, listComments, patchIssue } from "./api";
 import { holdFirstRequest } from "./editor";
 import { serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -36,68 +16,15 @@ import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { afterPress, holdEnter } from "./held-press";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
-import {
-  blockNode,
-  DESKTOP,
-  drawnRows,
-  expectIssuePageDrawn,
-  expectOpeningLanded,
-  focusRow,
-  issuePage,
-  nodeRow,
-  nodeRows,
-  PHONE,
-  parentOfRow,
-  READER,
-  rowAct,
-  rowOf,
-  tree,
-  unfoldEveryBranch,
-} from "./issue-page-g";
+import { blockNode, DESKTOP, drawnRows, expectIssuePageDrawn, expectOpeningLanded, focusRow, issuePage, nodeRow, nodeRows, parentOfRow, PHONE, READER, rowAct, rowOf, tree, unfoldEveryBranch } from "./issue-page-g";
 import { detailsRow, liveUpdateTakesTheParentLink, marginSlot } from "./issue-page-h";
-import {
-  branchMoreRows,
-  expectActivePreset,
-  focusedNodeId,
-  focusInside,
-  onScreen,
-  openEveryDeeperBranch,
-  pickPreset,
-} from "./issue-page-i";
-import {
-  CITED_TITLE,
-  citesWords,
-  clearOfBox,
-  composer,
-  composerField,
-  composerForm,
-  composerKind,
-  composerTarget,
-  endPlace,
-  expectSentLanded,
-  holdPostAnswers,
-  outlineEnd,
-  panelEntry,
-  placesHolding,
-  replyFromRow,
-  STATEMENT_BLOCKS,
-  STATEMENT_WORDS,
-  type StatementsSeed,
-  scrollEndUnderBox,
-  seedFortyComments,
-  seedHistoryTurns,
-  seedPastFifty,
-  seedResultAfterAct,
-  seedStatements,
-  seedUnreadIssue,
-  sendFromComposer,
-  sendWithKeys,
-  wordsInField,
-} from "./issue-page-l";
+import { branchMoreRows, expectActivePreset, focusedNodeId, focusInside, onScreen, openEveryDeeperBranch, pickPreset } from "./issue-page-i";
+import { CITED_TITLE, citesWords, clearOfBox, composer, composerField, composerForm, composerKind, composerTarget, endPlace, expectSentLanded, holdPostAnswers, outlineEnd, panelEntry, placesHolding, replyFromRow, scrollEndUnderBox, seedFortyComments, seedHistoryTurns, seedPastFifty, seedResultAfterAct, seedStatements, seedUnreadIssue, sendFromComposer, sendWithKeys, STATEMENT_BLOCKS, STATEMENT_WORDS, type StatementsSeed, wordsInField } from "./issue-page-l";
 import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { writesMark } from "./mark-requests";
 import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
@@ -1617,7 +1544,7 @@ test("the end of the outline on screen for a second marks the issue read", async
   await phase(browser, seedReadMarks, async (page, seeded) => {
     await page.clock.install();
     const traffic = watchApiRequests(page);
-    const stateWrites = (key: string) => watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
+    const stateWrites = (key: string) => watchWrites(page, "PATCH", writesMark("issue", key));
     const fortyWrites = stateWrites(seeded.forty.key);
     const shortWrites = stateWrites(seeded.short);
     const specWrites = stateWrites(seeded.spec);
@@ -1731,7 +1658,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
     await page.clock.install();
     const traffic = watchApiRequests(page);
     const { key } = seeded;
-    const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
+    const writes = watchWrites(page, "PATCH", writesMark("issue", key));
     const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
     const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
     expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);

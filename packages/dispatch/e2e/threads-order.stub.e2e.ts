@@ -9,9 +9,10 @@
  */
 import { expect, type Page } from "@playwright/test";
 
-import type { Body } from "../web/src/api/paths";
+import type { Body, Result } from "../web/src/api/paths";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { MARKS, writesMark } from "./mark-requests";
 import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
 import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
 import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
@@ -21,7 +22,6 @@ import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "
 
 const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
 const FIRST_ASK_ID = "019a2c01-0000-7000-8000-000000000002";
-const ASK_READ_PATH = `/api/v1/me/threads/${ASK_ID}/read`;
 const LAST_REPLY_AT = "2026-01-01T00:00:06.000Z";
 const FIRST_ASK_LAST_REPLY_AT = "2026-01-01T00:00:08.000Z";
 const REPLY_ROWS = REPLIES.map((body, index) => ({
@@ -64,20 +64,26 @@ function readThrough(through: number) {
   };
 }
 
-function readMark(path: string, through: string): Endpoint {
-  const body = { read_through: through } satisfies Body<"/api/v1/me/threads/{id}/read", "put">;
-  const bytes = Buffer.from(JSON.stringify(body));
-  return {
-    answer: (_world, request) => {
-      if (request.body?.equals(bytes) !== true) {
-        throw new UnmodelledRequest("expected read_through for the newest reply");
-      }
-      return answers(undefined, 204);
-    },
-    method: "PUT",
-    path,
-  };
+function readMark(id: string, through: string) {
+  const body = {
+    items: [{ id, kind: "thread", read_through: through }],
+  } satisfies Body<"/api/v2/me/marks", "patch">;
+  return JSON.stringify(body);
 }
+
+const ASK_READ = readMark(ASK_ID, LAST_REPLY_AT);
+
+const readMarks: Endpoint = {
+  answer: (_world, request) => {
+    const sent = request.body?.toString("utf8");
+    if (sent !== ASK_READ && sent !== readMark(FIRST_ASK_ID, FIRST_ASK_LAST_REPLY_AT)) {
+      throw new UnmodelledRequest("expected read_through for the newest reply");
+    }
+    return answers({ updated: 1 } satisfies Result<"/api/v2/me/marks", "patch">);
+  },
+  method: "PATCH",
+  path: MARKS,
+};
 
 interface ReadMarkObservation {
   readonly body: string | null;
@@ -88,7 +94,7 @@ function observeReadMarks(page: Page) {
   const marks: ReadMarkObservation[] = [];
   page.on("response", (response) => {
     const request = response.request();
-    if (request.method() === "PUT" && new URL(request.url()).pathname === ASK_READ_PATH) {
+    if (writesMark("thread", ASK_ID)(request)) {
       marks.push({ body: request.postData(), status: response.status() });
     }
   });
@@ -98,7 +104,7 @@ function observeReadMarks(page: Page) {
 async function expectReadMark(marks: readonly ReadMarkObservation[], status: number) {
   await expect
     .poll(() => marks, { message: "observe the intended thread read mark" })
-    .toContainEqual({ body: '{"read_through":"2026-01-01T00:00:06.000Z"}', status });
+    .toContainEqual({ body: ASK_READ, status });
 }
 
 async function openTarget(page: Page) {
@@ -125,14 +131,7 @@ async function openTarget(page: Page) {
 }
 
 const endpoints = [...shellEndpoints, ...threadEndpoints];
-const askTest = fixtured(
-  [
-    ...endpoints,
-    readMark(ASK_READ_PATH, LAST_REPLY_AT),
-    readMark(`/api/v1/me/threads/${FIRST_ASK_ID}/read`, FIRST_ASK_LAST_REPLY_AT),
-  ],
-  () => readThrough(4)
-);
+const askTest = fixtured([...endpoints, readMarks], () => readThrough(4));
 const unreadAskTest = fixtured(endpoints, () => readThrough(2));
 
 askTest("an ask's thread folds and places its box by the chosen order", async ({ page }) => {
@@ -157,7 +156,7 @@ askTest("an ask's thread folds and places its box by the chosen order", async ({
       `${order}: its box stands in the foot held at the column's bottom`
     ).toBe(true);
   }
-  await expectReadMark(marks, 204);
+  await expectReadMark(marks, 200);
 });
 
 unreadAskTest(

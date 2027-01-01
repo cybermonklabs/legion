@@ -5,22 +5,21 @@ import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
 import { emptyState } from "./inbox-search";
-import {
-  agentRowId,
-  asSession,
-  holdReadMarks,
-  replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, asSession, holdReadMarks, replyRowId, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { dismisses, MARKS_ROUTE } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { SPLIT_WIDTH } from "./reading-pane";
-import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
+import { refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
 const REFUSED_TEXT = "Could not load your replies.";
+
+function refusedDismiss(page: Page) {
+  return page.waitForResponse(
+    (response) => dismisses(response.request()) && response.status() === WRITE_REFUSED.status
+  );
+}
 
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
 type View = (typeof VIEWS)[number];
@@ -161,7 +160,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       if (holding) await held.promise;
       await route.fulfill(REFUSAL).catch(() => undefined);
     });
-    const refuseDismisses = await refusePosts(page, "**/api/v1/me/inbox/dismiss");
+    const refuseDismisses = await refusePosts(page, MARKS_ROUTE, WRITE_REFUSED, dismisses);
 
     await createComment(
       seeded.thread.issueKey,
@@ -172,11 +171,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
 
     await selectRow(page, digest);
-    const firstDismissSent = page.waitForRequest(
-      (request) =>
-        request.method() === "POST" &&
-        new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss"
-    );
+    const firstDismissSent = page.waitForRequest(dismisses);
     await page.locator(`[data-inbox-dismiss="${digest}"]`).first().click();
     await page.mouse.move(0, 0);
     await firstDismissSent;
@@ -194,7 +189,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
       page.getByText("The clock test also passed on the slow runner.").first()
     ).toBeVisible();
 
-    const firstRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
+    const firstRefused = refusedDismiss(page);
     refuseDismisses();
     await firstRefused;
     await expect(page.locator("[data-inbox-dismiss-refused]")).toContainText(WRITE_REFUSED.error);
@@ -202,7 +197,7 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: true, rows: both });
 
     await selectRow(page, audit);
-    const secondRefused = answeredPost(page, "/api/v1/me/inbox/dismiss", WRITE_REFUSED.status);
+    const secondRefused = refusedDismiss(page);
     await page.locator(`[data-inbox-dismiss="${audit}"]`).first().click();
     await page.mouse.move(0, 0);
     await secondRefused;

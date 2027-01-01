@@ -8,13 +8,12 @@ import {
   createQueryClient,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { answerRoute } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { answerDocumentReads, type MarksAnswered } from "../../__tests__/send-answers";
+import { api } from "../../api/client";
 import type {
   Artifact,
   ArtifactBlock,
   DecisionLink,
-  DocumentRead,
   GraphReferences,
   IssueDecisions,
   Version,
@@ -143,12 +142,10 @@ const blocks = [
   block("p-rollout", "paragraph", 30),
 ];
 
+type DocumentRead = Awaited<ReturnType<typeof api.getDocumentRead>>;
+
 function readOf(version: number | null): DocumentRead {
-  return {
-    artifact_id: "artifact-1",
-    read_at: version === null ? null : "2026-10-02T00:00:00Z",
-    version,
-  };
+  return { version };
 }
 
 function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = decisions) {
@@ -158,10 +155,8 @@ function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = d
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(parts);
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(blocks);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const putRead = answerRoute<
-    (id: string, body: { version: number }, bounds: WriteBounds) => Promise<unknown>
-  >("PUT", "/api/v1/me/documents/*/read");
-  putRead.mockImplementation(async (_id, body) => readOf(body.version));
+  const putRead = answerDocumentReads();
+  putRead.mockResolvedValue({ updated: 1 });
   return {
     getDocumentRead,
     getIssueDecisions,
@@ -213,7 +208,7 @@ test("the Spec view marks stale and changed blocks through the editor, names the
     expect(editor.root.querySelector(".dispatch-block-stale")).toBeNull();
 
     await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
-    expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
+    expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { read_version: 4 }]);
 
     await tick(20);
     expect(screen.getByText("Changed since you last read version 2: Rollout")).toBeDefined();
@@ -243,7 +238,7 @@ test("with no read version the Spec view shows no line and marks no changed bloc
     if (editor === undefined) throw new Error("editor missing");
 
     await waitFor(() => expect(reads.putRead).toHaveBeenCalledTimes(1));
-    expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { version: 4 }]);
+    expect(reads.putRead.mock.calls[0]?.slice(0, 2)).toEqual(["artifact-1", { read_version: 4 }]);
     await waitFor(() =>
       expect(editor.blockMarks.at(-1)).toEqual([
         { blockId: "p-plan", className: staleBlockMark, title: STALE_BLOCK_TITLE },
@@ -318,7 +313,7 @@ test("a read of the read mark asked before the mark landed does not bring back t
     .mockResolvedValue(readOf(4))
     .mockResolvedValueOnce(readOf(2))
     .mockReturnValueOnce(before.promise);
-  const marked = Promise.withResolvers<DocumentRead>();
+  const marked = Promise.withResolvers<MarksAnswered>();
   reads.putRead.mockImplementationOnce(() => marked.promise);
   const queryClient = createQueryClient();
   const first = renderProofDocument({ document: spec, queryClient });
@@ -332,7 +327,7 @@ test("a read of the read mark asked before the mark landed does not bring back t
     });
     expect(reads.getDocumentRead).toHaveBeenCalledTimes(2);
     await act(async () => {
-      marked.resolve(readOf(4));
+      marked.resolve({ updated: 1 });
       await settle();
     });
     await waitFor(() =>

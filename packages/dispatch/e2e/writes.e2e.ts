@@ -1,15 +1,9 @@
 /** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
  *  Pinned */
-import {
-  createComment,
-  createIssue,
-  createProject,
-  getIssueEvents,
-  listComments,
-  putIssueState,
-} from "./api";
+import { changePins, createComment, createIssue, createProject, getIssueEvents, listComments } from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { openView } from "./issue-views";
+import { routeMarkWrites, writesMark } from "./mark-requests";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -28,11 +22,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   const page = await context.newPage();
   let putAttempts = 0;
   let retryRequests = 0;
-  await page.route("**/api/v1/me/issues/*/state", async (route) => {
-    if (route.request().method() !== "PUT") {
-      await route.continue();
-      return;
-    }
+  await routeMarkWrites(page, writesMark("issue", issue.key), async (route) => {
     putAttempts += 1;
     if (putAttempts === 1) {
       await route.fulfill({
@@ -60,9 +50,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   const retryResponse = page.waitForResponse(
     (response) =>
-      response.request().method() === "PUT" &&
-      response.url().includes(`/api/v1/me/issues/${issue.key}/state`) &&
-      response.ok()
+      writesMark("issue", issue.key)(response.request()) && response.ok()
   );
   await retry.evaluate((button: HTMLButtonElement) => {
     button.click();
@@ -147,7 +135,7 @@ test("a pre-fold comment lifecycle pin remains removable from Pinned", async ({ 
   if (lifecycle === undefined) {
     throw new Error("The resolved comment lifecycle event was not recorded.");
   }
-  await putIssueState(issue.key, { dismissed: [`pinned_items:event:${lifecycle.id}`] });
+  await changePins(issue.key, () => [{ id: String(lifecycle.id), kind: "event" }]);
 
   await page.goto(`/issues/${issue.key}`);
   await page.getByRole("tab", { name: "Pinned" }).click();

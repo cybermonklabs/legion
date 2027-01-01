@@ -1,5 +1,6 @@
 import type { CommentEventPayload, CommentThreadPage, IssueEventPayload } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 
 import type { Body, Result } from "../../../web/src/api/paths";
 import type {
@@ -13,11 +14,10 @@ import {
   type Ask,
   answers,
   type Endpoint,
-  getEndpoint,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "./endpoint";
-import { shellEndpoints } from "./endpoints/shell";
+import { marksEndpoint, shellEndpoints } from "./endpoints/shell";
 import { fixtured } from "./fixtured";
 import type { Project, World } from "./world";
 
@@ -232,18 +232,20 @@ function fixedRead(path: string, body: unknown): Endpoint {
 function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
   const issuePath = `/api/v1/issues/${encodeURIComponent(issueKey)}`;
   const document = given.issue.spec.id;
-  const mark = { last_read_seq: commentCreatedSeq } satisfies Body<
-    "/api/v1/me/issues/{key}/state",
-    "put"
-  >;
-  const markBytes = Buffer.from(JSON.stringify(mark));
+  const mark = { last_read_seq: commentCreatedSeq };
+  const written = {
+    items: [{ ...mark, id: issueKey, kind: "issue" }],
+  } satisfies Body<"/api/v2/me/marks", "patch">;
+  const markBytes = Buffer.from(JSON.stringify(written));
   const marked = new WeakSet<World>();
-  const markedState = {
-    dismissed: [],
-    last_read_seq: mark.last_read_seq,
+  const markedState: MarkV2 = {
+    ...mark,
+    id: issueKey,
+    kind: "issue",
     pinned: false,
+    pinned_items: [],
     seq: 0,
-  } satisfies Result<"/api/v1/me/issues/{key}/state", "put">;
+  };
   return [
     {
       answer: (world, ask) => {
@@ -330,19 +332,20 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       `/api/v1/projects/${encodeURIComponent(given.project.key)}/architecture-sources`,
       [] satisfies Result<"/api/v1/projects/{key}/architecture-sources", "get">
     ),
-    getEndpoint("/api/v1/me/state", (world) =>
-      marked.has(world) ? { [issueKey]: markedState } : {}
-    ),
+    marksEndpoint({
+      agent: () => [],
+      issue: (world) => (marked.has(world) ? [markedState] : []),
+    }),
     {
       answer: (world, ask) => {
         if (ask.body?.equals(markBytes) !== true) {
           throw new UnmodelledRequest("expected only last_read_seq for the newest issue event");
         }
         marked.add(world);
-        return answers(markedState);
+        return answers({ updated: 1 } satisfies Result<"/api/v2/me/marks", "patch">);
       },
-      method: "PUT",
-      path: `/api/v1/me/issues/${encodeURIComponent(issueKey)}/state`,
+      method: "PATCH",
+      path: "/api/v2/me/marks",
     },
   ];
 }
@@ -350,7 +353,6 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
 const layoutShellPaths: Record<string, true> = {
   "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
-  "/api/v1/me/agents/state": true,
   "/api/v1/me/replies": true,
   "/api/v1/projects": true,
   "/api/v2/me/inbox": true,

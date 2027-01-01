@@ -1,39 +1,8 @@
 /** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
-import {
-  acceptSuggestion,
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  getArtifact,
-  getArtifactText,
-  getAsk,
-  listComments,
-  putIssueState,
-  rejectSuggestion,
-  resolveComment,
-} from "./api";
+import { acceptSuggestion, answerAsk, changePins, createAsk, createComment, createIssue, createIssueArtifact, createProject, getArtifact, getArtifactText, getAsk, listComments, rejectSuggestion, resolveComment } from "./api";
 import { setDefaultFont } from "./default-font";
-import {
-  actionBar,
-  barAction,
-  composer,
-  connectedDot,
-  conversationFilter,
-  deleteEditorText,
-  documentEditor,
-  documentTransport,
-  expectMark,
-  marginCard,
-  markSpan,
-  needsYouCards,
-  selectEditorText,
-  setSheet,
-} from "./editor";
+import { actionBar, barAction, composer, connectedDot, conversationFilter, deleteEditorText, documentEditor, documentTransport, expectMark, marginCard, markSpan, needsYouCards, selectEditorText, setSheet } from "./editor";
 import { nextFrames } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -1084,9 +1053,7 @@ test.describe("margin ask reads", () => {
     expect(ask.state).toBe("answered");
     expect(ask.anchor?.artifact_id).toBe(notes.id);
     expect(notes.id).not.toBe(issue.primary_artifact_id);
-    await putIssueState(issue.key, {
-      dismissed: [pinnedItemMarker(conversationItemId("ask", foreign.id))],
-    });
+    await changePins(issue.key, () => [{ id: foreign.id, kind: "ask" }]);
 
     const whole = issueAskReads(issue.key).whole;
     let refusedReads = 0;

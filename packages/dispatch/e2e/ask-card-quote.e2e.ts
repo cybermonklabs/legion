@@ -6,50 +6,19 @@ import { randomUUID } from "node:crypto";
 
 import type { AskOption } from "../web/src/api/types";
 import { setLiveSessions, toggleAgentGroup } from "./agents";
-import {
-  answerAsk,
-  createArtifactComment,
-  createAsk,
-  createComment,
-  createIssue,
-  createMessage,
-  createProjectDocument,
-  dashboardOrigin,
-  getArtifactText,
-  getAsk,
-  getIssueEvents,
-  handAskOn,
-  listAskFollowers,
-  rejectSuggestion,
-  requestApproval,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, createArtifactComment, createAsk, createComment, createIssue, createMessage, createProjectDocument, dashboardOrigin, getArtifactText, getAsk, getIssueEvents, handAskOn, listAskFollowers, rejectSuggestion, requestApproval, withOpenedAsk } from "./api";
 import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
-import {
-  COMMENT_QUOTE,
-  COMMENT_REWRITTEN,
-  DRY_RUN_QUOTE,
-  DRY_RUN_REWRITTEN,
-  MESSAGE_QUOTE,
-  ORDER_MESSAGE,
-} from "./ask-card-fixtures";
+import { COMMENT_QUOTE, COMMENT_REWRITTEN, DRY_RUN_QUOTE, DRY_RUN_REWRITTEN, MESSAGE_QUOTE, ORDER_MESSAGE } from "./ask-card-fixtures";
 import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
 import { holdRequests } from "./held-press";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import {
-  agentRowId,
-  asSession,
-  replyRowId,
-  seedAgentThread,
-  seedAskThread,
-  seedMessageThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, asSession, replyRowId, seedAgentThread, seedAskThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
+import { MARKS_URL, writesMark } from "./mark-requests";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -222,7 +191,8 @@ async function releaseFocus(page: Page): Promise<void> {
   });
 }
 
-const AGENT_READ = new RegExp(`/api/v1/me/agents/${THREAD_SESSION.session_id}/state$`);
+const holdAgentRead = (page: Page) =>
+  holdRequests(page, "PATCH", MARKS_URL, writesMark("agent", THREAD_SESSION.session_id));
 
 const ABSENT_READS = 6;
 
@@ -1144,7 +1114,7 @@ for (const { how, select } of AGENT_SELECTIONS) {
     });
     await page.goto("/agents");
     await toggleAgentGroup(page, "active");
-    const read = await holdRequests(page, "PUT", AGENT_READ);
+    const read = await holdAgentRead(page);
     const agent = await openUnreadAgent(page);
     const { row } = agent;
     await select(page, agent);
@@ -1173,7 +1143,7 @@ test("words selected in an agent while nothing has the focus stay selected for Q
     replies: ["Both hold: the mirror keeps **one lease per shard**."],
   });
   await page.goto("/agents");
-  const read = await holdRequests(page, "PUT", AGENT_READ);
+  const read = await holdAgentRead(page);
   const { reply, row } = await openUnreadAgent(page);
   await selectWithoutFocus(page, reply);
   await read.release();
@@ -1232,7 +1202,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   );
   await expect(docked).toContainText("Replying to");
 
-  const read = await holdRequests(page, "PUT", AGENT_READ);
+  const read = await holdAgentRead(page);
   await page.goto("/agents");
   const { reply, row } = await openUnreadAgent(page);
   const composer = row.locator("[data-agent-composer]");

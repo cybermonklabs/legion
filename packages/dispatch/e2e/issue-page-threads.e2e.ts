@@ -12,151 +12,33 @@ import type { Locator, Page, Response, Route } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
-import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { conversationItemId, pinnedItemOf } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import {
-  CONTROL_LABELS,
-  DECLARED_WORDS,
-  PRESET_NAMES,
-  wordsIn,
-} from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS, DECLARED_WORDS, PRESET_NAMES, wordsIn } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
-import {
-  changeIssueStatus,
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  deleteComment,
-  editArtifact,
-  editComment,
-  getAsk,
-  getComment,
-  getIssue,
-  getMessage,
-  listComments,
-  putIssueState,
-  resolveComment,
-} from "./api";
+import { changeIssueStatus, changePins, createComment, createIssue, createMessage, createProject, deleteComment, editArtifact, editComment, getAsk, getComment, getIssue, getMessage, listComments, resolveComment } from "./api";
 import { literal } from "./dashboard-support";
 import { documentEditor, expectMark, markSpan } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { afterPress, holdEnter, holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { replyRowId } from "./inbox-threads";
-import {
-  closeDetails,
-  contentsPane,
-  gotoIssue,
-  issuePage,
-  marginShell,
-  openDetails,
-  openMenu,
-  phase,
-  presetChooser,
-  presetMenu,
-  presetMenuItem,
-  presetRow,
-  presetToggles,
-  viewportAt,
-} from "./issue-page";
-import {
-  expectIssuePageDrawn,
-  expectOpeningLanded,
-  focusRow,
-  focusThePage,
-  nodeRow,
-  parentOfRow,
-  rowAct,
-  tree,
-  unfoldEveryBranch,
-} from "./issue-page-g";
+import { closeDetails, contentsPane, gotoIssue, issuePage, marginShell, openDetails, openMenu, phase, presetChooser, presetMenu, presetMenuItem, presetRow, presetToggles, viewportAt } from "./issue-page";
+import { expectIssuePageDrawn, expectOpeningLanded, focusRow, focusThePage, nodeRow, parentOfRow, rowAct, tree, unfoldEveryBranch } from "./issue-page-g";
 import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import {
-  agentsPages,
-  allFirstPages,
-  allPages,
-  allThreads,
-  backToList,
-  CHOICE_ORDER,
-  CHOICES,
-  CHOOSER,
-  CHOOSER_FILTER,
-  type Choice,
-  type ChoicePage,
-  choiceButton,
-  chooserParties,
-  cutAtWord,
-  daemonName,
-  drawEveryPage,
-  drawnEntries,
-  drawnRows,
-  EDIT,
-  expectedRow,
-  expectRowsDrawn,
-  expectThreadsDrawn,
-  GONE_NODE,
-  LIVE_PLANNER,
-  loadThreads,
-  MAIN_LINE,
-  markReads,
-  minePages,
-  NEW_REPLIES,
-  NEW_THREAD,
-  NEW_THREAD_BOX,
-  NOT_FOUND_LINE,
-  newThreadPanel,
-  OPEN_IN_CONVERSATION,
-  openedRecord,
-  openRow,
-  PLANNER,
-  pickChoice,
-  pressThreads,
-  READER,
-  REPLY,
-  REPLY_BOX,
-  REVIEWER,
-  readAs,
-  recordBox,
-  recordEntry,
-  SELECTORS,
-  SEND,
-  type ServerThread,
-  seedParties,
-  seedThreads,
-  showNextControl,
-  TESTER,
-  THREADS,
-  type ThreadRecord,
-  type ThreadsSeed,
-  threadRow,
-  threadRows,
-  threadsCount,
-  threadsList,
-  threadsMain,
-  threadsMenuItem,
-  threadsPath,
-  threadsToggle,
-  threadsView,
-  waitingPages,
-} from "./issue-page-threads";
+import { agentsPages, allFirstPages, allPages, allThreads, backToList, type Choice, CHOICE_ORDER, choiceButton, type ChoicePage, CHOICES, CHOOSER, CHOOSER_FILTER, chooserParties, cutAtWord, daemonName, drawEveryPage, drawnEntries, drawnRows, EDIT, expectedRow, expectRowsDrawn, expectThreadsDrawn, GONE_NODE, LIVE_PLANNER, loadThreads, MAIN_LINE, markReads, minePages, NEW_REPLIES, NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, NOT_FOUND_LINE, OPEN_IN_CONVERSATION, openedRecord, openRow, pickChoice, PLANNER, pressThreads, readAs, READER, recordBox, recordEntry, REPLY, REPLY_BOX, REVIEWER, seedParties, seedThreads, SELECTORS, SEND, type ServerThread, showNextControl, TESTER, type ThreadRecord, threadRow, threadRows, THREADS, threadsCount, threadsList, threadsMain, threadsMenuItem, threadsPath, type ThreadsSeed, threadsToggle, threadsView, waitingPages } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
+import { MARKS, readsMarks, writesMark } from "./mark-requests";
 import { refPicker } from "./ref-picker";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
-import {
-  type ApiRequest,
-  expectNothingLater,
-  expectQueriesSettled,
-  watchApiRequests,
-  watchLoad,
-} from "./traffic";
+import { type ApiRequest, expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -333,13 +215,6 @@ async function recordsById(
 
 function pageIds(pages: readonly ChoicePage[]): string[][] {
   return pages.map((page) => page.rows.map((record) => record.id));
-}
-
-function answerTo(page: Page, method: string, path: string) {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === method && new URL(response.url()).pathname === path
-  );
 }
 
 async function sendFromBox(
@@ -534,7 +409,7 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
       let answered = false;
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+      const marked = answerTo(page, "PATCH", writesMark("thread", row.thread_id)).then(
         (response) => {
           answered = true;
           return response;
@@ -826,7 +701,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       expect(styled, `the long first line ${at} is cut by a style`).toBe(false);
 
       if (width === rowWidths()[0]) {
-        const marked = answerTo(page, "PUT", `/api/v1/me/threads/${seed.messages.first}/read`);
+        const marked = answerTo(page, "PATCH", writesMark("thread", seed.messages.first));
         await openRow(page, key, seed.messages.first);
         await marked;
         await loadThreads(page, key);
@@ -1033,7 +908,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(record, "the first message thread is in no page of All").toBeDefined();
       if (record === undefined) return;
       const marked =
-        width === rowWidths()[0] ? answerTo(page, "PUT", `/api/v1/me/threads/${first}/read`) : null;
+        width === rowWidths()[0] ? answerTo(page, "PATCH", writesMark("thread", first)) : null;
       await openRow(page, key, first);
       opened.add(first);
       if (width < SIDE_BY_SIDE_FROM) {
@@ -3256,7 +3131,7 @@ const SIX_READS = {
     url.searchParams.get("issue") === key &&
     url.searchParams.get("state") === "unread" &&
     !url.searchParams.has("limit"),
-  state: (url: URL) => url.pathname === "/api/v1/me/state",
+  state: readsMarks("issue"),
 } as const;
 
 function readKey(sent: ApiRequest): string {
@@ -3435,14 +3310,14 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         await expect(threadRow(cold, thread).getByRole("link")).toBeVisible();
       });
       reads.reset();
-      const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
+      const marked = answerTo(cold, "PATCH", writesMark("thread", thread));
       await threadRow(cold, thread).getByRole("link").click();
       await marked;
       const window = [...reads.requests];
       expect(
-        window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
+        window.filter((sent) => sent.method === "PATCH").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
-      ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      ).toEqual([MARKS]);
       const gets = window.filter((sent) => sent.method === "GET");
       expectOpeningStatesReads(
         gets,
@@ -3983,9 +3858,7 @@ test("Threads localizes the stored session reply and keeps the human message as 
 
     const pinnedSession = conversationItemId("message", sessionRoot.id);
     const pinnedHuman = conversationItemId("message", human.id);
-    await putIssueState(issue.key, {
-      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
-    });
+    await changePins(issue.key, () => [pinnedItemOf(pinnedSession), pinnedItemOf(pinnedHuman)]);
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
     await openDetails(page);
     const pins = pinsList(page);

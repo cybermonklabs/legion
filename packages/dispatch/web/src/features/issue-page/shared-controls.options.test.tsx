@@ -189,11 +189,7 @@ beforeEach(() => {
       token: "sha256:spec-text",
       version: null,
     } as never),
-    getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async (id) => ({
-      artifact_id: id,
-      read_at: null,
-      version: null,
-    })),
+    getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async () => ({ version: null })),
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -217,11 +213,7 @@ beforeEach(() => {
       { login: "alice@example.com" },
       { login: "bob@example.com" },
     ]),
-    putDocumentRead: spyOn(api, "putDocumentRead").mockImplementation(async (id, version) => ({
-      artifact_id: id,
-      read_at: "2026-09-09T00:00:00Z",
-      version,
-    })),
+    putDocumentRead: spyOn(api, "putDocumentRead").mockImplementation(async () => ({ updated: 1 })),
     whoAmI: spyOn(api, "whoAmI").mockResolvedValue({
       event_head: "0",
       kind: "user",

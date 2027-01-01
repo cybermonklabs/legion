@@ -70,8 +70,8 @@ its process id once the last answer was read, and the scratch directory deleted.
 | `events-past-200.json` | `/api/v1/issues/$SECOND_KEY/events?order=desc&limit=200` | An array of 200 events of the second issue, newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |
 | `replies-unread.json` | `/api/v1/me/replies?issue=$KEY&state=unread` | `MyRepliesResponse`: 6 rows, `total` 6. One row's `root_author` is the Legion daemon's session (`legion-daemon:<PROJECT>`), and two rows are threads of two records (the post, and the reader's message the tester quoted). |
 | `replies-limit-200.json` | `/api/v1/me/replies?issue=$KEY&limit=200` | `MyRepliesResponse`: the same 6 rows, as the read mark's read sends it. |
-| `me-state.json` | `/api/v1/me/state` | `UserState` holding both issues' state, `last_read_seq` among it. |
-| `me-state-fresh.json` | `/api/v1/me/state`, as a fresh person | `UserState` holding no issue: `{}`. |
+| `me-state.json` | `/api/v2/me/marks?kind=issue&limit=200&offset=0` | `PageOfMarkV2` holding the reader's marks of both issues, `last_read_seq` among them: the values the stack answered, written by hand in this shape. |
+| `me-state-fresh.json` | the same, as a fresh person | `PageOfMarkV2` with no mark, written by hand. |
 | `ask.json` | `/api/v1/asks/$ASK_ID` | `AskRead` of the open ask, with its replies. |
 | `comment-head.json` | `/api/v1/comments/$HEAD_ID` | `CommentRead` of a thread's head: the reader's remark with its replies. |
 | `comment-quote-reply.json` | `/api/v1/comments/$QUOTE_REPLY_ID` | `CommentRead` of the reply with a quote. This reply has no replies below it. |

@@ -3,18 +3,9 @@ import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page } from "@playwright/test";
 
 import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
-import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
+import { HELD_ANSWER, isHeldWrite } from "./held-writes";
 import type { SentRequest } from "./known-misses";
-import {
-  type Har,
-  type HarHeader,
-  READS_ROUTE,
-  REPLAYED_ROUTES,
-  type ReplayedAnswer,
-  readAloneFromItsBatch,
-  readsBatchedAnotherWay,
-  recordedWrite,
-} from "./recording";
+import { type Har, type HarHeader, readAloneFromItsBatch, READS_ROUTE, readsBatchedAnotherWay, recordedWrite, REPLAYED_ROUTES, type ReplayedAnswer } from "./recording";
 
 const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
@@ -60,7 +51,7 @@ function recordedAnswer(found: Extract<HarLookup, { action: "fulfill" }>): Repla
 function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replayed {
   const { har } = replay;
   const { method, url } = request;
-  if (held && method !== "GET" && HELD_WRITE.test(url)) {
+  if (held && isHeldWrite(method, url, request.postData?.toString("utf8") ?? null)) {
     return { fulfilment: HELD_ANSWER, kind: "fulfil" };
   }
   if (method !== "GET" && method !== "POST") {

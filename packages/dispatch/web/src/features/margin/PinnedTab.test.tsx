@@ -12,6 +12,7 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
+import { pinnedItemOf } from "../issue/pins";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { comment as commentFixture, stubViewport } from "./margin-fixture";
@@ -407,7 +408,9 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
-    spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
+    spyOn(api, "listIssueMessages").mockImplementation(
+      refusing([{ message: pinnedMessage, replies: [] }])
+    ),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
   const client = new QueryClient({

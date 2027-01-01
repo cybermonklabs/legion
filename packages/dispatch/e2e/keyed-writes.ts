@@ -27,22 +27,35 @@ export function keyedWrite<T>(request: Request, shape?: BodyShape<T>): KeyedWrit
   return { input, key: request.headers()["idempotency-key"] };
 }
 
-export function watchWrites(page: Page, method: string, path: string): KeyedWrite<unknown>[];
+type WriteTarget = string | ((request: Request) => boolean);
+
+function aimsAt(request: Request, method: string, target: WriteTarget): boolean {
+  if (request.method() !== method) return false;
+  return typeof target === "string"
+    ? new URL(request.url()).pathname === target
+    : target(request);
+}
+
+export function watchWrites(
+  page: Page,
+  method: string,
+  target: WriteTarget
+): KeyedWrite<unknown>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  target: WriteTarget,
   shape: BodyShape<T>
 ): KeyedWrite<T>[];
 export function watchWrites<T>(
   page: Page,
   method: string,
-  path: string,
+  target: WriteTarget,
   shape?: BodyShape<T>
 ): KeyedWrite<unknown>[] {
   const writes: KeyedWrite<unknown>[] = [];
   page.on("request", (request) => {
-    if (request.method() === method && new URL(request.url()).pathname === path) {
+    if (aimsAt(request, method, target)) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });
@@ -83,11 +96,8 @@ export function firstWritePerKey<T extends KeyedWrite<unknown>>(writes: readonly
   });
 }
 
-export function answerTo(page: Page, method: string, path: string): Promise<Response> {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === method && new URL(response.url()).pathname === path
-  );
+export function answerTo(page: Page, method: string, target: WriteTarget): Promise<Response> {
+  return page.waitForResponse((response) => aimsAt(response.request(), method, target));
 }
 
 export function replayed(page: Page, method: string, path: string): Promise<Response> {
@@ -324,13 +334,15 @@ export function watchRoutedAnswers(
 export async function dropFirstAnswer(
   page: Page,
   pattern: string,
-  method: string,
+  takes: string | ((request: Request) => boolean),
   until?: Promise<unknown>
 ): Promise<number> {
   const { promise, resolve } = Promise.withResolvers<number>();
   let dropped = false;
   await page.route(pattern, async (route: Route) => {
-    if (route.request().method() !== method || dropped) return route.fallback();
+    const request = route.request();
+    const taken = typeof takes === "string" ? request.method() === takes : takes(request);
+    if (!taken || dropped) return route.fallback();
     dropped = true;
     resolve((await route.fetch()).status());
     await until;

@@ -8,15 +8,9 @@ import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
 import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import {
-  asSession,
-  replyRowId,
-  seedAskThread,
-  seedCommentThread,
-  seedThirteen,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { asSession, replyRowId, seedAskThread, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
+import { routeMarkWrites, writesMark } from "./mark-requests";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -476,10 +470,9 @@ test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", 
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
-  await page.route(`**/api/v2/me/marks/ask/${ask.id}`, async (route) => {
-    if (route.request().method() !== "PATCH") return route.fallback();
-    await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
-  });
+  await routeMarkWrites(page, writesMark("ask", ask.id), (route) =>
+    route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } })
+  );
   await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");
   await expect(card.getByRole("alert")).toContainText("Snooze refused");
   await card

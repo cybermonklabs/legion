@@ -6,11 +6,12 @@ import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { writesMark } from "./mark-requests";
 import { expect, type Locator, type Page } from "./test";
 import { at, commentBox, liveComposer, SELECT_ALL, shownNewMarks } from "./undo-reading";
 import { longestPause, RUN_PAUSE, settled, typeWhileLanding } from "./undo-timing";
 import { type LandedRun, type TypedRun, typeThroughList } from "./undo-writing";
-import { SESSION, seedWritingBoxes } from "./writing-boxes";
+import { seedWritingBoxes, SESSION } from "./writing-boxes";
 
 interface Hold {
   readonly held: () => number;
@@ -206,9 +207,7 @@ export async function citingConversation(page: Page): Promise<{
     body: `Blocked on dispatch://${world.target}.`,
   });
   const readMark = page.waitForResponse(
-    (response) =>
-      response.request().method() === "PUT" &&
-      new URL(response.url()).pathname === `/api/v1/me/issues/${world.host}/state`
+    (response) => writesMark("issue", world.host)(response.request())
   );
   await page.goto(`/issues/${world.host}/conversation`);
   const field = commentBox(page);

@@ -1,51 +1,23 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
-import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
+import { INBOX_DISMISSED_PAGE, inboxThreadRow } from "@legion/contracts";
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  listMyReplies,
-  patchIssue,
-} from "./api";
+import { createAsk, createComment, createIssue, createProject, listMyReplies, patchIssue } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
-import {
-  inboxList,
-  inboxPane,
-  paneScroller,
-  readingView,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
-import {
-  agentRowId,
-  asSession,
-  COMPACT_VIEWPORT_WIDTH,
-  expectSidebarInboxCount,
-  holdReadMarks,
-  replyRowId,
-  seedAgentThread,
-  seedBulkReplyThreads,
-  seedCommentThread,
-  THREAD_SESSION,
-  unreadThreadRows,
-} from "./inbox-threads";
+import { inboxList, inboxPane, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
+import { agentRowId, asSession, COMPACT_VIEWPORT_WIDTH, expectSidebarInboxCount, holdReadMarks, replyRowId, seedAgentThread, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { dismissedRows, dismisses, MARKS_ROUTE } from "./mark-requests";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
-
-const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
-const DISMISS_ROUTE = `**${DISMISS_PATH}`;
 
 const REPLY_SUBJECT = "How far back does a replay go?";
 
@@ -85,13 +57,11 @@ async function bandHeadings(page: Page): Promise<string[]> {
 }
 
 function watchDismisses(page: Page) {
-  return watchWrites(page, "POST", DISMISS_PATH);
+  return watchWrites(page, "PATCH", dismisses);
 }
 
 function nextDismiss(page: Page): Promise<Request> {
-  return page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH
-  );
+  return page.waitForRequest(dismisses);
 }
 
 async function dismissedThreads(): Promise<number> {
@@ -110,7 +80,7 @@ async function inboxThreads(): Promise<number> {
   return (await listMyReplies({ kind: ["reply", "agent"], state: "inbox" })).total;
 }
 
-async function seenReplies(): Promise<Record<string, InboxDismissSeen>> {
+async function seenReplies(): Promise<Record<string, Record<string, unknown>>> {
   const { rows } = await listMyReplies({ kind: ["reply", "agent"], state: "inbox" });
   return Object.fromEntries(
     (rows ?? [])
@@ -118,8 +88,8 @@ async function seenReplies(): Promise<Record<string, InboxDismissSeen>> {
       .map((row) => [
         row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id),
         row.kind === "agent"
-          ? { newest_reply: row.reply.id, unread_replies: row.unread_reply_ids }
-          : { version: row.version },
+          ? { dismissed: true, newest_reply: row.reply.id, unread_replies: row.unread_reply_ids }
+          : { dismissed: true, version: row.version },
       ])
   );
 }
@@ -187,9 +157,8 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     const sent = nextDismiss(page);
     await control.first().click();
     await page.mouse.move(0, 0);
-    expect((await sent).postDataJSON()).toEqual({
-      seen_replies: { [replyRowId(seeded.reply)]: seen[replyRowId(seeded.reply)] },
-      threads: [replyRowId(seeded.reply)],
+    expect(dismissedRows(await sent)).toEqual({
+      [replyRowId(seeded.reply)]: seen[replyRowId(seeded.reply)],
     });
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(2);
@@ -260,7 +229,7 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");
-    expect((await sent).postDataJSON()).toMatchObject({ threads: [agentRowId(seeded.agent)] });
+    expect(Object.keys(dismissedRows(await sent))).toEqual([agentRowId(seeded.agent)]);
     await expect.poll(async () => dismissedThreads()).toBe(1);
 
     await paneScroller(page).focus();
@@ -371,12 +340,9 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await dismiss.click();
-    const body = (await sent).postDataJSON() as {
-      seen_replies?: Record<string, InboxDismissSeen>;
-      threads?: string[];
-    };
-    expect(new Set(body.threads)).toEqual(new Set(picked));
-    expect(body.seen_replies).toEqual(Object.fromEntries(picked.map((id) => [id, seen[id]])));
+    expect(dismissedRows(await sent)).toEqual(
+      Object.fromEntries(picked.map((id) => [id, seen[id]]))
+    );
     for (const id of picked) {
       await expect(page.locator(`[data-inbox-row="${id}"]`)).toHaveCount(0);
     }
@@ -423,18 +389,13 @@ test("Select all dismisses every row of the group in one request that names each
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await bar.getByRole("button", { name: "Dismiss selected threads" }).click();
-    const body = (await sent).postDataJSON() as {
-      dismiss_through?: string;
-      kind?: string[];
-      seen_replies?: Record<string, InboxDismissSeen>;
-      threads?: string[];
-    };
-    expect(Object.keys(body).sort()).toEqual(["seen_replies", "threads"]);
-    const named = new Set(body.threads);
-    expect(named.size).toBe(THREADS);
-    expect([...named].every((id) => id.startsWith("reply:"))).toBe(true);
-    for (const id of drawn) expect(named.has(id)).toBe(true);
-    expect(body.seen_replies).toEqual(seen);
+    const request = await sent;
+    expect(Object.keys(request.postDataJSON())).toEqual(["items"]);
+    const named = dismissedRows(request);
+    expect(Object.keys(named)).toHaveLength(THREADS);
+    expect(Object.keys(named).every((id) => id.startsWith("reply:"))).toBe(true);
+    for (const id of drawn) expect(named).toHaveProperty([id]);
+    expect(named).toEqual(seen);
 
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(THREADS);
@@ -533,17 +494,11 @@ test("Select all under a search dismisses every matching row of a band wider tha
     const seen = await seenReplies();
     const sent = nextDismiss(page);
     await bar.getByRole("button", { name: "Dismiss selected threads" }).click();
-    const body = (await sent).postDataJSON() as {
-      dismiss_through?: string;
-      seen_replies?: Record<string, InboxDismissSeen>;
-      threads?: string[];
-    };
-    expect(Object.keys(body).sort()).toEqual(["seen_replies", "threads"]);
-    expect(new Set(body.threads).size).toBe(MATCHING);
-    expect(new Set(Object.keys(body.seen_replies ?? {}))).toEqual(new Set(body.threads));
-    for (const [id, drawn] of Object.entries(body.seen_replies ?? {})) {
-      expect(drawn).toEqual(seen[id]);
-    }
+    const request = await sent;
+    expect(Object.keys(request.postDataJSON())).toEqual(["items"]);
+    const named = dismissedRows(request);
+    expect(Object.keys(named)).toHaveLength(MATCHING);
+    for (const [id, drawn] of Object.entries(named)) expect(drawn).toEqual(seen[id]);
 
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(MATCHING);
@@ -697,11 +652,11 @@ test("on a phone a refused Dismiss is visible below the selection bar @phone @ph
     await page.mouse.move(0, 0);
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
-    const refuse = await refusePosts(page, DISMISS_ROUTE);
+    const refuse = await refusePosts(page, MARKS_ROUTE, WRITE_REFUSED, dismisses);
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");
-    expect((await sent).postDataJSON()).toMatchObject({ threads: [replyRowId(seeded.reply)] });
+    expect(Object.keys(dismissedRows(await sent))).toEqual([replyRowId(seeded.reply)]);
     refuse();
 
     const alert = page.getByRole("alert").filter({ hasText: "Could not dismiss 1 thread" });
@@ -737,7 +692,7 @@ test("a refused dismiss puts the row back where it stood and says so", async ({ 
       nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
     );
 
-    const refuse = await refusePosts(page, DISMISS_ROUTE);
+    const refuse = await refusePosts(page, MARKS_ROUTE, WRITE_REFUSED, dismisses);
     await selectRow(page, replyId);
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
     await expect(replyRow).toHaveCount(0);

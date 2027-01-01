@@ -3,33 +3,11 @@ import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  devSignInPath,
-  dismissInbox,
-  patchIssue,
-  resolveAsk,
-} from "./api";
+import { createAsk, createIssue, createProject, devSignInPath, dismissThreadsOn, patchIssue, resolveAsk } from "./api";
 import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
-import {
-  clearAssigneeFilter,
-  closeAssigneeFilter,
-  doneControl,
-  hidePhoneOptions,
-  inboxSearchBox,
-  openFilterFields,
-  pressDone,
-  showPhoneOptions,
-} from "./inbox-filter";
+import { clearAssigneeFilter, closeAssigneeFilter, doneControl, hidePhoneOptions, inboxSearchBox, openFilterFields, pressDone, showPhoneOptions } from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
-import {
-  asSession,
-  seedBulkReplyThreads,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { asSession, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { inboxRead } from "./pick-writes";
@@ -702,10 +680,10 @@ test("while Done's second page of dismissed threads is out, the Project list say
   await createProject({ key: "REVD", name: "Review" });
   const review = await createIssue({ project: "REVD", title: "Review queue" });
   await seedBulkReplyThreads({ count: 1, issueKey: review.key, prefix: "Review" });
-  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: review.key });
+  await dismissThreadsOn(review.key);
   const core = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedBulkReplyThreads({ count: INBOX_DISMISSED_PAGE, issueKey: core.key, prefix: "Mirror" });
-  await dismissInbox({ dismiss_through: new Date().toISOString(), issue: core.key });
+  await dismissThreadsOn(core.key);
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();

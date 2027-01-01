@@ -76,7 +76,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.unread += 1;
       return Response.json(repliesUnreadBody);
     }),
-    http.get("/api/v1/me/state", () => Response.json(meStateBody)),
+    http.get("/api/v2/me/marks", () => Response.json(meStateBody)),
     http.get("/api/v2/comments/:id/body", ({ params }) => {
       const id = String(params.id);
       const body = capturedCommentBody(id);

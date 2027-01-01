@@ -10,17 +10,9 @@ import { join } from "node:path";
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
-import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { conversationItemId, pinnedItemOf } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
-import {
-  ANSWER_LINES,
-  CONTROL_LABELS,
-  DELIVERY_STATE_WORDS,
-  NODE_REFERENCES_WORDS,
-  NODE_TYPE_NAMES,
-  PHASE_WORDS,
-  sentenceCase,
-} from "../web/src/features/issue-page/page-words";
+import { ANSWER_LINES, CONTROL_LABELS, DELIVERY_STATE_WORDS, NODE_REFERENCES_WORDS, NODE_TYPE_NAMES, PHASE_WORDS, sentenceCase } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
@@ -40,154 +32,28 @@ import {
   setLiveSessions,
   setSessionSendStatus,
 } from "./agents";
-import {
-  answerAsk,
-  claimIssue,
-  createArtifactAsk,
-  createAsk,
-  createComment,
-  createHandoff,
-  createIssue,
-  createIssueArtifact,
-  createMessage,
-  createProject,
-  createProjectDocument,
-  deleteMessage,
-  editArtifact,
-  editAsk,
-  editComment,
-  followAsk,
-  getAsk,
-  getIssue,
-  getIssueCoverage,
-  getIssueEvents,
-  getMyState,
-  listComments,
-  patchIssue,
-  putArchitectureSource,
-  putIssueRoleHolders,
-  putIssueState,
-  putStep,
-  renameArtifact,
-  requestApproval,
-  resolveAsk,
-  resolveComment,
-  reviewArtifact,
-  setGatedSteps,
-  syncArchitectureSource,
-  uploadIssueFile,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, changePins, claimIssue, createArtifactAsk, createAsk, createComment, createHandoff, createIssue, createIssueArtifact, createMessage, createProject, createProjectDocument, deleteMessage, editArtifact, editAsk, editComment, followAsk, getAsk, getIssue, getIssueCoverage, getIssueEvents, listComments, patchIssue, putArchitectureSource, putIssueRoleHolders, putIssueState, putStep, renameArtifact, requestApproval, resolveAsk, resolveComment, reviewArtifact, setGatedSteps, syncArchitectureSource, uploadIssueFile, withOpenedAsk } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
-import {
-  expectStillOnBody,
-  expectViewStillOnBody,
-  nextFrames,
-  scrollOffsets,
-  viewPlaces,
-} from "./frames";
-import { handTo as handCardTo, handOnPerson } from "./hand-on";
+import { expectStillOnBody, expectViewStillOnBody, nextFrames, scrollOffsets, viewPlaces } from "./frames";
+import { handOnPerson, handTo as handCardTo } from "./hand-on";
 import { holdRequests } from "./held-press";
-import {
-  historyScrollRange,
-  historyScrollTop,
-  historyViewport,
-  scrollHistoryBy,
-  scrollHistoryTo,
-} from "./history-scroll";
+import { historyScrollRange, historyScrollTop, historyViewport, scrollHistoryBy, scrollHistoryTo } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
-import {
-  closeDetails,
-  gotoIssue,
-  iconRail,
-  issuePage,
-  issueRead,
-  marginShell,
-  openDetails,
-  phase,
-  presetToggle,
-} from "./issue-page";
-import {
-  blockNode,
-  DESKTOP,
-  expectIssuePageDrawn,
-  expectOpeningLanded,
-  focusRow,
-  focusThePage,
-  nodeRow,
-  PHONE,
-  parentOfRow,
-  rowWords,
-  tree,
-  unfoldEveryBranch,
-} from "./issue-page-g";
-import {
-  detailsRow,
-  filesList,
-  liveUpdateTakesTheParentLink,
-  marginSection,
-  marginSectionDisclosure,
-  pinsList,
-} from "./issue-page-h";
+import { closeDetails, gotoIssue, iconRail, issuePage, issueRead, marginShell, openDetails, phase, presetToggle } from "./issue-page";
+import { blockNode, DESKTOP, expectIssuePageDrawn, expectOpeningLanded, focusRow, focusThePage, nodeRow, parentOfRow, PHONE, rowWords, tree, unfoldEveryBranch } from "./issue-page-g";
+import { detailsRow, filesList, liveUpdateTakesTheParentLink, marginSection, marginSectionDisclosure, pinsList } from "./issue-page-h";
 import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
-import {
-  clearOfBox,
-  composer,
-  composerTarget,
-  seedHistoryTurns,
-  sendFromComposer,
-} from "./issue-page-l";
-import {
-  askFacts,
-  bandPlaces,
-  daemonOf,
-  drawnInstant,
-  expectDashboardDrawn,
-  expectHandoffLanded,
-  expectShowMoreCounts,
-  fieldsPastTheirEntry,
-  focusedNodeFacts,
-  focusedRowFacts,
-  handoffFieldsOf,
-  handoffFoldControl,
-  handoffLineOf,
-  historyDayOf,
-  historyDaysNotOpen,
-  historyEntries,
-  historyHeading,
-  historyItem,
-  historyNextPage,
-  historyPanel,
-  historyRuns,
-  historyShowMore,
-  historyShowMoreState,
-  holdBodiesReads,
-  isOlderPageRead,
-  isReadMarkRead,
-  newestHistoryEntry,
-  olderPageAnswered,
-  primarySpec,
-  putPlan,
-  putStepExperiment,
-  referencesTo,
-  rowFacts,
-  runValuesUnread,
-  seededHistoryEntry,
-  stepRun,
-  stepTask,
-  taskRuns,
-  watchStepsReads,
-  whollyInHistoryView,
-} from "./issue-page-m";
+import { clearOfBox, composer, composerTarget, seedHistoryTurns, sendFromComposer } from "./issue-page-l";
+import { askFacts, bandPlaces, daemonOf, drawnInstant, expectDashboardDrawn, expectHandoffLanded, expectShowMoreCounts, fieldsPastTheirEntry, focusedNodeFacts, focusedRowFacts, handoffFieldsOf, handoffFoldControl, handoffLineOf, historyDayOf, historyDaysNotOpen, historyEntries, historyHeading, historyItem, historyNextPage, historyPanel, historyRuns, historyShowMore, historyShowMoreState, holdBodiesReads, isOlderPageRead, isReadMarkRead, newestHistoryEntry, olderPageAnswered, primarySpec, putPlan, putStepExperiment, referencesTo, rowFacts, runValuesUnread, seededHistoryEntry, stepRun, stepTask, taskRuns, watchStepsReads, whollyInHistoryView } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
@@ -195,6 +61,7 @@ import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
+import { readsMarks, writesMark } from "./mark-requests";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -203,15 +70,7 @@ import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
-import {
-  type Browser,
-  type BrowserContext,
-  expect,
-  type Locator,
-  type Page,
-  type Response,
-  test,
-} from "./test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, type Response, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -682,8 +541,7 @@ test("the history draws every day open and marks where the reader stopped", asyn
     await putIssueState(issue.key, { last_read_seq: fourth.seq }, { login: "alice" });
     const reread = page.waitForResponse(
       (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/api/v1/me/state"
+        response.request().method() === "GET" && readsMarks("issue")(new URL(response.url()))
     );
     await focusAfterStaleness(page);
     await reread;
@@ -3598,10 +3456,10 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await page.keyboard.press("Escape");
     await expect(keys).toBeHidden();
 
-    const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
-    await putIssueState(seeded.key, {
-      dismissed: [...dismissed, pinnedItemMarker(conversationItemId("message", seeded.message))],
-    });
+    await changePins(seeded.key, (pins) => [
+      ...pins,
+      pinnedItemOf(conversationItemId("message", seeded.message)),
+    ]);
 
     await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
     await expect(marginShell(page), "the turn's address did not open Details").toBeVisible();
@@ -3766,9 +3624,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
       await today.goto(`/issues/${seeded.key}/conversation`);
       const card = today.locator(`[data-turn="message:${seeded.message}"]`);
       const stored = today.waitForResponse(
-        (response) =>
-          response.request().method() === "PUT" &&
-          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`
+        (response) => writesMark("issue", seeded.key)(response.request())
       );
       await card.getByRole("button", { exact: true, name: "Pin" }).click();
       expect((await stored).ok(), "today's page did not store the pin").toBe(true);

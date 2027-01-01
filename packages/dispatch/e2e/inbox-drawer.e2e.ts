@@ -1,51 +1,19 @@
 /** @stack real answers an ask in the drawer */
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  getAsk,
-  getInbox,
-  getIssue,
-  patchIssue,
-  setAgentStreamResponder,
-} from "./api";
+import { createAsk, createComment, createIssue, createProject, getAsk, getInbox, getIssue, patchIssue, setAgentStreamResponder } from "./api";
 import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import {
-  agentRowId,
-  asSession,
-  holdReadMarks,
-  replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  THREAD_SESSION,
-  unreadThreadRows,
-} from "./inbox-threads";
+import { agentRowId, asSession, holdReadMarks, replyRowId, seedAgentThread, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
-import {
-  closeInboxDrawer,
-  detailRead,
-  expectReadWhileHeld,
-  holdIssuePatches,
-  lastEventSeq,
-  logReads,
-  openInboxDrawer,
-  pagePicker,
-  readAnsweredSince,
-  savesEnded,
-  storedValues,
-  watchShown,
-  watchText,
-} from "./pick-writes";
+import { writesMark } from "./mark-requests";
+import { closeInboxDrawer, detailRead, expectReadWhileHeld, holdIssuePatches, lastEventSeq, logReads, openInboxDrawer, pagePicker, readAnsweredSince, savesEnded, storedValues, watchShown, watchText } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { pickInboxField } from "./table-controls";
-import { expect, type Page, type TestInfo, test } from "./test";
+import { expect, type Page, test, type TestInfo } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
@@ -103,7 +71,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
-    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
+    const readMark = answerTo(page, "PATCH", writesMark("thread", thread));
     await page.setViewportSize({ height: 900, width: 673 });
     await page.goto(`/issues/${issueKey}`);
     await openInboxDrawer(page);

@@ -6,32 +6,20 @@ import type { Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  createProjectDocument,
-  patchIssue,
-  userHeaders,
-} from "./api";
+import { createAsk, createIssue, createProject, createProjectDocument, patchIssue, userHeaders } from "./api";
 import { defineRule, selectWords } from "./ask-card";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { control, controlRow, filterPicker } from "./filters";
 import { nextFrames } from "./frames";
 import { paneScroller, selectRow } from "./inbox-pane";
-import {
-  agentRowId,
-  holdReadMarks,
-  seedAgentThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
+import { dismisses } from "./mark-requests";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -627,7 +615,7 @@ test("the Inbox's own keys wait while its Filter panel waits for the panels' scr
     await holdReadMarks(page);
     let dismissed = 0;
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === "/api/v1/me/inbox/dismiss") dismissed += 1;
+      if (dismisses(request)) dismissed += 1;
     });
     await page.goto("/", { waitUntil: "commit" });
     await selectRow(page, thread);

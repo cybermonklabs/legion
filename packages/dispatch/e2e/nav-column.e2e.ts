@@ -44,9 +44,12 @@ function covered(box: Locator): Promise<string[]> {
   });
 }
 
+const PINNED_AGENTS =
+  "/api/v2/me/marks?has=pinned%2Cunread_replies&kind=agent&limit=200&offset=0";
+
 const sections = [
   { label: "Projects", retry: "projects", path: "/api/v1/projects", links: 4 },
-  { label: "Pinned agents", retry: "agents", path: "/api/v1/me/agents/state", links: 2 },
+  { label: "Pinned agents", retry: "agents", path: PINNED_AGENTS, links: 2 },
   { label: "Pinned", retry: "pinned", path: "/api/v1/issues?pinned=true", links: 6 },
 ] as const;
 
@@ -58,9 +61,9 @@ const INBOX_WITH_COLUMN_READS = [
   "/api/v1/issues/OPS-1/summary",
   "/api/v1/issues/WEB-1/summary",
   "/api/v1/issues?pinned=true",
-  "/api/v1/me/agents/state",
   "/api/v1/projects",
   "/api/v2/me/inbox",
+  PINNED_AGENTS,
   "/api/v2/priorities?limit=0",
 ];
 

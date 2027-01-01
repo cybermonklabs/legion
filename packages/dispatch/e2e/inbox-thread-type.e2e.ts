@@ -1,33 +1,11 @@
 /** @stack real a thread row's type is the server's ask_type, and Mark all read by type is a server write */
 import { setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  dismissInbox,
-  getInbox,
-  listMyReplies,
-  patchIssue,
-  requestApproval,
-  reviewArtifact,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, createComment, createIssue, createIssueArtifact, createProject, getInbox, listMyReplies, patchIssue, patchMarks, requestApproval, reviewArtifact, withOpenedAsk } from "./api";
 import { controlRow } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { typeFilterCount } from "./inbox-filter";
 import { decisionBlock } from "./inbox-reading-pane";
-import {
-  agentRowId,
-  asSession,
-  replyRowId,
-  seedAgentThread,
-  seedAskThread,
-  seedCommentThread,
-  seedMessageThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, asSession, replyRowId, seedAgentThread, seedAskThread, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
 import { bandHeadings } from "./inbox-view";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -174,11 +152,11 @@ test("the Type filter groups comment, message and agent rows as Threads without 
       }
     }
 
-    const dismissed = await dismissInbox({
-      dismiss_through: new Date().toISOString(),
-      kind: ["reply", "agent"],
+    const dismissed = await patchMarks({
+      filter: { kind: ["reply", "agent"] },
+      set: { dismissed_through: new Date().toISOString() },
     });
-    expect(dismissed.dismissed).toBe(6);
+    expect(dismissed.updated).toBe(6);
     await page.goto("/?show=dismissed&group=type");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(6);
     await expectEachType(page, seeded, "the Dismissed view", false);

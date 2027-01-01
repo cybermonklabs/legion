@@ -2,30 +2,12 @@
  *  reopen, and the page reads its Inbox back live */
 import { inboxThreadRow } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  dismissInbox,
-  getAsk,
-  listComments,
-  listMyReplies,
-  patchIssue,
-} from "./api";
+import { createAsk, createComment, createIssue, createProject, getAsk, listComments, listMyReplies, patchIssue, patchMarks } from "./api";
 import { row } from "./dismissed-view";
 import { holdFirstRequest } from "./editor";
 import { frameAndTask, tabWalk } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
-import {
-  inboxList,
-  inboxPane,
-  paneScroller,
-  readingView,
-  readingViewOf,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
+import { inboxList, inboxPane, paneScroller, readingView, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { inboxRead } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -58,9 +40,8 @@ async function dismissElsewhere(thread: string): Promise<void> {
   if (listed === undefined || listed.kind === "agent") {
     throw new Error(`alice's Inbox does not list the comment thread ${thread}`);
   }
-  await dismissInbox({
-    seen_replies: { [replyRowId(thread)]: { version: listed.version } },
-    threads: [replyRowId(thread)],
+  await patchMarks({
+    items: [{ dismissed: true, id: thread, kind: "thread", version: listed.version }],
   });
 }
 

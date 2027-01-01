@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
+import type { PageOfMarkV2 } from "@legion/contracts/dispatch-api-v2";
 
+import { issueStateOf } from "../../../api/client";
 import type { EventPages } from "../../../api/event-feed";
 import type {
   CommentWithTrees,
@@ -24,8 +26,12 @@ const SECOND_KEY = "PDFD720CB-2";
 const EVENTS = eventsBody as unknown as DispatchEvent[];
 const EVENTS_PAST_200 = eventsPast200Body as unknown as DispatchEvent[];
 const REPLIES = repliesUnreadBody as unknown as MyRepliesResponse;
-const STATE = meStateBody as unknown as UserState;
-const FRESH_STATE = meStateFreshBody as unknown as UserState;
+const STATE = stateOf(meStateBody as PageOfMarkV2);
+const FRESH_STATE = stateOf(meStateFreshBody as PageOfMarkV2);
+
+function stateOf({ items }: PageOfMarkV2): UserState {
+  return Object.fromEntries((items ?? []).map((mark) => [mark.id, issueStateOf(mark)]));
+}
 
 function page(events: readonly DispatchEvent[]): EventPages {
   return { pageParams: [null], pages: [[...events]] };

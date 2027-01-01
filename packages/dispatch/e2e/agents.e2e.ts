@@ -2,41 +2,8 @@
  *  reload; needs a session reply delivered live */
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
-import {
-  agentFilter,
-  agentGroupToggle,
-  agentRow,
-  BROADCAST_REFUSED,
-  broadcastSends,
-  type FakeSession,
-  getSentMessages,
-  isBroadcastInput,
-  openAgentFilter,
-  openAgentFilters,
-  pickAgentFilter,
-  postedBroadcasts,
-  QUEUED,
-  refuseBroadcasts,
-  setLiveSessions,
-  setSessionLive,
-  setSessionRecord,
-  shownAgentRows,
-  toggleAgentGroup,
-} from "./agents";
-import {
-  createAgentMessage,
-  createAsk,
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  disconnectLiveSockets,
-  getAgentStates,
-  listAgentMessages,
-  putAgentState,
-  queuedEnvelopesOf,
-  replyToMessageDelivery,
-} from "./api";
+import { agentFilter, agentGroupToggle, agentRow, BROADCAST_REFUSED, broadcastSends, type FakeSession, getSentMessages, isBroadcastInput, openAgentFilter, openAgentFilters, pickAgentFilter, postedBroadcasts, QUEUED, refuseBroadcasts, setLiveSessions, setSessionLive, setSessionRecord, shownAgentRows, toggleAgentGroup } from "./agents";
+import { createAgentMessage, createAsk, createComment, createIssue, createMessage, createProject, disconnectLiveSockets, getAgentStates, listAgentMessages, putAgentState, queuedEnvelopesOf, replyToMessageDelivery } from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
 import { coveredPresses, pressFaults } from "./design-audits";
@@ -46,6 +13,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { markFields, writesMark } from "./mark-requests";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
@@ -436,13 +404,11 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
     const clearButton = plannerCard.getByRole("button", { name: "Clear conversation" });
     const saved = page.waitForResponse(
       (response) =>
-        response.request().method() === "PUT" &&
-        response.url().endsWith(`/api/v1/me/agents/${planner.session_id}/state`) &&
-        response.ok()
+        writesMark("agent", planner.session_id)(response.request()) && response.ok()
     );
     await clearButton.click();
-    const state = (await (await saved).json()) as { cleared_before: string };
-    expect(Date.parse(state.cleared_before)).toBeLessThanOrEqual(Date.now());
+    const cleared = String(markFields((await saved).request()).cleared_before);
+    expect(Date.parse(cleared)).toBeLessThanOrEqual(Date.now());
     await expect(conversation).toHaveCount(0);
     await expect(clearButton).toHaveCount(0);
     await expect(plannerCard.getByText(/^Cleared/)).toContainText("just now");
@@ -613,13 +579,9 @@ test("opening a row marks read the newer of two replies written in one milliseco
     const plannerCard = page
       .locator("article")
       .filter({ has: page.getByRole("heading", { level: 2, name: "Planner" }) });
-    const marked = page.waitForRequest(
-      (request) =>
-        request.method() === "PUT" &&
-        request.url().endsWith(`/api/v1/me/agents/${planner.session_id}/state`)
-    );
+    const marked = page.waitForRequest(writesMark("agent", planner.session_id));
     await plannerCard.getByRole("button", { name: "New replies 2 from Planner" }).click();
-    expect((await marked).postDataJSON()).toEqual({ read_through: replyB });
+    expect(markFields(await marked)).toEqual({ read_through: replyB });
     await expect(
       plannerCard.getByRole("list", { name: "Conversation with Planner" })
     ).toContainText("Answer B");

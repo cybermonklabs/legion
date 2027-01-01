@@ -3,45 +3,22 @@
  *  page */
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  dismissInbox,
-  patchIssue,
-} from "./api";
+import { createAsk, createComment, createIssue, createProject, dismissThreadsOn, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { barAction, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
-import {
-  DONE,
-  inboxList,
-  inboxPane,
-  paneScroller,
-  readingView,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
-import {
-  asSession,
-  COMPACT_VIEWPORT_WIDTH,
-  replyRowId,
-  seedBulkReplyThreads,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { DONE, inboxList, inboxPane, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
+import { asSession, COMPACT_VIEWPORT_WIDTH, replyRowId, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
+import { dismissedRows, dismisses, routeMarkWrites, writesMark } from "./mark-requests";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
-const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-const SNOOZE_PATH = /^\/api\/v2\/me\/marks\/ask\/([^/]+)$/;
 
 async function inboxPage(
   context: BrowserContext,
@@ -114,22 +91,17 @@ async function barCount(page: Page): Promise<number | null> {
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
+    if (dismisses(request)) posted.push(request);
   });
   return posted;
 }
 
 async function namedByPress(page: Page, press: () => Promise<void>): Promise<string[]> {
-  const sent = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH
-  );
+  const sent = page.waitForRequest(dismisses);
   await press();
   const request = await sent;
   await (await request.response())?.finished();
-  const body: { threads?: string[] } = request.postDataJSON();
-  return body.threads ?? [];
+  return Object.keys(dismissedRows(request));
 }
 
 function scrollPositions(page: Page): Promise<{ list: number; window: number }> {
@@ -311,8 +283,11 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
 
 function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
   return posted.map((request) => {
-    const body: { restore?: boolean; threads?: string[] } = request.postDataJSON();
-    return { restore: body.restore === true, threads: [...(body.threads ?? [])].sort() };
+    const sent = dismissedRows(request);
+    return {
+      restore: Object.values(sent).every(({ dismissed }) => dismissed === false),
+      threads: Object.keys(sent).sort(),
+    };
   });
 }
 
@@ -387,8 +362,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect(band).toEqual([asks[2], asks[1], amid, asks[0]]);
     const snoozed: string[] = [];
     page.on("request", (request) => {
-      const ask = SNOOZE_PATH.exec(new URL(request.url()).pathname)?.[1];
-      if (request.method() === "PATCH" && ask !== undefined) snoozed.push(ask);
+      if (writesMark("ask")(request)) snoozed.push(...writtenIds(request));
     });
     await mark(page, band[0] ?? "").click();
     await mark(page, band[3] ?? "").click({ modifiers: ["Shift"] });
@@ -654,7 +628,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await seedBulkReplyThreads({ count: 4, issueKey: backup.key, prefix: "Backup" });
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
-    await page.route("**/api/v2/me/marks/ask/*", () => undefined);
+    await routeMarkWrites(page, writesMark("ask"), () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
     await inboxList(page)
@@ -1729,7 +1703,7 @@ test("beside the reading column, j from the focused selected row that the Dismis
   expect(blockId).toBeTruthy();
   await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
   expect(
-    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key })).dismissed
+    await dismissThreadsOn(issue.key)
   ).toBe(1);
   await Promise.all(
     Array.from({ length: 40 }, (_, at) =>
@@ -1737,7 +1711,7 @@ test("beside the reading column, j from the focused selected row that the Dismis
     )
   );
   expect(
-    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: bulk.key })).dismissed
+    await dismissThreadsOn(bulk.key)
   ).toBe(40);
 
   const reader = await asUser(browser, "alice");
@@ -1853,7 +1827,7 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
   expect(blockId).toBeTruthy();
   await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
   expect(
-    (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key })).dismissed
+    await dismissThreadsOn(issue.key)
   ).toBe(1);
 
   const reader = await asUser(browser, "alice");

@@ -7,6 +7,12 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type {
+  AgentMarkV2Input,
+  IssueMarkV2Input,
+  MarkV2,
+  PinnedItemV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
@@ -584,26 +590,34 @@ export function listMyReplies(
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/threads/{id}/read",
-    { body: { read_through: readThrough }, params: { id: threadId } },
-    options
-  );
+  return patchMarks({ items: [{ id: threadId, kind: "thread", read_through: readThrough }] }, options);
 }
 
-export function dismissInbox(
-  body: Body<"/api/v1/me/inbox/dismiss", "post">,
+export function patchMarks(body: Body<"/api/v2/me/marks", "patch">, options: ApiOptions = {}) {
+  return patch("/api/v2/me/marks", { body }, options);
+}
+
+async function marksOfKind(
+  kind: MarkV2["kind"],
+  query: Omit<Query<"/api/v2/me/marks", "get">, "kind" | "limit"> = {},
   options: ApiOptions = {}
-) {
-  return post("/api/v1/me/inbox/dismiss", { body }, options);
+): Promise<Readonly<Record<string, MarkV2>>> {
+  const { items, total } = await get(
+    "/api/v2/me/marks",
+    { query: { ...query, kind, limit: 200 } },
+    options
+  );
+  if (total > 200) throw new Error(`${total} ${kind} marks are more than one page`);
+  return Object.fromEntries((items ?? []).map((mark) => [mark.id, mark]));
+}
+
+export async function dismissThreadsOn(issue: string, options: ApiOptions = {}): Promise<number> {
+  const set = { dismissed_through: new Date().toISOString() };
+  return (await patchMarks({ filter: { issue }, set }, options)).updated;
 }
 
 export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
-  return patch(
-    "/api/v2/me/marks/{kind}/{id}",
-    { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
-    options
-  );
+  return patchMarks({ items: [{ id, kind: "ask", snoozed_until: snoozedUntil }] }, options);
 }
 
 export function listAgents(options: ApiOptions = {}) {
@@ -1294,34 +1308,41 @@ export function putIssueRoleHolders(
 
 export function putAgentState(
   sessionID: string,
-  input: Body<"/api/v1/me/agents/{session_id}/state", "put">,
+  input: AgentMarkV2Input,
   options: ApiOptions = {}
 ) {
-  return put(
-    "/api/v1/me/agents/{session_id}/state",
-    { body: input, params: { session_id: sessionID } },
-    options
-  );
+  return patchMarks({ items: [{ ...input, id: sessionID, kind: "agent" }] }, options);
 }
 
 export function getAgentStates(options: ApiOptions = {}) {
-  return get("/api/v1/me/agents/state", {}, options);
+  return marksOfKind("agent", {}, options);
 }
 
 export function putDocumentRead(id: string, version: number, options: ApiOptions = {}) {
-  return put("/api/v1/me/documents/{id}/read", { body: { version }, params: { id } }, options);
+  return patchMarks({ items: [{ id, kind: "artifact", read_version: version }] }, options);
 }
 
-export function putIssueState(
-  key: string,
-  input: Body<"/api/v1/me/issues/{key}/state", "put">,
-  options: ApiOptions = {}
-) {
-  return put("/api/v1/me/issues/{key}/state", { body: input, params: { key } }, options);
+export function putIssueState(key: string, input: IssueMarkV2Input, options: ApiOptions = {}) {
+  return patchMarks({ items: [{ ...input, id: key, kind: "issue" }] }, options);
 }
 
 export function getMyState(login = "alice") {
-  return get("/api/v1/me/state", {}, { login });
+  return marksOfKind("issue", {}, { login });
+}
+
+export async function getAgreements(answerEventIds: readonly number[]): Promise<MarkV2[]> {
+  return Object.values(await marksOfKind("answer", { ids: answerEventIds.join(",") }));
+}
+
+/** Pins are written whole, one over the write number that the mark holds. */
+export async function changePins(
+  key: string,
+  change: (held: readonly PinnedItemV2[]) => PinnedItemV2[],
+  options: ApiOptions = {}
+) {
+  const held = (await getMyState(options.login ?? "alice"))[key];
+  const pins = { pinned_items: change(held?.pinned_items ?? []), seq: (held?.seq ?? 0) + 1 };
+  return putIssueState(key, pins, options);
 }
 
 export function disconnectLiveSockets(options: ApiOptions = {}) {

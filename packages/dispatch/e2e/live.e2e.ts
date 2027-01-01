@@ -3,18 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import {
-  createAsk,
-  createIssue,
-  createMessage,
-  createProject,
-  disconnectLiveSockets,
-  getIssue,
-  patchIssue,
-  putArchitectureSource,
-  putIssueState,
-  resolveAsk,
-} from "./api";
+import { createAsk, createIssue, createMessage, createProject, disconnectLiveSockets, getIssue, getMyState, patchIssue, putArchitectureSource, putIssueState, resolveAsk } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
@@ -310,11 +299,7 @@ test("live: new events on the open issue appear in Conversation and mark it read
     .poll(
       async () => {
         await page.clock.runFor(DWELL_MS);
-        return page.evaluate(async (key) => {
-          const response = await fetch("/api/v1/me/state");
-          const state = (await response.json()) as Record<string, { last_read_seq: number }>;
-          return state[key]?.last_read_seq ?? 0;
-        }, issue.key);
+        return (await getMyState())[issue.key]?.last_read_seq ?? 0;
       },
       { intervals: [50, 50, 100, 100, 250] }
     )

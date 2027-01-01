@@ -9,17 +9,8 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { untilRoutesSeeRequests } from "./held-press";
-import {
-  agentRowId,
-  holdReadMarks,
-  OTHER_SESSION,
-  replyRowId,
-  seedAgentThread,
-  seedAskThread,
-  seedCommentThread,
-  seedMessageThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { agentRowId, holdReadMarks, OTHER_SESSION, replyRowId, seedAgentThread, seedAskThread, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
+import { writesMark } from "./mark-requests";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PRIORITY = 3;
@@ -203,12 +194,7 @@ function watchSends(page: Page): () => number {
 function watchReadMarks(page: Page, threadId: string): () => number {
   let marks = 0;
   page.on("request", (request) => {
-    if (
-      request.method() !== "GET" &&
-      new URL(request.url()).pathname === `/api/v1/me/threads/${threadId}/read`
-    ) {
-      marks += 1;
-    }
+    if (writesMark("thread", threadId)(request)) marks += 1;
   });
   return () => marks;
 }

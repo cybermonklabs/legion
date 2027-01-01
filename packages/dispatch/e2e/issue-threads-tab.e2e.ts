@@ -10,65 +10,26 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createHandoff,
-  createIssue,
-  createMessage,
-  createProject,
-  declineAsk,
-  deleteComment,
-  getComment,
-  getIssueEvents,
-  getMyState,
-  listMyReplies,
-  patchIssue,
-  putIssueState,
-  replyToCommentDelivery,
-  resolveAsk,
-  resolveComment,
-} from "./api";
+import { answerAsk, createAsk, createComment, createHandoff, createIssue, createMessage, createProject, declineAsk, deleteComment, getComment, getIssueEvents, getMyState, listMyReplies, patchIssue, putIssueState, replyToCommentDelivery, resolveAsk, resolveComment } from "./api";
 import { apiPath } from "./api-path";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { threadCard } from "./editor";
-import {
-  control,
-  controlRow,
-  displayChoice,
-  listTrigger,
-  openDisplayMenu,
-  openFilterPanel,
-  rowControls,
-  shutDisplayMenu,
-} from "./filters";
+import { control, controlRow, displayChoice, listTrigger, openDisplayMenu, openFilterPanel, rowControls, shutDisplayMenu } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames, settledScrollTop } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
 import { firstWordPlace, openCardMore } from "./inbox-pane";
-import {
-  asSession,
-  OTHER_SESSION,
-  replyRowId,
-  sessionActor,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { asSession, OTHER_SESSION, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { expectView } from "./issue-views";
+import { markFields, MARKS_ROUTE, writesMark } from "./mark-requests";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { touchDrag } from "./touch";
-import {
-  expectLoadSettled,
-  expectNothingLater,
-  expectQueriesSettled,
-  watchLoad,
-  watchTraffic,
-} from "./traffic";
+import { expectLoadSettled, expectNothingLater, expectQueriesSettled, watchLoad, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -2747,8 +2708,8 @@ test("a reply that a thread's failed read leaves out is not marked read, and whe
     await page.setViewportSize({ height: 900, width: 1440 });
     const marks: string[] = [];
     page.on("request", (request) => {
-      if (request.method() === "PUT" && request.url().endsWith(`/me/threads/${root.id}/read`)) {
-        marks.push(request.postDataJSON().read_through);
+      if (writesMark("thread", root.id)(request)) {
+        marks.push(String(markFields(request).read_through));
       }
     });
     await page.goto(threadsAt(issue.key, root.id));
@@ -2868,8 +2829,9 @@ test("away from the top of the list, Jump to latest counts the threads since the
     ] as const) {
       await page.setViewportSize({ height, width });
       const held: Route[] = [];
-      const readMark = `**/api/v1/me/issues/${issue.key}/state`;
-      if (width === 1440) await page.route(readMark, (route) => void held.push(route));
+      const holdReadMark = (route: Route) =>
+        writesMark("issue", issue.key)(route.request()) ? void held.push(route) : route.fallback();
+      if (width === 1440) await page.route(MARKS_ROUTE, holdReadMark);
       await page.goto(threadsAt(issue.key));
       await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
       await expect(jumpTo).toHaveCount(0);
@@ -2880,7 +2842,7 @@ test("away from the top of the list, Jump to latest counts the threads since the
       await expect(jumpTo).toBeInViewport({ ratio: 1 });
       await picture(page, testInfo, `threads-jump-${width}.png`);
       if (width === 1440) {
-        await page.unroute(readMark);
+        await page.unroute(MARKS_ROUTE, holdReadMark);
         await Promise.all(held.map((route) => route.continue()));
       }
       await jumpTo.click();
@@ -2920,9 +2882,7 @@ test("sorted by Type, the newest thread's row a pixel inside the list's lower ed
     await page.setViewportSize({ height: 900, width: 1440 });
     const marks: string[] = [];
     page.on("request", (request) => {
-      if (request.method() === "PUT" && request.url().endsWith(`/me/issues/${issue.key}/state`)) {
-        marks.push(request.postData() ?? "");
-      }
+      if (writesMark("issue", issue.key)(request)) marks.push(request.postData() ?? "");
     });
     await page.goto(`${threadsAt(issue.key)}&sort=type`);
     const rows = list(page).locator("[data-inbox-row]");
@@ -3909,10 +3869,8 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const pinStored = () =>
       page.waitForResponse(
         (response) =>
-          response.request().method() === "PUT" &&
-          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state` &&
-          (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
-            undefined
+          writesMark("issue", seeded.key)(response.request()) &&
+          "pinned_items" in markFields(response.request())
       );
     const pinIn = async (path: string, askId?: string) => {
       await page.goto(path);

@@ -2,7 +2,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type { Request, Response } from "@playwright/test";
 
 import type { MyRepliesResponse } from "../web/src/api/types";
-import { dismissInbox, listMyReplies } from "./api";
+import { dismissThreadsOn, listMyReplies } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 export async function seedDismissedThreads({
@@ -19,10 +19,7 @@ export async function seedDismissedThreads({
   prefix: string;
 }): Promise<void> {
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
-  const { dismissed } = await dismissInbox(
-    { dismiss_through: new Date().toISOString(), issue: issueKey },
-    { login }
-  );
+  const dismissed = await dismissThreadsOn(issueKey, { login });
   if (dismissed !== count) {
     throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
   }

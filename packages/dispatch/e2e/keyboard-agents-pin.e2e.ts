@@ -1,17 +1,7 @@
 /** @stack real sends, uploads and read marks in flight across the pin */
-import {
-  agentRow,
-  type FakeSession,
-  issueOption,
-  openAgents,
-  pickAgentFilter,
-  plannerSession,
-  reviewerSession,
-  seedAgents,
-  setLiveSessions,
-  shownAgentRows,
-} from "./agents";
-import { createAgentMessage, createMessage, replyToMessageDelivery } from "./api";
+import { agentRow, type FakeSession, issueOption, openAgents, pickAgentFilter, plannerSession, reviewerSession, seedAgents, setLiveSessions, shownAgentRows } from "./agents";
+import { createAgentMessage, createMessage, getAgentStates, replyToMessageDelivery } from "./api";
+import { writesMark } from "./mark-requests";
 import { holdPosts, MESSAGE_REFUSED, pasteFile, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -443,8 +433,7 @@ test.describe("agents page pins", () => {
       const page = await context.newPage();
       const readMarks: string[] = [];
       page.on("request", (request) => {
-        const path = new URL(request.url()).pathname;
-        if (request.method() === "PUT" && path === `/api/v1/me/agents/${stale.session_id}/state`) {
+        if (writesMark("agent", stale.session_id)(request)) {
           readMarks.push(request.postData() ?? "");
         }
       });
@@ -453,8 +442,7 @@ test.describe("agents page pins", () => {
       const staleRow = agentRow(page, stale.session_id);
       const conversation = staleRow.getByRole("list", { name: "Conversation with Stale" });
       const unread = async () =>
-        (await (await page.request.get("/api/v1/me/agents/state")).json())[stale.session_id]
-          ?.unread_replies ?? 0;
+        (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
 
       await staleRow.getByRole("button", { exact: true, name: "Stale" }).click();
       await expect(conversation).toContainText("First answer");
@@ -476,7 +464,7 @@ test.describe("agents page pins", () => {
       await refetched;
       await expect.poll(unread).toBe(1);
       await page.clock.runFor(DWELL_MS * 2);
-      await page.evaluate(() => fetch("/api/v1/me/agents/state").then(({ status }) => status));
+      await page.evaluate(() => fetch("/api/v2/me/marks?kind=agent").then(({ status }) => status));
       expect(readMarks).toHaveLength(marked);
       expect(await unread()).toBe(1);
 
@@ -511,8 +499,7 @@ test.describe("agents page pins", () => {
       await openAgents(page);
       const staleRow = agentRow(page, stale.session_id);
       const unread = async () =>
-        (await (await page.request.get("/api/v1/me/agents/state")).json())[stale.session_id]
-          ?.unread_replies ?? 0;
+        (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
 
       await staleRow.getByRole("button", { exact: true, name: "Stale" }).click();
       await expect(staleRow.getByRole("textbox", { name: "Comment" })).toBeVisible();
@@ -522,7 +509,7 @@ test.describe("agents page pins", () => {
 
       const marks: string[] = [];
       page.on("request", (request) => {
-        if (request.method() === "PUT" && request.url().endsWith("/stale-session/state")) {
+        if (writesMark("agent", stale.session_id)(request)) {
           marks.push(request.postData() ?? "");
         }
       });
@@ -537,7 +524,7 @@ test.describe("agents page pins", () => {
       );
       await expect(staleRow.getByText("Yes, here")).toBeAttached();
       await page.clock.runFor(DWELL_MS * 2);
-      await page.evaluate(() => fetch("/api/v1/me/agents/state").then(({ status }) => status));
+      await page.evaluate(() => fetch("/api/v2/me/marks?kind=agent").then(({ status }) => status));
       expect(marks).toEqual([]);
       expect(await unread()).toBe(1);
 

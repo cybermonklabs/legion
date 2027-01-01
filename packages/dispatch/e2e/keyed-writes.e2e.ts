@@ -7,43 +7,12 @@ import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
-import {
-  baseUrl,
-  createAsk,
-  createIssue,
-  createMessage,
-  createProject,
-  devSignInPath,
-  editArtifact,
-  getArtifact,
-  getAsk,
-  getIssue,
-  getIssueEvents,
-  getMyState,
-  latestVersion,
-  patchIssue,
-  requestApproval,
-  slowWrites,
-  userHeaders,
-  withOpenedAsk,
-} from "./api";
+import { baseUrl, createAsk, createIssue, createMessage, createProject, devSignInPath, editArtifact, getArtifact, getAsk, getIssue, getIssueEvents, getMyState, latestVersion, patchIssue, requestApproval, slowWrites, userHeaders, withOpenedAsk } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { askControls, inboxPane, selectRow } from "./inbox-pane";
-import {
-  cutFirstAnswerBody,
-  dropFirstAnswer,
-  keptAges,
-  keptWrites,
-  outage,
-  pendingWrites,
-  recordUploadAttempts,
-  replayed,
-  runClockUntil,
-  watchAnswers,
-  watchRoutedAnswers,
-  watchWrites,
-} from "./keyed-writes";
+import { cutFirstAnswerBody, dropFirstAnswer, keptAges, keptWrites, outage, pendingWrites, recordUploadAttempts, replayed, runClockUntil, watchAnswers, watchRoutedAnswers, watchWrites } from "./keyed-writes";
+import { MARKS_ROUTE, writesMark } from "./mark-requests";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
@@ -1332,7 +1301,7 @@ test("a pin on a turn pressed during an outage survives a reload and lands once 
   try {
     const page = await alice.newPage();
     page.on("dialog", (dialog) => void dialog.accept());
-    const network = await outage(page, "**/api/v1/me/issues/*/state", "PUT");
+    const network = await outage(page, MARKS_ROUTE, "PATCH");
     await page.goto(`/issues/${issue.key}/conversation`);
     await page
       .getByRole("list", { name: "Conversation turns" })
@@ -1342,12 +1311,12 @@ test("a pin on a turn pressed during an outage survives a reload and lands once 
       .click();
     await expect(pendingWrites(page)).toBeVisible();
     await expect.poll(() => keptWrites(page)).toBe(1);
-    expect((await getMyState())[issue.key]?.dismissed ?? []).toEqual([]);
+    expect((await getMyState())[issue.key]?.pinned_items ?? []).toEqual([]);
 
     await page.reload();
     network.end();
     await expect
-      .poll(async () => (await getMyState())[issue.key]?.dismissed ?? [], { timeout: 30_000 })
+      .poll(async () => (await getMyState())[issue.key]?.pinned_items ?? [], { timeout: 30_000 })
       .toHaveLength(1);
     await expect(pendingWrites(page)).toHaveCount(0);
     await expect.poll(() => keptWrites(page)).toBe(0);
@@ -1366,8 +1335,8 @@ test("the issue header's pin pressed during an outage survives a reload and land
   try {
     const page = await alice.newPage();
     page.on("dialog", (dialog) => void dialog.accept());
-    const puts = watchWrites(page, "PUT", `/api/v1/me/issues/${issue.key}/state`);
-    const network = await outage(page, "**/api/v1/me/issues/*/state", "PUT");
+    const puts = watchWrites(page, "PATCH", writesMark("issue", issue.key));
+    const network = await outage(page, MARKS_ROUTE, "PATCH");
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("button", { name: "Pin issue" }).click();
     await expect(pendingWrites(page)).toBeVisible();
@@ -1383,7 +1352,9 @@ test("the issue header's pin pressed during an outage survives a reload and land
     await expect(pendingWrites(page)).toHaveCount(0);
     await expect.poll(() => keptWrites(page)).toBe(0);
     expect(puts.length).toBeGreaterThanOrEqual(2);
-    for (const put of puts) expect(put.input).toEqual({ pinned: true });
+    for (const put of puts) {
+      expect(put.input).toEqual({ items: [{ id: issue.key, kind: "issue", pinned: true }] });
+    }
   } finally {
     await alice.close();
   }

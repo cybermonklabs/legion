@@ -4,29 +4,13 @@ import { writeFile } from "node:fs/promises";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import {
-  baseUrl,
-  createComment,
-  createIssue,
-  createProject,
-  disconnectLiveSockets,
-  getComment,
-  getIssue,
-  listMyReplies,
-  putProjectAccessPerson,
-  userHeaders,
-} from "./api";
-import {
-  asSession,
-  replyRowId,
-  seedCommentThread,
-  seedMessageThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { baseUrl, createComment, createIssue, createProject, disconnectLiveSockets, getComment, getIssue, listMyReplies, putProjectAccessPerson, userHeaders } from "./api";
+import { asSession, replyRowId, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
+import { writesMark } from "./mark-requests";
 import { sql } from "./psql";
 import { type APIResponse, expect, type Request, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -202,11 +186,9 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       let inboxRead: { status: number; url: string } | undefined;
       let unreadRead: { body: unknown; status: number; url: string } | undefined;
       if (inbox !== undefined) {
-        const marked = inbox.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === `/api/v1/me/threads/${thread}/read` &&
-            response.request().method() === "PUT"
-        );
+        const marked = inbox.waitForResponse((response) =>
+      writesMark("thread", thread)(response.request())
+    );
         const refreshed = dashboard.waitForResponse((response) => {
           const url = new URL(response.url());
           return (
@@ -401,10 +383,8 @@ test("One press sends the reply below a Dashboard thread that Inbox marked read"
     await editor(lower).fill("Ship the canary.");
     await editor(upper).fill("Keep the rollback ready.");
 
-    const marked = inbox.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/api/v1/me/threads/${upper}/read` &&
-        response.request().method() === "PUT"
+    const marked = inbox.waitForResponse((response) =>
+      writesMark("thread", upper)(response.request())
     );
     await inbox.bringToFront();
     await inbox.goto(`/?item=${encodeURIComponent(replyRowId(upper))}`);

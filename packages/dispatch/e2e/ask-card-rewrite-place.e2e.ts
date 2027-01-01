@@ -2,36 +2,12 @@
 
 import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
-import {
-  askNow,
-  asTester,
-  BLOCK,
-  badgeOf,
-  DEFINING_PARAGRAPH,
-  FIRST_LINE,
-  fixtureQuestion,
-  keptRewrite,
-  OPTIONS,
-  openSurface,
-  PICTURE_LINE,
-  PROJECT,
-  REF_LINE,
-  RUN_LINK,
-  rewriteRule,
-  rewriteText,
-  type Seeded,
-  seedProject,
-  seedSurface,
-} from "./ask-card";
-import {
-  type HeightMotion,
-  heightTransitionFrames,
-  movementWithHeightTransition,
-  observeAskHeight,
-} from "./ask-card-height";
+import { askNow, asTester, badgeOf, BLOCK, DEFINING_PARAGRAPH, FIRST_LINE, fixtureQuestion, keptRewrite, openSurface, OPTIONS, PICTURE_LINE, PROJECT, REF_LINE, rewriteRule, rewriteText, RUN_LINK, type Seeded, seedProject, seedSurface } from "./ask-card";
+import { type HeightMotion, heightTransitionFrames, movementWithHeightTransition, observeAskHeight } from "./ask-card-height";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
+import { markFields, writesMark } from "./mark-requests";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
@@ -2298,7 +2274,6 @@ for (const { action, place, fits } of [
     const page = await alice.newPage();
     let beforeReload: MountedRewriteFrame[] | undefined;
     try {
-      const readPath = `/api/v1/me/documents/${seeded.artifactId}/read`;
       const readNotice = page
         .getByRole("status")
         .filter({ hasText: /^Changed since you last read/ });
@@ -2309,9 +2284,8 @@ for (const { action, place, fits } of [
           ? undefined
           : page.waitForResponse(
               (response) =>
-                response.request().method() === "PUT" &&
-                new URL(response.url()).pathname === readPath &&
-                response.request().postDataJSON().version === openingVersion
+                writesMark("artifact", seeded.artifactId)(response.request()) &&
+                markFields(response.request()).read_version === openingVersion
             );
       const [opened, markedOpening] = await Promise.all([
         openPlace(page, place, seeded, paneItem),
@@ -2319,7 +2293,7 @@ for (const { action, place, fits } of [
       ]);
       if (markedOpening) {
         expect(markedOpening.ok(), "the opening read mark completed").toBe(true);
-        expect(await markedOpening.json()).toMatchObject({ version: openingVersion });
+        expect(await markedOpening.json()).toEqual({ updated: 1 });
       }
       await page.setViewportSize({ ...BLOCK_VIEWPORT, height: fits ? 1_800 : 1_400 });
       const frame = page.locator(mountedBlock(place));

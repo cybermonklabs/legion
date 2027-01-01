@@ -5,40 +5,13 @@
 import { inboxThreadRow } from "@legion/contracts";
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  dismissInbox,
-  listMyReplies,
-  replyToMessageDelivery,
-  requestApproval,
-  withOpenedAsk,
-} from "./api";
+import { createAsk, createComment, createIssue, createProject, listMyReplies, patchMarks, replyToMessageDelivery, requestApproval, withOpenedAsk } from "./api";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
-import {
-  backToList,
-  headControls,
-  inboxList,
-  inboxPane,
-  listScrollTop,
-  paneScroller,
-  readingViewOf,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
-import {
-  agentRowId,
-  asSession,
-  replyRowId,
-  seedAgentThread,
-  seedCommentThread,
-  sessionActor,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { backToList, headControls, inboxList, inboxPane, listScrollTop, paneScroller, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
+import { agentRowId, asSession, replyRowId, seedAgentThread, seedCommentThread, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { dismisses } from "./mark-requests";
 import { inboxAnswerAsks, inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -47,14 +20,11 @@ import { type BrowserContext, expect, type Locator, type Page, type Request, tes
 import { isLiveSocket } from "./traffic";
 import { asUser } from "./users";
 
-const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];
   page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
+    if (dismisses(request)) posted.push(request);
   });
   return posted;
 }
@@ -514,9 +484,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     if (otherRow === undefined || otherRow.kind === "agent") {
       throw new Error(`alice's Inbox does not list the comment thread ${other}`);
     }
-    await dismissInbox({
-      seen_replies: { [replyRowId(other)]: { version: otherRow.version } },
-      threads: [replyRowId(other)],
+    await patchMarks({
+      items: [{ dismissed: true, id: other, kind: "thread", version: otherRow.version }],
     });
     await expect(row(page, replyRowId(other))).toHaveCount(0);
     await frameAndTask(page);

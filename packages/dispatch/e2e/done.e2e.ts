@@ -4,39 +4,13 @@ import type { Frame } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
 import { coveredPresses } from "./design-audits";
-import {
-  answerEvents,
-  type DoneItems,
-  HOLD,
-  type Mark,
-  marksOn,
-  PROXY_SESSION,
-  SHIP,
-  seedCensus,
-  seedDoneItems,
-  seedDoneMembers,
-} from "./done-seed";
+import { answerEvents, type DoneItems, HOLD, type Mark, marksOn, PROXY_SESSION, seedCensus, seedDoneItems, seedDoneMembers, SHIP } from "./done-seed";
 import { blankPlaces, withFontlessPage } from "./fontless";
-import {
-  closeAssigneeFilter,
-  hidePhoneOptions,
-  openAssigneeFilter,
-  pickAssignee,
-  searchInbox,
-  showPhoneOptions,
-} from "./inbox-filter";
-import {
-  backToList,
-  centreRow,
-  inboxList,
-  inboxPane,
-  listScrollTop,
-  paneScroller,
-  readingView,
-  selectRow,
-} from "./inbox-pane";
+import { closeAssigneeFilter, hidePhoneOptions, openAssigneeFilter, pickAssignee, searchInbox, showPhoneOptions } from "./inbox-filter";
+import { backToList, centreRow, inboxList, inboxPane, listScrollTop, paneScroller, readingView, selectRow } from "./inbox-pane";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
+import { readsMarks } from "./mark-requests";
 import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
@@ -266,7 +240,8 @@ async function saveChange(card: Locator, label: string): Promise<void> {
 }
 
 async function expectMarks(askId: string, want: readonly Mark[], message: string): Promise<void> {
-  await expect.poll(() => marksOn(askId), { message }).toEqual(want);
+  const named = want.map(({ event }) => event);
+  await expect.poll(() => marksOn(askId, named), { message }).toEqual(want);
 }
 
 // SLOW(>=2s): seven answered asks (one through a settled spec), two personal tokens, a dismissed
@@ -494,7 +469,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     ).toHaveAttribute("aria-pressed", "true");
     await expectMarks(
       seed.browser,
-      [{ change: null, current: true, event: browserEvent }],
+      [{ current: true, event: browserEvent }],
       `${at}: the browser answer: the agree route returns the mark on that answer's event_id`
     );
     await page.reload();
@@ -532,7 +507,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     ).toHaveAttribute("aria-pressed", "true");
     await expectMarks(
       seed.browser,
-      [{ change: null, current: true, event: browserEvent }],
+      [{ current: true, event: browserEvent }],
       `${at}: the browser answer: the a key's mark is on that answer's event_id`
     );
 
@@ -548,7 +523,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     ).toHaveAttribute("aria-pressed", "true");
     await expectMarks(
       seed.proxy,
-      [{ change: null, current: true, event: proxyEvent }],
+      [{ current: true, event: proxyEvent }],
       `${at}: the approve-token answer: the route returns the mark on that answer's event_id`
     );
     const beforeAgree = walkedRows.get(page) ?? [];
@@ -593,7 +568,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     ).toHaveCount(0);
 
     await page.route(
-      (url) => url.pathname === "/api/v1/me/agreements",
+      readsMarks("answer"),
       (route) => route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
     );
     await page.reload();
@@ -644,8 +619,7 @@ async function changeAndKeepPlace(
   ).toHaveAttribute("aria-pressed", "false");
   const marksRead = page.waitForResponse(
     (response) =>
-      response.request().method() === "GET" &&
-      new URL(response.url()).pathname === "/api/v1/me/agreements"
+      response.request().method() === "GET" && readsMarks("answer")(new URL(response.url()))
   );
   await page.reload();
   await showDoneRow(page, askId);
@@ -661,8 +635,8 @@ async function changeAndKeepPlace(
   }
   await expectMarks(
     askId,
-    [{ change: newEvent, current: false, event: oldEvent }],
-    `${what}: the route returns the old mark on the old answer's event_id, followed by the change`
+    [{ current: false, event: oldEvent }],
+    `${what}: the route returns the old mark on the old answer's event_id, as no mark of the current answer`
   );
 }
 

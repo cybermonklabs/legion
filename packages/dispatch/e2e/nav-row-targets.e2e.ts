@@ -4,6 +4,7 @@ import { setLiveSessions } from "./agents";
 import * as api from "./api";
 import { setDefaultFont } from "./default-font";
 import { expectDesignAudits } from "./design-audits";
+import { writesMark } from "./mark-requests";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { workspaceSessions } from "./workspace";
@@ -326,9 +327,7 @@ test("an empty Pinned list offers Retry when pinning an issue fails to refresh i
   await expect(nav.getByRole("region", { name: "Pinned", exact: true })).toHaveCount(0);
   fail = true;
   const write = page.waitForResponse(
-    (response) =>
-      response.request().method() === "PUT" &&
-      response.url().endsWith(`/me/issues/${issue.key}/state`)
+    (response) => writesMark("issue", issue.key)(response.request())
   );
   const refresh = page.waitForResponse(pinned);
   await pin.click();

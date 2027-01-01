@@ -4,62 +4,24 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
+import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createMessage,
-  createPriority,
-  createProject,
-  editArtifact,
-  getArtifact,
-  getMyState,
-  patchIssue,
-  putIssueState,
-  putProjectDefaultRepository,
-  resolveAsk,
-  resolveComment,
-} from "./api";
+import { answerAsk, changePins, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createPriority, createProject, editArtifact, getArtifact, patchIssue, putProjectDefaultRepository, resolveAsk, resolveComment } from "./api";
 import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import {
-  control,
-  controlRow,
-  displayTrigger,
-  filterPicker,
-  listOf,
-  listTrigger,
-  openFilterPanel,
-  pickFromList,
-  rowControls,
-} from "./filters";
+import { control, controlRow, displayTrigger, filterPicker, listOf, listTrigger, openFilterPanel, pickFromList, rowControls } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import {
-  askCard,
-  askControls,
-  backToList,
-  headControls,
-  inboxList,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  readingView,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
+import { askCard, askControls, backToList, headControls, inboxList, inboxPane, inboxRow, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
@@ -67,34 +29,13 @@ import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { routeMarkWrites, writesMark, writtenIds } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
-import {
-  closeControlPanel,
-  MORE_CHIPS,
-  openIssuesTab,
-  openSurface,
-  REMOVE_CHIP,
-  resetScroll,
-  SURFACE_SESSION,
-  seedPhoneBar,
-  seedSurfaces,
-  setBoardLanes,
-  topOf,
-} from "./table-controls";
-import {
-  chipNames,
-  chipsInLineAndPanel,
-  cutInChipsLine,
-  focusOutcome,
-  focusPlace,
-  settledChipsLine,
-  shownOf,
-  sidewaysScrollers,
-  WHEEL_STILL_FRAMES,
-} from "./table-controls-real";
+import { closeControlPanel, MORE_CHIPS, openIssuesTab, openSurface, REMOVE_CHIP, resetScroll, seedPhoneBar, seedSurfaces, setBoardLanes, SURFACE_SESSION, topOf } from "./table-controls";
+import { chipNames, chipsInLineAndPanel, cutInChipsLine, focusOutcome, focusPlace, settledChipsLine, shownOf, sidewaysScrollers, WHEEL_STILL_FRAMES } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -1701,25 +1642,16 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
     { height: 800, width: 1280 },
   ]) {
     const issue = await createIssue({ project: "CORE", title: `Pinned at ${size.width} px` });
-    const markers: string[] = [];
+    const pinned: PinnedItemV2[] = [];
     for (const turn of [1, 2, 3]) {
       const made = await createComment(
         issue.key,
         { body: `Pinned turn ${turn}.` },
         SURFACE_SESSION
       );
-      markers.push(`pinned_items:comment:${made.id}`);
+      pinned.push({ id: made.id, kind: "comment" });
     }
-    const state = async () => {
-      const mine = (await getMyState("alice"))[issue.key];
-      return { dismissed: mine?.dismissed ?? [], seq: mine?.seq ?? 0 };
-    };
-    const before = await state();
-    await putIssueState(
-      issue.key,
-      { dismissed: [...before.dismissed, ...markers], seq: before.seq + 1 },
-      { login: "alice" }
-    );
+    await changePins(issue.key, (pins) => [...pins, ...pinned]);
     await page.setViewportSize(size);
     await page.goto(`/issues/${issue.key}`);
     const margin = page.getByTestId("margin-sheet");
@@ -1730,12 +1662,7 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
     const unpin = second.getByRole("button", { name: "Unpin" });
     await unpin.focus();
     await expect(unpin).toBeFocused();
-    const now = await state();
-    await putIssueState(
-      issue.key,
-      { dismissed: now.dismissed.filter((marker) => marker !== markers[1]), seq: now.seq + 1 },
-      { login: "alice" }
-    );
+    await changePins(issue.key, (pins) => pins.filter((pin) => pin.id !== pinned[1]?.id));
     await expect(second).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
@@ -3860,8 +3787,8 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   await createProject({ key: "CORE", name: "Core" });
   let holding = false;
   const held: Route[] = [];
-  await page.route("**/api/v2/me/marks/ask/*", async (route) => {
-    if (route.request().method() !== "PATCH" || !holding) return route.fallback();
+  await routeMarkWrites(page, writesMark("ask"), async (route) => {
+    if (!holding) return route.fallback();
     held.push(route);
   });
   const landingOf = (slots: Record<string, string>) =>
@@ -5363,16 +5290,14 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
     Promise.all(
       [upper, lower].map((id) =>
         page.waitForResponse(
-          (response) =>
-            response.request().method() === "PATCH" &&
-            new URL(response.url()).pathname === `/api/v2/me/marks/ask/${id}`
+          (response) => writesMark("ask", id)(response.request())
         )
       )
     ),
     page.keyboard.press("Enter"),
   ]);
   for (const write of writes) {
-    expect(write.ok(), `Snooze succeeded for ${new URL(write.url()).pathname}`).toBe(true);
+    expect(write.ok(), `Snooze succeeded for ${writtenIds(write.request()).join(", ")}`).toBe(true);
   }
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
   await list.evaluate(() => {

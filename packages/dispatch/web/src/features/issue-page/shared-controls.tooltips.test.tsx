@@ -233,11 +233,7 @@ function answerDefaults(stalledSeen?: number): void {
     version: null,
     unsettled: true,
   });
-  stubs.getDocumentRead.mockImplementation(async (id) => ({
-    artifact_id: id,
-    read_at: null,
-    version: null,
-  }));
+  stubs.getDocumentRead.mockImplementation(async () => ({ version: null }));
   stubs.getIssueDecisions.mockResolvedValue({
     decisions: [],
     document: null,
@@ -290,11 +286,7 @@ function answerDefaults(stalledSeen?: number): void {
   stubs.listProjectArchitectureSources.mockResolvedValue([]);
   stubs.listProjects.mockResolvedValue([]);
   stubs.listUsers.mockResolvedValue([]);
-  stubs.putDocumentRead.mockImplementation(async (id, version) => ({
-    artifact_id: id,
-    read_at: "2026-09-09T00:00:00Z",
-    version,
-  }));
+  stubs.putDocumentRead.mockImplementation(async () => ({ updated: 1 }));
   stubs.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "alice" });
 }
 

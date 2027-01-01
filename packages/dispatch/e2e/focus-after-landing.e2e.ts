@@ -4,55 +4,17 @@
  */
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createAsk,
-  createIssue,
-  createProject,
-  dismissInbox,
-  getAsk,
-  getIssue,
-  mintAgentToken,
-  patchIssue,
-  requestApproval,
-  snoozeAsk,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, createAsk, createIssue, createProject, dismissThreadsOn, getAsk, getIssue, mintAgentToken, patchIssue, patchMarks, requestApproval, snoozeAsk, withOpenedAsk } from "./api";
 import { openBoardPages } from "./board-seed";
 import { row } from "./dismissed-view";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { handOnPerson } from "./hand-on";
-import {
-  afterPress,
-  captureControl,
-  expectFocus,
-  expectRetainedFocus,
-  holdRequests,
-  untilRoutesSeeRequests,
-} from "./held-press";
+import { afterPress, captureControl, expectFocus, expectRetainedFocus, holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import {
-  askCard,
-  askControls,
-  assignInMore,
-  DONE,
-  headControls,
-  inboxList,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  readingView,
-  selectedRow,
-  selectRow,
-} from "./inbox-pane";
-import {
-  asSession,
-  replyRowId,
-  seedAskThread,
-  seedCommentThread,
-  THREAD_SESSION,
-} from "./inbox-threads";
+import { askCard, askControls, assignInMore, DONE, headControls, inboxList, inboxPane, inboxRow, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
+import { asSession, replyRowId, seedAskThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
+import { MARKS_URL, writesMark } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -85,16 +47,18 @@ async function pressAndRelease(
   {
     beforeRelease,
     key = "Enter",
+    matches,
     whileHeld,
   }: {
     beforeRelease?: () => Promise<unknown>;
     key?: string;
+    matches?: (request: Request) => boolean;
     whileHeld?: Locator;
   } = {}
 ) {
   const page = control.page();
   const pressed = await captureControl(control, "before the write");
-  const held = await holdRequests(page, method, path);
+  const held = await holdRequests(page, method, path, matches);
   try {
     await pressed.focus();
     await expect(control).toBeFocused();
@@ -137,7 +101,8 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
   const pressed = await pressAndRelease(
     unsnooze,
     "PATCH",
-    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
+    MARKS_URL,
+    { matches: writesMark("ask", ask.id) }
   );
 
   const snooze = head.getByRole("button", {
@@ -340,8 +305,9 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     return {
       control: search,
       key: "Enter",
+      matches: writesMark("ask", askId),
       method: "PATCH",
-      path: new RegExp(`/api/v2/me/marks/ask/${askId}$`),
+      path: MARKS_URL,
       whileHeld: trigger,
     };
   }
@@ -384,7 +350,7 @@ for (const [write, title] of inboxWrites) {
         ]);
         await page.goto("/");
         const { control, key, method, path, whileHeld } = await openWrite(page, ask.id, write);
-        await pressAndRelease(control, method, path, { key, whileHeld });
+        await pressAndRelease(control, method, path, { key, matches, whileHeld });
 
         await expectInboxLanding(page, ask.id, next?.ask.id, width);
         if (write === "snooze") {
@@ -628,8 +594,8 @@ interface ThreadChange {
 }
 
 async function dismissThreadsOf(issue: string) {
-  const { dismissed } = await dismissInbox({ dismiss_through: new Date().toISOString(), issue });
-  expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
+  expect(
+    await dismissThreadsOn(issue), "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
 async function retype(box: Locator) {
@@ -693,7 +659,7 @@ async function pressThreadChange(page: Page, at: ChangeIn, askId: string): Promi
 
 async function keepChange(page: Page, change: ThreadChange) {
   const { askId, at, box, form, issue, moveToInbox, thread } = change;
-  if (at === "done") await dismissInbox({ restore: true, threads: [thread] });
+  if (at === "done") await patchMarks({ items: [{ dismissed: false, ...markOfRow(thread) }] });
   else await dismissThreadsOf(issue);
   await expect(
     row(page, askId),

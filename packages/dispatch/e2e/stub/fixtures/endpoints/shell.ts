@@ -1,7 +1,28 @@
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
+
 import type { Result } from "../../../../web/src/api/paths";
 import type { AuthenticatedUser } from "../../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
+import type { World } from "../world";
 import { myInbox, myReplies } from "./threads";
+
+export function marksEndpoint(
+  kinds: Partial<Record<MarkV2["kind"], (world: World) => readonly MarkV2[]>>
+): Endpoint {
+  return getEndpoint(
+    "/api/v2/me/marks",
+    (world, ask) => {
+      const asked = singleQuery(ask, "kind") ?? "";
+      const marks = Object.entries(kinds).find(([kind]) => kind === asked)?.[1];
+      if (marks === undefined) {
+        throw new UnmodelledQuery(`expected kind=${Object.keys(kinds).join(" or kind=")}`);
+      }
+      const items = [...marks(world)];
+      return { items, limit: 200, offset: 0, total: items.length };
+    },
+    ["has", "kind", "limit", "offset"]
+  );
+}
 
 export const shellEndpoints: readonly Endpoint[] = [
   {
@@ -24,7 +45,7 @@ export const shellEndpoints: readonly Endpoint[] = [
     },
     ["approver"]
   ),
-  getEndpoint("/api/v1/me/agents/state", () => ({})),
+  marksEndpoint({ agent: () => [] }),
   getEndpoint("/api/v1/projects", (world) =>
     world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({
       created_at: world.at,

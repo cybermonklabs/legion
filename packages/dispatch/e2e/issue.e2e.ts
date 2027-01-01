@@ -2,22 +2,7 @@
  *  persisted and re-read */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createIssueArtifact,
-  createMessage,
-  createPriority,
-  createProject,
-  editAsk,
-  getIssue,
-  getIssueEvents,
-  mintAgentToken,
-  patchIssue,
-  putProjectDefaultRepository,
-} from "./api";
+import { answerAsk, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createPriority, createProject, editAsk, getIssue, getIssueEvents, mintAgentToken, patchIssue, putProjectDefaultRepository } from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
 import { needsYouCards } from "./editor";
@@ -28,6 +13,7 @@ import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
 import { expectView, viewPanel } from "./issue-views";
 import { watchWrites } from "./keyed-writes";
+import { markFields, MARKS_ROUTE, readsMarks, writesMark } from "./mark-requests";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
@@ -1034,33 +1020,31 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
   const page = await alice.newPage();
   try {
     const initialState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
+      (response) => readsMarks("issue")(new URL(response.url())) && response.ok()
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     await initialState;
     const getIntercepted = Promise.withResolvers<void>();
     const releaseGet = Promise.withResolvers<void>();
     const queueState = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/me/state" && response.ok()
+      (response) => readsMarks("issue")(new URL(response.url())) && response.ok()
     );
     const putIntercepted = Promise.withResolvers<void>();
     const releasePut = Promise.withResolvers<void>();
     let firstPut = true;
-    await page.route("**/api/v1/me/state", async (route) => {
+    await page.route(readsMarks("issue"), async (route) => {
       getIntercepted.resolve();
       await releaseGet.promise;
       await route.continue();
     });
-    await page.route("**/api/v1/me/issues/*/state", async (route) => {
-      const body = route.request().postDataJSON();
+    await page.route(MARKS_ROUTE, async (route) => {
+      const request = route.request();
       if (
-        route.request().method() !== "PUT" ||
         !firstPut ||
-        body === null ||
-        typeof body !== "object" ||
-        !("dismissed" in body)
+        !writesMark("issue", issue.key)(request) ||
+        !("pinned_items" in markFields(request))
       ) {
-        await route.continue();
+        await route.fallback();
         return;
       }
       firstPut = false;
@@ -1086,8 +1070,7 @@ test("pinning survives an immediate full navigation", async ({ browser }) => {
     await navigated;
     releasePut.resolve();
     await navigation;
-    await page.unroute("**/api/v1/me/state");
-    await page.unroute("**/api/v1/me/issues/*/state");
+    await page.unrouteAll();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Pinned" }).click();
     await expect(page.getByText("Pinned before navigation", { exact: true })).toBeVisible();

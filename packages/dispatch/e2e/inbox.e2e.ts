@@ -5,24 +5,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
-import {
-  createArtifactAsk,
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  createProjectDocument,
-  disconnectLiveSockets,
-  getAsk,
-  getInbox,
-  getIssue,
-  getIssueEvents,
-  patchIssue,
-  putIssueState,
-  putProjectDefaultAssignee,
-  replyToCommentDelivery,
-  snoozeAsk,
-} from "./api";
+import { createArtifactAsk, createAsk, createComment, createIssue, createProject, createProjectDocument, disconnectLiveSockets, getAsk, getInbox, getIssue, getIssueEvents, patchIssue, putIssueState, putProjectDefaultAssignee, replyToCommentDelivery, snoozeAsk } from "./api";
 import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
@@ -31,28 +14,12 @@ import { barAction, controlRow, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
-import {
-  assigneeFilter,
-  assigneeOptions,
-  clearAssigneeFilter,
-  closeAssigneeFilter,
-  openAssigneeFilter,
-  openFilterFields,
-  pickAssignee,
-} from "./inbox-filter";
-import {
-  askCard,
-  askControls,
-  backToList,
-  inboxList,
-  inboxPane,
-  inboxRow,
-  readingView,
-  selectRow,
-} from "./inbox-pane";
+import { assigneeFilter, assigneeOptions, clearAssigneeFilter, closeAssigneeFilter, openAssigneeFilter, openFilterFields, pickAssignee } from "./inbox-filter";
+import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { markFields, routeMarkWrites, writesMark } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
@@ -768,16 +735,12 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
     await expect(blockedOnYou).toBeVisible();
     await expectInboxCount(page, 1);
 
-    const snoozing = page.waitForRequest(
-      (request) =>
-        request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
-    );
+    const snoozing = page.waitForRequest(writesMark("ask", ask.id));
     await pickFromList(
       listTrigger(await askControls(page, ask.id), new RegExp(`^Snooze ${issue.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse(String(markFields(await snoozing).snoozed_until))).toBeGreaterThan(Date.now());
 
     const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
     await expect(later).toBeVisible();
@@ -806,15 +769,11 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
       path: shot,
     });
 
-    const remove = page.waitForRequest(
-      (request) =>
-        request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
-    );
+    const remove = page.waitForRequest(writesMark("ask", ask.id));
     await (await askControls(page, ask.id))
       .getByRole("button", { name: `Un-snooze ${issue.key}` })
       .click();
-    expect((await remove).postDataJSON()).toEqual({ snoozed_until: null });
+    expect(markFields(await remove)).toEqual({ snoozed_until: null });
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(page.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
@@ -1607,7 +1566,7 @@ for (const refusal of [
       const page = await alice.newPage();
       const viewport = page.viewportSize()?.width ?? 0;
       expect(viewport).toBeGreaterThan(0);
-      await page.route(`**/api/v2/me/marks/ask/${ask.id}`, (route) =>
+      await routeMarkWrites(page, writesMark("ask", ask.id), (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: refusal.reason }),
           contentType: "application/json",
@@ -1807,16 +1766,12 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
-    const snoozing = page.waitForRequest(
-      (request) =>
-        request.method() === "PATCH" &&
-        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${snoozed.id}`
-    );
+    const snoozing = page.waitForRequest(writesMark("ask", snoozed.id));
     await pickFromList(
       listTrigger(await askControls(page, snoozed.id), new RegExp(`^Snooze ${deferred.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse(String(markFields(await snoozing).snoozed_until))).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
     await pressMenuItem(declineCard, "decline");
