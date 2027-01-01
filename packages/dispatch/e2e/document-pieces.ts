@@ -37,12 +37,32 @@ const deletedBy = (frames: readonly DocumentFrame[]) =>
     )
   );
 
+/**
+ * What the page deleted and had not heard of from the server before. The page answers each question of
+ * the server with every deletion it knows, those that others made included.
+ */
 export function deletedByThePageItself(transport: DocumentTransport): string[] {
   return transport.clientFrames().flatMap((frame) => {
     const heardOf = transport.serverFrames().filter(({ index }) => index < frame.index);
     const known = new Set(deletedBy(heardOf));
     return deletedBy([frame]).filter((item) => !known.has(item));
   });
+}
+
+/**
+ * What the server sent from `since` on, but for messages that hold only the page's own writing. Once
+ * the room takes in letters that it had set aside, it sends them to the page that wrote them too.
+ */
+export function newsToThePage(transport: DocumentTransport, since: number): DocumentFrame[] {
+  const own = new Set(
+    transport.clientFrames().flatMap(({ clocks }) => clocks.map(({ client }) => client))
+  );
+  return transport
+    .serverFrames()
+    .slice(since)
+    .filter(
+      ({ clocks, deletes }) => deletes.length > 0 || clocks.some(({ client }) => !own.has(client))
+    );
 }
 
 export function givePageHighYjsClient(): void {

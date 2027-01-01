@@ -3,12 +3,14 @@
  */
 
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+import type { DocumentFrame } from "./document-frames";
 import {
   AGENTS_BLOCKS,
   AGENTS_LAST_LINE,
   carries,
   deletedByThePageItself,
   givePageHighYjsClient,
+  newsToThePage,
   writtenByThePage,
 } from "./document-pieces";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
@@ -18,10 +20,16 @@ import { asUser } from "./users";
 
 const FIRST_JOIN_FRAME_BYTES = 64 * 1024;
 
-for (const { name, during } of [
-  { during: "", name: "sends no edit" },
-  { during: "Typed away.", name: "sends only what was typed during the break" },
+for (const { name, offline, online } of [
+  { name: "sends no edit", offline: "", online: "" },
+  { name: "sends only what was typed during the break", offline: "Typed away.", online: "" },
+  {
+    name: "sends only what was typed before and after its new connection opened",
+    offline: "Typed ",
+    online: "away.",
+  },
 ]) {
+  const during = offline + online;
   // SLOW(>=2s): the page's connection is cut, and its provider waits before it connects again.
   test(`a page that comes back to a document an agent changed ${name}, and every block and mark stays`, async ({
     browser,
@@ -44,12 +52,21 @@ for (const { name, during } of [
       const page = await context.newPage();
       const transport = await documentTransport(page);
       const sent = () => transport.clientFrames().filter(carries);
+      const count = (kind: DocumentFrame["sync"]) =>
+        transport.clientFrames().filter(({ sync }) => sync === kind).length;
       await openSpec(page, issue.key, "Last line.");
       expect(sent()).toEqual([]);
 
+      const connections = count("step1");
       transport.hold();
       await transport.sever();
-      if (during) await typeAtEnd(page, during);
+      if (offline) await typeAtEnd(page, offline);
+      if (online) {
+        await expect
+          .poll(() => count("step1"), "the new connection opens")
+          .toBeGreaterThan(connections);
+        await page.keyboard.type(online);
+      }
       await agentEdits("**Word** rest.", "`Word` rest.");
       await agentEdits("`Word` rest.", "**Word** rest.");
       await editArtifact(
@@ -60,10 +77,16 @@ for (const { name, during } of [
       const before = await getArtifactText(document);
 
       const cut = transport.serverFrames().length;
+      const answers = count("step2");
       transport.holdServerFrames();
       await transport.release();
       await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
-      expect(sent().flatMap(({ deletes }) => deletes)).toEqual([]);
+      if (online) {
+        await expect
+          .poll(() => count("step2"), "the room asks again for what it had set aside")
+          .toBeGreaterThan(answers + 1);
+      }
+      expect(deletedByThePageItself(transport)).toEqual([]);
       if (during) {
         const writers = sent().flatMap(({ clocks }) => clocks.map(({ client }) => client));
         expect(new Set(writers).size).toBe(1);
@@ -72,7 +95,7 @@ for (const { name, during } of [
         expect(await storedRows(page, document)).toEqual([]);
         expect((await getArtifactText(document)).token).toBe(before.token);
       }
-      const answer = transport.serverFrames().slice(cut).filter(carries);
+      const answer = newsToThePage(transport, cut);
       expect(answer.map(({ sync }) => sync)).toEqual(["step2"]);
       expect(answer[0]?.message.length).toBeGreaterThan(FIRST_JOIN_FRAME_BYTES);
       await transport.releaseServerFrames();
