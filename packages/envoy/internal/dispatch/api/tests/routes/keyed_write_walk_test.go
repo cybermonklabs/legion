@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -355,6 +356,13 @@ func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	for at, part := range dealtKeyedWrites(t) {
 		if want := fmt.Sprintf("TestEveryKeyedWriteLandsOnceThroughARetry%d", at+1); part.test != want {
 			t.Errorf("keyedWriteTests lists %s at place %d, want %s", part.test, at+1, want)
+		}
+		groups, err := filepath.Glob("test_membership/keyed_writes_*/" + part.test)
+		if err != nil {
+			t.Fatalf("list the groups of %s: %v", part.test, err)
+		}
+		if len(groups) != 1 {
+			t.Errorf("%s is in the groups %v, want one of keyed_writes_*: outside them it runs in the package's shards, under the race detector", part.test, groups)
 		}
 		for _, route := range part.routes {
 			walkedBy[apptest.RouteName(route)] = append(walkedBy[apptest.RouteName(route)], part.test)
