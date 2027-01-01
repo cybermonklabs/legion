@@ -72,8 +72,12 @@ func TestAWorkerOutboxWaitsForItsOwnRelease(t *testing.T) {
 	_, err = requestWorkerOutboxRelease(t, observer, firstID, request)
 	require.ErrorIs(t, err, bus.ErrPublishDenied)
 	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
-	require.ErrorContains(t, err, bus.ControllerDeliveryServicePrefix+bus.WorkerOutboxReleaseOperationPrefix+firstID)
+	require.ErrorContains(t, err, bus.ControllerProjectionOperatorPrefix+bus.WorkerOutboxReleaseOperationPrefix+firstID)
 	requireWorkerOutboxHeld(t, database, first, listener, original, "after the broker refused release")
+
+	moved, err := bus.ControllerDeliveryRequest[bus.WorkerOutboxReleaseReceipt](testwait.Context(t), operator, bus.WorkerOutboxReleaseOperationPrefix+firstID, request)
+	require.ErrorContains(t, err, bus.ErrOutboxReleaseMoved.Error(), "the old release subject answered %+v", moved)
+	requireWorkerOutboxHeld(t, database, first, listener, original, "after a release on the old subject")
 
 	stale := request
 	stale.Expected.Epoch++
@@ -121,10 +125,11 @@ func startWorkerOutboxHoldNATS(t *testing.T) (*testnats.Granted, string, *bus.Cl
 	observerSeed, observer := testnats.User(t)
 	stateSubject := bus.ControllerDeliveryServicePrefix + bus.ControllerDeliveryStateOperation
 	replySubject := bus.ControllerDeliveryReplyPrefix + "*"
-	callerGrant := func(public, request string) testnats.GrantedUser {
+	projectionReplies := bus.ControllerProjectionReplyPrefix + "*"
+	callerGrant := func(public string, request ...string) testnats.GrantedUser {
 		return testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-			Publish:   testnats.GrantRules{Allow: []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream, request}},
-			Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", replySubject}},
+			Publish:   testnats.GrantRules{Allow: append([]string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}, request...)},
+			Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", replySubject, projectionReplies}},
 		}}
 	}
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: worker, Grant: testnats.Grant{
@@ -132,8 +137,9 @@ func startWorkerOutboxHoldNATS(t *testing.T) (*testnats.Granted, string, *bus.Cl
 		Subscribe: testnats.GrantRules{Allow: []string{
 			"_INBOX.>", "$JS.>", "$KV.>", "notifications.>", "dispatch.>", replySubject,
 			"envoy.dispatch.controller-delivery.* dispatch-controller-delivery",
+			bus.ControllerProjectionOperatorPrefix + "*",
 		}},
-	}}, callerGrant(operator, bus.ControllerDeliveryServicePrefix+"*"), callerGrant(observer, stateSubject))
+	}}, callerGrant(operator, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerProjectionOperatorPrefix+"*"), callerGrant(observer, stateSubject))
 
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
 	_, js := streamCheckBus(t, server.AdminURL)
@@ -170,7 +176,7 @@ func requestWorkerOutboxRelease(t *testing.T, client *bus.Client, worker string,
 	t.Helper()
 	ctx, cancel := context.WithTimeout(testwait.Context(t), workerReleaseWait)
 	defer cancel()
-	return bus.ControllerDeliveryRequest[bus.WorkerOutboxReleaseReceipt](ctx, client, bus.WorkerOutboxReleaseOperationPrefix+worker, request)
+	return bus.ControllerProjectionRequest[bus.WorkerOutboxReleaseReceipt](ctx, client, bus.WorkerOutboxReleaseOperationPrefix+worker, request)
 }
 
 type workerOutboxIntent struct {

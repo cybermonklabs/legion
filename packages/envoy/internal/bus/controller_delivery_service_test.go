@@ -139,7 +139,7 @@ func TestOnlyAdmissionOperationsWhoseRepeatAnswersAsTheFirstAreSentAgain(t *test
 		ControllerDeliveryBatchReserveOperation, ControllerDeliveryBatchFinishOperation,
 	}
 	sentOnce := []string{
-		ControllerDeliveryBeginClaimOperation, ControllerDeliveryCompleteOperation, ControllerDeliveryInitializeOperation,
+		ControllerDeliveryBeginClaimOperation, ControllerDeliveryCompleteOperation,
 		ControllerDeliveryReturnArchitectOperation, ControllerDeliveryAcceptArchitectOperation,
 		ControllerDeliveryArchitectDispositionOperation, ControllerHistoricalMailOperation,
 		WorkerOutboxReleaseOperationPrefix + "worker",
@@ -168,5 +168,46 @@ func TestOnlyAdmissionOperationsWhoseRepeatAnswersAsTheFirstAreSentAgain(t *test
 		if copies := silent.took(operation, ""); copies != want {
 			t.Errorf("%s was sent %d times within its bound, want %d", operation, copies, want)
 		}
+	}
+}
+
+func TestAProjectionOperationAnswersOnItsOwnReplyFamily(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	client := admissionClient(t, url)
+	conn, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	var mu sync.Mutex
+	var asked []string
+	if _, err := SubscribeControllerProjectionOperation(t.Context(), conn, "x", func(_ context.Context, operation string, _ []byte) ControllerDeliveryAnswer {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, operation)
+		return ControllerDeliveryAnswer{Value: json.RawMessage(`"answered"`)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SubscribeControllerProjectionOperation(t.Context(), conn, "x.y", nil); err == nil {
+		t.Error("an operation with two tokens was subscribed")
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := client.RequestControllerDeliveryRPC(t.Context(), ControllerProjectionOperatorPrefix+"x", ControllerProjectionReplyPrefix, struct{}{})
+	if err != nil || string(answer.Value) != `"answered"` {
+		t.Fatalf("a request with a reply under %s got %s, %v; want the answer", ControllerProjectionReplyPrefix, answer.Value, err)
+	}
+	wrongFamily, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := client.RequestControllerDeliveryRPC(wrongFamily, ControllerProjectionOperatorPrefix+"x", ControllerDeliveryReplyPrefix, struct{}{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a request with a reply under %s ended with %v, want no answer before the deadline", ControllerDeliveryReplyPrefix, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(asked, []string{"x"}) {
+		t.Errorf("the handler saw %q, want the one request with a reply under %s", asked, ControllerProjectionReplyPrefix)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -29,6 +30,8 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 			ctx := rigContext(t)
 			layout := declaredStep(t, step, productionInputs(t, nil))
 			sides, added := storeSides(t, layout, bus.Stream)
+			cutover := &rigStatic{name: "fixture-cutover-operator", account: natslayout.ClientsAccount, grant: natsgrant.ControllerCutoverOperator()}
+			added = append(added, cutover)
 			rig := startStepRig(t, step, nil, "", added...)
 			store := connectStatic(t, rig.s.url, sides[bus.Stream])
 			require.Equal(t, natslayout.JetStreamAccount, rig.s.account(t, store.Conn))
@@ -53,7 +56,7 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 				responder, err := bus.Dial("controller-delivery-release-grant", []string{rig.s.url}, testnats.SeedOnly(rig.hub.seeds[rigDispatch]))
 				require.NoError(t, err)
 				t.Cleanup(responder.Close)
-				sub, err := bus.SubscribeControllerDeliveryOperation(ctx, responder, operation, func(_ context.Context, op string, data []byte) bus.ControllerDeliveryAnswer {
+				sub, err := bus.SubscribeControllerProjectionOperation(ctx, responder, operation, func(_ context.Context, op string, data []byte) bus.ControllerDeliveryAnswer {
 					var request bus.WorkerOutboxReleaseRequest
 					if err := json.Unmarshal(data, &request); err != nil || op != operation || request.SessionID != holder || request.Expected.Epoch != 4 {
 						return bus.ControllerDeliveryAnswer{Error: "unexpected worker release request"}
@@ -73,14 +76,27 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 				request.Expected.Epoch = 4
 				encoded, err := json.Marshal(request)
 				require.NoError(t, err)
+				subject := bus.ControllerProjectionOperatorPrefix + operation
 				daemon := static(t, rig.s.url, rigDaemon, rig.hub.seeds[rigDaemon])
-				requireRefusedPublish(t, daemon, bus.ControllerDeliveryServicePrefix+operation, bus.ControllerDeliveryReplyPrefix+"daemon-control", encoded)
-				require.Zero(t, calls.Load(), "the denied request reached the release responder")
+				requireRefusedPublish(t, daemon, subject, bus.ControllerProjectionReplyPrefix+"daemon-control", encoded)
+				listener := static(t, rig.s.url, rigListener, rig.hub.seeds[rigListener])
+				requireRefusedPublish(t, listener, subject, bus.ControllerProjectionReplyPrefix+"listener-control", encoded)
+				require.Zero(t, calls.Load(), "a denied request reached the release responder")
 
-				receipt, err := bus.ControllerDeliveryRequest[bus.WorkerOutboxReleaseReceipt](ctx, primary, operation, request)
+				operator := connectStatic(t, rig.s.url, cutover)
+				reply := bus.ControllerProjectionReplyPrefix + "operator-release"
+				answers, err := operator.SubscribeSync(reply)
 				require.NoError(t, err)
+				require.NoError(t, operator.PublishRequest(subject, reply, encoded))
+				message, err := answers.NextMsg(testwait.UntilGiveUp(t))
+				require.NoError(t, err, "the cutover operator's release got no answer")
+				var answer bus.ControllerDeliveryAnswer
+				require.NoError(t, json.Unmarshal(message.Data, &answer))
+				require.Empty(t, answer.Error)
+				var receipt bus.WorkerOutboxReleaseReceipt
+				require.NoError(t, json.Unmarshal(answer.Value, &receipt))
 				require.Equal(t, bus.WorkerOutboxReleaseReceipt{WorkerID: workerID, State: request.Expected}, receipt)
-				require.EqualValues(t, 1, calls.Load(), "only the authorized caller reached the release responder")
+				require.EqualValues(t, 1, calls.Load(), "only the cutover operator reached the release responder")
 			})
 			reservations := serveLayoutDeliveryReservations(t, dispatch, holder)
 			item := contracts.Envelope{EventID: "layout-delivery", Source: "dispatch", Topic: subject, DedupeKey: "layout-copy", Payload: "ordinary notification"}
