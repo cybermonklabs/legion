@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -254,14 +255,10 @@ func (r *runner) reconcileLimit() int {
 
 func (r *runner) waitForHeld(ctx context.Context) error {
 	r.runBeforeHeldRetry()
-	timer := time.NewTimer(pollInterval)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+	if clock.Real().Sleep(ctx, pollInterval) != nil {
 		return context.Cause(ctx)
-	case <-timer.C:
-		return nil
 	}
+	return nil
 }
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {

@@ -25,8 +25,6 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-type GoingCatalogueBodyForTest = goingCatalogueBody
-
 type GoingContextInputForTest = goingContextInput
 
 const GoingEventsAfterForTest = goingEventsAfter
@@ -35,15 +33,13 @@ var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
-var GoingRowlessRunsForTest = goingRowlessRuns
-
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
-var GoingRunsPastTheHourForTest = goingRunsPastTheHour
+const GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingStreamPollForTest = goingStreamPoll
 
@@ -142,15 +138,19 @@ type PlanBackendFieldsForTest struct {
 	Holders map[string]PlanHolder
 }
 
+type GoingRunResultsFieldsForTest struct {
+	Blocks      []any
+	Read, Drawn bool
+}
+
+// GoingStoredAnswerForTest is goingStoredAnswer for a run whose results are f and an answer that
+// names no item.
+func GoingStoredAnswerForTest(text string, f GoingRunResultsFieldsForTest) (string, error) {
+	return goingStoredAnswer(text, &goingRunResults{blocks: f.Blocks, read: f.Read, drawn: f.Drawn}, &goingAnswerItems{})
+}
+
 func NewGoingAnswerItemsForTest(f core.GoingAnswerItemsFieldsForTest) *goingAnswerItems {
 	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
-
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
-type GoingToolRouteForTest = goingToolRoute
-
-var GoingToolRoutesForTest = goingToolRoutes

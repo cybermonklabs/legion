@@ -53,7 +53,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			}
 			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
 			if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+				Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle,
 				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
 				t.Fatal(err)
 			}

@@ -431,11 +431,16 @@ func stampedFlags(flags []string) ([]string, error) {
 }
 
 type Process struct {
-	Cmd    *exec.Cmd
-	Output *LockedBuffer
-	Exited <-chan struct{}
-	name   string
+	Cmd      *exec.Cmd
+	Output   *LockedBuffer
+	Exited   <-chan struct{}
+	name     string
+	exitedAt time.Time
 }
+
+// ExitedAt is when the process's Wait returned, read as it returned rather than when a test got
+// round to receiving from Exited. Read it only after Exited is closed.
+func (p *Process) ExitedAt() time.Time { return p.exitedAt }
 
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -475,6 +480,7 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			mu.Unlock()
 		}
 		_ = cmd.Wait()
+		process.exitedAt = time.Now()
 		if afterExit != nil {
 			afterExit()
 		}

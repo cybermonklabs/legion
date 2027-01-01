@@ -19,6 +19,8 @@ import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
+import { artifactVersionUrl } from "../../artifacts/version-address";
+import { LinkClickHost } from "../../refs/link-open";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
@@ -159,6 +161,52 @@ test("an inline issue citation takes the current router to the issue", async () 
     expect(screen.getByTestId("router-path").textContent).toBe(href);
   } finally {
     view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("a click on a link stored at an old download address leaves the page open and downloads the file", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 3,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const answer = answerOf([
+    text("[the file](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true)"),
+    end(0),
+  ]);
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <LinkClickHost />
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  try {
+    const link = await within(screen.getByTestId("going-answer-text")).findByRole("link");
+    await userEvent.setup().click(link);
+    expect(screen.getByTestId("router-path").textContent).toBe("/");
+    await waitFor(() =>
+      expect(assign.mock.calls).toEqual([[artifactVersionUrl("shot", 1, { download: true })]])
+    );
+  } finally {
+    view.unmount();
+    assign.mockRestore();
     summary.mockRestore();
   }
 });

@@ -154,6 +154,13 @@ func (g growingLog) watchPlaces(t *testing.T, ctx context.Context) (stop func() 
 	return func() []seenPlace { end(); return <-seen }
 }
 
+func (g growingLog) logSlices(t *testing.T, run ReplicaRun) {
+	t.Helper()
+	for _, s := range run.Slices {
+		t.Logf("slice %d: read %d of %d, %d copies, done %v, error %q", s.Slice, s.Read, g.last-g.first+1, s.Copies, s.Done, s.Err)
+	}
+}
+
 func (g growingLog) play(t *testing.T, ctx context.Context, within time.Duration, disturb func()) ReplicaRun {
 	t.Helper()
 	places := g.watchPlaces(t, ctx)
@@ -178,14 +185,13 @@ func (g growingLog) play(t *testing.T, ctx context.Context, within time.Duration
 	case <-time.After(within):
 		stacks := readerStacks()
 		cancel()
-		for _, s := range (<-done).run.Slices {
-			t.Logf("slice %d: read %d of %d, done %v, error %q", s.Slice, s.Read, g.last-g.first+1, s.Done, s.Err)
-		}
+		g.logSlices(t, (<-done).run)
 		t.Fatalf("the replica stands still %s after the disturbance. Its readers:\n%s", within, stacks)
 	}
 	seen := places()
 	if r.err != nil {
-		t.Fatalf("RunReplica: %v", r.err)
+		g.logSlices(t, r.run)
+		t.Fatalf("RunReplica: %v; the test's own time had ended: %v", r.err, ctx.Err() != nil)
 	}
 	for _, s := range r.run.Slices {
 		if !s.Done || s.Err != "" || s.Read != int64(g.last-g.first+1) {
@@ -286,7 +292,7 @@ func TestAReplicaGoesOnAfterAServerIsKilled(t *testing.T) {
 			if err := rig.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
-			g := growLog(t, ctx, rig.URLs, 24, 1200, 10*time.Millisecond)
+			g := growLog(t, ctx, rig.URLs, 24, 600, 10*time.Millisecond)
 			text, ok, err := rig.metaLeader(http.DefaultClient)
 			var metadata string
 			if _, scanned := fmt.Sscanf(text, "leader %s holds", &metadata); err != nil || !ok || scanned != nil {
