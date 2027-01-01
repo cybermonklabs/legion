@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var definitionLateRefusal = apicode.Refusal{Condition: apicode.DefinitionAnsweredLate, Code: apicode.DefinitionAnswerLate}
@@ -95,14 +96,14 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
 		return true
 	case asked.answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: asked.answer})
+		routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: asked.answer})
 		return true
 	case !asked.open:
 		core.WriteError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 		return true
 	case input.Body == nil:
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting})
+		routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentWaiting})
 		return true
 	}
 	tx, err := s.Begin(ctx)
@@ -131,7 +132,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
+	routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
 	return true
 }
 
@@ -187,6 +188,6 @@ func (s *Server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	core.WriteJSON(w, status, kept)
+	routing.WriteJSON(w, status, kept)
 	return true
 }

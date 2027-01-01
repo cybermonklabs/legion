@@ -193,6 +193,8 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, err
 	}
 	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
+	type importedReturn struct{ attempt, finding string }
+	var returns []importedReturn
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
@@ -221,6 +223,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
 				return nil, err
 			}
+			returns = append(returns, importedReturn{attempt: failedTasks[0], finding: receipt.ID})
 			failed = true
 			continue
 		}
@@ -253,7 +256,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			facts.ReturnTo = nil
 		}
-		if facts.Verdict == "fail" && workflowstore.ConvertedMerger(attempt) &&
+		if facts.Verdict == "fail" && workflow.ConvertedMerger(attempt) &&
 			legionkit.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
 			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, 0, []string{attempt.ID}, workflowstore.TestingResult{}); err != nil {
 				return nil, err
@@ -278,6 +281,11 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
+	for _, returned := range returns {
+		if err := resumeImportedTaskReturn(ctx, tx, after, returned.attempt, returned.finding); err != nil {
+			return nil, err
+		}
+	}
 	messages, err := legionkit.TaskDefectNotices(ctx, tx, issue, after, before)
 	if err != nil {
 		return nil, err
@@ -288,6 +296,31 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, err
 	}
 	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
+}
+
+func resumeImportedTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt, finding string) error {
+	source := workflow.Attempt(attempt)
+	if source == nil || !source.Current {
+		return nil
+	}
+	if source.TeamProject != workflow.Project || source.TeamIssue != "" {
+		return workflowstore.ErrTaskStale
+	}
+	slot, task := workflow.MatchTask(source.TaskKey)
+	if slot == nil || task == nil || slot.Attempt != source.ID {
+		return nil
+	}
+	retry := workflow.LegacyTaskRetry(slot)
+	if retry == nil || !slices.Contains(retry.Findings, finding) {
+		return nil
+	}
+	dependencies, _ := workflow.DependencyInputs(*task)
+	take := report.TaskTake{TeamRun: source.TeamRun, ReadinessRevision: slot.ReadinessRevision,
+		DependencyInputs: dependencies, Retry: retry}
+	_, err := workflow.RetryTask(ctx, tx, slot.Key, workflow.Project, take, func(*workflowstore.TaskAttempt, workflowstore.PlanTask) error {
+		return nil
+	})
+	return err
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {

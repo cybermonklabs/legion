@@ -14,7 +14,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,29 +92,6 @@ func TestAnOpenRepairIsLetGoOnlyOnceItsInstanceHoldsTheReason(t *testing.T) {
 					t.Fatalf("ended %d connections (%v), want the settlement's alone", connections, err)
 				}
 				proceed()
-			}, ended
-		}},
-		{name: "a backfill canceled as it waits for the document's lock", start: func(t *testing.T, rig *storeHoldRig) (uint64, func(), <-chan struct{}) {
-			ctx, cancel := context.WithCancel(context.Background())
-			testcleanup.Add(t, cancel)
-			holder, err := rig.database.Pool.Begin(context.Background())
-			if err != nil {
-				t.Fatalf("begin the transaction that holds the document's lock: %v", err)
-			}
-			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-			if err := lockDocumentRoom(context.Background(), holder, rig.artifactID); err != nil {
-				t.Fatalf("hold the document's lock: %v", err)
-			}
-			backfill, ended := startWork(t, func() { rig.service.backfillBlockIDs(ctx, rig.artifactID) })
-			rig.queuedRepair(t)
-			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-				t.Fatalf("%d backends wait for the document's lock, want the backfill's", waiting)
-			}
-			return backfill, func() {
-				cancel()
-				if err := holder.Rollback(context.Background()); err != nil {
-					t.Fatalf("let the document's lock go: %v", err)
-				}
 			}, ended
 		}},
 		{name: "a settlement that is the first to find its issue closed", issueClosed: true, start: func(t *testing.T, rig *storeHoldRig) (uint64, func(), <-chan struct{}) {

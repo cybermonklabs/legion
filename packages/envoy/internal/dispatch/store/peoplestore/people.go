@@ -406,7 +406,7 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 	if err := s.revoker.Revoke(ctx, plain); err != nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, err)
 	}
-	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, endMembershipSQL+` and refresh_token = $2`, email, plain); err != nil {
 		return fmt.Errorf("forget a revoked refresh token: %w", err)
 	}
 	return nil

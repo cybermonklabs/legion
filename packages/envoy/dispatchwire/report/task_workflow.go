@@ -437,7 +437,6 @@ type TaskAttempt struct {
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
-	Imported          bool                   `json:"-"`
 	Report            *Receipt               `json:"report,omitempty"`
 	FailureRound      string                 `json:"failure_round,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`

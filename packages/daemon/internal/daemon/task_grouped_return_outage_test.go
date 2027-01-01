@@ -102,7 +102,7 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 			}
 			requireNoGroupedReturn(t, view, a.Run, "while the daemon was down after both reports")
 			requireAttestationResult(t, view, "b", b)
-			removeGroupedReportWakes(t, r, setup.provider, receipts[1-first])
+			removeGroupedReportWakes(t, r, setup.provider, receipts[1-first], make(map[int64]bool))
 
 			requests := loseFirstGroupedReturnReply(r, a.Run, mux, front.URL)
 			proxied := typedPlanDispatchClient(t, r.cfg)
@@ -168,7 +168,8 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			if err != nil || tested.ID == "" {
 				t.Fatalf("record the failed test: %+v (%v)", tested, err)
 			}
-			removeGroupedReportWakes(t, r, setup.provider, tested)
+			withheld := make(map[int64]bool)
+			removeGroupedReportWakes(t, r, setup.provider, tested, withheld)
 			reviewed, err := reviewer.send(t, client, report.Facts{Summary: "Review found that A fails.", Commit: head, Verdict: "fail", FailedTasks: []string{"a"}, Body: "{}"})
 			if err != nil || reviewed.ID == "" {
 				t.Fatalf("record the failed review: %+v (%v)", reviewed, err)
@@ -178,7 +179,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			if observed := attestationAttempt(t, view, tester.start.Run); observed.CheckSerial != check.Serial {
 				t.Fatalf("the test settled at serial %d, want %d", observed.CheckSerial, check.Serial)
 			}
-			removeGroupedReportWakes(t, r, setup.provider, reviewed)
+			removeGroupedReportWakes(t, r, setup.provider, reviewed, withheld)
 
 			identity := sharedScratchBroker().withDaemonIdentity(nil)
 			transport, err := settledDispatch(t.Context(), r.cfg, func(key string) string {
@@ -231,7 +232,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 	}
 }
 
-func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, receipt report.Receipt) {
+func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, receipt report.Receipt, withheld map[int64]bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	rows, err := database.Query(ctx, `
@@ -272,6 +273,9 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 		t.Fatal(err)
 	}
 	for _, event := range committed {
+		if withheld[event.ID] {
+			continue
+		}
 		for _, scope := range []string{receipt.Issue, r.cfg.Project + "." + receipt.Issue} {
 			subject := dispatchSubject(scope, event.Type)
 			message := testwait.Until(t, "committed event "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
@@ -300,6 +304,7 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 			t.Logf("Withheld report %s's %s event %d at revision %d from %s, stream sequence %d",
 				receipt.ID, event.Type, event.ID, event.Seq, subject, message.Sequence)
 		}
+		withheld[event.ID] = true
 	}
 }
 
