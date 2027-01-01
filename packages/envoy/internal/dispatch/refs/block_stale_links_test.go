@@ -316,6 +316,12 @@ func TestThousandsOfLinksAreWrittenInSeconds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer setup.Rollback(ctx)
+	// An autovacuum would count none of the links, since their transaction never commits.
+	for _, table := range []string{"graph_nodes", "block_refs"} {
+		if _, err := setup.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	createReferenceProject(t, setup, "CORE")
 	document, refKey := createReferenceArtifact(t, setup, "", "CORE", "design")
 	if err := setup.Commit(ctx); err != nil {
