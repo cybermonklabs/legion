@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// The lives of the proxy's certificates. A rehearsal lasts hours, so a root that the proxy makes
-// lasts 30 days, and a leaf a day, signed again an hour before it ends. Each starts an hour back,
-// for clock skew between the proxy's pod and the worker's.
 const (
 	rootLifetime    = 30 * 24 * time.Hour
 	leafLifetime    = 24 * time.Hour
@@ -32,17 +30,12 @@ const (
 	backdate        = time.Hour
 )
 
-// The files of a CA directory (--ca-dir): the root's certificate and its key, and, where the
-// proxy has an upstream proxy, the bundle a Dispatch worker names in DISPATCH_BROKER_CA_FILE.
 const (
 	caCertFile   = "ca.pem"
 	caKeyFile    = "ca-key.pem"
 	caBundleFile = "broker-ca-bundle.pem"
 )
 
-// authority is the proxy's certificate authority: a root, and one leaf per intercepted host. The
-// root's name constraints permit only the intercepted hosts' DNS names and no IP address, so the
-// key signs for nothing else even if it leaves the pod.
 type authority struct {
 	cert    *x509.Certificate
 	certPEM []byte
@@ -53,7 +46,27 @@ type authority struct {
 	leaves map[string]*tls.Certificate
 }
 
-// newAuthority makes a root for hosts.
+func withRoot(cert *x509.Certificate, key crypto.Signer, c clock.Clock) *authority {
+	return &authority{
+		cert:    cert,
+		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}),
+		key:     key,
+		clock:   c,
+		leaves:  map[string]*tls.Certificate{},
+	}
+}
+
+func excludedDomains(hosts []string) []string {
+	var excluded []string
+	for _, h := range hosts {
+		under := slices.ContainsFunc(hosts, func(other string) bool { return strings.HasSuffix(other, "."+h) })
+		if !under {
+			excluded = append(excluded, "."+h)
+		}
+	}
+	return excluded
+}
+
 func newAuthority(hosts []string, c clock.Clock) (*authority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -75,6 +88,7 @@ func newAuthority(hosts []string, c clock.Clock) (*authority, error) {
 		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		PermittedDNSDomainsCritical: true,
 		PermittedDNSDomains:         hosts,
+		ExcludedDNSDomains:          excludedDomains(hosts),
 		ExcludedIPRanges:            []*net.IPNet{{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)}, {IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
@@ -85,29 +99,25 @@ func newAuthority(hosts []string, c clock.Clock) (*authority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &authority{
-		cert:    cert,
-		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		key:     key,
-		clock:   c,
-		leaves:  map[string]*tls.Certificate{},
-	}, nil
+	return withRoot(cert, key, c), nil
 }
 
-// openAuthority reads the root of dir, or makes one for hosts and writes it there when dir holds
-// neither file, so a restart of the proxy keeps the root that the worker already trusts. One file
-// without the other is an error. Where upstreamCAPEM is not empty it writes caBundleFile too: the
-// root and then the upstream proxy's certificates.
 func openAuthority(dir string, hosts []string, upstreamCAPEM []byte, c clock.Clock) (*authority, error) {
 	certPath, keyPath := filepath.Join(dir, caCertFile), filepath.Join(dir, caKeyFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("make the CA directory: %w", err)
+	}
 	_, certErr := os.Stat(certPath)
 	_, keyErr := os.Stat(keyPath)
 	var a *authority
 	switch {
 	case certErr == nil && keyErr == nil:
 		loaded, err := loadAuthority(certPath, keyPath, c)
+		if err == nil {
+			err = loaded.fits(hosts)
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w; remove %s and %s, and the proxy makes a new root", err, certPath, keyPath)
 		}
 		a = loaded
 	case errors.Is(certErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist):
@@ -115,7 +125,10 @@ func openAuthority(dir string, hosts []string, upstreamCAPEM []byte, c clock.Clo
 		if err != nil {
 			return nil, err
 		}
-		if err := made.write(certPath, keyPath); err != nil {
+		if err := writeFile(keyPath, made.keyPEM(), 0o600); err != nil {
+			return nil, err
+		}
+		if err := writeFile(certPath, made.certPEM, 0o644); err != nil {
 			return nil, err
 		}
 		a = made
@@ -124,7 +137,7 @@ func openAuthority(dir string, hosts []string, upstreamCAPEM []byte, c clock.Clo
 	}
 	if len(upstreamCAPEM) > 0 {
 		bundle := append(append([]byte{}, a.certPEM...), upstreamCAPEM...)
-		if err := os.WriteFile(filepath.Join(dir, caBundleFile), bundle, 0o644); err != nil {
+		if err := writeFile(filepath.Join(dir, caBundleFile), bundle, 0o644); err != nil {
 			return nil, err
 		}
 	}
@@ -147,27 +160,70 @@ func loadAuthority(certPath, keyPath string, c clock.Clock) (*authority, error) 
 	if !ok {
 		return nil, fmt.Errorf("the key in %s cannot sign", keyPath)
 	}
-	return &authority{
-		cert:    cert,
-		certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}),
-		key:     key,
-		clock:   c,
-		leaves:  map[string]*tls.Certificate{},
-	}, nil
+	return withRoot(cert, key, c), nil
 }
 
-func (a *authority) write(certPath, keyPath string) error {
+func (a *authority) fits(hosts []string) error {
+	now := a.clock.Now()
+	if now.Before(a.cert.NotBefore) || now.Add(leafLifetime).After(a.cert.NotAfter) {
+		return fmt.Errorf("the proxy's root is valid from %s to %s, and a leaf signed now must stay valid until %s",
+			a.cert.NotBefore.UTC().Format(time.RFC3339), a.cert.NotAfter.UTC().Format(time.RFC3339), now.Add(leafLifetime).UTC().Format(time.RFC3339))
+	}
+	if !sameSet(a.cert.PermittedDNSDomains, hosts) || !sameSet(a.cert.ExcludedDNSDomains, excludedDomains(hosts)) {
+		return fmt.Errorf("the proxy's root permits DNS names %v and excludes %v, not those of the hosts %v", a.cert.PermittedDNSDomains, a.cert.ExcludedDNSDomains, hosts)
+	}
+	for _, host := range hosts {
+		leaf, err := a.leaf(host)
+		if err != nil {
+			return fmt.Errorf("sign a leaf for %s: %w", host, err)
+		}
+		if _, err := leaf.Leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: a.pool(), CurrentTime: now}); err != nil {
+			return fmt.Errorf("a leaf for %s does not verify by the proxy's root: %w", host, err)
+		}
+	}
+	return nil
+}
+
+func sameSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+func (a *authority) keyPEM() []byte {
 	der, err := x509.MarshalPKCS8PrivateKey(a.key)
+	if err != nil {
+		panic(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func writeFile(path string, data []byte, mode os.FileMode) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		return err
+	name := temp.Name()
+	_, err = temp.Write(data)
+	if err == nil {
+		err = temp.Chmod(mode)
 	}
-	return os.WriteFile(certPath, a.certPEM, 0o644)
+	if err == nil {
+		err = temp.Sync()
+	}
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
 }
 
-// leaf is host's certificate, signed on first use and again when it nears its end.
 func (a *authority) leaf(host string) (*tls.Certificate, error) {
 	host = strings.ToLower(host)
 	a.mu.Lock()
@@ -210,7 +266,6 @@ func (a *authority) leaf(host string) (*tls.Certificate, error) {
 	return signed, nil
 }
 
-// pool is a certificate pool that holds the root alone.
 func (a *authority) pool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	pool.AddCert(a.cert)

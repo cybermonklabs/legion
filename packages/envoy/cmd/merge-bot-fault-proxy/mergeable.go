@@ -12,28 +12,30 @@ import (
 	"strings"
 )
 
-// maxRewrittenBody bounds the body of a pull request read that the proxy reads whole to rewrite. A
-// pull request's JSON is a few tens of kilobytes.
 const maxRewrittenBody = 16 << 20
 
-// nullMergeable answers resp, GitHub's answer to a pull request read, with "mergeable": null, the
-// UNKNOWN answer, and every other byte of the body as GitHub wrote it. A gzip body is read and
-// written as gzip again. The ETag and Last-Modified go, so the worker's conditional reads keep
-// no validator for a body that GitHub never wrote. It answers what it changed, or "" for a
-// status other than 200, whose body it leaves. On an error it leaves resp as GitHub answered it.
+var errNotOK = errors.New("GitHub did not answer 200")
+
 func nullMergeable(resp *http.Response) (string, error) {
 	if resp.StatusCode != http.StatusOK {
-		return "", nil
+		return "", errNotOK
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRewrittenBody+1))
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
+	original := resp.Body
+	body, err := io.ReadAll(io.LimitReader(original, maxRewrittenBody+1))
 	if err != nil {
+		_ = original.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(body))
 		return "", fmt.Errorf("read GitHub's answer: %w", err)
 	}
 	if len(body) > maxRewrittenBody {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), original), original}
 		return "", fmt.Errorf("GitHub's answer passes %d bytes", maxRewrittenBody)
 	}
+	_ = original.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
 	plain := body
 	switch encoding {
@@ -44,8 +46,11 @@ func nullMergeable(resp *http.Response) (string, error) {
 			return "", fmt.Errorf("read GitHub's gzip answer: %w", err)
 		}
 		plain, err = io.ReadAll(io.LimitReader(reader, maxRewrittenBody+1))
-		if err != nil || len(plain) > maxRewrittenBody {
-			return "", fmt.Errorf("read GitHub's gzip answer: %v", err)
+		if err != nil {
+			return "", fmt.Errorf("read GitHub's gzip answer: %w", err)
+		}
+		if len(plain) > maxRewrittenBody {
+			return "", fmt.Errorf("GitHub's gzip answer unpacks past %d bytes", maxRewrittenBody)
 		}
 	default:
 		return "", fmt.Errorf("GitHub's answer has Content-Encoding %q, which the proxy does not read", encoding)
@@ -76,9 +81,6 @@ func nullMergeable(resp *http.Response) (string, error) {
 	return fmt.Sprintf(`set "mergeable" from %s to null and dropped the answer's ETag and Last-Modified`, was), nil
 }
 
-// setMergeableNull is body, a JSON object, with the value of its top-level "mergeable" key
-// replaced by null, and that value as it was written. Every other byte stays where it was. An
-// object without the key gets it as its first member, and was is "".
 func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	open, err := decoder.Token()
@@ -91,7 +93,6 @@ func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
 		if err != nil {
 			return nil, "", fmt.Errorf("read GitHub's answer: %w", err)
 		}
-		afterKey := int(decoder.InputOffset())
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return nil, "", fmt.Errorf("read GitHub's answer: %w", err)
@@ -100,13 +101,13 @@ func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
 			continue
 		}
 		end := int(decoder.InputOffset())
-		start := valueStart(body, afterKey)
-		if start < 0 || start > end {
-			return nil, "", errors.New("read GitHub's answer: no value after \"mergeable\"")
+		start := end - len(value)
+		if start < 0 || !bytes.Equal(body[start:end], value) {
+			return nil, "", errors.New("read GitHub's answer: the value of \"mergeable\" is not where the decoder read it")
 		}
 		rewritten = make([]byte, 0, len(body))
 		rewritten = append(append(append(rewritten, body[:start]...), "null"...), body[end:]...)
-		return rewritten, string(body[start:end]), nil
+		return rewritten, string(value), nil
 	}
 	member := `"mergeable":null`
 	if rest := bytes.TrimSpace(body[brace:]); !bytes.HasPrefix(rest, []byte("}")) {
@@ -115,25 +116,4 @@ func setMergeableNull(body []byte) (rewritten []byte, was string, err error) {
 	rewritten = make([]byte, 0, len(body)+len(member))
 	rewritten = append(append(append(rewritten, body[:brace]...), member...), body[brace:]...)
 	return rewritten, "", nil
-}
-
-// valueStart is where the value after a key starts: past the white space and the colon that
-// follow the key's closing quote at from. It answers -1 where no colon follows.
-func valueStart(body []byte, from int) int {
-	i := from
-	for i < len(body) && isJSONSpace(body[i]) {
-		i++
-	}
-	if i >= len(body) || body[i] != ':' {
-		return -1
-	}
-	i++
-	for i < len(body) && isJSONSpace(body[i]) {
-		i++
-	}
-	return i
-}
-
-func isJSONSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
