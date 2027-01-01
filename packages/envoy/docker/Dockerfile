@@ -112,6 +112,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "$build" -o /out/envoy-catchup ./cmd/catchup \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-fanout ./cmd/fanout \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-merge-bot-fault-proxy ./cmd/merge-bot-fault-proxy \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     bash -c 'mapfile -t flags < <(../scripts/nats-server-stamp.sh "$1") && go build "${flags[@]}" -o /out/envoy-infra ./cmd/envoy-infra' _ "$build"
