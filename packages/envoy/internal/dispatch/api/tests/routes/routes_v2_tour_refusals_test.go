@@ -32,6 +32,13 @@ import (
 var tourRefusals = map[string][]testserver.TourRefusal{
 	"PATCH /api/v2/people/{email}": {
 		{Name: "a link for an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
+		{Name: "a restricted registration", Change: refusalChange(map[string]any{"registration": map[string]any{"member_kind": "restricted"}}),
+			Code: apicode.RestrictedMemberUnavailable},
+		{Name: "a registration of an unknown kind", Change: refusalChange(map[string]any{"registration": map[string]any{"member_kind": "guest"}}),
+			Code: apicode.MemberInput},
+		{Name: "a registration that names no member_kind", Change: refusalChange(map[string]any{"registration": map[string]any{}}), Code: apicode.MemberInput},
+		{Name: "a registration that is no object", Change: refusalChange(map[string]any{"registration": "full"}), Code: apicode.MemberInput},
+		{Name: "a registration beside a link", Change: refusalBody("registration", nil), Code: apicode.MemberInput},
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.MemberInput},
 		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.MemberInput},
@@ -513,6 +520,14 @@ func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request test
 func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
+
+// refusalChange sends body in place of the step's own.
+func refusalChange(body map[string]any) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = body
 		return request
 	}
 }
