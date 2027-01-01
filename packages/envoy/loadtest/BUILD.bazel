@@ -859,7 +859,7 @@ go_test_part(
 # keep
 go_test(
     name = "loadtest_ref_seed_test",
-    size = "medium",
+    size = "small",
     srcs = ["ref_seed_cases_test.go"],
     embed = [":loadtest_lib"],
 )

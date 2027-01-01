@@ -407,6 +407,11 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "lost_project_handlers_test": _part(
+        ["lost_project_handlers"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     "managing_close_test": _part(
         ["managing_close"],
         check = _SKIPS_CHECK,

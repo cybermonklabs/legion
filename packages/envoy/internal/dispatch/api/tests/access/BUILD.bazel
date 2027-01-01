@@ -155,5 +155,6 @@ test_parts(
     long_parts = [
         "access_cases_test",
         "hidden_targets_test",
+        "lost_project_handlers_test",
     ],
 )
