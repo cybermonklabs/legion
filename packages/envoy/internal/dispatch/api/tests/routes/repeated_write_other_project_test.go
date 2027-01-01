@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,7 +156,7 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 	at := 0
 	for _, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		at++

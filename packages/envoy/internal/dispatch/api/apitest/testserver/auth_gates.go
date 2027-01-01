@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -269,26 +270,26 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 		{What: "a person's read of the GitHub account their sign-in linked", Gate: "core.TimePrincipal", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/me/github-account", nil, "")
 		}},
-		{What: "a person's read of a run's plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's read of a run's plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 			plan = apitest.DecodeBody[goingplan.Plan](t, response)
 			return response
 		}},
-		{What: "a person's approval of a plan's rows", Gate: "core.(*PlanBackend).project", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+		{What: "a person's approval of a plan's rows", Gate: "going.(*PlanBackend).project", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			response := approve()
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
 			return response
 		}},
 		{What: "the same approval, sent again", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: approve},
-		{What: "what its rows name, read again", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
-		{What: "their sign-in, read again", Gate: "core.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
+		{What: "what its rows name, read again", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: approve},
+		{What: "their sign-in, read again", Gate: "going.(*Server).OwnGoingSignInStands", Status: http.StatusOK, Send: approve},
 		{What: "a person's stream of a run's events", Gate: "going.(*Server).ownGoingRun", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/events", nil, "")
 		}},
-		{What: "a person's undo of a plan", Gate: "core.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
+		{What: "a person's undo of a plan", Gate: "going.(*PlanBackend).IssueForAPI", Status: http.StatusOK, Send: undo},
 		{What: "the same undo, sent again", Gate: "going.storedGoingReversalVisible", Status: http.StatusOK, Send: undo},
-		{What: "the issues that undo names", Gate: "core.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
-		{What: "a plan's follow of an ask", Gate: "core.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
+		{What: "the issues that undo names", Gate: "going.(*PlanBackend).VisibleIssues", Status: http.StatusOK, Send: undo},
+		{What: "a plan's follow of an ask", Gate: "going.(*PlanBackend).ask", Status: http.StatusOK, Send: gates.Inside(w.Server, follow, func(r *http.Request) error {
 			person, _, err := api.ServerOptionalActorForTest(w.Server, r)
 			if err != nil {
 				return err
@@ -297,7 +298,7 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			if err != nil {
 				return err
 			}
-			_, err = core.PlanBackendAskForTest(reader, r.Context(), ask)
+			_, err = going.PlanBackendAskForTest(reader, r.Context(), ask)
 			return err
 		})},
 	}

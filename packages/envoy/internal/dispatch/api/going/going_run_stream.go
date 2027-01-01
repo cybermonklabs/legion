@@ -207,14 +207,14 @@ func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 }
 
 func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	id, err := goingRunID(r)
+	id, err := pathRunID(r)
 	if err != nil {
 		writeGoingRunNotFound(w, r)
 	}
 	return id, err == nil
 }
 
-func goingRunID(r *http.Request) (string, error) {
+func pathRunID(r *http.Request) (string, error) {
 	parsed, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		return "", goingRunNotFound()
