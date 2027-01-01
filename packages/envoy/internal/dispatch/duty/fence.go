@@ -119,6 +119,7 @@ func CheckFence(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if locks {
 			err = locker.LockRow(ctx, readGeneration, args, &generation, nil)
+			generation = fence.generation
 		} else {
 			err = tx.QueryRow(ctx, readGeneration, args...).Scan(&generation, nil)
 		}

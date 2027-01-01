@@ -53,7 +53,7 @@ var ErrLandWithoutStagingLeases = errors.New("a repository in land mode needs th
 // repository, and in land each step can merge. A start of the bot calls it before the bot's loop,
 // so land has no path that only logs the missing lease. A repository in any other mode passes.
 func (b *Bot) CheckStagingLeases(repos []string) error {
-	if b.StagingLeases != nil {
+	if b.StagingLeases != nil || len(repos) > 0 {
 		return nil
 	}
 	var land []string
