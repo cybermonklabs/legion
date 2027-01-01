@@ -238,7 +238,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		if err != nil {
 			return err
 		}
-		if stopped {
+		if stopped && e.now().IsZero() {
 			// The wait stands. The fact that queues a start after the stop comes here again (SettleFact).
 			continue
 		}
