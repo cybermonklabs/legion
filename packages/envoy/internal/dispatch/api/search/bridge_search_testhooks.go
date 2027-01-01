@@ -148,3 +148,5 @@ var RunSearchCountsOnForTest = runSearchCountsOn
 var RunKeyFillOnForTest = runKeyFillOn
 
 var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL
