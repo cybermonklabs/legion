@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,7 +136,12 @@ func testLostGrantAcrossRestart(t *testing.T, refused bool) {
 		r.publish(changed)
 	}
 	todo(first, "A1")
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the first issue's grant request", "the first issue reserves the only slot", lost)
+	select {
+	case <-lost:
+	case <-time.After(taskCutoverObservation):
+		probeLostGrant(t, r, first)
+		t.Fatal("the first issue's grant request did not come")
+	}
 	todo(next, "A0")
 	testwait.Eventually(t, "the daemon to record "+next, func() bool {
 		var known bool
@@ -215,5 +222,28 @@ func writeGrantRaceSnapshot(t *testing.T, r *busRig, w http.ResponseWriter, key 
 		Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: open && len(issue.blockedBy) == 0, BlockedBy: issue.blockedBy},
 	}); err != nil {
 		t.Errorf("write workflow snapshot for %s: %v", key, err)
+	}
+}
+
+func probeLostGrant(t *testing.T, r *busRig, issue string) {
+	t.Helper()
+	for name, query := range map[string]string{
+		"the issue's row":  `select coalesce(jsonb_agg(to_jsonb(i)), '[]')::text from issues i where i.key = $1`,
+		"processed events": `select coalesce(jsonb_agg(to_jsonb(p)), '[]')::text from processed_events p where $1 <> ''`,
+		"reservations":     `select coalesce(jsonb_agg(to_jsonb(a)), '[]')::text from admission_slot_reservations a where $1 <> ''`,
+		"database work": `select coalesce(jsonb_agg(jsonb_build_object('pid', pid, 'state', state, 'wait', wait_event_type || ':' || wait_event,
+			'blocked_by', pg_blocking_pids(pid), 'since', now() - state_change, 'query', left(query, 300))), '[]')::text
+			from pg_stat_activity where datname = current_database() and $1 <> ''`,
+	} {
+		var got string
+		err := r.st.Pool().QueryRow(t.Context(), query, issue).Scan(&got)
+		t.Logf("PROBE %s: %s (%v)", name, got, err)
+	}
+	stacks := make([]byte, 16<<20)
+	stacks = stacks[:goruntime.Stack(stacks, true)]
+	for _, one := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(one, "legion/daemon/internal/") && !strings.Contains(one, "probeLostGrant") {
+			t.Logf("PROBE goroutine: %s", one)
+		}
 	}
 }
