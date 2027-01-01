@@ -249,6 +249,7 @@ type sideBySideRecording struct {
 	answered sidebyside.Answer
 	opened   *sidebyside.Request
 	unmade   []sidebyside.UnmadeFor
+	share    recordingShare
 
 	sessionsWork bool
 }

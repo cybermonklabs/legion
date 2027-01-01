@@ -87,7 +87,9 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 			continue
 		}
 		for _, stale := range []bool{false, true} {
-			rec.guard(t, w, mount, valid, name, reads[k], stale, build)
+			if rec.share.takes() {
+				rec.guard(t, w, mount, valid, name, reads[k], stale, build)
+			}
 		}
 	}
 }
@@ -242,9 +244,8 @@ type standing struct{ member, value string }
 
 func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
 	t.Helper()
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines, unmade := recordMounts(t, w, mounts,
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+	lines, unmade := recordInWorlds(t, newCallerWrites, mounts,
+		func(t *testing.T, w *callerWorld, rec *sideBySideRecording, mount callerMount, request callerRequest) {
 			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
 				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
 					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
