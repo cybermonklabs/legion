@@ -113,12 +113,19 @@ type FormEntry struct{ Key, Value string }
 // Client is the daemon's view of Agent Substrate's Control API. Its errors wrap ErrExists,
 // ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
 //
-// CreateActor creates a suspended actor from a template in the same atespace; a second create of
-// the name from a template that exists is ErrExists. When its connection has no retry policy, as a
+// CreateActor creates a suspended actor from a template in the same atespace. It is ErrExists only
+// when Agent Substrate reaches the insert of the actor and finds the name taken. At the pinned fork,
+// checks before that insert can answer first (cmd/ateapi/internal/controlapi/actor.go:47-163):
+// INVALID_ARGUMENT for a request that fails validation, or for a template with an external volume
+// while the server's ExternalVolumes gate is off; FAILED_PRECONDITION when the template is gone,
+// when the source tag or the template's golden tag does not resolve or cannot be used, or when the
+// ExternalVolumeClass or CsiDriver of an external volume is gone (controlapi/volumes.go:97-124);
+// and INTERNAL when the actor that the server builds fails validation. So a refusal with another
+// code does not show that the name holds no actor. When its connection has no retry policy, as a
 // DialControl connection has none (see New), the client never sends again a call that the server
 // may have acted on. After an answer that does not say whether the actor was made, such as
-// UNAVAILABLE or DEADLINE_EXCEEDED, the caller may create again, and must then read ErrExists as an
-// actor that may be its own.
+// UNAVAILABLE or DEADLINE_EXCEEDED, the caller reads the name with GetActor to learn whether it
+// holds an actor, which may be the one that its create made, and does not rely on ErrExists.
 //
 // CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
 // create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132
