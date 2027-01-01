@@ -1388,6 +1388,9 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
+		if pod := podOf(c.Locator); pod != "" && supervise.PodRound(pod) != c.UpdateRound {
+			continue
+		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
 		rt.ScriptPodDrift(c.Token, seeded...)
 		rt.ScriptIssuePodDrift(podUpdateIssue, seeded...)
