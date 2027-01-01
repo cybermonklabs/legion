@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -32,18 +31,13 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
-}
-
-func lostEveryProject(caller ciphertoken.Caller) bool {
-	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
+	return boundToItsList(caller.ProjectScope, caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
-	if heldToOneProject(caller) {
-		use.Project = caller.Projects[0]
-	}
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
 	return s.recordSessionUse(ctx, use, nil)
 }
 
@@ -134,7 +128,8 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
 			return err
 		}
-		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)
@@ -273,7 +268,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects) && slices.Equal(last.Lost, use.Lost)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

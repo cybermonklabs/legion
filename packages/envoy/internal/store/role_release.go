@@ -17,8 +17,32 @@ type RoleReleaseAuthority struct {
 	Force            bool
 	Stated           HolderStatement
 	Rule             RoleRule
-	handsBack        bool
+	// Elsewhere readies the release of a role whose guard answers ErrServedElsewhere, at the program that serves
+	// it, and changes nothing yet. epoch is the one that the caller stated, 0 for none.
+	Elsewhere func(ctx context.Context, role string, epoch uint64, handsBack bool) (ReleaseElsewhere, error)
+	handsBack bool
+	all       bool
 }
+
+// ReleaseElsewhere carries out a release that is ready, and answers whether the session still holds the role after it.
+type ReleaseElsewhere func(ctx context.Context) (stands bool, err error)
+
+// ErrReleasedInPart says of a failed release that it had released a role before it failed.
+var ErrReleasedInPart = errors.New("the release had begun")
+
+// ErrServedElsewhere is what the guard's refusal of a role is where another program serves the role now.
+var ErrServedElsewhere = errors.New("another program serves the role")
+
+// ErrReleaseSuperseded is the answer of a ReleaseElsewhere to a release that states an earlier epoch than the holder's.
+var ErrReleaseSuperseded = errRoleEffectSuperseded
+
+// ErrUnnamedRole is all that a failed release says of a role that its caller did not name and may not know of.
+var ErrUnnamedRole = errors.New("one of the session's roles cannot be released now")
+
+type unnamedRoleError struct{ cause error }
+
+func (e *unnamedRoleError) Error() string   { return ErrUnnamedRole.Error() }
+func (e *unnamedRoleError) Unwrap() []error { return []error{ErrUnnamedRole, e.cause} }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
@@ -44,30 +68,85 @@ func (a RoleReleaseAuthority) statementOf(role, sessionID string) (roleEpochStat
 	return stated, nil
 }
 
-func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
-	var kept, superseded []string
-	results := make(map[string]bool)
-	for _, topic := range topics {
-		role, ok := roleOfTopic(topic)
-		if !ok {
+func (a RoleReleaseAuthority) failedAt(role string, err error) error {
+	if !a.all || a.Rule == nil || a.Stated.of(role).named {
+		return err
+	}
+	if holds, unread := a.Rule(role); unread == nil && holds {
+		return err
+	}
+	return &unnamedRoleError{cause: err}
+}
+
+func releasedInPart(begun bool, err error) error {
+	if !begun {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrReleasedInPart, err)
+}
+
+// releaseEach releases each role once, those of another program first: it asks for all of them before it
+// changes anything, so a role that nobody can release now leaves the others as they are.
+func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []string, release RoleReleaseAuthority) (stands map[string]bool, superseded []string, err error) {
+	elsewhere := map[string]ReleaseElsewhere{}
+	for _, role := range roles {
+		refusal := r.refusal(role)
+		if refusal == nil || elsewhere[role] != nil {
 			continue
 		}
-		stands, weighed := results[role]
-		if !weighed {
-			var err error
-			stands, err = r.releaseRoleClaim(ctx, sessionID, role, release)
-			if errors.Is(err, errRoleEffectSuperseded) {
-				superseded = append(superseded, role)
-			} else if err != nil {
+		if release.Elsewhere != nil && errors.Is(refusal, ErrServedElsewhere) {
+			elsewhere[role], refusal = release.Elsewhere(ctx, role, release.Stated.Epoch(role), release.handsBack)
+		}
+		if refusal != nil {
+			return nil, nil, release.failedAt(role, fmt.Errorf("release role %s: %w", DiagnosticName(role), refusal))
+		}
+	}
+	stands = make(map[string]bool, len(roles))
+	carryOut := func(role string, releases ReleaseElsewhere) error {
+		if _, done := stands[role]; done {
+			return nil
+		}
+		still, err := releases(ctx)
+		if errors.Is(err, errRoleEffectSuperseded) {
+			superseded = append(superseded, role)
+		} else if err != nil {
+			return releasedInPart(len(stands) != 0, release.failedAt(role, err))
+		}
+		stands[role] = still
+		return nil
+	}
+	for _, role := range roles {
+		if releases := elsewhere[role]; releases != nil {
+			if err := carryOut(role, releases); err != nil {
 				return nil, nil, err
 			}
-			results[role] = stands
 		}
-		if stands {
-			kept = append(kept, topic)
+	}
+	for _, role := range roles {
+		if err := carryOut(role, func(ctx context.Context) (bool, error) { return r.releaseRoleClaim(ctx, sessionID, role, release) }); err != nil {
+			return nil, nil, err
 		}
 	}
 	slices.Sort(superseded)
+	return stands, superseded, nil
+}
+
+func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
+	var roles, kept []string
+	for _, topic := range topics {
+		if role, ok := roleOfTopic(topic); ok {
+			roles = append(roles, role)
+		}
+	}
+	stands, superseded, err := r.releaseEach(ctx, sessionID, roles, release)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, topic := range topics {
+		if role, ok := roleOfTopic(topic); ok && stands[role] {
+			kept = append(kept, topic)
+		}
+	}
 	return kept, superseded, nil
 }
 
@@ -182,17 +261,19 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 }
 
 func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
+	release.all = true
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
-	for _, role := range weighed {
-		_, err := r.releaseRoleClaim(ctx, sessionID, role, release)
-		if errors.Is(err, errRoleEffectSuperseded) {
-			superseded = append(superseded, role)
-		} else if err != nil {
+	var scanned []scannedRoleClaim
+	if viewErr != nil {
+		if scanned, err = r.scanClaimsToRelease(ctx, sessionID, weighed, viewErr, release); err != nil {
 			return nil, nil, err
 		}
 	}
+	if _, superseded, err = r.releaseEach(ctx, sessionID, weighed, release); err != nil {
+		return nil, nil, err
+	}
 	if viewErr != nil {
-		tried, scannedSuperseded, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		tried, scannedSuperseded, err := r.releaseScannedClaims(ctx, sessionID, weighed, scanned, release)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -203,11 +284,31 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 	return weighed, superseded, nil
 }
 
-func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) (tried, superseded []string, err error) {
+func (r *Registry) scanClaimsToRelease(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) ([]scannedRoleClaim, error) {
 	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
 	)
+	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
+	if !answered || err != nil {
+		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+	}
+	here := claims[:0]
+	for _, scanned := range claims {
+		role := scanned.Role
+		refusal := r.refusal(role)
+		switch {
+		case errors.Is(refusal, ErrServedElsewhere):
+			continue
+		case refusal != nil && release.frees(scanned.Claim, sessionID) && !slices.Contains(weighed, role) && r.roles().RefusesRead(role) == nil:
+			return nil, release.failedAt(role, fmt.Errorf("release role %s: %w", DiagnosticName(role), refusal))
+		}
+		here = append(here, scanned)
+	}
+	return here, nil
+}
+
+func (r *Registry) releaseScannedClaims(ctx context.Context, sessionID string, weighed []string, claims []scannedRoleClaim, release RoleReleaseAuthority) (tried, superseded []string, err error) {
 	refusedKeys := claimsLeft{
 		message: "role registry left stored claims it cannot read to the role reaper while releasing a session's claims; key_bytes and error are the first claim's",
 		example: func(key string) slog.Attr { return slog.Int("key_bytes", len(key)) },
@@ -218,10 +319,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	}
 	defer undecodable.report(r.logger(), sessionID)
 	defer refusedKeys.report(r.logger(), sessionID)
-	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
-	if !answered || err != nil {
-		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
-	}
+	begun := len(weighed) != 0
 	found := make(map[string]*scannedRoleClaim, len(claims))
 	roles := release.Stated.namedRoles()
 	for i := range claims {
@@ -235,7 +333,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		}
 		stated, err := release.statementOf(role, sessionID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, releasedInPart(begun, err)
 		}
 		scanned := found[role]
 		if scanned == nil {
@@ -253,15 +351,16 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		claim := scanned.Claim
 		if stated.named && claim.HolderSessionID == sessionID {
 			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {
-				return nil, nil, err
+				return nil, nil, releasedInPart(begun, err)
 			}
 		}
 		_, err = r.releaseReadRoleClaim(ctx, sessionID, role, claim, release, stated)
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, nil, err
+			return nil, nil, releasedInPart(begun, release.failedAt(role, err))
 		}
+		begun = begun || err == nil && release.frees(claim, sessionID)
 		tried = append(tried, role)
 	}
 	return tried, superseded, nil

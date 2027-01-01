@@ -3,7 +3,7 @@
 # must fail: TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled
 --- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
 +++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
-@@ -64,7 +64,7 @@
+@@ -74,7 +74,7 @@
  // RecoverMailbox writes the identity, gap, copy cuts and MaybeUpTo together.
  // Restored records cut nothing: their places can only be too low.
  func RecoverMailbox(record MailboxNumbers, f MailboxRecoveryFacts) MailboxRecoveryDecision {
@@ -11,4 +11,4 @@
 +	if record.MailboxID == f.MailboxID {
  		return MailboxRecoveryDecision{Record: record}
  	}
- 	gap := AddGap(record.Gaps, f.Gap, f.JoinedID)
+ 	out := record

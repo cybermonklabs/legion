@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -184,7 +183,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if err != nil {
 			return malformed(err)
 		}
-		p = windowPullRequestFields(event)
+		p = windowPullRequestFields(event, payload)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
@@ -301,7 +300,7 @@ func windowTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]string {
+func windowPullRequestFields(event githubbody.PullRequestEvent, payload map[string]string) map[string]string {
 	pr := event.PullRequest
 	number := pr.Number
 	if number == 0 {
@@ -319,6 +318,17 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 	}
 	if pr.Head.Repo != nil {
 		p["head_repo"] = pr.Head.Repo.FullName
+	}
+	flatAt := envelopeTime(payload["updated_at"])
+	sameEvent := flatAt == nil && pr.UpdatedAt == nil ||
+		flatAt != nil && pr.UpdatedAt != nil && flatAt.Equal(*pr.UpdatedAt)
+	if payload["kind"] == "pr" && strings.EqualFold(payload["repo"], repo) && payload["number"] == p["number"] &&
+		payload["head_sha"] == p["head_sha"] && strings.EqualFold(payload["head_repo"], p["head_repo"]) && sameEvent {
+		p["pull_repository_id"], p["pull_request_id"] = payload["pull_repository_id"], payload["pull_request_id"]
+		p["updated_at"] = payload["updated_at"]
+		if pr.Head.Repo == nil {
+			p["head_repo_deleted"] = payload["head_repo_deleted"]
+		}
 	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)
@@ -557,16 +567,7 @@ func lockChecksFacts(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, er
 	if e.p["kind"] != "checks" || err != nil || number <= 0 || e.p["sha"] == "" {
 		return false, nil
 	}
-	err = tx.QueryRow(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha, unread, updated_at)
-		values ($1, $2, $3, $4, clock_timestamp())
-		on conflict (repo, number) do update set updated_at = pull_request_window_facts.updated_at where false
-		returning true`,
-		e.repo, number, e.p["sha"], windowNames(mergewindow.UnreadState)).Scan(new(bool))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return holdWindowFacts(ctx, tx, e.repo, number, e.p["sha"], false)
 }
 
 func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope, created bool) error {

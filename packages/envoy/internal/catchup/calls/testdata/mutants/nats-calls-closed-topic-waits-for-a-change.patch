@@ -5,8 +5,8 @@
 # must fail: TestSettingsCloseATopicAtTheNextHeartbeat
 --- a/packages/envoy/internal/catchup/calls/stands.go
 +++ b/packages/envoy/internal/catchup/calls/stands.go
-@@ -56,7 +56,7 @@
- func (c *Calls) takeOff(ctx context.Context, conn *nats.Conn, store *stores.Store, session string) (lists.State, error) {
+@@ -70,7 +70,7 @@
+ func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.Store, session string) (lists.State, error) {
  	for {
  		at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
 -		if err != nil || at.Newest == nil || at.Newest.Kind != kindList || len(at.NewestList.Topics) == 0 {

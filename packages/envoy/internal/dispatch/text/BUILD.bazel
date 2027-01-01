@@ -21,6 +21,7 @@ go_library(
         "storable_text.go",
         "table_rows.go",
         "units16.go",
+        "word_rune.go",
         "written_keys.go",
     ],
     embedsrcs = ["dashboard-pages.json"],

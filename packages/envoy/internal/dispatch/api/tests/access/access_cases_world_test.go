@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -289,8 +289,8 @@ func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 			map[string]any{"text": "The way is kept."}, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
 		if tag, err := world.Database.Pool.Exec(context.Background(), `
-			update events set published_destinations = array[$2::text], published_at = now()
-			where type = 'ask.answered' and payload->>'id' = $1
+			update event_delivery_state set published_destinations = array[$2::text], published_at = now()
+			where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)
 		`, ask, contracts.LegacyAgentSubject(session)); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, session, tag, err)
 		}
@@ -518,7 +518,7 @@ func accessCaseLiveSockets(t *testing.T, handler http.Handler, database *store.S
 func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, what string, done func([]byte) bool) []byte {
 	t.Helper()
 	var sent []byte
-	for range apiMoveAccess.MaxLiveReplayForTest {
+	for range apiaccess.MaxLiveReplayForTest {
 		frame := testserver.EventFeedEvent(t, client, sub).Event
 		sent = append(sent, frame...)
 		sent = append(sent, '\n')
@@ -526,7 +526,7 @@ func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, w
 			return sent
 		}
 	}
-	t.Fatalf("%s did not reach %s within %d events", sub, what, apiMoveAccess.MaxLiveReplayForTest)
+	t.Fatalf("%s did not reach %s within %d events", sub, what, apiaccess.MaxLiveReplayForTest)
 	return nil
 }
 
