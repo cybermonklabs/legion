@@ -277,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
@@ -522,7 +522,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code.
+ * Dispatch stores an `/api/v2` refusal as its plain `{code, error}` form, which a build that
+ * answers no problems can repeat, and repeats it as the problem (RFC 9457) that it first was. A
  * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there
@@ -1024,8 +1026,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut.
  * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";

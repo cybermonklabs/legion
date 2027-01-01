@@ -1,15 +1,18 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { signedInHolding } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
@@ -24,6 +27,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
+import { notConfirmedText } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
@@ -584,6 +588,32 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     getAsk.mockRestore();
   }
 });
+
+test.each(lateEndings)(
+  "a rewrite %s says in its tooltip that it may have been made",
+  async (_ending, { end }) => {
+    const rewriteAsk = spyOn(api, "rewriteAsk").mockRejectedValue(
+      new NetworkError("/api/v1/asks/ask-1/rewrite", new TypeError("Failed to fetch"))
+    );
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(openAsk()));
+    const { queryClient, view } = renderCard(keyedCard(openAsk()));
+    try {
+      const ship = await card().findByRole("radio", { name: /^Ship/ });
+      act(() => ship.focus());
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("r");
+      await end(queryClient, rewriteAsk);
+      expect(card().getByRole("button", { name: "Rewrite failed" }).title).toStartWith(
+        notConfirmedText("the rewrite", "made")
+      );
+    } finally {
+      realClock();
+      view.unmount();
+      getAsk.mockRestore();
+      rewriteAsk.mockRestore();
+    }
+  }
+);
 
 test("`r` on Rewrite failed hands the focus on at its press", async () => {
   const user = userEvent.setup();

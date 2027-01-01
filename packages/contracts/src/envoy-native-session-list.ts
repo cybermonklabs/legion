@@ -57,13 +57,17 @@ export const SESSION_TOPIC_REASONS = [
   "no_right",
   "list_full",
 ] as const;
-/** What a followed topic does not bring. A later release can have more words. */
+/**
+ * What a followed topic does not bring. A later release can have more words. `not_stored` stands alone: the log
+ * stores no message under any name that the topic matches.
+ */
 export const SESSION_TOPIC_GAPS = [
   "private_projects",
   "github_events",
   "no_project",
   "ci_events",
   "direct_mail",
+  "not_stored",
 ] as const;
 /** What became of a replaced session. A session keeps a later release's word as it stands. */
 export const SESSION_REPLACED_STATUSES = [

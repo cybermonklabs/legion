@@ -1,8 +1,8 @@
+//go:build testhooks
+
 package store
 
 import "strings"
-
-const documentRoomState = "doc_room_state"
 
 const documentRoomStateHeader = `-- A row of doc_room_state stores its document's project, its owner and the people it is meant for.
 --

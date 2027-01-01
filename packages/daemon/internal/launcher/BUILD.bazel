@@ -53,6 +53,7 @@ go_library(
         "metadata.go",
         "packrefs.go",
         "pool.go",
+        "probe.go",
         "process.go",
         "process_linux.go",
         "rolecommands.go",
@@ -173,6 +174,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "actor_test.go",
+        "actorstart_frame_test.go",
         "agent_last_try_test.go",
         "agentanswer_test.go",
         "agentbeside_test.go",
@@ -210,6 +212,7 @@ go_test(
         "daemonend_test.go",
         "drain_running_held_test.go",
         "drain_test.go",
+        "export_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",
@@ -233,6 +236,7 @@ go_test(
         "namespace_test.go",
         "packrefs_test.go",
         "pool_test.go",
+        "probe_test.go",
         "process_linux_test.go",
         "readiness_test.go",
         "reaporphans_test.go",
@@ -326,6 +330,7 @@ go_test(
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/execfile",
@@ -343,6 +348,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
         "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
@@ -371,14 +377,12 @@ go_test(
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/vwsclient",
             "//packages/envoy/procchildren",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/daemon/internal/claim",
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/vwsclient",

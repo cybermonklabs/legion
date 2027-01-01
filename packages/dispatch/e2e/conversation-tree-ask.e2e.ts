@@ -221,7 +221,7 @@ for (const [width, height] of [
   [390, 844],
 ] as const) {
   // SLOW(>=2s): one page load; the person asks back, then the session replies.
-  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the by-line says asked back until the reply`, async ({
+  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the label says asked back until the reply`, async ({
     page,
   }) => {
     const { id, key } = await seeded(page, `Ask back at ${width} px`, [
@@ -234,8 +234,8 @@ for (const [width, height] of [
     await page.setViewportSize({ height, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const question = rowOf(page, `ask/${id}`);
-    const state = question.locator("[data-tree-open-state]");
-    await expect(state).toHaveAttribute("data-tree-open-state", "unanswered");
+    const state = question.locator("[data-tree-label] [data-node-state]");
+    await expect(state).toHaveAttribute("data-node-state", "unanswered");
     const waits = page.locator(`aside [data-tree-map="ask/${id}"] [role=img]`);
     await expect(waits, "Contents marks the question as waiting").toHaveCount(1);
 
@@ -247,11 +247,11 @@ for (const [width, height] of [
     await expect(page.locator('[data-tree-row^="comment/"]').filter({ hasText: back })).toHaveCount(
       1
     );
-    await expect(state, "the by-line says the person asked back").toHaveAttribute(
-      "data-tree-open-state",
+    await expect(state, "the label says the person asked back").toHaveAttribute(
+      "data-node-state",
       "asked-back"
     );
-    await expect(state).toHaveText(/asked back$/u);
+    await expect(state).toHaveText(/Asked back$/u);
     await expect(waits, "Contents marks a question that waits for the agent").toHaveCount(0);
     await page.waitForTimeout(300);
     await movedOnlyByNewRow(page, asked, "asking back");
@@ -267,8 +267,8 @@ for (const [width, height] of [
     await expect(
       page.locator('[data-tree-row^="comment/"]').filter({ hasText: reply })
     ).toHaveCount(1);
-    await expect(state, "the by-line says unanswered again").toHaveAttribute(
-      "data-tree-open-state",
+    await expect(state, "the label says open again").toHaveAttribute(
+      "data-node-state",
       "unanswered"
     );
     await expect(waits, "Contents marks the question again").toHaveCount(1);
@@ -403,7 +403,7 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
   const sent: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (request.method() === "POST" && path.startsWith(`/api/v2/asks/${id}/`)) sent.push(path);
+    if (request.method() === "PUT" && path.startsWith(`/api/v2/asks/${id}/`)) sent.push(path);
   });
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
@@ -411,8 +411,8 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
   await question.locator("[data-ask-menu-button]").click();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${id}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${id}/rewrite`
   );
   await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite"]').click();
   expect((await answered).status()).toBe(202);
@@ -420,5 +420,5 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
     .poll(async () => (await askNow(id)).rewrite?.state, { timeout: 30_000 })
     .toBe("rewritten");
   await page.waitForTimeout(1_000);
-  expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrites`]);
+  expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrite`]);
 });

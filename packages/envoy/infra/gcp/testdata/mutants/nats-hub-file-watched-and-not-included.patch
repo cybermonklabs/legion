@@ -1,0 +1,25 @@
+# nats-hub-file-watched-and-not-included: the reloader watches auth.conf, and nats.conf does not include it, so each server reloads for a changed file and still runs what it had.
+# package: ./infra/gcp/
+# must fail: TestHubFileReload
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -475,7 +475,7 @@
+ 		"cluster":   clusteredHubCluster(s),
+ 		"jetstream": jetstream,
+ 		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+-		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
++		"merge":     pulumi.Map{},
+ 	}
+ 	if websocket != nil {
+ 		config["websocket"] = websocket
+@@ -497,6 +497,10 @@
+ 		"reloader": pulumi.Map{
+ 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
+ 			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},
++			"patch": pulumi.Array{
++				pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("-config")},
++				pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("/etc/nats-config/auth.conf")},
++			},
+ 		},
+ 		"promExporter": pulumi.Map{
+ 			"enabled":    pulumi.Bool(true),

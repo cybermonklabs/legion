@@ -50,6 +50,7 @@ go_test(
         "importer_fence_test.go",
         "importer_hooks_test.go",
         "importer_line_endings_test.go",
+        "importer_owner_lock_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
         "importer_supersede_test.go",
@@ -70,6 +71,7 @@ go_test(
     ],
     embed = [":architecture"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",

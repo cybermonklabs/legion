@@ -5,12 +5,12 @@
 # must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now_with_an_error
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -74,7 +74,7 @@
- 	copied.Login = e.Body.ProtectedProjects.Login
+@@ -76,7 +76,7 @@
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
  	verdict := visible.Judge(v.Reader, v.Private, copied)
  	switch verdict.Answer {
 -	case visible.Whole, visible.Cut:
 +	case visible.Whole, visible.Cut, visible.NotNow:
- 		out.FirstAt, out.PublicationDigest, out.Publisher = e.Body.FirstAt, e.Body.PublicationDigest, e.Body.Publisher
- 		out.MentionDedupeKeys, out.OriginSubject, out.OriginProject = v.mentions(e.Body.MentionDedupeKeys), e.Body.OriginSubject, e.Body.OriginProject
- 		out.Body = string(without(verdict.Data, "github_body"))
+ 		text := without(verdict.Data, "github_body")
+ 		if to := visible.Addressee(subject); to != "" && to != v.Reader.Session {
+ 			alone, err := copyrules.SenderByIDAlone(text)

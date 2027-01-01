@@ -31,9 +31,10 @@ def go_packages(family):
 def plugin_packages(family):
     """The family's own package and each workspace package it depends on, through the others too."""
     manifests = {}
-    for file in ROOT.glob("packages/*/package.json"):
-        manifest = json.loads(file.read_text())
-        manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
+    for pattern in ("packages/*/package.json", "packages/*/*/package.json", "plugins/*/package.json"):
+        for file in ROOT.glob(pattern):
+            manifest = json.loads(file.read_text())
+            manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
     found, waiting = {}, ["@sjawhar/" + family.replace("_", "-")]
     while waiting:
         name = waiting.pop()
@@ -83,8 +84,47 @@ class ReleasePathsTest(unittest.TestCase):
                 self.assertEqual({package for package in go_packages(family) if package.rpartition("/")[0] == f"{module}/cmd"}, built)
 
     def test_plugin_families_cover_every_workspace_package_they_are_built_from(self):
-        for family in ("pi_envoy", "pi_legion", "claude_envoy"):
+        for family in ("pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy"):
             with self.subTest(family=family):
                 packages = plugin_packages(family)
-                self.assertIn("packages/pi-shared", packages)
+                if family != "codex_envoy":
+                    self.assertIn("packages/pi-shared", packages)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
+
+    def test_every_dispatch_skill_is_in_the_host_dispatch_families(self):
+        """skills/asd-ste100/ and skills/plain-words/ name claude-code-dispatch and
+        codex-dispatch in their front matter, so a change to either skill must
+        trigger a release of both host Dispatch families.  This test reads the
+        front matter to discover which skills claim each family, then asserts
+        that every claimed skill directory appears in the family's patch_paths
+        and paths lists in release-version-args.json."""
+        front_matter_pat = re.compile(r'^---\n([\s\S]*?)\n---\n')
+        skills_root = ROOT / "skills"
+        # Map plugin name -> set of skill directory names that claim it.
+        plugin_skills = {}
+        for skill_dir in sorted(skills_root.iterdir()):
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_dir.is_dir() or not skill_md.exists():
+                continue
+            match = front_matter_pat.match(skill_md.read_text())
+            if match is None:
+                continue
+            for line in match.group(1).split("\n"):
+                if line.strip().startswith("plugins:"):
+                    for name in line.split(":", 1)[1].strip().split():
+                        plugin_skills.setdefault(name, set()).add(skill_dir.name)
+        for family, plugin in (
+            ("claude_code_dispatch", "claude-code-dispatch"),
+            ("codex_dispatch", "codex-dispatch"),
+            ("pi_dispatch", "pi-dispatch"),
+        ):
+            with self.subTest(family=family):
+                expected_skills = plugin_skills.get(plugin, set())
+                self.assertGreater(len(expected_skills), 0, f"no skills claim {plugin}")
+                entry = FAMILIES[family]
+                for skill_name in sorted(expected_skills):
+                    skill_path = f"skills/{skill_name}/"
+                    self.assertIn(skill_path, entry["patch_paths"],
+                                  f"{skill_path} missing from {family} patch_paths")
+                    self.assertIn(skill_path, entry["paths"],
+                                  f"{skill_path} missing from {family} paths")

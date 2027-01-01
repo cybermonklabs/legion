@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,17 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
-
-type catalogRelation struct {
-	Name        string
-	View        bool
-	PartitionOf string
-	Columns     []string
-}
-
-func (relation catalogRelation) holdsRows() bool {
-	return relation.Name != "" && !relation.View && relation.PartitionOf == ""
-}
 
 func requireInstalledRowSecurity(t *testing.T, database *Store) {
 	t.Helper()
@@ -84,31 +75,6 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			t.Errorf("installed row-security policies for %s: %v", name, err)
 		}
 	}
-}
-
-func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelation {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
-			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped)
-		from pg_class c
-		join pg_namespace n on n.oid = c.relnamespace
-		left join pg_inherits i on i.inhrelid = c.oid and c.relispartition
-		left join pg_class parent on parent.oid = i.inhparent
-		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
-			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
-	if err != nil {
-		t.Fatalf("read the catalog: %v", err)
-	}
-	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[catalogRelation])
-	if err != nil {
-		t.Fatalf("read the catalog: %v", err)
-	}
-	catalog := make(map[string]catalogRelation, len(relations))
-	for _, relation := range relations {
-		catalog[relation.Name] = relation
-	}
-	return catalog
 }
 
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {

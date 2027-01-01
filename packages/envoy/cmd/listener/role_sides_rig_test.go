@@ -64,7 +64,7 @@ func (r *sidesRig) loseKeys() {
 	sides.mu.Lock()
 	defer sides.mu.Unlock()
 	for key, now := range sides.keys {
-		now.asked = now.asked.Add(-roleKeyServes)
+		now.asked, now.doubted = now.asked.Add(-roleKeyServes), sides.clk.Now()
 		sides.keys[key] = now
 	}
 }

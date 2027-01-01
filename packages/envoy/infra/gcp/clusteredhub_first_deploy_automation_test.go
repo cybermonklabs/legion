@@ -212,14 +212,16 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 	return err
 }
 
-func (h *hubStack) upByPlugin() error {
+func (h *hubStack) byPlugin(run func() error) error {
 	port, end, err := serveEnvoyInfra()
 	if err != nil {
 		return err
 	}
 	h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", port))
-	return errors.Join(h.up(), end())
+	return errors.Join(run(), end())
 }
+
+func (h *hubStack) upByPlugin() error { return h.byPlugin(func() error { return h.up() }) }
 
 func (h *newHub) deploy() error {
 	h.t.Helper()
@@ -265,6 +267,9 @@ func (h *newHub) servers() {
 // on the hub only once each object of it is there. With the component inside the program, it does not wait.
 // Each update has a provider of its own: Pulumi cancels the provider when an update ends, and a provider that
 // was cancelled ends each later call at once.
+//
+// At the end the stack takes the accounts away again, and the plugin's hook refuses that in the preview and in
+// the update.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
@@ -309,6 +314,11 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 			require.Equal(t, accounts, h.api.data(newHubProofs)[natsproof.LayoutKey])
 
 			require.Empty(t, h.api.writesOf(func() { require.NoError(t, h.upByPlugin()) }))
+
+			h.args.AccountLayout = ""
+			for _, run := range []func() error{func() error { return h.byPlugin(h.preview) }, h.upByPlugin} {
+				require.Empty(t, h.api.writesOf(func() { require.ErrorContains(t, run(), "this hub runs with accounts") }))
+			}
 		})
 	}
 }

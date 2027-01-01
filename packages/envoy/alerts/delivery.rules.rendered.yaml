@@ -20,7 +20,7 @@ groups:
         expr: time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > 0) > 1800
         for: 0s
         annotations:
-          summary: A session's move between the two paths has stood open, or its record unreadable, for more than 30 minutes.
+          summary: For more than 30 minutes, a session's move between the two paths has stood open, has owed the end of the session's list on the new path, or has had an unreadable record.
       - alert: envoy_session_move_went_back
         expr: time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > 0) < 3600
         for: 0s
@@ -80,6 +80,12 @@ groups:
         annotations:
           owner: catchup
           summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+      - alert: envoy_catchup_mail_waits
+        expr: max(envoy_catchup_oldest_owed_seconds) > 900
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A message has waited for more than 15 minutes for a session whose host could take it.
       - alert: envoy_catchup_heartbeats_refused
         expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
         for: 0s
@@ -206,3 +212,9 @@ groups:
         annotations:
           owner: catchup
           summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - alert: envoy_catchup_reader_silent
+        expr: sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s])) > 0
+        for: 2m
+        annotations:
+          owner: catchup
+          summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.

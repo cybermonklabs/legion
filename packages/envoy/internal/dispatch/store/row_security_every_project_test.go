@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -141,7 +143,7 @@ func exerciseEveryProjectTargets(t *testing.T, eachTarget bool) {
 	if err := classes.copyKeys(t.Context(), database.Pool, everyProjectMiddle, map[string]string{"id": "2"}); err != nil {
 		t.Fatal(err)
 	}
-	wantEveryProjectTargets(t, database, classes, "CopyKeys restores the marker", everyProjectLeaf, 2, marked)
+	wantEveryProjectTargets(t, database, classes, "copyKeys restores the marker", everyProjectLeaf, 2, marked)
 
 	changeRow(t, database, `update every_project_source set every_project = false, project_id = 3 where id = 2`)
 	wantEveryProjectTargets(t, database, classes, "source marker removed and project moved", everyProjectSource, 2, []string{"LATER"})

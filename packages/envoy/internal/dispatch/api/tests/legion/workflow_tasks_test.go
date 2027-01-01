@@ -1014,14 +1014,23 @@ func TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision(t *testing.T
 	if failing := merge(); !slices.Equal(failing, []string{"task_check:review", "independent_pass:work"}) {
 		t.Fatalf("with only the author's pass the merge gate fails %v, want task_check:review and independent_pass:work", failing)
 	}
+	// The write's answer carries no receipt time; the snapshot gives the report the stored one.
+	sameReport := func(got *report.Receipt, written report.Receipt) bool {
+		if got == nil || got.ReceivedAt == nil || got.ReceivedAt.IsZero() {
+			return false
+		}
+		untimed := *got
+		untimed.ReceivedAt = nil
+		return reflect.DeepEqual(untimed, written)
+	}
 	kept := func(w workflowstore.TaskWorkflow) workflowstore.TaskAttempt {
 		t.Helper()
 		implemented, check := apitest.TaskAttemptIn(t, w, work), apitest.TaskAttemptIn(t, w, own)
 		if implemented.TeamIssue != taker.Issue.Key || implemented.LatestLaunch() == nil || implemented.LatestLaunch().Agent != "author" ||
-			implemented.Report == nil || !reflect.DeepEqual(*implemented.Report, authored) || !implemented.PassStands {
+			!sameReport(implemented.Report, authored) || !implemented.PassStands {
 			t.Fatalf("the adopted attempt does not keep its outside author's report at %s: %+v", head, implemented)
 		}
-		if check.Report == nil || !reflect.DeepEqual(*check.Report, attested) || !check.PassStands ||
+		if !sameReport(check.Report, attested) || !check.PassStands ||
 			!slices.Equal(check.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) || len(check.Independent) != 0 {
 			t.Fatalf("the author's own pass is not kept as a non-independent attestation of %s: %+v", work, check)
 		}

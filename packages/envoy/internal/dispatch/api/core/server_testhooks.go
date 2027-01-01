@@ -58,6 +58,7 @@ type serverTestHooks struct {
 	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
 	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+	ConflictHook     *WriteConflictHook               `json:"-" dispatch:"private"`
 
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`

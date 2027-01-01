@@ -368,20 +368,36 @@ func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *
 	own := func(status string) cirecord.CheckRunRef {
 		return cirecord.CheckRunRef{Name: "test", ID: 101, Status: status, AppID: actions}
 	}
-	views := map[string]func(generation uint64, status string) cirecord.Summary{
-		"the newest run of its name": func(generation uint64, status string) cirecord.Summary {
-			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{own(status)}}
-		},
-		"a run below another App's": func(generation uint64, status string) cirecord.Summary {
-			newer := cirecord.CheckRunRef{Name: "test", ID: 300, Conclusion: "success", AppID: other}
-			return cirecord.Summary{Generation: generation, CheckRuns: []cirecord.CheckRunRef{newer}, CheckRunsByApp: []cirecord.CheckRunRef{own(status), newer}}
-		},
+	newer := cirecord.CheckRunRef{Name: "test", ID: 300, Conclusion: "success", AppID: other}
+	below := func(generation uint64, status string, _ bool) []cirecord.Summary {
+		return []cirecord.Summary{{Generation: generation, CheckRuns: []cirecord.CheckRunRef{newer}, CheckRunsByApp: []cirecord.CheckRunRef{own(status), newer}}}
+	}
+	// Each view gives the reads that come first, then the read that comes second.
+	views := []struct {
+		name string
+		of   func(generation uint64, status string, first bool) []cirecord.Summary
+		// keptWithoutApp: the first reads keep run 101 beside the check runs (windowSettlement.RunsWithoutApp).
+		keptWithoutApp bool
+	}{
+		{"the newest run of its name", func(generation uint64, status string, _ bool) []cirecord.Summary {
+			return []cirecord.Summary{{Generation: generation, CheckRuns: []cirecord.CheckRunRef{own(status)}}}
+		}, false},
+		{"a run below another App's", below, false},
+		{"a run first read with no App", func(generation uint64, status string, first bool) []cirecord.Summary {
+			if !first {
+				return below(generation, status, first)
+			}
+			return []cirecord.Summary{
+				{Generation: generation, CheckRuns: []cirecord.CheckRunRef{{Name: "test", ID: 101, Status: status}}},
+				{Generation: generation, CheckRuns: []cirecord.CheckRunRef{newer}},
+			}
+		}, true},
 	}
 	type read struct {
 		generation uint64
 		status     string
 	}
-	for view, of := range views {
+	for _, view := range views {
 		for _, tc := range []struct {
 			name          string
 			first, second read
@@ -393,10 +409,21 @@ func TestTheWindowWaitsForARunOnlyWhereEachReadOfOneGenerationGivesItAStatus(t *
 			{"a later generation gives it again", read{4, ""}, read{5, "in_progress"}, true},
 			{"an earlier generation gave it", read{5, ""}, read{4, "in_progress"}, false},
 		} {
-			t.Run(view+", "+tc.name, func(t *testing.T) {
+			t.Run(view.name+", "+tc.name, func(t *testing.T) {
 				t.Parallel()
-				held := reduceWindowChecks(nil, of(tc.first.generation, tc.first.status))
-				runs := legacyWindowCheckRuns(reduceWindowChecks(&held, of(tc.second.generation, tc.second.status)).Summary)
+				var held *windowSettlement
+				apply := func(reads []cirecord.Summary) {
+					for _, in := range reads {
+						next := reduceWindowChecks(held, in)
+						held = &next
+					}
+				}
+				apply(view.of(tc.first.generation, tc.first.status, true))
+				if view.keptWithoutApp && !slices.ContainsFunc(held.RunsWithoutApp, func(ref cirecord.CheckRunRef) bool { return ref.ID == 101 }) {
+					t.Fatalf("the first reads keep %+v beside the check runs, want run 101 there", held.RunsWithoutApp)
+				}
+				apply(view.of(tc.second.generation, tc.second.status, false))
+				runs := legacyWindowCheckRuns(held.Summary)
 				i := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.App == actions })
 				if i < 0 || runs[i].Running != tc.running {
 					t.Fatalf("the window reads the runs %+v, want run 101 running: %t", runs, tc.running)

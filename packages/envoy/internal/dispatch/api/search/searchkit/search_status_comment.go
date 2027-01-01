@@ -31,9 +31,9 @@ func searchBM25NewestCommentVector(viewer string) string {
       else s.search end)`
 }
 
-func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, score string, limit int, filters string) string {
+func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, score, second string, limit int, filters string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
-          ` + score + ` as first, null::float8 as second
+          ` + score + ` as first, ` + second + ` as second
    ` + searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`, filters) + `
   where projected.search @@ ` + searchBM25AnyWord("$1") + searchBM25ProjectedCondition(p) + `
   order by first, candidate.written_at desc, candidate.id

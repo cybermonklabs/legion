@@ -115,12 +115,16 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
 	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
-	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
+	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
+		return err
+	}
+	if err := p.taskEnds.restore(ctx, st, registry.Runs()); err != nil {
 		return err
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
-		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
+		p.agentRegistry, p.agentRuns = registry, runs
+		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
 		}

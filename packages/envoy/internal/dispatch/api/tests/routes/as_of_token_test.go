@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -196,7 +196,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	const token = "a-cut-token-walking-the-table"
 	credential := testserver.SayCutToken(t, rig, caller, token, cut)
 	table := apptest.ReadOnlyTable()
-	mounted := api.ServerMountedRoutesForTest(rig.Served)
+	if mounted := api.ServerMountedRoutesForTest(rig.Served); len(table) != mounted {
+		t.Fatalf("the table holds %d routes, want every one of the %d the server mounts", len(table), mounted)
+	}
+	table = core.RoutesAndEntries(table)
 	// The chain that every row shares answers a cut token, so one row of each class and API version
 	// stands for its class under each as_of that the token may send.
 	samples := map[string]core.ApiRouteForTest{}
@@ -214,7 +217,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		{name: "an as_of that is no time", asOf: apitest.MalformedAsOf},
 	} {
 		t.Run(pass.name, func(t *testing.T) {
-			query, rows, want := "", table, mounted
+			query, rows, want := "", table, len(table)
 			if pass.asOf != "" {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 				rows, want = slices.Collect(maps.Values(samples)), len(samples)
@@ -303,7 +306,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				walked++
 			}
 			if walked == 0 || walked != want {
-				t.Fatalf("walked %d rows, want %d: every row the server mounts, or one of each class", walked, want)
+				t.Fatalf("walked %d rows, want %d: every row of the table, or one of each class", walked, want)
 			}
 			t.Logf("walked %d of the table's rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
 				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)

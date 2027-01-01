@@ -52,7 +52,7 @@ func (index SearchIndex) bm25() bool {
 
 var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
-	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
+	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)), written_at DESC)`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25", `USING bm25 (((name || ''::text))) `+searchBM25ConfigOption+` WHERE (name <> ''::text)`),
@@ -75,7 +75,7 @@ const (
 // FilteredPassAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
 // author index holds it and as the pass tests it, so that the pass finds an author's items there. It
 // is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id'.
-// Beside an index on the author alone (search_items_author), a word count of one author and one kind
+// Beside an index on the author and the time (search_items_author), a word count of one author and one kind
 // reads that index and the words' index together. PostgreSQL ANDs no two bitmaps that share a
 // condition, and the words' index tests the kind, so a count that took this index for the author would
 // leave out one of the two.
@@ -472,7 +472,7 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) error {
 	started := time.Now()
 	slog.Info(searchIndexDroppingLine, "index", name)
-	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, pgmigrate.IndexDrop{Name: "search index " + name, Index: name}); err != nil {
 		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())

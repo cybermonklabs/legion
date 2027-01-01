@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/oldmail"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -20,10 +21,13 @@ const (
 	outcomePage            = "page"
 	outcomePageWaitsForRow = "page_waits_for_row"
 	outcomePageWaitsForOld = "page_waits_for_old"
+	outcomeHandedOn        = "handed_on"
 	outcomeGapsFull        = "gaps_full"
 	outcomeNoKnownEnd      = "no_known_end"
 	outcomeStored          = "stored"
 	outcomeTooHigh         = "too_high"
+
+	outcomeNoReplyAddress = "no_reply_address"
 
 	outcomeNoGroup        = "no_group"
 	outcomeEndUnavailable = "end_unavailable"
@@ -35,13 +39,17 @@ var callOutcomes = map[string][]string{
 		native.SessionCallRefusalListTooLarge, outcomeNoPlace, outcomeNoGroup, outcomeEndUnavailable,
 	},
 	native.SessionCallVerbMail: {
-		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeGapsFull, outcomeNoKnownEnd,
+		outcomePage, outcomePageWaitsForRow, outcomePageWaitsForOld, outcomeHandedOn, outcomeGapsFull, outcomeNoKnownEnd,
 		native.SessionCallRefusalOtherMailbox, native.SessionCallRefusalNoList,
 	},
 	native.SessionCallVerbReceipt: {outcomeStored, outcomeTooHigh, native.SessionCallRefusalOtherMailbox},
 	native.SessionCallVerbRefuse: {
 		native.SessionRefuseStatusRefused, native.SessionRefuseStatusNotHere, outcomeTooHigh, native.SessionCallRefusalOtherMailbox,
 	},
+	verbReport:    {calls.StatusReport, calls.StatusNotKnownHere, outcomeNoReplyAddress},
+	verbGiveAgain: {"marked", "nothing", "replaced", "old_path", "not_replaced", calls.StatusNotKnownHere, outcomeNoReplyAddress},
+	verbSetPlace:  {"set", "right", "not_there", calls.StatusNotKnownHere, outcomeNoReplyAddress},
+	verbMoveEnd:   {native.MoveEndStatusEnded, native.MoveEndStatusCounted, native.MoveEndStatusChanged, native.MoveEndStatusLaterStay, outcomeNoReplyAddress},
 }
 
 const (
@@ -72,7 +80,8 @@ func newSeries(s *Service) series {
 	s.registry.NewGaugeFunc("envoy_catchup_writes_under_way", "Writes of presences that the store has not confirmed yet.", func() int64 { return int64(len(s.places)) })
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_timestamp_seconds", "When the read service's record of itself was last stored, as this replica read or wrote it, and 0 until it has done either.", s.timestamp(&s.recordedAt))
 	s.registry.NewFloatGaugeFunc("envoy_catchup_own_record_since_timestamp_seconds", "From when presences are written without a break, as the read service's record of itself said when this replica last read it. 0 where it read none.", s.timestamp(&s.recordsSince))
-	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists, dutyLooks}}
+	s.registry.NewFloatGaugeFunc("envoy_catchup_oldest_owed_seconds", "How long the oldest copy had waited, at this replica's last look, that a session is owed whose host could take it. A copy counts from the second look at it on. 0 where none waits.", func() float64 { return s.owed.oldest(s.clock.Now()).Seconds() })
+	duty := metrics.Label{Name: "duty", Values: []string{dutyRenewal, dutyLists, dutyLooks, dutyBacklog}}
 	return series{
 		heartbeats: s.registry.NewFixedCounter("envoy_catchup_heartbeats_total", "Heartbeats by what became of them.", metrics.Label{Name: "outcome", Values: []string{
 			string(native.HeartbeatPresenceStands), string(native.HeartbeatPresenceEnded),
@@ -87,7 +96,7 @@ func newSeries(s *Service) series {
 		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again, read_later each time that a text is read more than a minute after the log stored its message.", metrics.Label{Name: "what", Values: []string{
 			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired), string(calls.ReadLater),
 		}}),
-		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, that the NATS client dropped, since the replica did not take them fast enough."),
+		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, that the NATS client dropped, since the replica did not take them fast enough."),
 		answersRefused: s.registry.NewFixedCounter("envoy_catchup_answers_refused_total", "Answers that the NATS server refused after the replica had sent them."),
 		writes:         s.registry.NewFixedHistogram("envoy_catchup_write_seconds", "Time of a write of a presence until the store confirmed or refused it, or 3 seconds passed.", metrics.DefaultBuckets),
 		recordTries: s.registry.NewFixedGauge("envoy_catchup_own_record_try_timestamp_seconds", "When this replica itself last tried to write the read service's record of itself, by outcome, and 0 where it never did. other_faster is a write of this replica that the store refused, since another was stored in between; held_back is a try that it left on purpose.", metrics.Label{Name: "outcome", Values: []string{
@@ -95,10 +104,10 @@ func newSeries(s *Service) series {
 		}}),
 		cases: s.registry.NewFixedCounter("envoy_catchup_cases_total", "What the replica has found that an operator has to know, by case.", metrics.Label{Name: "case", Values: []string{
 			string(lists.ListForeign), string(lists.ListPassedOver), string(lists.ListNumberTooHigh), string(lists.NumberWentBack),
-			string(buildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(calls.LeftOutStays), string(lists.ValueTooLarge),
+			string(calls.BuildRefused), string(lists.StoreSettings), string(calls.MoveUnknown), string(calls.ReplacedUnread), string(calls.LeftOutStays), string(lists.ValueTooLarge),
 			string(lists.ListOld), string(lists.HandoverOld),
 			string(calls.CopyBesideChain), string(calls.CopyDamaged), string(calls.CopyTooYoung),
-			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong),
+			string(calls.ServerNotAsked), string(calls.NewestNotThere), string(calls.PlaceWrong), string(oldmail.ReaderSilent),
 		}}),
 		lists: s.registry.NewFixedCounter("envoy_catchup_lists_total", "Lists of sessions that the replica wrote or compared by itself.", metrics.Label{Name: "what", Values: []string{
 			string(lists.Renewed), string(lists.HandedOver), string(lists.Repaired), string(lists.TakenOver), string(lists.Compared),
@@ -110,7 +119,7 @@ func newSeries(s *Service) series {
 }
 
 func newCallCounter(registry *metrics.Registry) *metrics.Counter {
-	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, by what became of them.")
+	counter := registry.NewCounter("envoy_catchup_calls_total", "Calls of sessions, other than heartbeats, of the operator and of the move tool, by what became of them.")
 	for call, own := range callOutcomes {
 		for _, outcome := range append(own, native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, outcomeNoRequestID, outcomeNotSent) {
 			counter.Declare(callLabels(call, outcome)...)

@@ -59,6 +59,8 @@ const (
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
 	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
+	RuleCatchupOperatorPublish Rule = "catchup-operator-publish"
+	RuleCatchupMoveEndPublish  Rule = "catchup-move-end-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleLeaseWatchCrossing     Rule = "lease-watch-crossing"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
@@ -100,6 +102,9 @@ func (r Refusal) Error() string {
 	return text
 }
 
+// StaticAuthService is the kind, in Input.StaticKinds, of the static user as which the auth service signs in.
+const StaticAuthService = "auth-service"
+
 // Grants are the grants of a step's occupants.
 type Grants map[natslayout.Occupant]natsgrant.Permissions
 
@@ -107,7 +112,8 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
 // name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
 // each stream captures or can take by its name, and the kind, as natsgrant names it, of each static
-// user whose grant a kind's builder makes, by the user's name, where a rule reads that kind.
+// user whose grant a kind's builder makes, by the user's name, where a rule reads that kind. The auth
+// service's own user has the kind StaticAuthService there.
 type Input struct {
 	Layout      natslayout.Layout
 	Grants      Grants
@@ -128,7 +134,7 @@ type reviewedRows struct {
 
 func readReviewed(step natslayout.Step) *reviewedRows {
 	return &reviewedRows{
-		families:        reviewed.Families(),
+		families:        reviewed.FamiliesAt(string(step)),
 		closed:          reviewed.ClosedCrossings(),
 		lanes:           reviewed.LegionLanes(),
 		routeExclusions: reviewed.RouteExclusions(),
@@ -155,8 +161,9 @@ func CutWriters(step natslayout.Step) Grants {
 // and the two envoy lanes, which it can take), each bucket (its keys), each topology stream (its
 // subjects), the intake receiver's delivery stream (its subjects) and object store (its chunks and
 // metadata) and the control store (controlCaptures) that l places, and of no other stream l places,
-// the hold barrier, the mailboxes and catch-up's requests among them; and the writer sets each
-// planned cut leaves at l's step. It names no static user's kind, which the render sets.
+// the hold barrier, the roles' mailboxes and catch-up's requests among them. At StepNative each store's captures are
+// the ones that reviewed writes for it. The input also holds the writer sets each planned cut leaves at l's
+// step. It names no static user's kind, which the render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {
@@ -189,6 +196,13 @@ func InputFor(l natslayout.Layout, grants Grants) Input {
 				in.Captures[stream] = slices.Clone(intake[stream])
 			case stream == topology.ControlStream:
 				in.Captures[stream] = controlCaptures()
+			}
+		}
+	}
+	if l.Step == natslayout.StepNative {
+		for _, a := range reviewed.Native().Accounts {
+			for _, store := range a.Stores {
+				in.Captures[store.Stream] = store.Subjects
 			}
 		}
 	}

@@ -13,6 +13,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
+# gazelle:exclude layout_native_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
@@ -36,6 +37,7 @@ exports_files(
         exclude = ["testdata/authorization-login-level-*.golden"],
     ),
     visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/natslayout:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
@@ -111,6 +113,7 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "accounts_native_test.go",
         "accounts_test.go",
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
@@ -134,6 +137,7 @@ go_test(
         "intake_permissions_test.go",
         "lanes_test.go",
         "layout_helpers_test.go",
+        "layout_native_file_live_test.go",
         "listener_env_test.go",
         "login_level_test.go",
         "machine_id_test.go",
@@ -173,6 +177,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":core"],
     race = "on",  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
@@ -303,6 +308,11 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_native_test": [
+        "TestAReportNamesWhoMadeTheChange",
+        "TestASessionHearsOnlyItsMailAtNative",
+        "TestEachProgramReachesItsStoresAtNative",
+    ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
@@ -334,6 +344,7 @@ go_test(
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
+        "layout_native_live_test.go",
         "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
@@ -378,6 +389,7 @@ go_test(
         },
     ])},  # keep
     race = "on",  # keep
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
