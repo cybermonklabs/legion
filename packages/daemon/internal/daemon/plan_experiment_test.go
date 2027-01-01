@@ -33,6 +33,7 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
+	probeStart(t)
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
 		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
@@ -501,49 +502,87 @@ type planAnswer struct {
 
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
+	began := time.Now()
 	r := newPersonHandoverRig(t, len(experimentTitles))
+	probeLap(t, "rig", began)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	at := time.Now()
 	r.boot()
+	probeLap(t, "boot", at)
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	grants := make([]func() string, len(experimentTitles))
 	for i, title := range experimentTitles {
+		at = time.Now()
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		probeLap(t, "create", at)
+		at = time.Now()
 		grants[i] = r.admit(created[i].Key)
+		probeLap(t, "admit", at)
 		issues[i].key = created[i].Key
 	}
+	probeLap(t, "phase create+admit done", began)
 	for i, issue := range created {
+		at = time.Now()
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
-		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
+		probeLap(t, "upload", at)
+		at = time.Now()
+		first := r.givePlan(issue.Key, document, grants[i])
+		probeLap(t, "givePlan1", at)
+		at = time.Now()
+		second := r.givePlan(issue.Key, document, grants[i])
+		probeLap(t, "givePlan2", at)
+		issues[i].answers = []planAnswer{first, second}
+		at = time.Now()
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+		probeLap(t, "registerGate", at)
+		at = time.Now()
 		r.approve(issue.PrimaryArtifactID)
+		probeLap(t, "approve", at)
 	}
+	probeLap(t, "phase plans done", began)
 	for i := range issues {
+		at = time.Now()
 		r.readDrawn(&issues[i])
+		probeLap(t, "readDrawn", at)
 	}
+	probeLap(t, "phase readDrawn done", began)
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
 
 func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
 	t.Helper()
+	began := time.Now()
 	r := newPersonHandoverRig(t, len(experimentTitles)+1)
+	probeLap(t, "rig", began)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
+	at := time.Now()
 	r.boot()
+	probeLap(t, "boot", at)
+	at = time.Now()
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
 	r.admit(root.Key)
+	probeLap(t, "root create+admit", at)
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
+		at = time.Now()
 		child := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}, "parent": root.Key})
+		probeLap(t, "create child", at)
+		at = time.Now()
 		r.setStatus(child.Key, "todo")
+		probeLap(t, "setStatus child", at)
+		at = time.Now()
 		settled(t, r.d, "record the child "+child.Key, func(s api.State) bool {
 			recorded, ok := s.Issues[child.Key]
 			return ok && recorded.Tree == root.Key
 		})
+		probeLap(t, "settled child", at)
 		issues = append(issues, drawnIssue{key: child.Key})
 	}
+	probeLap(t, "phase children done", began)
 	for i := range issues {
 		r.readGroup(&issues[i])
 	}

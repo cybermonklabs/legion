@@ -1087,10 +1087,15 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 func (r *personHandoverRig) admit(key string) func() string {
 	t := r.t
 	t.Helper()
+	at := time.Now()
 	setDispatchStatus(t, r.baseURL, key, "todo")
+	probeLap(t, "admit.todo", at)
+	at = time.Now()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
+	probeLap(t, "admit.admitted", at)
+	at = time.Now()
 	architect := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool {
 		for _, call := range r.rt.Calls() {
@@ -1100,10 +1105,15 @@ func (r *personHandoverRig) admit(key string) func() string {
 		}
 		return false
 	})
+	probeLap(t, "admit.spawned", at)
+	at = time.Now()
 	launch := lastLaunch(t, r.rt, architect)
 	session, secret := registerLaunch(t, r.d, launch)
+	probeLap(t, "admit.registered", at)
+	at = time.Now()
 	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
 	awaitDispatchStatus(t, r.baseURL, key, "in_progress")
+	probeLap(t, "admit.in_progress", at)
 	return sessionGrants(t, r.d, session, secret, key)
 }
 
