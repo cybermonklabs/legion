@@ -2436,6 +2436,8 @@ The four share one module, which pins their dependency versions, and one image; 
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
   A refused read of accounts gives no accounts, but still what each server said of itself, so that a server on another file is known while another one is silent.
   It reads the accounts from the servers' monitoring ports too, for a caller that may sign in to no server; both ways give `natsproof` the same reading.
+  At those ports, it takes a server's answer about its streams and consumers only while that server is up to date with its JetStream leader, since the leader gives it their list.
+  There it asks for the accounts only whether JetStream is on, since a server has its accounts from its own file.
 
 - `natsproof` compares the accounts that every server of a hub runs with those of the hub's file, and writes the proof of a full match.
   It writes none where a store takes what a reader delivers: the caller must give it the stores of after the deploy, so that no caller can leave this look out.
@@ -3412,8 +3414,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener passes it by the project of its event alone, and leaves each delivery in an event as it stands, since it does not know which projects its reader sees beyond those of the frame.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
 
-- The copy of an item for one session or one role names in `protected_projects` the private projects, and those being prepared, that protect the item, and has no such member where none does.
+- The copy of an item for one session or one role names in `protected_projects` the private projects, and those being prepared, that protect the item.
+  The list can also hold one entry for the login of whoever gets the copy: `login:` and behind it project keys, sorted and with commas between them, such as `login:ACME,CORE` (`native.LoginEntry`).
+  Where there is nothing to list, the copy has no such member.
   A session gets such a copy only if it may see each project listed, also a person's direct message, which is itself of no project; an edge listener asks for each one, private or not.
+  A session gets a copy with a login entry only if its login also names at least one project of the entry (`visible.Judge`).
+  The entry is for what a limited member writes: it reaches only agents whose login names the project in which it stands, so a limited member cannot use the agents of other projects to learn what those projects hold.
+  So only the names in the login count: a session whose login names none of the projects does not get the copy, also where its person is a full member or may see every project, and where the project is public.
+  The listener asks this also while no project is private, where it has no list of private projects, and on an edge listener.
+  While the listener does not know which projects the login names, the copy waits.
+  An entry `login:` without a key is one that no login fulfils, so the copy goes to nobody and waits for nothing.
+  The list holds at most 1,024 keys over all its entries (`native.CopyProtectedProjectsMax`), and `login:` is the entry of a copy for which the keys would be more.
+  The login of a Legion daemon names no project, so the listener hands a stored message with a login entry to no daemon and stores only the wake of the stopped agent, without the text (`visible.JudgeHandOff`).
+  The role service keeps the entry in its record of the copy and asks each later holder of the role by it (`rolelease.MaySee`), and a copy that the fan-out makes has it in its body (`native.ProtectedProjects`), where the catch-up service reads it.
   A copy whose list cannot be read goes to nobody, also while no project is private, so a service that does not know a later form of the list hands out no copy that has it.
   No session is shown the list: the last step before the session takes it out too (`frameprojects.WithoutListenerFields`).
 

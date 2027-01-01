@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -61,6 +62,11 @@ func TestTheTextAloneSaysWhichProjectsARoleMessageNames(t *testing.T) {
 		{"an event that a number protects", listing(`["HIDE",7]`), nil, ErrProtectedProjectsUnread},
 		{"an event that a word which is no project key protects", listing(`["HIDE","hide"]`), nil, ErrProtectedProjectsUnread},
 		{"an event that nothing protects, in a list", listing(`[null]`), nil, ErrProtectedProjectsUnread},
+		{"an event that asks for a project of the login", listing(`["HIDE","login:CORE,OPEN"]`), []string{"ACME", "HIDE", "PRIV"}, nil},
+		{"an event that no login may have", listing(`["login:"]`), []string{"ACME", "PRIV"}, nil},
+		{"an event that asks for a login by a word which is no project key", listing(`["login:core"]`), nil, ErrProtectedProjectsUnread},
+		{"an event that asks for a login by keys out of order", listing(`["login:OPEN,CORE"]`), nil, ErrProtectedProjectsUnread},
+		{"an event that asks for a login twice", listing(`["login:CORE","login:OPEN"]`), nil, ErrProtectedProjectsUnread},
 		{"an agent's message that quotes a Dispatch event", stored(t, lane, "agent", comment), []string{"ACME"}, nil},
 		{"a child's event whose child key is none", stored(t, lane, "dispatch", issueEvent("child.status", `"issue_key":"ACME-1",`, `{"child_key":"PRIV","from":"todo","to":"done"}`)), nil, ErrDispatchProjectUnread},
 		{"a child's event of no issue", stored(t, lane, "dispatch", issueEvent("child.status", `"issue_key":null,"project":"ACME",`, `{"child_key":"PRIV-2","from":"todo","to":"done"}`)), nil, ErrDispatchProjectUnread},
@@ -87,24 +93,32 @@ func TestAMessageSaysWhichProjectsProtectIt(t *testing.T) {
 	t.Parallel()
 	direct := func(member string) string { return directMessage(`"issue_key":null,` + member) }
 	const listed = `"protected_projects":["HIDE","PRIV"],`
+	const asking = `"protected_projects":["login:CORE,OPEN","HIDE"],`
+	both := native.ProtectedProjects{Projects: []string{"HIDE", "PRIV"}}
+	login := native.ProtectedProjects{Projects: []string{"HIDE"}, Login: "login:CORE,OPEN"}
+	var none native.ProtectedProjects
 	for _, row := range []struct {
 		name string
 		data []byte
-		want []string
+		want native.ProtectedProjects
 		err  error
 	}{
-		{"an event", stored(t, lane, "dispatch", issueEvent("issue.updated", `"issue_key":"PRIV-1",`+listed, `{}`)), []string{"HIDE", "PRIV"}, nil},
-		{"an event of no project beside its delivery", stored(t, agent, "dispatch", direct(listed)), []string{"HIDE", "PRIV"}, nil},
-		{"an event without a list", stored(t, agent, "dispatch", direct("")), nil, nil},
-		{"a comment that speaks of the member", stored(t, lane, "dispatch", issueEvent("comment.created", `"issue_key":"PRIV-1",`, `{"body":"what is protected_projects?"}`)), nil, nil},
-		{"an agent's message that quotes an event", stored(t, agent, "agent", direct(listed)), nil, nil},
-		{"no JSON", []byte("a note on protected_projects"), nil, nil},
-		{"a list that cannot be read", stored(t, agent, "dispatch", direct(`"protected_projects":"HIDE",`)), nil, ErrProtectedProjectsUnread},
-		{"a list that stands twice", stored(t, agent, "dispatch", direct(listed+listed)), nil, roleframe.ErrAmbiguousKey},
-		{"a source that stands twice", []byte(`{"source":"agent","source":"dispatch","payload":"protected_projects"}`), nil, roleframe.ErrAmbiguousKey},
+		{"an event", stored(t, lane, "dispatch", issueEvent("issue.updated", `"issue_key":"PRIV-1",`+listed, `{}`)), both, nil},
+		{"an event of no project beside its delivery", stored(t, agent, "dispatch", direct(listed)), both, nil},
+		{"an event that asks for a login", stored(t, lane, "dispatch", issueEvent("issue.updated", `"issue_key":"PRIV-1",`+asking, `{}`)), login, nil},
+		{"an event of no project that asks for a login", stored(t, agent, "dispatch", direct(asking)), login, nil},
+		{"an event that no login may have", stored(t, agent, "dispatch", direct(`"protected_projects":["login:"],`)), native.ProtectedProjects{Login: "login:"}, nil},
+		{"an event without a list", stored(t, agent, "dispatch", direct("")), none, nil},
+		{"a comment that speaks of the member", stored(t, lane, "dispatch", issueEvent("comment.created", `"issue_key":"PRIV-1",`, `{"body":"what is protected_projects?"}`)), none, nil},
+		{"an agent's message that quotes an event", stored(t, agent, "agent", direct(asking)), none, nil},
+		{"no JSON", []byte("a note on protected_projects"), none, nil},
+		{"a list that cannot be read", stored(t, agent, "dispatch", direct(`"protected_projects":"HIDE",`)), none, ErrProtectedProjectsUnread},
+		{"a login entry that cannot be read", stored(t, agent, "dispatch", direct(`"protected_projects":["login:core"],`)), none, ErrProtectedProjectsUnread},
+		{"a list that stands twice", stored(t, agent, "dispatch", direct(listed+listed)), none, roleframe.ErrAmbiguousKey},
+		{"a source that stands twice", []byte(`{"source":"agent","source":"dispatch","payload":"protected_projects"}`), none, roleframe.ErrAmbiguousKey},
 	} {
 		got, err := ProtectedProjects(row.data)
-		if !slices.Equal(got, row.want) || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+		if !slices.Equal(got.Projects, row.want.Projects) || got.Login != row.want.Login || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
 			t.Errorf("%s: %q, %v, want %q, %v", row.name, got, err, row.want, row.err)
 		}
 	}

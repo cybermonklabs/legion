@@ -274,23 +274,30 @@ func TestACopyNamesTheProjectsThatProtectItsMessageOrIsNotMade(t *testing.T) {
 			hidden := []string{"HIDE", "PRIV"}
 			w := newWorld(t, withList(visible.PrivateList{State: visible.ListWhole, Projects: hidden}))
 			w.entry(entryText{Session: "ses_a", Kind: EntryList, Topics: []string{subject}, Projects: append([]string{"ACME"}, hidden...)})
+			w.entry(entryText{Session: "ses_b", Kind: EntryList, Topics: []string{subject}, Projects: hidden})
 			send := func(protected string) Verdict {
 				return w.apply(w.message(subject, envelope(subject, "source", "dispatch", "payload", `{"type":"comment.created","protected_projects":`+protected+
 					`,"project":"ACME","issue_key":"ACME-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"1","body":"`+strings.Repeat("x", pad)+`"}}`)))
 			}
-			v := send(`["HIDE","PRIV"]`)
-			if len(v.Copies) != 1 || v.Copies[0].Kind != kind {
-				t.Fatalf("copies %+v, want one %s", v.Copies, kind)
+			v := send(`["HIDE","PRIV","login:ACME,CORE"]`)
+			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) || v.Copies[0].Kind != kind {
+				t.Fatalf("copies for %v, want one %s for ses_a alone, whose login names ACME", got, kind)
+			}
+			if !slices.Equal(v.Dropped, []Drop{{Session: "ses_b", Reason: DropWithheld}}) {
+				t.Errorf("the drops of a %s %v, want ses_b, whose login names neither ACME nor CORE, as %s", kind, v.Dropped, DropWithheld)
 			}
 			body := bodyOf(t, v.Copies[0])
-			if !slices.Equal(body.ProtectedProjects, hidden) {
-				t.Errorf("the %s copy names the protecting projects %q, want HIDE and PRIV", kind, body.ProtectedProjects)
+			if !slices.Equal(body.ProtectedProjects, []string{"HIDE", "PRIV", "login:ACME,CORE"}) {
+				t.Errorf("the %s copy names the protecting projects %q, want HIDE, PRIV and login:ACME,CORE", kind, body.ProtectedProjects)
 			}
-			if strings.Contains(body.Body, "HIDE") || strings.Contains(body.Body, "PRIV") {
+			if strings.Contains(body.Body, "HIDE") || strings.Contains(body.Body, "PRIV") || strings.Contains(body.Body, "login:") {
 				t.Errorf("the text of the %s copy names a protecting project: %.900s", kind, body.Body)
 			}
-			if v := send(`"HIDE"`); len(v.Copies) != 0 || len(v.Dropped) != 1 || v.Dropped[0].Reason != DropWithheld {
-				t.Errorf("a %s whose list of protecting projects cannot be read got %d copies and the drops %v, want none and one as %s", kind, len(v.Copies), v.Dropped, DropWithheld)
+			for _, broken := range []string{`"HIDE"`, `["login:ACME,"]`} {
+				v := send(broken)
+				if len(v.Copies) != 0 || len(v.Dropped) != 2 || slices.ContainsFunc(v.Dropped, func(d Drop) bool { return d.Reason != DropWithheld }) {
+					t.Errorf("a %s with the unreadable list of protecting projects %s got %d copies and the drops %v, want none and both sessions as %s", kind, broken, len(v.Copies), v.Dropped, DropWithheld)
+				}
 			}
 		})
 	}
