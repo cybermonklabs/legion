@@ -164,12 +164,10 @@ export function useAskRewrite({
     compareTimestamps(shownRewrite.at, startedRun) === 0
       ? `/api/v2/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
       : null;
-  const refreshWording = () => readAgain(ask);
   const streamed = useModelDraft<{ readonly body: string } | null>(
     draftPath,
-    refreshWording,
-    typeof startedRun === "string" ? startedRun : undefined,
-    refreshWording
+    () => readAgain(ask),
+    typeof startedRun === "string" ? startedRun : undefined
   );
   const failed = shownRewrite?.state === "failed";
   const settled =

@@ -3,7 +3,11 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { readEventStream } from "./event-stream";
 import { backgroundRead, readingAs } from "./read-purpose";
 
-const ASK_REWRITE_BOUND_MS = 300_000;
+const LONGEST_REWRITE_MS = 300_000;
+const DEAD_REWRITE_READS_RUNNING_MS = 15_000;
+const LAST_TRY_MARGIN_MS = 5_000;
+const ASK_REWRITE_BOUND_MS =
+  LONGEST_REWRITE_MS + DEAD_REWRITE_READS_RUNNING_MS + LAST_TRY_MARGIN_MS;
 const STREAM_QUIET_MS = 15_000;
 
 export function streamDraft<T>(
@@ -31,14 +35,30 @@ export async function pauseUntilAbort(signal: AbortSignal, ms: number): Promise<
   clearTimeout(timer);
 }
 
+export async function followStream(
+  signal: AbortSignal,
+  read: (heard: () => void) => Promise<"end" | "gone">,
+  onGone: () => void
+): Promise<void> {
+  let backoff = 1_000;
+  const heard = () => {
+    backoff = 1_000;
+  };
+  while (!signal.aborted) {
+    const how = await read(heard).catch(() => "gone" as const);
+    if (how === "end" || signal.aborted) return;
+    onGone();
+    await pauseUntilAbort(signal, backoff);
+    backoff = Math.min(backoff * 2, 5_000);
+  }
+}
+
 type Held = { readonly draft: unknown } | undefined;
-type DraftEnd = "end" | "gone";
-type DraftEnder = (() => PromiseLike<unknown>) | undefined;
-type DraftEnders = Readonly<Record<DraftEnd, DraftEnder>>;
+type ReadAgain = ((last: boolean) => PromiseLike<unknown>) | undefined;
 
 interface SharedStream {
   readonly readers: Set<(held: Held) => void>;
-  readonly enders: Set<RefObject<DraftEnders>>;
+  readonly callers: Set<RefObject<ReadAgain>>;
   readonly reading: AbortController;
   latest: Held;
 }
@@ -55,59 +75,49 @@ async function followRun(stream: SharedStream, path: string): Promise<void> {
   const over = new AbortController();
   const bound = setTimeout(() => over.abort(), ASK_REWRITE_BOUND_MS);
   const following = AbortSignal.any([signal, over.signal]);
-  const tell = (how: DraftEnd) =>
-    Promise.resolve()
-      .then(() => {
-        const [first] = stream.enders;
-        return readingAs(backgroundRead(), () => first?.current[how]?.());
-      })
-      .catch(() => undefined);
-  let backoff = 1_000;
-  const read = async (): Promise<DraftEnd> => {
-    let quiet = setInterval(tell, STREAM_QUIET_MS, "gone");
-    try {
-      return await streamDraft<unknown>(
-        path,
-        (draft) => {
-          backoff = 1_000;
-          clearInterval(quiet);
-          quiet = setInterval(tell, STREAM_QUIET_MS, "gone");
-          showHeld(stream, { draft });
-        },
-        following
-      );
-    } catch {
-      return "gone";
-    } finally {
-      clearInterval(quiet);
-    }
+  const readAgain = async (last: boolean) => {
+    const [first] = stream.callers;
+    await readingAs(backgroundRead(), async () => first?.current?.(last)).catch(() => undefined);
   };
-  let reading: Promise<DraftEnd> = read();
-  for (;;) {
-    const how = await reading;
-    if (signal.aborted) break;
-    if (how === "gone") showHeld(stream, undefined);
-    const last = how === "end" || over.signal.aborted;
-    await tell(how);
-    if (last) break;
-    await pauseUntilAbort(following, backoff);
-    if (signal.aborted) break;
-    backoff = Math.min(backoff * 2, 5_000);
-    reading = over.signal.aborted ? Promise.resolve("gone") : readingAs(backgroundRead(), read);
-  }
+  let opened = false;
+  await followStream(
+    following,
+    async (heard) => {
+      let quiet = setInterval(readAgain, STREAM_QUIET_MS, false);
+      const open = () =>
+        streamDraft<unknown>(
+          path,
+          (draft) => {
+            heard();
+            clearInterval(quiet);
+            quiet = setInterval(readAgain, STREAM_QUIET_MS, false);
+            showHeld(stream, { draft });
+          },
+          following
+        );
+      const reading = opened ? readingAs(backgroundRead(), open) : open();
+      opened = true;
+      return reading.finally(() => clearInterval(quiet));
+    },
+    () => {
+      showHeld(stream, undefined);
+      void readAgain(false);
+    }
+  );
   clearTimeout(bound);
+  if (!signal.aborted) await readAgain(true);
 }
 
 function readShared(
   key: string,
   path: string,
   reader: (held: Held) => void,
-  ender: RefObject<DraftEnders>
+  caller: RefObject<ReadAgain>
 ): () => void {
   let stream = openStreams.get(key);
   if (stream === undefined) {
     const opened: SharedStream = {
-      enders: new Set(),
+      callers: new Set(),
       latest: undefined,
       readers: new Set(),
       reading: new AbortController(),
@@ -121,11 +131,11 @@ function readShared(
   }
   const joined = stream;
   joined.readers.add(reader);
-  joined.enders.add(ender);
+  joined.callers.add(caller);
   if (joined.latest !== undefined) reader(joined.latest);
   return () => {
     joined.readers.delete(reader);
-    joined.enders.delete(ender);
+    joined.callers.delete(caller);
     if (joined.readers.size > 0) return;
     joined.reading.abort();
     if (openStreams.get(key) === joined) openStreams.delete(key);
@@ -134,14 +144,13 @@ function readShared(
 
 export function useModelDraft<T>(
   path: string | null,
-  onEnd?: DraftEnder,
-  run?: string,
-  onGone?: DraftEnder
+  readAgain?: ReadAgain,
+  run?: string
 ): T | undefined {
   const key = path === null ? null : `${run ?? ""}\u0000${path}`;
   const [held, setHeld] = useState<{ readonly key: string; readonly draft: T }>();
-  const ended = useRef<DraftEnders>({ end: onEnd, gone: onGone });
-  ended.current = { end: onEnd, gone: onGone };
+  const caller = useRef(readAgain);
+  caller.current = readAgain;
   useEffect(() => {
     if (path === null || key === null) {
       setHeld(undefined);
@@ -151,7 +160,7 @@ export function useModelDraft<T>(
       key,
       path,
       (next) => setHeld(next === undefined ? undefined : { draft: next.draft as T, key }),
-      ended
+      caller
     );
   }, [key, path]);
   return held !== undefined && held.key === key ? held.draft : undefined;
