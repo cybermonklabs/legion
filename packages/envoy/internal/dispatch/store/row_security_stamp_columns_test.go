@@ -266,6 +266,37 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
+const undoStampWrite = "rollback to savepoint stamp_write"
+
+func tryStampWrite(ctx context.Context, conn *pgx.Conn, writeSQL, readSQL, column string, value *string) (stampedRow, bool, error) {
+	var after stampedRow
+	var batch pgx.Batch
+	batch.Queue(writeSQL, value)
+	batch.Queue(readSQL, column, value)
+	batch.Queue(undoStampWrite)
+	results := conn.SendBatch(ctx, &batch)
+	tag, writeErr := results.Exec()
+	var readErr error
+	if writeErr == nil && tag.RowsAffected() == 1 {
+		readErr = results.QueryRow().Scan(&after.keys, &after.want, &after.value, &after.written)
+	}
+	if batchErr := results.Close(); batchErr != nil {
+		if _, err := conn.Exec(ctx, undoStampWrite); err != nil {
+			return after, false, fmt.Errorf("restore the original stamp state: %w", errors.Join(batchErr, err))
+		}
+		if writeErr == nil && tag.RowsAffected() == 1 && readErr == nil {
+			return after, false, batchErr
+		}
+	}
+	if err := errors.Join(writeErr, readErr); err != nil {
+		if ReadSQLState(err).PgError() != nil {
+			return after, false, nil
+		}
+		return after, false, err
+	}
+	return after, tag.RowsAffected() == 1, nil
+}
+
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -302,10 +333,13 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if len(others) != 0 {
 			held = " t.ctid <> all(array['" + strings.Join(others, "', '") + "']::tid[])"
 		}
-		read := func(q pgx.Tx, column, kind string, value *string) (row stampedRow, err error) {
-			err = q.QueryRow(ctx, "select jsonb_build_array("+strings.Join(stored, ", ")+")::text, (select jsonb_build_array("+strings.Join(expected, ", ")+
-				") from ("+metadata.ExpectedKeys+") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::"+kind+")::text, 'null') from public."+
-				table+" t where"+held, column, value).Scan(&row.keys, &row.want, &row.value, &row.written)
+		readSQL := func(kind string) string {
+			return "select jsonb_build_array(" + strings.Join(stored, ", ") + ")::text, (select jsonb_build_array(" + strings.Join(expected, ", ") +
+				") from (" + metadata.ExpectedKeys + ") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::" + kind +
+				")::text, 'null') from public." + table + " t where" + held
+		}
+		readBefore := func(q pgx.Tx, column string) (row stampedRow, err error) {
+			err = q.QueryRow(ctx, readSQL("text"), column, nil).Scan(&row.keys, &row.want, &row.value, &row.written)
 			return row, err
 		}
 
@@ -326,13 +360,17 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 						}
 					}
 				}
-				before, err := read(formed, "", "text", nil)
+				before, err := readBefore(formed, "")
 				if err != nil {
 					return err
 				}
 				if before.keys != before.want {
 					wrong = append(wrong, fmt.Sprintf("%s after %q holds %s, want %s", table, state, before.keys, before.want))
 					return errStampTried
+				}
+				conn := pgxConnOf(formed)
+				if _, err := conn.Exec(ctx, "savepoint stamp_write"); err != nil {
+					return err
 				}
 				for _, column := range columns {
 					protects := slices.Contains(protection, column.name)
@@ -359,32 +397,27 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					if table == "ask_blocks" && column.name == "ask_id" {
 						assignment += ", node_id = 'ask/' || $1::text || '#' || t.block_id"
 					}
-					now, err := read(formed, column.name, "text", nil)
+					now, err := readBefore(formed, column.name)
 					if err != nil {
 						return err
 					}
+					update := "update public." + table + " t set " + assignment + " where" + held
+					read := readSQL(column.kind)
 					for _, value := range written {
-						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
-							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
-							if err != nil || tag.RowsAffected() != 1 {
-								return errors.Join(err, errStampTried)
-							}
-							after, err := read(try, column.name, column.kind, value)
-							if err != nil {
-								return err
-							}
-							tried[column.name]++
-							moved[column.name] = moved[column.name] || after.want != now.want
-							stood[column.name] = stood[column.name] || after.value != now.value
-							replaced[column.name] = replaced[column.name] || after.value == now.value && after.written != now.value
-							if after.keys != after.want {
-								wrong = append(wrong, fmt.Sprintf("%s.%s = %s after %q leaves %s, want %s", table, column.name, shownValue(value), state, after.keys, after.want))
-								failed[column.name] = true
-							}
-							return errStampTried
-						})
-						if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
+						after, writtenOne, err := tryStampWrite(ctx, conn, update, read, column.name, value)
+						if err != nil {
 							return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
+						}
+						if !writtenOne {
+							continue
+						}
+						tried[column.name]++
+						moved[column.name] = moved[column.name] || after.want != now.want
+						stood[column.name] = stood[column.name] || after.value != now.value
+						replaced[column.name] = replaced[column.name] || after.value == now.value && after.written != now.value
+						if after.keys != after.want {
+							wrong = append(wrong, fmt.Sprintf("%s.%s = %s after %q leaves %s, want %s", table, column.name, shownValue(value), state, after.keys, after.want))
+							failed[column.name] = true
 						}
 						if failed[column.name] || moved[column.name] && !everyColumn {
 							break

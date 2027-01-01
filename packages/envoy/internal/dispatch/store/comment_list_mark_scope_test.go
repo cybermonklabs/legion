@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -315,11 +316,11 @@ func TestCommentListMarkScopeDeferredWritesUseFinalOwnersAndEdges(t *testing.T) 
 	})
 }
 
-func growScopeUnrelatedComments(t *testing.T, database *Store, first, last int) {
+func growScopeUnrelatedComments(t *testing.T, exec func(context.Context, string, ...any) (pgconn.CommandTag, error), first, last int) {
 	t.Helper()
 	for start := first; start <= last; start += 128 {
 		end := min(start+127, last)
-		if _, err := database.Pool.Exec(context.Background(), `
+		if _, err := exec(t.Context(), `
 			insert into comments (id, issue_key, author, body, reply_to, replies_to_block)
 			select ('30000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'SCOPE-3',
 			       '{"kind":"user","id":"alice"}'::jsonb, repeat('unrelated ', 100),
@@ -567,7 +568,14 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	if _, err := database.Pool.Exec(ctx, `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
-	growScopeUnrelatedComments(t, database, 1, unrelated)
+	config := database.Pool.Config().ConnConfig
+	config.RuntimeParams[searchWriteStampsSetting] = "off"
+	seed, err := pgx.ConnectConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("connect to seed unrelated comments: %v", err)
+	}
+	defer seed.Close(ctx)
+	growScopeUnrelatedComments(t, seed.Exec, 1, unrelated)
 	return database
 }
 
