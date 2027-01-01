@@ -693,7 +693,7 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 	select {
 	case got := <-settled:
 		if ctx.Err() != nil {
-			go nc.Close()
+			nc.Close()
 		} else {
 			nc.Close()
 		}
@@ -701,7 +701,7 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 	case <-ctx.Done():
 		// A call that does not watch ctx, such as a nats.go call whose wait its own options set, ends
 		// when nc closes; the caller does not wait for it.
-		go nc.Close()
+		nc.Close()
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	}
 }
@@ -725,7 +725,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 		if denial := refusalOn(ctx, nc); denial != nil {
 			return none, denial
 		}
-		if ctx.Err() != nil || endedUnanswered(got.err) || !nc.IsConnected() {
+		if ctx.Err() != nil || endedUnanswered(got.err) {
 			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
 		}
 		return got.value, got.err

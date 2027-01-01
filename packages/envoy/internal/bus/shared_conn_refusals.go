@@ -66,22 +66,7 @@ func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 func DialWith(urls string, options ...nats.Option) DefiniteDial {
 	options = slices.Clip(slices.Clone(options))
 	return func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		sockets := &definiteSockets{ctx: ctx}
-		stop := context.AfterFunc(ctx, sockets.close)
-		nc, err := natsconn.Connect(urls, append(options, settings, sockets.use)...)
-		if err == nil && ctx.Err() != nil {
-			go nc.Close()
-			err = context.Cause(ctx)
-		}
-		if err != nil {
-			stop()
-			sockets.close()
-			return nil, err
-		}
-		return nc, nil
+		return natsconn.Connect(urls, append(options, settings)...)
 	}
 }
 
