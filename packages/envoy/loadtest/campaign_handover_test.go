@@ -565,16 +565,17 @@ func TestCampaignEndsTheHeldRunsWhereNoWordToStartCame(t *testing.T) {
 	}
 }
 
+// TestCampaignRefusesAWordOnAnotherRun: such a word starts no run, which the campaign says once, and the other
+// runs start at the review cutoff as without a word.
 func TestCampaignRefusesAWordOnAnotherRun(t *testing.T) {
 	t.Parallel()
 	tc := testFirstAlone(t, "long-later-steps", func(_ *campaignState, w *campaignFirstWord) *campaignFirstWord {
 		w.Run = "example-other-run"
 		return w
-	})
-	status := tc.lead()
-	st := tc.stateNow()
-	if made := wave1Shapes(tc, st); status != campaignExitGoogle || st.FirstGate.Word != nil || len(made) != 1 || strings.Count(tc.out.String(), "is not taken") != 1 {
-		t.Errorf("the process ended with exit %d, the gate %+v and the runs %v, want the first run alone and the refusal once; it printed:\n%s", status, st.FirstGate, made, &tc.out)
+	}, firstCutoffInTheRun...)
+	tc.lead()
+	if g := tc.stateNow().FirstGate; g.Word != nil || g.ReleasedAt == nil || g.ReleasedAt.Before(*g.Cutoff) || strings.Count(tc.out.String(), "is not taken") != 1 {
+		t.Errorf("the gate is %+v, want the refusal said once and the release at the cutoff alone; it printed:\n%s", g, &tc.out)
 	}
 }
 
