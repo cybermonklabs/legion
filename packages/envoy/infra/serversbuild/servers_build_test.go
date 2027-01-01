@@ -54,21 +54,15 @@ func replacedOnce(t *testing.T, text, from, to string) string {
 	return strings.Replace(text, from, to, 1)
 }
 
-func program(t *testing.T) string {
+func logProgram(t *testing.T, path string) {
 	t.Helper()
-	path, given := os.LookupEnv(programVariable)
-	if !given {
-		path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: filepath.Join("..", ".."), Target: "github.com/nats-io/nats-server/v2"})
-	}
-	require.True(t, filepath.IsAbs(path), "%s is %q: it has to be the absolute path of a nats-server", programVariable, path)
 	file, err := os.Open(path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, file.Close()) }()
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
 	require.NoError(t, err)
-	t.Logf("nats-server %s, named by %s: %t, SHA-256 %x", path, programVariable, given, hash.Sum(nil))
-	return path
+	t.Logf("nats-server %s, SHA-256 %x", path, hash.Sum(nil))
 }
 
 type census struct{ seed, user string }
@@ -97,9 +91,9 @@ type hub struct {
 	census *nats.Conn
 }
 
-func start(t *testing.T, c census, file string) hub {
+func start(t *testing.T, program string, c census, file string) hub {
 	t.Helper()
-	h := hub{Hub: accountgatetest.StartProgram(t, program(t), file), file: file}
+	h := hub{Hub: accountgatetest.StartProgram(t, program, file), file: file}
 	for i, name := range accountgatetest.Members {
 		t.Logf("%s reports %s", name, version(t, h.MonitorURL(i)))
 	}
@@ -159,16 +153,24 @@ var readers = map[string]func(h hub, t *testing.T) (digest string, err error){
 	"the command of the Job":  hub.byJob,
 }
 
-// Where all three servers run the same other accounts, only a comparison with the file finds them.
-func TestLiveAccountsServersBuildIsComparedWithTheFile(t *testing.T) {
+// The nats-server of go.mod. It refuses a program of the caller's, which it would leave untested.
+func TestLiveAccountsPinnedServerIsComparedWithTheFile(t *testing.T) {
 	t.Parallel()
+	_, given := os.LookupEnv(programVariable)
+	require.False(t, given, "this test runs the nats-server of go.mod: give %s to serversbuild_natslive_test", programVariable)
+	requireComparedWithTheFile(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "nats-server", Dir: filepath.Join("..", ".."), Target: "github.com/nats-io/nats-server/v2"}))
+}
+
+func requireComparedWithTheFile(t *testing.T, program string) {
+	t.Helper()
+	logProgram(t, program)
 	for name, differing := range map[string][]int{"one server differs": {2}, "every server differs": {0, 1, 2}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var c census
 			c.seed, c.user = testnats.User(t)
 			file := accountgatetest.Named(t, c.text(t))
-			h := start(t, c, file)
+			h := start(t, program, c, file)
 			for reader, compare := range readers {
 				digest, err := compare(h, t)
 				require.NoError(t, err, reader)

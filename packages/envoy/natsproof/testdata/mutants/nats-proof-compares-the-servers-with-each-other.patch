@@ -1,6 +1,6 @@
 # nats-proof-compares-the-servers-with-each-other: the accounts of a server are compared with those of the first server and not with the file's.
 # package: ./infra/serversbuild/
-# must fail: TestLiveAccountsServersBuildIsComparedWithTheFile/every_server_differs
+# must fail: TestLiveAccountsPinnedServerIsComparedWithTheFile/every_server_differs
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
 @@ -176,8 +176,12 @@

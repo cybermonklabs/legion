@@ -2594,9 +2594,9 @@ A refusal names each server, each account and the kind of what differs:
 At a commit of this repository, on Linux, give the test the absolute path of the finished program:
 
 ```bash
-bazel test //packages/envoy/infra/serversbuild:serversbuild_test \
+bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
   --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
-  --nocache_test_results --test_output=all
+  --nocache_test_results --test_output=all --test_arg=-test.v
 ```
 
 The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
@@ -2606,8 +2606,9 @@ Each way has to pass servers that run the file, and to name each server that run
 - The log holds the SHA-256 of the program, and the version and the commit that each server reports.
 - Bazel knows the program by its path alone.
   Without `--nocache_test_results` it can repeat the result of another program that had the same path.
-- An empty `NATS_SERVER_PROGRAM` fails the test.
-  Without the variable, the test runs the nats-server of `go.mod`.
+- The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+  It fails where the variable is set, so that it cannot pass in place of this one.
 
 ### The comparison in a deploy
 
