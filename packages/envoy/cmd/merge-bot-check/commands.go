@@ -84,12 +84,14 @@ func actionsConfigFlag(fs *flag.FlagSet, o *options) {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(data, &o.actions); err != nil {
+		var actions *stagingConfig
+		if err := json.Unmarshal(data, &actions); err != nil {
 			return err
 		}
-		if o.actions == nil {
+		if actions == nil {
 			return fmt.Errorf("%s does not contain Actions settings", path)
 		}
+		o.actions = actions
 		if faults := o.actions.botNameFaults(); len(faults) > 0 {
 			return errors.New(strings.Join(faults, "; "))
 		}
