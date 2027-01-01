@@ -64,7 +64,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `EXACT_TESTS` names the tests that must keep their name.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
-  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
+  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages, and the route censuses that `ROUTE_CENSUSES` names.
+  A route census walks every route of Dispatch's server and judges what each takes or answers, so a change to a handler or an answer in another package can turn it red.
+  A test that `GRAPH_TESTS` names is selected at any size; a medium one runs in the required `ci` job, which runs small and medium tests.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.

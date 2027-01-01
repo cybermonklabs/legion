@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import subprocess
 import sys
 import tempfile
@@ -54,9 +55,15 @@ with open(output / 'queries', 'a') as queries:
 for name, (loader, marker) in graph['repositories'].items():
     if packages is None or loader in packages:
         (output / f'external/@+_repo_rules+{name}.marker').write_text(marker)
-for label, (kind, inputs) in graph['targets'].items():
+# As Bazel's query does, the whole graph holds a test of a larger size only where the query names it outside its filter of
+# small tests.
+small = query.partition('attr(size, "^small$",')[2].partition('))')[0]
+for label, (kind, inputs, *size) in graph['targets'].items():
+    size = size[0] if size else 'small'
+    if packages is None and size != 'small' and label not in query.replace(small, ''):
+        continue
     if packages is None or label[2:].partition(':')[0] in packages and label not in graph['lost']:
-        rule = {'name': label, 'ruleClass': kind, 'ruleInput': inputs, 'attribute': [{'name': 'size', 'stringValue': 'small'}]}
+        rule = {'name': label, 'ruleClass': kind, 'ruleInput': inputs, 'attribute': [{'name': 'size', 'stringValue': size}]}
         print(json.dumps({'type': 'RULE', 'rule': rule} if kind else {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}))
 if packages is not None:
     sys.exit(graph['status'])
@@ -909,14 +916,18 @@ class KeptGraphTest(RequiredFixture):
         self.write('defs/choose.bzl', 'load("@listing//:chosen.bzl", "CHOSEN")\n')
         self.repositories = {'listing': ('provider', 'FILE:@@//listed/names 1\nDIRENTS:@@//listed 1\n')}
 
-    def read(self, chosen, *, lost=(), status=0):
+    def read(self, chosen, *, lost=(), status=0, readers=None):
         """Commit a tree in which //provider:chosen reads this file, and give its graph to a selection: the tests that
-        the graph selects for each changed file, and the queries that Bazel answered."""
-        sources = {f'//{package}:BUILD.bazel': ('', []) for package in ('packages/dispatch', 'provider', 'defs')}
+        the graph selects for each changed file, and the queries that Bazel answered. readers gives go_tests that read
+        //provider:chosen, each with its size."""
+        readers = readers or {}
+        packages = ('packages/dispatch', 'provider', 'defs', *(label[2:].partition(':')[0] for label in readers))
+        sources = {f'//{package}:BUILD.bazel': ('', []) for package in packages}
         self.write('graph.json', json.dumps({
             'targets': {**sources, '//defs:choose.bzl': ('', []), f'//provider:{chosen}': ('', []),
                         '//provider:chosen': ('filegroup', [f'//provider:{chosen}']),
-                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', [])},
+                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', []),
+                        **{label: ('go_test', ['//provider:chosen'], size) for label, size in readers.items()}},
             'repositories': self.repositories, 'lost': lost, 'status': status}))
         commit = self.commit()
         workspace = self.work / commit
@@ -946,6 +957,26 @@ class KeptGraphTest(RequiredFixture):
         selected, queries = self.read('before.txt')
         self.assertEqual((['packages'], {self.reader, self.other}), (queries, selected('config/mode.txt')))
 
+    def test_a_change_that_a_route_census_reads_selects_it_at_any_size(self):
+        """A route census walks every route of Dispatch and judges what each answers, so a change in a package that an
+        answer comes from reaches it, though the change touches no file of its package. #15158 turned both of these red
+        at its head 0c6cf6fa, and main went red in the first once it landed."""
+        tests = 'packages/envoy/internal/dispatch/api/tests'
+        censuses = {f'//{tests}/issues:no_database_test': 'small', f'//{tests}/access:hidden_targets_test': 'medium',
+                    f'//{tests}/access:no_database_test': 'small', f'//{tests}/routes:no_database_test': 'small'}
+        builds = [label[2:].partition(':')[0] + '/BUILD.bazel' for label in censuses]
+        for build in builds:
+            self.write(build)
+        selected, queries = self.read('before.txt', readers=censuses)
+        self.assertEqual((['whole'], {self.reader, *censuses}), (queries, selected('provider/before.txt')))
+        # The graph of another base, made from the kept one, reads the censuses' packages again, and then //provider,
+        # which loads what a repository rule makes of a directory.
+        for build in builds:
+            self.write(build, 'changed')
+        selected, queries = self.read('before.txt', readers=censuses)
+        self.assertEqual((['packages', 'packages'], {self.reader, *censuses}),
+                         (queries, selected('provider/before.txt')))
+
     def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
         for lost in ('//provider:BUILD.bazel', '//provider:chosen'):
             with self.subTest(lost=lost):
@@ -970,3 +1001,65 @@ class KeptGraphTest(RequiredFixture):
         self.write('provider/BUILD.bazel', 'load("//defs:choose.bzl", "choose")\n')
         selected, queries = self.read('after.txt', status=7)
         self.assertEqual((['packages', 'whole'], {self.reader}), (queries, selected('provider/after.txt')))
+
+
+class ReachedGraphTestsTest(unittest.TestCase):
+    """The required selection takes a medium test of GRAPH_TESTS that a change reaches, also where the change selects
+    each package of the graph's tests and so reads no graph, and asks the head for no package that it deleted."""
+    medium = '//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test'
+
+    def select(self, changed, head, *, reads_graph, reached=()):
+        selector = runpy.run_path(str(SCRIPT), run_name='ci_required_reached')
+        graphed = {selector['DISPATCH_WEB'], *(label[2:].partition(':')[0] for label in selector['GRAPH_TESTS'])}
+        old_tree, new_tree = {package: '040000' for package in graphed}, {package: '040000' for package in head}
+        inputs = (changed, changed & head, set(), set(), {}, old_tree, new_tree, [], False, False, (), {('x',)}, set())
+        queries = []
+
+        def rows(query, cwd=None, **_):
+            if cwd is None:
+                queries.append(query)
+            found = []
+            for package in re.findall(r'//([^\s:]+):\*', query):
+                found.append({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}})
+                tests = [f'//{package}:small_test'] if '"^small$"' in query else []
+                if '"^medium$"' in query and package == self.medium[2:].partition(':')[0]:
+                    tests += [self.medium, '//packages/envoy/internal/dispatch/api/tests/access:other_medium_test']
+                found += [{'type': 'RULE', 'rule': {'name': label, 'ruleClass': 'go_test', 'attribute': []}}
+                          for label in tests]
+            return [(str(row), row) for row in found]
+
+        answers = {
+            'changed_inputs': inputs, 'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False,
+            'routes_removed': False, 'mutants_changed': False, 'related_targets': set(), 'path_targets': set(),
+            'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': '',
+            'dispatch_readers': set(reached), 'macros_changed': False, 'go_imports_changed': False,
+            'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
+            'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
+        }
+        select = selector['select']
+        patched = {name: mock.Mock(return_value=value) for name, value in answers.items()}
+        out = io.StringIO()
+        with mock.patch.dict(select.__globals__, {**patched, 'query_rows': rows, 'ALWAYS_REQUIRED': set()}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            select('base', 'head')
+        return set(out.getvalue().split()), queries
+
+    def test_a_reached_medium_test_runs(self):
+        store, package = 'packages/envoy/internal/dispatch/store', self.medium[2:].partition(':')[0]
+        selected, _ = self.select({store}, {store, package}, reads_graph=True, reached={self.medium})
+        self.assertEqual({f'//{store}:small_test', self.medium}, selected)
+
+    def test_a_change_of_each_graphed_package_runs_the_medium_tests(self):
+        selector = runpy.run_path(str(SCRIPT))
+        graphed = {selector['DISPATCH_WEB'], *(label[2:].partition(':')[0] for label in selector['GRAPH_TESTS'])}
+        selected, _ = self.select(graphed, graphed, reads_graph=False)
+        self.assertIn(self.medium, selected)
+        self.assertNotIn('//packages/envoy/internal/dispatch/api/tests/access:other_medium_test', selected)
+
+    def test_a_reached_test_whose_package_the_head_deleted_is_not_asked_of_the_head(self):
+        package = self.medium[2:].partition(':')[0]
+        selected, queries = self.select({'packages/envoy/internal/dispatch/store'},
+                                        {'packages/envoy/internal/dispatch/store'}, reads_graph=True,
+                                        reached={self.medium})
+        self.assertNotIn(self.medium, selected)
+        self.assertEqual([], [query for query in queries if f'//{package}:' in query])
