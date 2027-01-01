@@ -4,7 +4,7 @@ import { focusAnswerField } from "../../features/inbox/answer-place";
 import { outsideAskCard } from "../../features/inbox/ask-card";
 import { askCardActions, useAskCardKeys } from "../../features/inbox/ask-card-keys";
 import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import type { InboxListRow } from "../../features/inbox/list-row";
+import { type InboxListRow, rowDocumentAddress } from "../../features/inbox/list-row";
 import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "../../features/inbox/option-digits";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocument";
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
@@ -24,6 +24,7 @@ import {
   quoteReplyKey,
   quoteSelection,
 } from "../../features/threads/quote-reply";
+import { useAddressNavigate } from "../../lib/page-address";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { ROW_OWNER_SELECTOR, rowPaneKeys } from "./row-pane-keys";
@@ -266,6 +267,7 @@ export function useListKeys({
       ),
     ])
   );
+  const navigate = useAddressNavigate();
   const keys = rowPaneKeys({
     acts: {
       back: {
@@ -326,10 +328,12 @@ export function useListKeys({
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
+    documentAddress: () => rowDocumentAddress(handRow(), undefined),
     focusInList,
     focusedRow,
     hand,
     hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
+    navigate: (address) => navigate(address, { replace: false }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
       const row = handRow();

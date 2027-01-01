@@ -9,6 +9,7 @@ export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   answers: RouteRedirect,
   replies: RouteRedirect,
   delivery: RouteRedirect,
+  machines: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,
   "not-found": NotFoundPage,

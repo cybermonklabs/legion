@@ -407,9 +407,7 @@ export async function runDispatchCli(
   }
   if (parsed.kind === "retired") {
     const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
-    const id = "problem" in session ? undefined : session.sessionId;
-    const named = id === undefined || goTrimSpace(id) === "" ? undefined : id;
-    return refuse(retiredCommandRefusal(parsed.command, named), USAGE);
+    return refuse(retiredCommandRefusal(parsed.command, session), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;

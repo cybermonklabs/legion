@@ -804,7 +804,7 @@ describe("DispatchClient", () => {
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(routeAnswer("POST /api/v1/issues", { key: "DSP-1", title: "Issue" }, 200)),
+      jsonResponse(routeAnswer("POST /api/v2/issues", { key: "DSP-1", title: "Issue" }, 200)),
       read(),
       read(),
       jsonResponse(
@@ -876,7 +876,7 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues",
+      "/api/v2/issues",
       "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",

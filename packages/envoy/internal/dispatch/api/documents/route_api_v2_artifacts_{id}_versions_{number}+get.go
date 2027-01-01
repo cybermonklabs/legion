@@ -47,5 +47,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 		},
 		RefusalForm: core.RefusalProblem,
+		Deadline:    artifactVersionReadBound,
 	}
 })
