@@ -39,7 +39,7 @@ type twoBuildExecutable struct {
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: true, input: twoBuildInput{
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.commit != os.Getenv(currentCommitVariable), input: twoBuildInput{
 		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
 	}}
 }

@@ -15,17 +15,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-const readinessPolicyLockKey = `hashtextextended('merge-window-readiness-policy:' || $1, 0)`
-
 func lockReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+readinessPolicyLockKey+`)`, repo)
+	_, err := advisorystore.LockMergeWindowReadinessPolicy(repo, advisorystore.Exclusive).Exec(ctx, tx)
+	return err
 }
 
 func lockReadinessPolicyShared(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo)
+	_, err := advisorystore.LockMergeWindowReadinessPolicy(repo, advisorystore.Shared).Exec(ctx, tx)
+	return err
 }
 
 type windowReadinessPolicy struct {
@@ -237,11 +237,13 @@ func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo wind
 		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
 			token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 			if err != nil {
-				return err
+				return windowReadFailure{err}
 			}
 			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
-			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
-				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
+			if err != nil {
+				return windowReadFailure{err}
+			}
+			if !snapshot.UpdatedAt.Before(p.UpdatedAt) && (windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
 				continue
 			}
 		}

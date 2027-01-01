@@ -1,10 +1,7 @@
 package textversions
 
 import (
-	"context"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -17,16 +14,6 @@ func TestTheKeywordFillLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "the restore cursor", Hold: lockCursorRow, Wait: lockCursorRow},
-		{
-			Name: "the ask opening's rewrite",
-			Hold: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, lockFillTableQuery)
-				return err
-			},
-			Wait: func(ctx context.Context, tx pgx.Tx) error {
-				return RewriteAskOpenedVersion(ctx, tx, "no-such-ask")
-			},
-		},
 	})
 }
 

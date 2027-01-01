@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,7 +30,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write the risk: status=%d body=%s", written.Code, written.Body.String())
 	}
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, written)
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, written)
 	document := rig.OtherIssueDocumentID
 	appendHandler, appendPID := testserver.OneConnectionHandler(t, rig.Deps)
 	appending := rig.ReasoningRig
@@ -40,7 +41,7 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := docs.RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"},
+	if _, err := docs.RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"},
 		"The test retires the document that holds the check."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}

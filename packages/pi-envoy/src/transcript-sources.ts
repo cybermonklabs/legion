@@ -7,6 +7,7 @@ import {
   transcriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { settledWithin } from "@legion/envoy-client/registration-lane";
 import { customData } from "@legion/pi-shared/custom-entry";
 import { grownFold } from "@legion/pi-shared/grown-fold";
@@ -49,7 +50,9 @@ const HeaderSchema = z.object({
   parentSession: z.string().optional(),
   seanceSource: z.string().optional(),
 });
-const HeadSchema = z.union([HeaderSchema, z.object({ type: z.literal("title") })]);
+const HeadSchema = /* @__PURE__ */ lazySchema("HeadSchema", () =>
+  z.union([HeaderSchema, z.object({ type: z.literal("title") })])
+);
 type Header = z.infer<typeof HeaderSchema>;
 
 export interface TranscriptSourcesOptions {
@@ -110,7 +113,7 @@ interface Carried {
 }
 
 interface HostList {
-  readonly entries: readonly unknown[];
+  readonly liveEntries: readonly unknown[];
   readonly carried: Carried;
 }
 
@@ -282,8 +285,8 @@ function headerOf(manager: Manager): Header | undefined {
 function wholeList(manager: Manager): HostList | undefined {
   if (manager.loadedMalformedRecords) return undefined;
   try {
-    const entries = manager.getEntries();
-    return { carried: carriedBy(entries), entries };
+    const liveEntries = manager.getEntriesView?.() ?? manager.getEntries();
+    return { carried: carriedBy(liveEntries), liveEntries };
   } catch {
     return undefined;
   }
@@ -293,7 +296,7 @@ function ownLink({ file, id, manager }: Held): SessionLink | undefined {
   if (file === undefined || manager.loadedMalformedRecords === undefined) return undefined;
   const header = headerOf(manager);
   const list = wholeList(manager);
-  if (header?.id !== id || list === undefined || list.entries.length === 0) return undefined;
+  if (header?.id !== id || list === undefined || list.liveEntries.length === 0) return undefined;
   const { parentSession: parent } = header;
   return { carried: list.carried, id, named: idIn(file) === id, parent, path: file };
 }
@@ -473,7 +476,7 @@ export function createTranscriptSources(
       if (now === undefined || header === undefined || header.parentSession !== undefined) return;
       if (list?.carried.foreign) return;
       now.watched = true;
-      if (!list?.entries.every(holdsNoWords)) return;
+      if (!list?.liveEntries.every(holdsNoWords)) return;
       if (now.file !== undefined && existsSync(now.file)) return;
       settle(now, { sessions: [], whole: true });
     },

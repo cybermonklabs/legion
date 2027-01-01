@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Mail session records keep each position's log identity when it differs from the record's log.
+  They store noted losses as at most 256 inclusive ranges and refuse ranges that do not have
+  exactly two ordered numbers. Updating a session preserves its gap identifiers and unknown fields.
+time: 2026-12-29T18:00:00Z
+custom:
+  Issue: INFRA-8632

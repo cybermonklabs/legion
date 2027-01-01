@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -103,7 +105,7 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 			step := TransactionStep(row.project, row.epoch, func(outcome string, stale *StaleEpochError) {
 				outcomes = append(outcomes, outcome)
 				handed = append(handed, stale)
-			}, func() { heldAfterGate = gateHeld(t, database, row.project, "ShareLock") })
+			}, StepHooks{AfterGate: func() { heldAfterGate = gateHeld(t, database, row.project, "ShareLock") }})
 			ctx := store.WithFenceStep(context.Background(), step)
 			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: row.level})
 			if err != nil {
@@ -179,7 +181,7 @@ func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
 	mustRaise(t, database, "FENCEA", 3)
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, nil))
+	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, StepHooks{}))
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin: %v", err)

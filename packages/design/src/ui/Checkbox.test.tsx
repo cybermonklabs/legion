@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Checkbox } from "./Checkbox";
+import { Checkbox, type CheckboxProps } from "./Checkbox";
 
 test("a checkbox is named by its label and draws the state it is given", () => {
   const { rerender } = render(<Checkbox checked={false} label="Notify" />);
@@ -40,6 +40,26 @@ test("a checkbox with a hidden label draws the box alone, with the label as its 
   ]);
 });
 
+test("a checkbox for a list that is partly chosen is mixed, and a press asks for all of it", () => {
+  const changes: boolean[] = [];
+  render(
+    <Checkbox
+      aria-describedby="count"
+      checked={false}
+      indeterminate
+      label="Select all"
+      labelHidden
+      onCheckedChange={(checked) => changes.push(checked)}
+    />
+  );
+  const box = screen.getByRole("checkbox", { name: "Select all" });
+  expect(box.getAttribute("aria-checked")).toBe("mixed");
+  expect(box.getAttribute("aria-describedby")).toBe("count");
+  expect(box.querySelector("path")?.getAttribute("d")).toBe("M3 8h10");
+  fireEvent.click(box);
+  expect(changes).toEqual([true]);
+});
+
 test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alone does not", () => {
   const keys: [string, boolean][] = [];
   render(
@@ -58,3 +78,45 @@ test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alo
     ["Enter", false],
   ]);
 });
+
+for (const [hold, own] of Object.entries({
+  "aria-disabled": { "aria-disabled": true },
+  readOnly: { readOnly: true },
+} as const)) {
+  test(`a checkbox held by ${hold} takes no press, and Enter on it sends no form`, async () => {
+    const calls: string[] = [];
+    const form = (props: Pick<CheckboxProps, "aria-disabled" | "readOnly">) => (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          calls.push("submit");
+        }}
+      >
+        <Checkbox
+          {...props}
+          label="Notify"
+          labelHidden
+          onCheckedChange={() => calls.push("changed")}
+          onClick={() => calls.push("pressed")}
+        />
+        <button type="submit">Save</button>
+      </form>
+    );
+    const { rerender } = render(form(own));
+    const box = screen.getByRole("checkbox", { name: "Notify" });
+    const enter = async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+      await Promise.resolve();
+    };
+    fireEvent.click(box);
+    await enter();
+    expect(calls).toEqual([]);
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    rerender(form({}));
+    await enter();
+    expect(calls, "Enter on the checkbox once it is free").toEqual(["submit"]);
+  });
+}
+
+// @ts-expect-error a press square is for a box whose label is hidden
+void ({ label: "Notify", pressSquare: true } satisfies CheckboxProps);

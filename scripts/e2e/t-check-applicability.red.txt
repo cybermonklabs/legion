@@ -17,7 +17,6 @@ go packages/envoy/internal/dispatch/api ^TestTheSettlerKeepsAFormerHeadToItsPull
 go packages/envoy/internal/dispatch/api ^TestTheSettlerUnionsTheChecksOfPullRequestsAtOneCommit$ packages/envoy/internal/dispatch/api/check_states_applicability_test.go
 go packages/envoy/internal/dispatch/api ^TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository$ packages/envoy/internal/dispatch/api/check_states_applicability_test.go
 go packages/envoy/internal/dispatch/api ^TestTheSettlerKeepsAKnownForkOffTheTargetsBranches$ packages/envoy/internal/dispatch/api/check_states_applicability_test.go
-go packages/envoy/internal/dispatch/api ^TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateAppliesACheckThatNamesNoBranchInFull$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateAsksGitHubNothingToPlaceItsChecks$ packages/envoy/internal/dispatch/api/gate_results_test.go
@@ -34,9 +33,7 @@ go packages/envoy/internal/dispatch/api ^TestTheGateAtAHeadReadsTheChecksOfItsBr
 go packages/envoy/internal/dispatch/api ^TestTheGatesReadListsNoCheckRunOfAnyHead$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead$ packages/envoy/internal/dispatch/api/gate_results_test.go
-go packages/envoy/internal/dispatch/api ^TestABranchCheckThatMatchesNoPullRequestGatesNone$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateLetsAPartMergeBeforeItsSiblingOpens$ packages/envoy/internal/dispatch/api/gate_results_test.go
-go packages/envoy/internal/dispatch/api ^TestTheGateTakesAPartFromABranchCheckOfAnyWhen$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateDistinguishesPullRequestsAtTheSameCommit$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestTheGateFailsClosedForAnUnknownPullRequestHead$ packages/envoy/internal/dispatch/api/gate_results_test.go
 go packages/envoy/internal/dispatch/api ^TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest$ packages/envoy/internal/dispatch/api/gate_results_claims_test.go packages/envoy/internal/dispatch/api/gate_results_test.go

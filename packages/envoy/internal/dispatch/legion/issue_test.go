@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -165,10 +166,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
 	observe := func(project, issue, field, value string, when time.Time) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ($1, $2, $3, $4::jsonb, $5)
-		`, project, issue, field, value, when); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), legionseed.One, project, issue, field, value, when); err != nil {
 			t.Fatalf("record %s's %s %s: %v", issue, field, value, err)
 		}
 	}

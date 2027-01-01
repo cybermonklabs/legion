@@ -1,0 +1,15 @@
+# nats-session-path-member-full-for-everybody: each person is a full member, whatever Dispatch answers about them.
+# package: ./internal/cipher/oauth/
+# must fail: TestTheRightsSayWhoIsLimited/none-elsewhere
+# must fail: TestTheRightsSayWhoIsLimited/restricted-machine-login
+# must fail: TestTheRightsSayWhoIsLimited/machine-under-the-name-of-a-persons-machine
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -37,6 +37,7 @@
+ 	if err != nil {
+ 		return "", "", kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+ 	}
++	member = rights.MemberFull
+ 	return string(member), "", nil
+ }
+ 

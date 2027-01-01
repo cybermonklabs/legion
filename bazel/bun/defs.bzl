@@ -3,8 +3,22 @@
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
   bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
-  service runner's data, where bazel/test-inventory.sh finds them; where `bun test` names its
-  files (bun_args with no script), the inventory counts those files alone.
+  service runner's data. bazel/test-inventory.sh counts as run the files of that data that the
+  command picks as Bun 1.4.4 reads it (files_run in bazel/casecap/bun_timeouts.py): its preloads,
+  and, less its ignore patterns, the file that each of its words names, or the test files that
+  Bun's scan of the directory it names finds, where one word starts with `./`, `../` or `/`; or
+  else the test files that its scan of its directory finds whose path holds a word, or all of
+  them where it has no word. The scan passes over each directory named node_modules or whose
+  name starts with `.`, and each one Bun has read before it: the run's directory and those above
+  it, and those that an earlier word's scan read (bun_scan). So a word that names a directory
+  above the run's directory does not run the test files of the one that holds it. A file in
+  bun_args but not in srcs or data is not in the target's sandbox, so the inventory does not
+  count it as run by that target. Where the inventory cannot tell which files the command runs, it
+  fails and names the target (held_files): a word that Bun 1.4.4's `bun test` does not read,
+  --shard, --changed, --cwd, --test-worker, -h or --help, or a word that names no declared file
+  and no directory that holds one, before a word whose scan depends on what that word's scan met.
+  A capped run (bazel/bun/case-timeout.sh) refuses a word that Bun 1.4.4's `bun test` does not
+  read.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
@@ -12,7 +26,9 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   loads them into the test's Docker first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step. It is no test run: where its
-  command runs Bun, bazel/test-inventory.sh counts as run only the test files the command names.
+  command's first word is `bun` and it is no `bun test`, bazel/test-inventory.sh counts as run only
+  the declared files the command names; where its first word is another program, such as a shell
+  script, the test files of its data count.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.

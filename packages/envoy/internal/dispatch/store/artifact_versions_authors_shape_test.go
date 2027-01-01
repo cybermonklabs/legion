@@ -3,14 +3,12 @@ package store_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -294,8 +292,8 @@ func (a *authorsArtifact) write(write authorsWrite, value string) error {
 }
 
 func isAuthorsGuardRefusal(err error) bool {
-	var refusal *pgconn.PgError
-	return errors.As(err, &refusal) && refusal.Code == pgerrcode.CheckViolation && strings.HasPrefix(refusal.Message, authorsGuardRefusal)
+	refusal := store.ReadSQLState(err)
+	return refusal.Is(pgerrcode.CheckViolation) && strings.HasPrefix(refusal.PgError().Message, authorsGuardRefusal)
 }
 
 // Deriving cases from model.Actor keeps new fields from silently bypassing the guard's coverage.

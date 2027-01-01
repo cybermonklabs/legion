@@ -142,6 +142,13 @@ TOOLS = {
         },
         requires = ["cc", "go"],
     ),
+    "go_stdlib_trimpath": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache_trimpath",
+        },
+    ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
@@ -173,6 +180,7 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    "oras": struct(path = ["//bazel/tools:oras"]),
     "patch": struct(path = ["@patch//:patch"]),
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},

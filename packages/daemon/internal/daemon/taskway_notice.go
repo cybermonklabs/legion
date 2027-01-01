@@ -147,9 +147,11 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
 			n.askLater(token, row.TaskLaunch)
+			sendErrors = errors.Join(sendErrors, n.refusals.refused(ctx, token, row, err))
 			continue
 		case err != nil:
-			return err
+			sendErrors = errors.Join(sendErrors, err, n.refusals.refused(ctx, token, row, err))
+			continue
 		case read && !n.agents.WantsTask(token):
 			n.finished(token, row.TaskLaunch)
 			continue

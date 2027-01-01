@@ -18,14 +18,14 @@ type sendLimitIdentity struct {
 	before func()
 }
 
-func (i sendLimitIdentity) token(context.Context, time.Time) (string, error) {
+func (i sendLimitIdentity) ReadContext(context.Context) (string, error) {
 	if i.before != nil {
 		i.before()
 	}
 	return testAccountToken, nil
 }
 
-func (sendLimitIdentity) forget() {}
+func (sendLimitIdentity) Forget() {}
 
 type sendLimitTransport func(*http.Request) (*http.Response, error)
 

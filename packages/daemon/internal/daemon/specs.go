@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -51,13 +50,13 @@ type specs struct {
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
-	productionCheck         claim.Role
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository       func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
@@ -82,6 +81,13 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 		return nil
 	}
 	return s.appOwners(app)
+}
+
+func (s specs) currentRepositoryOf(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	if s.currentRepository == nil {
+		return ghrepo.Repository{}
+	}
+	return s.currentRepository(ctx, repo)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -207,7 +213,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.CurrentRepository = read.Repo, read.DefaultBranch, read.Corrected, read.Current
 	}
 	if exact {
 		if task.Placement.Repository != "" {
@@ -215,7 +221,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			spec.Repository = repo
+			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
+		}
+		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
+			worktree := task.taskWorktree(c.Issue)
+			spec.TaskWorktree = &worktree
+		}
+		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
@@ -335,9 +348,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
 	}
-	if c.Role == claim.RoleArchitect {
-		addressing += " " + ProductionCheckFragment(s.productionCheck)
-	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
 		RepositoryRole:             repositoryRole.Text,
@@ -394,8 +404,10 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
-			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+		if spec.TaskWorktree == nil || spec.ReviewsRecordedCommits() {
+			if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+				return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
+			}
 		}
 	}
 	env := map[string]string{
@@ -707,6 +719,7 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
+	Current       ghrepo.Repository
 }
 
 func RepositoriesClause(owners []string) string {
@@ -737,10 +750,6 @@ func DesignGateFragment(steps []record.DesignStep) string {
 		line += " A root that registers its Verification document as `criteria` is held on that step too."
 	}
 	return line
-}
-
-func ProductionCheckFragment(check claim.Role) string {
-	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
 func (s specs) ownersRepositoryRoles(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) []stepplan.PlanRole {

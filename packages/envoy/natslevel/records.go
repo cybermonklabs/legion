@@ -170,15 +170,30 @@ func Newest() int { return len(records()) }
 // FirstDeny is the lowest level from which every record denies subject to each grant that the
 // newest record denies it to. An exemption that a later level ended therefore gives the level that
 // ended it. It is false for a subject that no record denies, and for an example.
-func FirstDeny(subject string) (int, bool) { return firstDeny(records(), subject) }
+func FirstDeny(subject string) (int, bool) {
+	return FirstCover(func(deny string) bool { return deny == subject })
+}
 
-func firstDeny(records []Record, subject string) (int, bool) {
-	return first(records, func(record Record) ([]string, bool) {
-		index := slices.IndexFunc(record.Denies, func(deny Deny) bool { return deny.Subject == subject && !deny.Example })
-		if index < 0 {
-			return nil, false
+// FirstCover is the lowest level from which every record keeps a subject from each grant that the
+// newest record keeps it from. covers says whether a deny's subject covers it. A grant is kept from
+// the subject by any one of those denies, so only a grant that all of them exempt may publish it. A
+// level that adds a second, narrower deny of the subject is therefore its first. It is false where
+// no deny covers the subject, and leaves examples out.
+func FirstCover(covers func(deny string) bool) (int, bool) { return firstCover(records(), covers) }
+
+func firstCover(records []Record, covers func(deny string) bool) (int, bool) {
+	return first(records, func(record Record) (exempt []string, held bool) {
+		for _, deny := range record.Denies {
+			if deny.Example || !covers(deny.Subject) {
+				continue
+			}
+			if !held {
+				exempt, held = slices.Clone(deny.Exempt), true
+				continue
+			}
+			exempt = slices.DeleteFunc(exempt, func(name string) bool { return !slices.Contains(deny.Exempt, name) })
 		}
-		return record.Denies[index].Exempt, true
+		return exempt, held
 	})
 }
 

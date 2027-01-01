@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,22 +29,22 @@ func TestParseSpecRoots(t *testing.T) {
 		"":                 nil,
 		"   ":              nil,
 	} {
-		got, err := api.ParseSpecRootsForTest(raw)
+		got, err := apidocuments.ParseSpecRootsForTest(raw)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("parseSpecRoots(%q) = %q, %v; want %q", raw, got, err, want)
 		}
 	}
 	for _, raw := range []string{"acme-1", "ACME-1,,ACME-2", "ACME-1,", "ACME"} {
-		if got, err := api.ParseSpecRootsForTest(raw); err == nil {
+		if got, err := apidocuments.ParseSpecRootsForTest(raw); err == nil {
 			t.Errorf("parseSpecRoots(%q) = %q, %v; want a refusal", raw, got, err)
 		}
 	}
 	documents := docs.New(docs.Deps{})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	if _, err := api.NewSpecForm("ACME-1,,ACME-2", text.Origins{}, documents); err == nil {
+	if _, err := apidocuments.NewSpecForm("ACME-1,,ACME-2", text.Origins{}, documents); err == nil {
 		t.Fatalf("NewSpecForm with an empty item = %v, want a refusal", err)
 	}
-	form, err := api.NewSpecForm(" ACME-1 , ACME-5", text.ServerOrigins("https://dispatch.example/", nil, nil), documents)
+	form, err := apidocuments.NewSpecForm(" ACME-1 , ACME-5", text.ServerOrigins("https://dispatch.example/", nil, nil), documents)
 	if err != nil || !reflect.DeepEqual(form, *core.NewSpecFormForTest(core.SpecFormFieldsForTest{Roots: []string{"ACME-1", "ACME-5"}, Origins: apitest.TestOrigins})) {
 		t.Fatalf("NewSpecForm(%q) = %+v, %v; want the roots [ACME-1 ACME-5] and the address with no trailing slash", " ACME-1 , ACME-5", form, err)
 	}

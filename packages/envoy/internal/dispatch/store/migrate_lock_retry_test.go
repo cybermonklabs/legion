@@ -74,7 +74,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	out := logs.String()
 	holder := "pid " + strconv.FormatUint(uint64(pid), 10)
 	for _, want := range []string{
-		"the runner tries it again", "migration=0002_things_owed.up.sql", "attempt=1", "budget=" + pgmigrate.LockTimeoutRetryBudget.String(),
+		"the runner tries it again", "migration=0002_things_owed.up.sql", "attempt=1", "budget=" + pgmigrate.LockTimeoutRetryBudget.String(), "lock_timeout=",
 		"gave up waiting for ShareRowExclusiveLock on things", holder, "diagnosis of " + holder,
 	} {
 		if !strings.Contains(out, want) {

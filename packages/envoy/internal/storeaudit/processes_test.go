@@ -129,6 +129,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 		makes:    "KV_envoy_dpop_proofs",
 	}
 	if noConsumerGrant {
+		p.kind = "dispatch-listener"
 		p.settings[bus.NoSessionConsumerGrantEnvVar] = "true"
 		p.floor = 7
 		p.success, p.refused = []string{registryOpened, settingLine}, nil
@@ -170,7 +171,7 @@ func workerProcess() process {
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
 	p.refused = []string{"webhook redelivery sweep failed"}
 	p.durables = append(
-		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)

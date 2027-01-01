@@ -1,0 +1,10 @@
+# nats-mailrules-own-project-slack-is-limited: a limited member cannot follow an own project's Slack channel.
+# package: ./internal/catchup/mailrules/
+# must fail: TestLimitedMemberCanFollowSlackOfAnOwnProject
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -52,3 +52,3 @@
+-	if f.Member != "full" && (subset(topic, "notifications.github.>") || (slack && !f.SlackInSessionProject) || (!slack && f.NoProjectTopic)) {
++	if f.Member != "full" && (subset(topic, "notifications.github.>") || slack || f.NoProjectTopic) {
+ 		out.Reason = "limited_member"
+ 		return out

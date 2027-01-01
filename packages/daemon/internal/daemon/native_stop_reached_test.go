@@ -60,7 +60,7 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, records: r.records, engine: engine,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

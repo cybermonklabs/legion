@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func DocumentTexts(t *testing.T, handler http.Handler, document string) (string, string) {
@@ -28,13 +28,8 @@ func DocumentTexts(t *testing.T, handler http.Handler, document string) (string,
 
 func AwaitVersionText(t *testing.T, handler http.Handler, document, what string, holds func(string) bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, "the document's latest version to show "+what, func() (string, bool) {
 		_, version := DocumentTexts(t, handler, document)
-		if holds(version) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the document's latest version never showed %s:\n%s", what, version)
-		}
-	}
+		return version, holds(version)
+	})
 }

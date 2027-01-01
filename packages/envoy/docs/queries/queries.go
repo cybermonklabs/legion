@@ -81,10 +81,10 @@
 //     delete of the consumer of a session that lapsed.
 //   - envoy.role_send: the listener where a send enters, and Dispatch's outbox where it settles a
 //     role route.
-//   - envoy.jetstream_api_error: the listener, Dispatch, the intake receiver and the daemon, at a
-//     call that a server answers with an error. jetstream_api_errors.sql names the answers that get
-//     none.
-//   - envoy.mark: each of these four programs, first at its start and then every 60 seconds. The
+//   - envoy.jetstream_api_error: the listener, Dispatch, the role service and the daemon,
+//     at a call that a server answers with an error. jetstream_api_errors.sql names
+//     the answers that get none.
+//   - envoy.mark: each of these five programs, first at its start and then every 60 seconds. The
 //     listener's first mark comes once its read of the role claims has ended.
 //
 // # Census records
@@ -97,9 +97,9 @@
 //   - registration: committed, false where the handler panicked before any status; status, only
 //     where committed; refusal_code and refusal_fields, only where a refusal names them; and body,
 //     decoded or undecoded. Only a decoded body gives session_id, plugin and plugin_version, each
-//     cut to 256 bytes; topics, the number of topics that the request names; resume, whether it
-//     carries a resume point; and client_instance_id_empty, whether its trimmed client instance id
-//     is empty.
+//     with its known credentials masked and then cut to 256 bytes; topics, the number of topics that
+//     the request names; resume, whether it carries a resume point; and client_instance_id_empty,
+//     whether its trimmed client instance id is empty.
 //   - relay_socket_opened: session_id and pairing, the socket's number in its lifetime.
 //   - relay_socket_closed: the same two, and ended_by: listener, with the code and reason of its
 //     close frame, or client_or_connection.

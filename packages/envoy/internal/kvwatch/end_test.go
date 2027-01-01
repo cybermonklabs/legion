@@ -304,7 +304,7 @@ func TestEndIsBoundedByItsContext(t *testing.T) {
 	defer close(held.release)
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {

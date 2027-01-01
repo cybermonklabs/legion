@@ -27,7 +27,7 @@ type routeStatusSnapshotFixture struct {
 
 func seedRouteStatusSnapshot(t *testing.T, handler http.Handler, database *store.Store) routeStatusSnapshotFixture {
 	t.Helper()
-	if project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); project.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())

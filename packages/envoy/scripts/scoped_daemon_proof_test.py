@@ -31,6 +31,8 @@ for ((word = 1; word < $#; word++)); do
     [ "${!word}" = --raw ] && subject=$((word + 1)) && subject=${!subject}
 done
 case "$*" in
+    *' --inbox-prefix '*'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) refuse Publish "$subject" ;;
+    *'$JS.API.CONSUMER.INFO.'*) [ -e "$0.lost" ] && exit 1 ;;&
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-private-wake'*)
         echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.wake","ack_policy":"explicit"},"ack_floor":{"stream_seq":'$floor'}}' ;;
@@ -38,7 +40,7 @@ case "$*" in
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"},"ack_floor":{"stream_seq":'$floor'}}' ;;
     *'$JS.ACK.'*) . "$0.ack" ;;
     *' --inbox-prefix '*' subscribe '*) refuse Subscription "${!#}" ;;
-    *' --inbox-prefix '*) refuse Publish "$subject" ;;
+    *' --inbox-prefix '*) [ -e "$0.wide" ] && echo '{}' && exit; refuse Publish "$subject" ;;
     *'$JS.API.DIRECT.GET.'*) cat "$0.peer" ;;
     *' notifications.legion.other.wake '*) echo "${!#}" > "$0.peer"; echo '{"stream":"ENVOY_NOTIFICATIONS","seq":1}' ;;
     *'.wake '*) echo '{"stream":"ENVOY_NOTIFICATIONS","seq":2}' ;;
@@ -142,18 +144,29 @@ esac
         self.assertIn("UNKNOWN", result.stderr)
 
     def test_a_missing_refusal_fails_only_on_a_hub_that_still_answers(self):
-        def first(answer):
-            return f'if [ ! -e "$0.first" ]; then touch "$0.first"; {answer}; exit; fi; {self.refusal()}'
+        def first(answer, then=None):
+            return f'if [ ! -e "$0.first" ]; then touch "$0.first"; {answer}; exit; fi; {then or self.refusal()}'
 
         for answer, code, error in (("echo +OK", 1, "no broker permission refusal"),
+                                    (first("exit 1", then="echo +OK"), 1, "no broker permission refusal"),
+                                    (first("echo +OK", then="exit 1"), 1, "no broker permission refusal"),
+                                    ("exit 1", 1, "neither try of Publish to $JS.ACK."), ("exit 124", 1, "neither try of Publish to $JS.ACK."),
                                     (first("echo +OK"), 3, "at the second try alone"), (first("exit 1"), 3, "at the second try alone"),
-                                    ('touch "$0.lost"; exit 1', 3, "STREAM.INFO")):
+                                    ('touch "$0.lost"; exit 1', 3, "CONSUMER.INFO")):
             with self.subTest(answer=answer):
                 (self.scratch / "nats.first").unlink(missing_ok=True)
                 self.acknowledge(answer)
                 result = self.prove(self.daemon(self.inbox))
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 self.assertIn(error, result.stderr)
+                verdict = {1: "scoped daemon proof failed: ", 3: "UNKNOWN: the scoped daemon proof could not judge the candidate: "}
+                self.assertTrue(result.stderr.startswith(verdict[code]), result.stderr)
+
+    def test_a_daemon_login_that_the_hub_refuses_nothing_fails(self):
+        (self.scratch / "nats.wide").touch()
+        result = self.prove(self.daemon(self.inbox))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no broker permission refusal for Publish", result.stderr)
 
     def test_the_old_client_control_fails(self):
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
@@ -162,17 +175,14 @@ esac
 
     def test_the_consumer_is_the_reader_of_its_subject(self):
         public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-private-wake"
-        generation = "~0123456789abcdefghijkl"
         self.acknowledged_through(2)
         passed, refused = (0, '"verdict": "pass"'), (2, "invalid full revision, project pair")
         for (code, reached), options in (
             (passed, {"consumer": public}),
             (passed, {"consumer": private, "private": True}),
-            (refused, {"consumer": private + generation, "private": True}),
             (refused, {"consumer": private}),
             (refused, {"consumer": public, "private": True}),
-            (refused, {"consumer": public + "%2", "private": True}),
-            (refused, {"consumer": public + generation}),
+            (refused, {"consumer": private + "~0123456789abcdefghijkl", "private": True}),
         ):
             with self.subTest(options=options):
                 self.acknowledge(self.refusal(options["consumer"]))

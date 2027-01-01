@@ -24,6 +24,14 @@ type handedRoute struct {
 	withheld     func(reason string) float64
 }
 
+func (r handedRoute) awaitWithheld(t *testing.T, reason string) {
+	t.Helper()
+	testwait.Until(t, "the relay to count one frame withheld for "+reason, func() (float64, bool) {
+		count := r.withheld(reason)
+		return count, count == 1
+	})
+}
+
 func handedIssueSubject(project string) string {
 	return contracts.DispatchIssueSubject(project, project+"-1", "message.created")
 }
@@ -222,8 +230,8 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 					if reason == withheldProjectNotHeld {
 						reason = route.notHeld
 					}
-					if count := route.withheld(reason); reason != "" && count != 1 {
-						t.Errorf("the relay counts %v frames withheld for %s, want 1", count, reason)
+					if reason != "" {
+						route.awaitWithheld(t, reason)
 					}
 				})
 			}

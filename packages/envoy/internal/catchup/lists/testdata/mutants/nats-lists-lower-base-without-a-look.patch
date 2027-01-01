@@ -1,0 +1,13 @@
+# nats-lists-lower-base-without-a-look: a lower number of a program counts as right without a look at the log
+# package: ./internal/catchup/lists/
+# must fail: TestALostBaseIsNotedBeforeTheAnswer
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -207,6 +207,7 @@
+ 			if err != nil {
+ 				return d, err
+ 			}
++			at.First = c.ask.Base.LogSeq + 1
+ 			f.AtBase = &at.ListBaseRead
+ 		case "read_last":
+ 			if f.NewestRead {

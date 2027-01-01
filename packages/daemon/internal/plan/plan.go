@@ -278,8 +278,6 @@ func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role
 
 type Refusal struct{ Task, Reason string }
 
-type Giver string
-
 type Element struct {
 	ID, Of, Under string
 	IssueRef      string
@@ -395,13 +393,6 @@ func StepsOf(t Task, defaults []Step) []Step {
 		return defaults
 	}
 	return nil
-}
-
-func (p Plan) WriterOf(task string) Giver {
-	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
-		return Giver(p.Tasks[at].PartOf)
-	}
-	return ""
 }
 
 func Line(steps []Step, merges bool) []phase.Phase {

@@ -64,8 +64,8 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => void) | undefined;
-  onRetryComments: () => void;
+  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
+  onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
@@ -204,6 +204,7 @@ export const MarginAskCard = memo(function MarginAskCard({
   return (
     <div
       aria-current={selected ? "true" : undefined}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: the ring keeps the corner of the question's card, which keeps main's class
       className={selected ? `rounded-xl ${highlightRing}` : undefined}
       data-margin-item={ask.id}
       data-margin-section={section}

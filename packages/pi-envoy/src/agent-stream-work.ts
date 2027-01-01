@@ -141,6 +141,7 @@ export class SessionSubagents {
       }
       this.#accepted.add(id);
       const agent = text(frame.agent);
+      const toolCallId = text(frame.parentToolCallId) ?? row?.toolCallId;
       const transcriptCursor =
         sessionFile !== undefined && parent !== undefined
           ? this.#deps.transcriptCursor?.(sessionFile)
@@ -152,6 +153,7 @@ export class SessionSubagents {
         ...(agent !== undefined && { agent }),
         startedAt: Date.now(),
         ...(transcriptCursor !== undefined && { transcriptCursor }),
+        ...(toolCallId !== undefined && { toolCallId }),
       });
       this.#endedIn.delete(id);
     } else {

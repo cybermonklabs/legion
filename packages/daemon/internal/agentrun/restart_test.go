@@ -99,7 +99,7 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, err := kept.BeginTurn(journal.KindWork, message)
+	begun, err := kept.BeginTurn(journal.KindWork, message, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ type watchesTheProof struct {
 	looks *atomic.Int32
 }
 
-func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p watchesTheProof) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if sought.ID != "" {
 		p.looks.Add(1)
 	}
@@ -488,7 +488,7 @@ func TestPromptThatLandsAfterItsTurnIsNotWrittenAgain(t *testing.T) {
 	}{
 		"while a request waits":       {late: 300 * time.Millisecond, want: []string{"Do it."}},
 		"before the new try":          {tries: 3, late: 300 * time.Millisecond, want: []string{"Do it.", "API Error: 529 Overloaded"}},
-		"after the new try has begun": {tries: 3, late: 20 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
+		"after the new try has begun": {tries: 3, late: 15 * time.Second, want: []string{"Do it.", "API Error: 529 Overloaded"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -719,7 +719,7 @@ func (p meddles) Place(conversation string, sought agentrun.Sought) (agentrun.Pl
 	return place, err
 }
 
-func (p meddles) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p meddles) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	shown, err := p.Program.Shows(conversation, sought)
 	if sought.ID == "" {
 		p.looked()
@@ -869,9 +869,9 @@ type unreadable struct {
 	fails *atomic.Bool
 }
 
-func (p unreadable) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p unreadable) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.fails.Load() {
-		return false, errors.New("input/output error")
+		return nil, errors.New("input/output error")
 	}
 	return p.Program.Shows(conversation, sought)
 }
@@ -1337,6 +1337,38 @@ func TestCallThatEndedJustBeforeTheLauncherDiedIsNotCalledUnanswered(t *testing.
 		wantPrompts(t, r, "Do it.", "was interrupted", "was interrupted")
 		if prompt := r.prompts()[2]; !strings.Contains(prompt, "The saved records show no answer for these tool calls, so they can have had their effect or not:\n\n- `send the report`") || strings.Contains(prompt, "never got") {
 			t.Fatalf("the call had its answer, which nobody could save, and the prompt is %q, want it to say only what the saved records show", prompt)
+		}
+	})
+}
+
+// A program sends the calls of a subagent on the subagent's own session, or marks them on the agent's.
+func TestTheOpenCallsOfASubagentAreNotTheAgents(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		runs := 0
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if runs++; runs > 1 {
+				return agentruntest.Outcome{}
+			}
+			call := turn.Call("explore")
+			made := func(title string) map[string]any {
+				return map[string]any{"sessionUpdate": "tool_call", "toolCallId": title, "status": "pending", "kind": "execute", "title": title}
+			}
+			r.agent.SendFrom(r.opened+":subagent:1", made("drop the table"))
+			marked := made("drop the index")
+			marked["_meta"] = map[string]any{"claudeCode": map[string]any{"parentToolUseId": call}}
+			r.agent.Send(marked)
+			return turn.Hold()
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		r.crash()
+		r.launch()
+		wantPrompts(t, r, "Do it.", "show no answer for these tool calls")
+		if prompt := r.prompts()[1]; strings.Count(prompt, "\n- `") != 1 || !strings.Contains(prompt, "- `explore`") {
+			t.Errorf("the prompt is %q, want it to name only the agent's own call", prompt)
 		}
 	})
 }

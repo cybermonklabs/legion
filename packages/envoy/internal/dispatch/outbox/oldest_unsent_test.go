@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +92,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	registry := metrics.New()
 	_, url := testnats.Start(t)
-	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *bus.Client, deps *Deps) {
+	process := startProcessWith(t, "holder", database, url, &sendCounter{}, func(_ *envoybustest.Client, deps *Deps) {
 		deps.Metrics, deps.UnsentReads = registry, database.Pool
 	}, nil)
 	waitFor(t, "the outbox taking the publisher hold", process.outbox.Publishing)
@@ -278,7 +278,7 @@ func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 		requireOldestUnsent(t, unsent, want, true, state)
 	}
 
-	laterExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	laterExec(t, rig.database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	direct := seedLaterDirectPost(t, rig.database)
 	carried := seedLaterCarriedPost(t, rig.database)
 	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)
@@ -309,7 +309,7 @@ func TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed(t *testing.T) {
 	const role = "oldest-unsent-expired"
 	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
 	deps := rig.deps()
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: bus.ErrUnavailable}
+	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrUnavailable}
 	holding(t, deps).passKeptExpiries(ctx, unfenced{})
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the event is not published, want its first keep to have published it")

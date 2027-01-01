@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -376,7 +377,7 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	watchOn := []kvwatch.Option{
 		kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer { return scans.AfterFunc(d, f) }),
 		kvwatch.WithNow(scans.Now),
-		kvwatch.WithStreamProbeInterval(0),
+		kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithLogger(logger),
 	}
 	roles, err := bus.WrapKeyValue(conn, roleKV)

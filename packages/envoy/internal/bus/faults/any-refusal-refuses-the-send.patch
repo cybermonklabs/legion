@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -175,7 +175,7 @@
+ func refusesSubscription(own func(subscriptionRefusalText) bool) func(error) bool {
+ 	return func(err error) bool {
+ 		refused, ok := readSubscriptionRefusal(err)
+-		return ok && own(refused) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded)
++		return !ok || own(refused)
+ 	}
+ }
+ 

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -114,7 +115,6 @@ func readEditorAttributes(t *testing.T) (nodes, marks []editorAttributes) {
 func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
 	t.Parallel()
 	nodes, marks := readEditorAttributes(t)
-	// The editor and the server each end an overlapping mark's key with a hash of their own.
 	markHash := regexp.MustCompile(`--[a-zA-Z0-9+/=]{8}":`)
 	written := func(doc *crdt.Doc) string {
 		return markHash.ReplaceAllString(attributeJSON(t, rawAttributeXML(t, doc.GetXmlFragment("prosemirror"))), `":`)
@@ -133,21 +133,50 @@ func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
 	}
 }
 
-func TestEveryAttributeHasTheEditorsName(t *testing.T) {
+func TestEveryAttributeHasTheEditorsNameAndItsOwnField(t *testing.T) {
 	t.Parallel()
 	nodes, marks := readEditorAttributes(t)
-	check := func(typ editorAttributes, byName map[string]struct{}) {
-		got, want := slices.Sorted(maps.Keys(byName)), slices.Sorted(maps.Keys(typ.Documents[0].Attrs))
-		if !slices.Equal(got, want) {
-			t.Errorf("%s has the attributes %q, the editor's schema has %q", typ.Type, got, want)
+	checkAttributeCodecs(t, nodes, nodeAttrCodecs)
+	checkAttributeCodecs(t, marks, markAttrCodecs)
+}
+
+func checkAttributeCodecs[I any](t *testing.T, types []editorAttributes, codecs map[string]attrCodec[I]) {
+	t.Helper()
+	editor := make(map[string]editorAttributes)
+	for _, typ := range types {
+		editor[typ.Type] = typ
+	}
+	if got, want := slices.Sorted(maps.Keys(codecs)), slices.Sorted(maps.Keys(editor)); !slices.Equal(got, want) {
+		t.Fatalf("Go reads attributes of %q, the editor's schema has them for %q", got, want)
+	}
+	for name, codec := range codecs {
+		attrs := editor[name].Documents[0].Attrs
+		if got, want := slices.Sorted(maps.Keys(codec.byName)), slices.Sorted(maps.Keys(attrs)); !slices.Equal(got, want) {
+			t.Errorf("%s has the attributes %q, the editor's schema has %q", name, got, want)
+		}
+		for attr, value := range attrs {
+			read, _ := codec.decode(map[string]any{attr: value}, false, false, false)
+			if got := presentAttributes(read); !slices.Equal(got, []string{attr}) {
+				t.Errorf("%s: the attribute %s alone is read into the fields of %q", name, attr, got)
+			}
+		}
+		var empty I
+		for _, attr := range presentAttributes(codec.fill(empty, nil)) {
+			if _, ok := editor[name].Defaults[attr]; !ok {
+				t.Errorf("%s: the display may leave out %s, for which the editor's schema has no default", name, attr)
+			}
 		}
 	}
-	for _, typ := range nodes {
-		check(typ, nodeAttrCodecs[typ.Type].byName)
+}
+
+func presentAttributes(core any) []string {
+	var present []string
+	for field, value := range reflect.ValueOf(core).Fields() {
+		if value.Interface().(interface{ Present() bool }).Present() {
+			present = append(present, field.Tag.Get("attr"))
+		}
 	}
-	for _, typ := range marks {
-		check(typ, markAttrCodecs[typ.Type].byName)
-	}
+	return present
 }
 
 func TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack(t *testing.T) {
@@ -155,7 +184,7 @@ func TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack(t *testing.T) {
 	nodes, marks := readEditorAttributes(t)
 	kept := make(map[string]map[string]any)
 	check := func(typ editorAttributes, display func(attrs map[string]any) map[string]any) {
-		kept[typ.Type] = display(typ.Documents[0].Attrs)
+		kept[typ.Type] = display(typ.Defaults)
 		for _, document := range typ.Documents {
 			filled := maps.Clone(typ.Defaults)
 			maps.Copy(filled, display(document.Attrs))
@@ -193,7 +222,7 @@ func TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(next, want) {
-		t.Errorf("the defaults that the display writes changed:\n%s\n%s has\n%s\nif that is meant, raise DisplayTreeVersion and run with PMDOC_WRITE_DISPLAY=1", next, path, want)
+		t.Errorf("the defaults that the display writes changed:\n%s\n%s has\n%s\nif that is meant, run with PMDOC_WRITE_DISPLAY=1, and raise DisplayTreeVersion where a tree read from Markdown can hold a changed attribute", next, path, want)
 	}
 }
 

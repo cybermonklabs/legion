@@ -101,6 +101,448 @@ func taskCopiesShareClone(t *testing.T, origin *formatOrigin, req Request) {
 	}
 }
 
+func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.d.2"
+	const file = "kept.txt"
+	start := pushRemoteBranch(t, run.remote, branch, file)
+	legacy, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, legacy.Dir, "git", "switch", "-c", "legacy-work")
+	runSetup(t, legacy.Dir, "git", "commit", "--allow-empty", "-m", "Unpushed work")
+	const dirty = "local change after the unpushed commit\n"
+	path := filepath.Join(legacy.Dir, file)
+	if err := os.WriteFile(path, []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(runSetup(t, legacy.Dir, "git", "rev-parse", "HEAD"))
+	if head == start {
+		t.Fatal("the legacy working copy lacks the unpushed commit")
+	}
+	want := runSetup(t, legacy.Dir, "git", "status", "--porcelain=v2", "--branch")
+	for _, revision := range []string{"", start} {
+		opened, err := ProvisionTaskAt(ctx, run, issue, branch, revision, req.Log, nil, ReviewOrigin{})
+		if err != nil {
+			t.Errorf("reopen the imported copy with recorded start %q: %v", revision, err)
+			continue
+		}
+		if opened.Dir != legacy.Dir || opened.Bookmark != branch {
+			t.Fatalf("reopen with recorded start %q selected %+v, want %s on %s", revision, opened, legacy.Dir, branch)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != dirty || runSetup(t, opened.Dir, "git", "status", "--porcelain=v2", "--branch") != want {
+			t.Fatalf("reopen with recorded start %q changed the branch, unpushed head or dirty file: %q (%v)", revision, got, err)
+		}
+	}
+
+	const absent = "legion/WIDGETS-42.absent"
+	pushRemoteBranch(t, run.remote, absent, file)
+	missing, err := TaskLocation(issue, absent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProvisionTaskAt(ctx, run, issue, absent, "", req.Log, nil, ReviewOrigin{}); err == nil {
+		t.Fatal("a checkout with no recorded revision created a new copy")
+	}
+	if _, err := os.Lstat(missing.Dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the refused checkout created %s: %v", missing.Dir, err)
+	}
+}
+
+func TestTaskCopyRejectsSiblingGitPointer(t *testing.T) {
+	t.Parallel()
+	testTaskCopyRejectsSiblingGitPointer(t, false)
+}
+
+func TestTaskCopyRejectsSiblingGitPointerWithBacklinkAlias(t *testing.T) {
+	t.Parallel()
+	testTaskCopyRejectsSiblingGitPointer(t, true)
+}
+
+func testTaskCopyRejectsSiblingGitPointer(t *testing.T, aliasBacklink bool) {
+	t.Helper()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := commitOf(t, issue.Clone, "main@origin")
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	files := map[string]string{}
+	heads := map[string]string{}
+	var copies []Workspace
+	for _, part := range []string{"target", "sibling"} {
+		name := "legion/WIDGETS-42." + part
+		copy, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies = append(copies, copy)
+		runSetup(t, copy.Dir, "git", "switch", "-c", part)
+		runSetup(t, copy.Dir, "git", "commit", "--allow-empty", "-m", part)
+		heads[part] = strings.TrimSpace(runSetup(t, copy.Dir, "git", "rev-parse", "HEAD"))
+		dirty := filepath.Join(copy.Dir, "kept")
+		if err := os.WriteFile(dirty, []byte("staged "+part), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runSetup(t, copy.Dir, "git", "add", "kept")
+		if err := os.WriteFile(dirty, []byte("dirty "+part), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		index := strings.TrimSpace(runSetup(t, copy.Dir, "git", "rev-parse", "--path-format=absolute", "--git-path", "index"))
+		files[dirty], files[index] = read(dirty), read(index)
+	}
+	target, sibling := copies[0], copies[1]
+	if heads["target"] == heads["sibling"] || heads["target"] == head || heads["sibling"] == head {
+		t.Fatal("control needs distinct unpushed heads in both copies")
+	}
+	pointer := filepath.Join(target.Dir, ".git")
+	original := read(pointer)
+	siblingPointer := filepath.Join(sibling.Dir, ".git")
+	foreign := read(siblingPointer)
+	if err := os.WriteFile(pointer, []byte(foreign), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	savedSiblingPointer := siblingPointer + ".saved"
+	if aliasBacklink {
+		if err := os.Rename(siblingPointer, savedSiblingPointer); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(pointer, siblingPointer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.TrimSpace(runSetup(t, target.Dir, "git", "rev-parse", "HEAD")); got != heads["sibling"] {
+		t.Fatalf("injected git pointer sees %s, want sibling's %s", got, heads["sibling"])
+	}
+	if got := runSetup(t, target.Dir, "git", "show", ":kept"); got != "staged sibling" {
+		t.Fatalf("injected git pointer reads staged content %q, want the sibling's index", got)
+	}
+	beforeCalls := len(run.Calls())
+	got, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{})
+	var mismatch *TaskCheckoutUnavailable
+	if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != head {
+		t.Errorf("foreign pointer %q opened checkout %q with %v, want refusal before running Git or Jujutsu there", strings.TrimSpace(foreign), got.Dir, err)
+	}
+	if calls := run.Calls()[beforeCalls:]; len(calls) != 0 {
+		t.Errorf("provisioning ran commands in the corrupted checkout: %+v", calls)
+	}
+	if aliasBacklink {
+		if got, err := os.Readlink(siblingPointer); err != nil || got != pointer {
+			t.Errorf("refusal changed the sibling's .git symlink: %q, %v", got, err)
+		}
+		if err := os.Rename(savedSiblingPointer, siblingPointer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if read(pointer) != foreign {
+		t.Error("refusal changed the Git pointer")
+	}
+	for path, before := range files {
+		if read(path) != before {
+			t.Errorf("refusal changed %s", path)
+		}
+	}
+	if err := os.WriteFile(pointer, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{}); err != nil || opened.Dir != target.Dir {
+		t.Fatalf("own pointer did not reopen the copy: %q, %v", opened.Dir, err)
+	}
+	for i, part := range []string{"target", "sibling"} {
+		if got := strings.TrimSpace(runSetup(t, copies[i].Dir, "git", "rev-parse", "HEAD")); got != heads[part] {
+			t.Errorf("%s unpushed head changed from %s to %s", part, heads[part], got)
+		}
+	}
+	for path, before := range files {
+		if read(path) != before {
+			t.Errorf("reopen changed %s", path)
+		}
+	}
+}
+
+func TestRevisionlessTaskCopyCannotOpenMissingOrObstructedPath(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.legacy"
+	task, err := TaskLocation(issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuses := func() {
+		t.Helper()
+		got, err := ProvisionTaskAt(ctx, run, issue, name, "", req.Log, nil, ReviewOrigin{})
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != "" {
+			t.Errorf("opening revisionless copy returned %q, %v, want typed checkout refusal", got.Dir, err)
+		}
+	}
+	refuses()
+	if _, err := os.Lstat(task.Dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("refused start created %s: %v", task.Dir, err)
+	}
+	const contents = "unrelated data at the legacy path\n"
+	if err := os.WriteFile(task.Dir, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuses()
+	if got, err := os.ReadFile(task.Dir); err != nil || string(got) != contents {
+		t.Fatalf("the refusal changed the obstruction at %s: %q, %v", task.Dir, got, err)
+	}
+}
+
+// Not parallel: replaces the metadata reader during provisioning.
+func TestRevisionlessTaskCopyMetadataReadFailureStaysInfrastructure(t *testing.T) {
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.legacy-io"
+	head := commitOf(t, issue.Clone, "main@origin")
+	task, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(gitWorktreeAdmin(t, task.Dir), "commondir")
+	open := func() (Workspace, error) {
+		return ProvisionTaskAt(ctx, run, issue, name, "", req.Log, nil, ReviewOrigin{})
+	}
+	t.Run("read_EIO", func(t *testing.T) {
+		read := readTaskGitWorktreeMetadata
+		t.Cleanup(func() { readTaskGitWorktreeMetadata = read })
+		injections := 0
+		readTaskGitWorktreeMetadata = func(path string) (string, error) {
+			if path != common {
+				return read(path)
+			}
+			injections++
+			return "", &fs.PathError{Op: "read", Path: path, Err: unix.EIO}
+		}
+		beforeCalls := len(run.Calls())
+		got, err := open()
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.Is(err, unix.EIO) || errors.As(err, &mismatch) {
+			t.Errorf("revisionless checkout returned %q, %v (typed mismatch %t), want infrastructure EIO", got.Dir, err, mismatch != nil)
+		}
+		if injections != 1 || len(run.Calls()) != beforeCalls {
+			t.Errorf("metadata EIO injections = %d, commands = %d, want one read fault before any command", injections, len(run.Calls())-beforeCalls)
+		}
+	})
+	t.Run("missing_commondir", func(t *testing.T) {
+		saved := common + ".saved"
+		if err := os.Rename(common, saved); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Rename(saved, common); err != nil {
+				t.Error(err)
+			}
+		})
+		got, err := open()
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &mismatch) || mismatch.Revision != "" {
+			t.Errorf("revisionless checkout with missing commondir returned %q, %v, want typed checkout refusal", got.Dir, err)
+		}
+	})
+	if got, err := open(); err != nil || got.Dir != task.Dir {
+		t.Fatalf("revisionless reopen after the I/O fault returned %q, %v, want %s", got.Dir, err, task.Dir)
+	}
+}
+
+func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloneHead := strings.TrimSpace(runSetup(t, issue.Clone, "git", "rev-parse", "HEAD"))
+	runSetup(t, issue.Clone, "git", "update-ref", "--no-deref", "HEAD", cloneHead)
+	fetchMain := func(file string) string {
+		t.Helper()
+		main := pushRemoteBranch(t, run.remote, "main", file)
+		fromOrigin(t, run, issue.Clone, "jj", "git", "fetch", "--branch", "main", "--ignore-working-copy", "-R", issue.Clone)
+		if gitHead := strings.TrimSpace(runSetup(t, issue.Clone, "git", "rev-parse", "HEAD")); gitHead != cloneHead || gitHead == main {
+			t.Fatalf("Git HEAD = %s, want the original clone head %s behind main %s", gitHead, cloneHead, main)
+		}
+		if fetched := commitOf(t, issue.Clone, "main@origin"); fetched != main {
+			t.Fatalf("Jujutsu main@origin = %s, want the fetched main %s", fetched, main)
+		}
+		return main
+	}
+	main := fetchMain("first-main-change.txt")
+	const name, path = "legion/WIDGETS-42.d", "exact.txt"
+	previous := pushRemoteBranch(t, run.remote, "task-source", "previous.txt")
+	at := pushRemoteBranch(t, run.remote, "task-source", path)
+	git := fixturegit.Isolated(t, t.TempDir())
+	if _, err := git.Try(issue.Clone, "git", "cat-file", "-e", at+"^{commit}"); err == nil {
+		t.Fatalf("the task revision %s is already local before the task starts", at)
+	}
+	refs := func() string {
+		return runSetup(t, issue.Clone, "git", "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags")
+	}
+	packIndexes := func() []string {
+		t.Helper()
+		dir := filepath.Join(issue.Clone, ".git", "objects", "pack")
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var packs []string
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".idx") {
+				packs = append(packs, filepath.Join(dir, entry.Name()))
+			}
+		}
+		return packs
+	}
+	checkIncoming := func(before []string, requested, knownMain string) {
+		t.Helper()
+		received := false
+		for _, index := range packIndexes() {
+			if slices.Contains(before, index) {
+				continue
+			}
+			objects := "\n" + runSetup(t, issue.Clone, "git", "verify-pack", "-v", index)
+			received = received || strings.Contains(objects, "\n"+requested+" ")
+			if strings.Contains(objects, "\n"+knownMain+" ") {
+				t.Errorf("fetching task revision %s transferred the already fetched main commit %s again", requested, knownMain)
+			}
+		}
+		if !received {
+			t.Fatalf("no incoming Git pack contained the requested revision %s", requested)
+		}
+		t.Logf("received task revision %s in a new Git pack; checked for repeated main %s", requested, knownMain)
+	}
+	origin := originWithHelper(run.remote, "")
+	origin.runner = packedTaskFetch{run}
+	beforePacks := packIndexes()
+	before := refs()
+	working, err := ProvisionTaskAt(ctx, run, issue, name, at, req.Log, nil, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := func() string {
+		return strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD"))
+	}
+	if got := head(); got != at {
+		t.Fatalf("new working copy starts at %s, want %s", got, at)
+	}
+	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD^")); got != previous {
+		t.Fatalf("new working copy has parent %s, want the fetched parent %s", got, previous)
+	}
+	if got := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD~2")); got != main {
+		t.Fatalf("remote task's base is %s, want fetched main %s", got, main)
+	}
+	if got := refs(); got != before {
+		t.Errorf("creating the task workspace added or removed Git branches or tags: before %q, after %q", before, got)
+	}
+	checkIncoming(beforePacks, at, main)
+	runSetup(t, working.Dir, "git", "switch", "-c", "local-work")
+	runSetup(t, working.Dir, "git", "commit", "--allow-empty", "-m", "Unpushed work")
+	localHead := head()
+	const dirty = "local change after the commit\n"
+	file := filepath.Join(working.Dir, path)
+	if err := os.WriteFile(file, []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const newFile = "second-input.txt"
+	main = fetchMain("second-main-change.txt")
+	next := pushRemoteBranch(t, run.remote, "reopen-source", newFile)
+	beforePacks = packIndexes()
+	if _, err := git.Try(working.Dir, "git", "cat-file", "-e", next+"^{commit}"); err == nil {
+		t.Fatalf("next revision %s is already local before the task reopens", next)
+	}
+	again, err := ProvisionTaskAt(ctx, run, issue, name, next, req.Log, nil, origin)
+	if err != nil || again.Dir != working.Dir {
+		t.Fatalf("reopen at %s: %+v (%v), want %s", next, again, err, working.Dir)
+	}
+	if data, err := git.Try(again.Dir, "git", "show", next+":"+newFile); err != nil || strings.TrimSpace(data) != "pushed from another clone" {
+		t.Errorf("the reopened task cannot read its newly requested revision %s: %q (%v)", next, data, err)
+	}
+	checkIncoming(beforePacks, next, main)
+	content, err := os.ReadFile(file)
+	if branch := strings.TrimSpace(runSetup(t, working.Dir, "git", "symbolic-ref", "--short", "HEAD")); branch != "local-work" ||
+		head() != localHead || string(content) != dirty || err != nil {
+		t.Fatalf("reopening changed the branch, unpushed head or dirty file: branch=%s head=%s file=%q (%v)", branch, head(), content, err)
+	}
+	if _, err := ProvisionTaskAt(ctx, run, issue, name, strings.Repeat("d", 40), req.Log, nil, origin); err != nil {
+		t.Errorf("an unavailable new revision interrupted reopen of the existing workspace: %v", err)
+	}
+
+	issue.DefaultBranch = "not-fetched"
+	runSetup(t, issue.Clone, "git", "update-ref", "--no-deref", "HEAD", main)
+	fallback := pushRemoteBranch(t, run.remote, "fallback-source", "fallback.txt")
+	beforePacks = packIndexes()
+	opened, err := ProvisionTaskAt(ctx, run, issue, "legion/WIDGETS-42.fallback", fallback, req.Log, nil, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(runSetup(t, opened.Dir, "git", "rev-parse", "HEAD")); got != fallback {
+		t.Fatalf("task without a fetched default bookmark starts at %s, want %s", got, fallback)
+	}
+	checkIncoming(beforePacks, fallback, main)
+}
+
+type packedTaskFetch struct{ Runner }
+
+func (r packedTaskFetch) Run(ctx context.Context, command Command) (Result, error) {
+	command.Argv = append([]string{command.Argv[0], "-c", "fetch.unpackLimit=1"}, command.Argv[1:]...)
+	return r.Runner.Run(ctx, command)
+}
+
+func TestNativeTaskWorkspaceReportsAnObstructedCopy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.blocked"
+	blocked, err := TaskLocation(issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const contents = "existing data at the task's path"
+	if err := os.WriteFile(blocked.Dir, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	head := commitOf(t, issue.Clone, "main@origin")
+	got, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+	var mismatch interface{ CheckoutMismatchRevision() string }
+	if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != head {
+		t.Errorf("opening the obstructed path returned %+v (%v), want a checkout mismatch at %s", got, err, head)
+	}
+	if data, err := os.ReadFile(blocked.Dir); err != nil || string(data) != contents {
+		t.Errorf("failed checkout changed the obstruction: %q (%v)", data, err)
+	}
+}
+
 func TestRestoreTaskCopiesCompletesAnInterruptedWorkspaceRegistration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
