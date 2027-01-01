@@ -2587,7 +2587,7 @@ test("at 390 px a refused change can be read and discarded in the corner while D
   });
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails three times.
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2595,10 +2595,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     const { two } = seeded.keys;
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        json: { code: "UNAVAILABLE", error: "the comments are down" },
-        status: 503,
-      });
+      return route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 });
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
@@ -2607,9 +2604,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     await expect(details, "Details is no dialog at 390 px").toBeVisible();
     const history = details.getByTestId("issue-history");
     const failed = history.getByText(STATE_LINES.comments_unreadable);
-    await expect(failed, "History drew no line for the comments it could not read").toBeVisible({
-      timeout: 30_000,
-    });
+    await expect(failed, "History drew no line for the comments it could not read").toBeVisible();
     await assertWholeInDetails(page, [
       failed,
       history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }),
