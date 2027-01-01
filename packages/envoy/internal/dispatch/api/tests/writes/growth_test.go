@@ -4,12 +4,19 @@ package writes_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
 	"runtime"
+	"runtime/pprof"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +35,24 @@ func roomForOneAnswer() string {
 
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Fatal("the repeated-insert profile needs the Bazel test outputs directory")
+	}
+	file, err := os.Create(filepath.Join(directory, "repeated-inserts-packed.cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
 	before := func(chunk string, inserts int) string {
 		return "Before.\n" + strings.Repeat("\n"+chunk, inserts)
@@ -45,7 +70,18 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			handler := testserver.NewTestHandler(t)
+			server := testserver.NewTestHandler(t)
+			var edit atomic.Uint32
+			fixture := strings.TrimPrefix(t.Name(), "TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold/")
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				operation := r.Method + " " + path.Base(r.URL.Path)
+				if operation == "POST edits" {
+					operation += " " + strconv.FormatUint(uint64(edit.Add(1)), 10)
+				}
+				pprof.Do(r.Context(), pprof.Labels("fixture", fixture, "request", operation), func(ctx context.Context) {
+					server.ServeHTTP(w, r.WithContext(ctx))
+				})
+			})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Repeated growth", test.spec)
 			const inserts = 2
 			refused := 0
