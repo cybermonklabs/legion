@@ -22,7 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. " +
 			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal is judged again, because a change to the project's gated steps changes which checks count " +
 			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
-			"it returns the stored record. Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
+			"it returns the stored record. When other writes end each of its three attempts, it answers 503 WRITE_CONFLICT and keeps the stored record. " +
+			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +

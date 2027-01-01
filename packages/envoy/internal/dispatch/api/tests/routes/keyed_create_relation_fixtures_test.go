@@ -87,7 +87,8 @@ func memberCreateProofFixtures() []createProofFixture {
 		}
 		if listed {
 			fixture.Variant, fixture.Stores = "person-listed-already", map[string]int{"project_access": 0}
-			fixture.NoCreation = "the project lists the person already, so the write stores no relation and only appends its event"
+			fixture.NoCreation = "the project lists the person already, so the write stores nothing"
+			fixture.ExpectEvents, fixture.EventAbsence = nil, "access/store.go: a person whom the project lists already is answered from what is stored"
 		}
 		fixtures = append(fixtures, fixture)
 	}

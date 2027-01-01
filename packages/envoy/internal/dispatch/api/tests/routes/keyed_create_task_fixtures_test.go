@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 func taskCreateProofFixtures() []createProofFixture {
@@ -205,6 +206,11 @@ func continuationCreateProofFixtures() []createProofFixture {
 				rig.WriteStep(t, issue, run.String(), step)
 				apitest.WantStatus(t, "record the commits of the earlier step", rig.Send(t, rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
 					testserver.StepWriteOf(issue, run.String(), commits), ""), http.StatusOK)
+				if launch.verdict == "fail" {
+					f.PublishAt(t, apitest.TaskWorkflowHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+						Check: "proof", State: "no", Reason: "fail", Version: 1,
+					}))
+				}
 				continued := map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": attempt}
 				return tour, testserver.TourRequest{Path: map[string]string{"key": issue.Key}, As: rig.Daemon, Body: continued}
 			},
