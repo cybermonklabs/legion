@@ -255,14 +255,15 @@ type dispatchSection struct {
 }
 
 type envoySection struct {
-	Enabled  member[bool]
-	URL      member[string]
-	NatsURLs member[[]string]
-	Token    member[string]
-	NatsSeed member[string]
-	NatsAuth member[string]
-	Inbound  member[string]
-	Unknown  nameSet
+	Enabled        member[bool]
+	URL            member[string]
+	NatsURLs       member[[]string]
+	NativeNatsURLs member[[]string]
+	Token          member[string]
+	NatsSeed       member[string]
+	NatsAuth       member[string]
+	Inbound        member[string]
+	Unknown        nameSet
 }
 
 type member[T any] struct {
@@ -388,6 +389,8 @@ func readEnvoy(dec *jsontext.Decoder) (section envoySection, err error) {
 			section.URL, err = decodeValue(dec, `"`, readString)
 		case "natsUrls":
 			section.NatsURLs, err = decodeStrings(dec)
+		case "nativeNatsUrls":
+			section.NativeNatsURLs, err = decodeStrings(dec)
 		case "token":
 			section.Token, err = decodeValue(dec, `"`, readString)
 		case "natsSeed":
@@ -563,6 +566,18 @@ func validateDispatch(m member[dispatchSection]) (*DispatchConfig, []string) {
 	return &DispatchConfig{ServerURL: serverURL}, issues
 }
 
+func validateServers(field string, m member[[]string]) ([]string, []string) {
+	issues := mistyped(field, "string array", m)
+	urls := m.Value
+	for i, natsURL := range urls {
+		urls[i] = strings.TrimSpace(natsURL)
+		if urls[i] == "" {
+			issues = append(issues, fmt.Sprintf("%s.%d: must not be empty", field, i))
+		}
+	}
+	return urls, issues
+}
+
 func validateEnvoy(m member[envoySection]) (EnvoySection, []string) {
 	if m.Mistyped {
 		return EnvoySection{}, []string{"envoy: Expected object"}
@@ -572,14 +587,10 @@ func validateEnvoy(m member[envoySection]) (EnvoySection, []string) {
 	issues = append(issues, mistyped("envoy.enabled", "boolean", section.Enabled)...)
 	_, urlIssues := validateURL("envoy.url", section.URL)
 	issues = append(issues, urlIssues...)
-	issues = append(issues, mistyped("envoy.natsUrls", "string array", section.NatsURLs)...)
-	natsURLs := section.NatsURLs.Value
-	for i, natsURL := range natsURLs {
-		natsURLs[i] = strings.TrimSpace(natsURL)
-		if natsURLs[i] == "" {
-			issues = append(issues, fmt.Sprintf("envoy.natsUrls.%d: must not be empty", i))
-		}
-	}
+	natsURLs, serverIssues := validateServers("envoy.natsUrls", section.NatsURLs)
+	issues = append(issues, serverIssues...)
+	_, nativeIssues := validateServers("envoy.nativeNatsUrls", section.NativeNatsURLs)
+	issues = append(issues, nativeIssues...)
 	issues = append(issues, mistyped("envoy.token", "string", section.Token)...)
 	issues = append(issues, mistyped("envoy.natsSeed", "string", section.NatsSeed)...)
 	issues = append(issues, mistyped("envoy.natsAuth", "string", section.NatsAuth)...)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"context"
 	"fmt"
@@ -48,7 +49,7 @@ func (s *Server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type personNodesV2Query struct {
@@ -88,7 +89,7 @@ func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }
 
 const personNodeTitleRunes = 240

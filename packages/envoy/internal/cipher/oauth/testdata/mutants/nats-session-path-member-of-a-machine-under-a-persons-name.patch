@@ -13,7 +13,7 @@
  	"context"
  	"errors"
  	"log/slog"
-@@ -17,7 +16,7 @@
+@@ -17,14 +16,14 @@
  
  func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oauthwire.Claims, keyHolder string) (word, noWord string, err error) {
  	values, asked := form[oauthwire.FormMember]
@@ -22,10 +22,9 @@
  	_, listed := p.exchange.Registry.Policy().Listed(keyHolder)
  	switch {
  	case !asked:
-@@ -26,7 +25,7 @@
+ 		return "", "", nil
+ 	case len(values) != 1 || values[0] != "true":
  		return "", "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
- 	case decided.BindingID != "":
- 		return "", "it is an actor's token, whose renewal cannot ask for the word", nil
 -	case person == "" && keyHolder != "" && !listed:
 +	case person == "" && decided.HeldFor == "" && keyHolder != "" && !listed:
  		return "", "the name of the session belongs to a machine that no exchange entry lists, so nobody can tell whom it acts for", nil
