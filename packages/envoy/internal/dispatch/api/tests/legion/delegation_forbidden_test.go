@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -346,6 +347,21 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	t.Run("strict primary and secondary project targets", func(t *testing.T) {
 		t.Parallel()
+		elapsed := make(map[string]time.Duration)
+		counts := make(map[string]int)
+		begin := func(phase string) func() {
+			start := time.Now()
+			return func() {
+				elapsed[phase] += time.Since(start)
+				counts[phase]++
+			}
+		}
+		defer func() {
+			for _, phase := range []string{"rig and projects", "scenes", "explicit settle", "before snapshot", "refusal", "unchanged snapshot", "successful control"} {
+				t.Logf("strict delegation phase %s: calls=%d elapsed=%s", phase, counts[phase], elapsed[phase])
+			}
+		}()
+		finishSetup := begin("rig and projects")
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Own project text")
 		public := testserver.SeedProject(t, rig.BrokerTokenRig, "OTHER", "Other public project")
@@ -360,15 +376,23 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 			}
 			return nil
 		})
+		finishSetup()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, foreign := range []apitest.ProjectFixture{public, private} {
 				t.Run(prefix+" "+foreign.Key, func(t *testing.T) {
+					finishScenes := begin("scenes")
 					ownScene, foreignScene := rig.Scene(t, own), rig.Scene(t, foreign)
+					finishScenes()
 					allowed := delegationOperations(prefix, ownScene)
 					for index, operation := range delegationOperations(prefix, foreignScene) {
 						t.Run(operation.Name, func(t *testing.T) {
+							finish := begin("explicit settle")
 							testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
+							finish()
+							finish = begin("before snapshot")
 							before := delegationEffectSnapshot(t, rig)
+							finish()
+							finish = begin("refusal")
 							refused := rig.Send(t, operation.Method, operation.Path, operation.Body, "foreign-project-key")
 							if foreign.Key == private.Key && operation.Name == "message delivery reply" {
 								const nobodysMessage = "2b7f4e1a-9c3d-4e8f-a1b2-c3d4e5f6a7b8"
@@ -383,9 +407,14 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							} else {
 								requireDelegationRefusal(t, "foreign "+operation.Name, refused)
 							}
+							finish()
+							finish = begin("unchanged snapshot")
 							delegationUnchanged(t, rig, before, "foreign "+operation.Name)
+							finish()
 							control := allowed[index]
+							finish = begin("successful control")
 							rig.RequireRecordedOperation(t, control, rig.Send(t, control.Method, control.Path, control.Body, ""))
+							finish()
 						})
 					}
 					for _, reference := range []struct {
@@ -400,10 +429,18 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 						{"message parent", prefix + "/issues/" + own.Issue + "/messages", map[string]any{"body": "Cross-owner message.", "in_reply_to": foreign.Message}},
 					} {
 						t.Run("secondary "+reference.name, func(t *testing.T) {
+							finish := begin("explicit settle")
 							testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
+							finish()
+							finish = begin("before snapshot")
 							before := delegationEffectSnapshot(t, rig)
+							finish()
+							finish = begin("refusal")
 							requireDelegationRefusal(t, "foreign secondary "+reference.name, rig.Send(t, http.MethodPost, reference.path, reference.body, "foreign-secondary-key"))
+							finish()
+							finish = begin("unchanged snapshot")
 							delegationUnchanged(t, rig, before, "foreign secondary "+reference.name)
+							finish()
 							control := maps.Clone(reference.body)
 							kind, event := "comment", "comment.created"
 							switch reference.name {
@@ -423,7 +460,9 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							}
 							operation := apitest.DelegationOperation{Name: "same-project secondary " + reference.name, Method: http.MethodPost,
 								Path: reference.path, Body: control, Kind: kind, Event: event}
+							finish = begin("successful control")
 							rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, operation.Body, ""))
+							finish()
 						})
 					}
 				})
