@@ -26,17 +26,11 @@ type SystemMessage struct {
 	Body     string
 }
 
-// The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
-const (
-	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
-	RoleUndeliveredExpired = "expired"
-	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired, so those builds,
-	// which kept the stored copy again and not the event, had nothing to keep again.
-	RoleUndeliveredCopyGone = "copy_gone"
-)
-
-// RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
-var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
+// RoleUndeliveredCopyGone is the reason (RoleUndeliveredEventPayload.Reason) of a role.undelivered
+// event whose expired copy the stream no longer held: the builds that wrote these events kept the
+// stored copy again and not the event, so they had nothing to keep again. The other reason that a
+// stored event gives is "expired": each kept copy ended its hour with no session taking it.
+const RoleUndeliveredCopyGone = "copy_gone"
 
 // RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
 // event whose copy reached no session (EventID, EventType), the role it was routed to, how many
@@ -152,9 +146,6 @@ const (
 // later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
 // builds serve one store while a release rolls, so its words are a stored format.
 const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
-
-// DeliveryStates are the states a comment or message delivery attempt may hold.
-var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
@@ -407,10 +398,11 @@ func MentionLeftToLaterReleaseSQL(row string) string {
 // failed may still owe a copy, unnamed because the read that would name it did not answer. Every
 // other word is a subject: notifications.agent.<session>, a send to that session, whichever form
 // the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
-// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
-// role route not reached yet, whatever session holds the role - the holder is read when a copy
-// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
-// between the record and the copy is the one asked about.
+// is owed as notifications.agent.<session> - or a role's topic in the old form, which names no
+// project (contracts.RoleTopicPrefix), whichever form the copy goes on: a role route not reached
+// yet, whatever session holds the role - the holder is read when a copy asks (MentionCopyRolesSQL),
+// as the outbox reads it again at each batch, so a holder that changed between the record and the
+// copy is the one asked about.
 const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"
@@ -499,11 +491,11 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		limit 1`
 
 // MentionCopyRolesSQL reads the role routes the earlier events of a comment's owner still owe:
-// for each role topic one of them owes, that topic and the earliest such event, with its id and
-// publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
-// events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
-// only the caller can read who that is now (copyrule.Holder's holds, which the relay's lane of
-// delivery intents gives it). It reads the same owner's unpublished events as MentionCopyHolderSQL,
+// for each role topic one of them owes, that topic in its old form, as owed_keys holds it, and the
+// earliest such event, with its id and publish_error, the comment's comment.created event's id being
+// $1. Its rows are the earlier events MentionCopyHolderSQL cannot judge: each holds a copy bound for
+// the role's holder, and only the caller can read who that is now (copyrule.Holder's holds, which
+// the relay's lane of delivery intents gives it). It reads the same owner's unpublished events as MentionCopyHolderSQL,
 // through events_outbox_owner, and answers no row - the usual case - when none of them owes a role
 // route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
@@ -519,8 +511,8 @@ const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k
 
 // MentionCopyRuleSQL is the copy rule as one statement, so in one snapshot: MentionCopyHolderSQL's
 // row, with an empty role topic, and, only when that answers none, MentionCopyRolesSQL's rows, in
-// role topic order. $1 and $2 are MentionCopyHolderSQL's. Read as two statements, a write between
-// them could move what an earlier event owes from a role route the copy's session holds to that
+// the order of their old-form role topics. $1 and $2 are MentionCopyHolderSQL's. Read as two
+// statements, a write between them could move what an earlier event owes from a role route the copy's session holds to that
 // session's own key - a route moved to the session, which a batch then records - and the second
 // statement would find no role owed while the first found no key: the copy would pass an event
 // that each read alone holds it behind (TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot in
@@ -607,9 +599,6 @@ type MessageDelivery struct {
 }
 
 const connectedOnlyMark = "connected_only"
-
-// ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
-var ConnectedOnlyMarks = []string{connectedOnlyMark}
 
 // ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
 // returning clause over that table.

@@ -13,7 +13,10 @@ import {
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import {
+  DispatchClient,
+  RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+} from "@legion/envoy-client/dispatch-http";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import {
   createLegionDaemonClient,
@@ -32,6 +35,7 @@ import { withImageManifest } from "@legion/pi-shared/test/image-manifest";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { TaskReportStore } from "../../pi-shared/src/task-report-store";
 import pkg from "../package.json";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
@@ -126,7 +130,6 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "planRegister",
-    "taskStop",
     "freshSession",
     "compact",
     "stopAgent",
@@ -381,6 +384,88 @@ test.each(["pushed", "merged"] as const)(
     expect(calls).toEqual([]);
   }
 );
+
+test("Oh My Pi publishes a wait notice from its handoff tool's report sender", async () => {
+  const { daemon } = recordingDaemon({});
+  const env = { DISPATCH_STATE_DIR: reportState() };
+  const run = "00000000-0000-4000-8000-000000000001";
+  const binding = "00000000-0000-4000-8000-000000000002";
+  const issue = "LEGION-208";
+  const session = "ses_208";
+  const summary = "Implemented.";
+  const pull = { repository: "acme/widgets", number: 16 };
+  const head = "a".repeat(40);
+  const report = JSON.stringify({ head, pull_request: pull });
+  new TaskReportStore(env, session).save(
+    [session, issue, run, 1, binding, null],
+    "reports",
+    JSON.stringify({ summary, report }),
+    { launch: 1, binding_id: binding, summary, commit: head, body: report, pull_request: pull },
+    Date.now() - 10 * 60_000
+  );
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000003",
+    issue,
+    run,
+    launch: 1,
+    session,
+    summary,
+    body: report,
+    status: "accepted",
+  };
+  const notices: unknown[] = [];
+  let attempts = 0;
+  const fetchReport = (async (_input, _init) => {
+    if (attempts++ > 0) return Response.json(receipt);
+    return Response.json(
+      { code: RUN_REPORT_PULL_IDENTITY_UNAVAILABLE, error: "Waiting for pull request identity." },
+      { status: 503 }
+    );
+  }) as typeof fetch;
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    env,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    session: () => claimSession("implementer", issue),
+    restartClock: { sleep: async () => undefined },
+    publishWait: async (notice) => {
+      notices.push(notice);
+      return {};
+    },
+  });
+  const result = await tool.execute(
+    "",
+    {
+      op: "handoff_complete",
+      summary,
+      report,
+      task_report: {
+        run,
+        launch: 1,
+        binding_id: binding,
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+    },
+    undefined,
+    undefined,
+    context(session)
+  );
+  expect(result.details).toEqual(receipt);
+  expect(notices).toEqual([
+    expect.objectContaining({
+      issue,
+      sourceSessionID: session,
+      message: expect.stringContaining("acme/widgets#16"),
+    }),
+  ]);
+});
 
 test("Oh My Pi completes a bound retro through Dispatch with its plan rating", async () => {
   const { calls, daemon } = recordingDaemon({});
@@ -733,6 +818,37 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
   expect(retired.isError).toBe(true);
 });
 
+test("architect legion refuses stop_task without contacting the daemon", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/tasks/stop": "task-stop.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+
+  const retired = await tool.execute(
+    "",
+    { op: "stop_task", issue: "LEGION-208", task: "a" },
+    undefined,
+    undefined,
+    context()
+  );
+
+  expect(posted.map(([route]) => route)).toEqual([]);
+  expect(retired).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "stop_task is not available to an architect session" }],
+  });
+});
+
 // If this test fails because it is brittle, delete it.
 test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
@@ -811,10 +927,6 @@ test("architect operations refuse unknown fields before minting a grant and name
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
       'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations, transfers, archives',
-    ],
-    [
-      { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
-      'stop_task does not accept field "reason"; it takes issue, task',
     ],
   ] as const;
   for (const [parameters, text] of refusals) {
@@ -905,8 +1017,8 @@ const basisCall = {
   reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
 };
 
-const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none";
-const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none";
+const ROOT_READ = "/api/v1/issues/LEGION-208?referenced_by_count=none&versions=latest";
+const ANCESTOR_READ = "/api/v1/issues/LEGION-100?referenced_by_count=none&versions=latest";
 
 function treeDispatch(block?: AskBlock) {
   const document = (id: string, slug: string, name: string, primary: boolean, latest: number) => ({
@@ -935,9 +1047,11 @@ function treeDispatch(block?: AskBlock) {
           document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
         ],
       },
-      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
-        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
-      [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
+      [`/api/v2/artifacts/${ROOT_SPEC}`]: {
+        id: ROOT_SPEC,
+        blocks: block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
+      },
+      [`/api/v2/artifacts/${ROOT_VERIFICATION}`]: { id: ROOT_VERIFICATION, blocks: [] },
       ...(block === undefined
         ? {}
         : {
@@ -1032,7 +1146,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   expect(paths).toEqual([
     ROOT_READ,
     ROOT_READ,
-    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true&versions=latest",
   ]);
 });
 
@@ -1071,7 +1185,7 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
   ]);
   expect(
@@ -1082,10 +1196,10 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
+  ).toEqual([ROOT_READ, `/api/v2/artifacts/${ROOT_VERIFICATION}?include=blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
   ]);
 
   const registered = { grantId: "grant-208", issue: "LEGION-208", reason };
@@ -1151,9 +1265,9 @@ test("register_gate refuses a basis reference whose artifact id is no document o
   expect(calls).toEqual([]);
   expect(paths).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
-    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
+    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true&versions=latest",
   ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
@@ -1247,7 +1361,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
   expect([...paths].sort()).toEqual(
     [
       ROOT_READ,
-      `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+      `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
     ].sort()
@@ -1735,7 +1849,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
 });
 
 test("register_plan forwards native disposition from the public tool schema to the daemon", async () => {
-  const taken = { plan: { version: 2, tasks: [] } };
+  const taken = { plan: { version: 2, tasks: [{ id: "continued", role: "implementer" }] } };
   const real = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
@@ -1750,6 +1864,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
+  expect(tool.description).toContain("at least one authored task");
   const request = {
     issue: "LEGION-208",
     artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
@@ -1810,52 +1925,6 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
   expect(JSON.stringify(result.content)).toContain("step 2 of task a names the role prober");
-});
-
-test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    }).execute("", { op: "stop_task", ...parameters }, undefined, undefined, context());
-  const architect = claimSession("architect");
-
-  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    ["taskStop", { grantId: "grant-208", issue: "LEGION-209", task: "default" }],
-  ]);
-
-  for (const [session, parameters, text] of [
-    [architect, { issue: "LEGION-209" }, "stop_task requires task"],
-    [architect, { issue: "LEGION-209", task: " " }, "stop_task requires task"],
-    [architect, { task: "a" }, "stop_task requires issue"],
-    [
-      claimSession("implementer"),
-      { issue: "LEGION-208", task: "a" },
-      "stop_task is not available to a phase-worker session",
-    ],
-  ] as const) {
-    await expect(run(session, parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
-    });
-  }
-  expect(calls).toHaveLength(2);
 });
 
 const paneEnv = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: "LEGION-208" };
@@ -3548,7 +3617,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
   expect(declared).toContain("read_record");
-  for (const retired of ["set_status", "release_children", "rerun_child"]) {
+  for (const retired of ["set_status", "release_children", "rerun_child", "stop_task"]) {
     expect(declared).not.toContain(retired);
   }
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
@@ -3566,7 +3635,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_gate",
       "register_plan",
       "take_task",
-      "stop_task",
       "request_backward_move",
       "escalate",
       "sign_off",

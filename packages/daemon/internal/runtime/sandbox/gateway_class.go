@@ -92,15 +92,7 @@ type markWant struct {
 	boot  int64
 }
 
-func (w markWant) high() bool {
-	switch w.rule {
-	case markByController:
-		return true
-	case markByRecord:
-		return w.class.High
-	}
-	return false
-}
+func (w markWant) high() bool { return w.class.HighFor(w.rule == markByController) }
 
 func (w markWant) counter() int64 {
 	if w.rule == markByController {

@@ -1,16 +1,18 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "metrics",
     srcs = [
         "breakdown.go",
         "closed.go",
         "compute.go",
-        "folds.go",
         "grow.go",
         "kept.go",
         "population.go",
         "segments.go",
+        "testhooks.go",
         "timeline.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
@@ -34,10 +36,9 @@ go_test(
         "closed_test.go",
         "closing_property_test.go",
         "compute_test.go",
+        "day_folds_test.go",
         "fixtures_test.go",
-        "folds_test.go",
         "golden_folds_test.go",
-        "grow_test.go",
         "in_turn_test.go",
         "issue_sessions_test.go",
         "kept_test.go",
@@ -65,14 +66,15 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",

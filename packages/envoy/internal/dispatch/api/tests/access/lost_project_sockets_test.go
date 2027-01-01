@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -64,7 +65,7 @@ func roomText(peer *docstest.Peer) string {
 
 func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 	t.Helper()
-	const check = 5 * time.Second
+	const check = requestkit.RoomReadIntervalForTest / 3
 	const losing, keeping = "a-token-that-loses-its-project", "a-token-that-keeps-its-project"
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
