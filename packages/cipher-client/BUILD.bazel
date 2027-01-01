@@ -132,6 +132,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["src/device-login-lock.ts"],
+    visibility = ["//packages/envoy/internal/cipherclient:__pkg__"],
+)
+
 all_files()
 
 workspace_sources(name = "tree")

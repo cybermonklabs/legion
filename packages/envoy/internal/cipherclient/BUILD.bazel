@@ -195,6 +195,7 @@ go_test(
         "x509tls_linux_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/cipher-client:src/device-login-lock.ts",
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
     ],
