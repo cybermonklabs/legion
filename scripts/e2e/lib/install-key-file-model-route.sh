@@ -147,7 +147,9 @@ EOF
 chmod 0700 "$key_command"
 
 status=0
-key=$("$key_command" --preflight 2>"$key_dir/anthropic-key.preflight") || status=$?
+key=$(log="$log" record="$dest/anthropic-key.calls" key_file="$key_file" \
+  /bin/bash "$installer_dir/anthropic-key.sh" --preflight \
+  2>"$key_dir/anthropic-key.preflight") || status=$?
 reason=$(<"$key_dir/anthropic-key.preflight")
 rm -f "$key_dir/anthropic-key.preflight"
 if [ "$status" != 0 ]; then
