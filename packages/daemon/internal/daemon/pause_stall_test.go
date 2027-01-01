@@ -235,8 +235,8 @@ func TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod(t *testing.T) {
 }
 
 // scopeStoppingRuntime is the rig's fake runtime that can also end an outside task's scope. It
-// embeds the fake itself, not the runtime interface, so the last word still finds each optional
-// interface of the fake, the replacement by issue among them.
+// embeds the fake itself, not the runtime interface, so the sweep still finds each optional
+// interface of the fake and still replaces by issue.
 type scopeStoppingRuntime struct {
 	*fake.Runtime
 	stop func(context.Context, runtime.Locator, uint64) error
