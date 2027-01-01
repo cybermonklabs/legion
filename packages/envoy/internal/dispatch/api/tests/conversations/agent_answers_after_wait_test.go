@@ -47,7 +47,10 @@ func (asked waitedRequest) of(t *testing.T, agent, login string) *http.Request {
 }
 
 func waitedRequests(message string) []waitedRequest {
-	var requests []waitedRequest
+	requests := []waitedRequest{
+		{"a page of the transcript", http.MethodGet, "/api/v2/agents/%s/transcript?before=cursor", "", vaultWords},
+		{"a page of the transcript that gets no answer", http.MethodGet, "/api/v2/agents/%s/transcript?before=unanswered", "", `"AGENT_HISTORY_NO_ANSWER"`},
+	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		agent := version + "/agents/%s"
 		requests = append(requests, waitedRequest{version + ": a page of history", http.MethodGet, agent + "/stream/history?before=cursor", "", vaultWords},

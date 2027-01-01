@@ -24,6 +24,7 @@ type replacedRoute struct {
 
 var replacedRoutes = []replacedRoute{
 	{replaced: "GET /api/v2/me/definitions", final: "GET /api/v2/definitions"},
+	{replaced: "GET /api/v2/agents/{session_id}/stream/history", final: "GET /api/v2/agents/{session_id}/transcript"},
 	{replaced: "GET /api/v2/definitions/{id}/stream", final: "GET /api/v2/definitions/{id}"},
 	replacedRewrite("POST /api/v2/asks/{id}/rewrites", "PUT /api/v2/asks/{id}/rewrite"),
 	replacedRewrite("POST /api/v2/asks/{id}/instructed-rewrites", "PUT /api/v2/asks/{id}/rewrite"),

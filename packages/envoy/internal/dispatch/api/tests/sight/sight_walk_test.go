@@ -361,7 +361,7 @@ func holdSightWalkPart(t *testing.T) {
 		}
 		w.reads(route)
 		switch strings.TrimPrefix(sightVersionless(name), "GET /api/v1") {
-		case "/agents/{session_id}/stream/history":
+		case "/agents/{session_id}/stream/history", "/agents/{session_id}/transcript":
 			w.histories(route)
 		case "/projects/{key}/legion/board":
 			w.telemetry(route)

@@ -49,7 +49,7 @@ func (s *Server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	case "history":
 		before := routing.SoleValue(query["before"])
 		if !agentstream.ValidHistoryCursor(before) {
-			writeInvalidHistoryCursor(w, r)
+			writeInvalidHistoryCursor(w, r, apicode.InvalidQuery)
 			return
 		}
 		call.As, call.Before, call.Frame = as, before, string(frame)

@@ -74,15 +74,8 @@ func miscTourSteps() []TourStep {
 				}
 			},
 		},
-		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK, Unowned: true,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				tour.Set(t, sidebyside.State{History: &sidebyside.History{Session: apitest.PlannerSessionID, Before: "probe", Frame: json.RawMessage(apitest.AgentHistoryEmptyPage)}})
-				return TourRequest{
-					Path: map[string]string{"session_id": apitest.PlannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
-				}
-			},
-		},
+		historyTourStep("/agents/{session_id}/stream/history"),
+		historyTourStep("/agents/{session_id}/transcript"),
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/unsubscribe-requests", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
@@ -521,4 +514,16 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	}
 	AwaitBackgroundWrites(t, tour.Served)
 	return answer.SearchID, answer.Items[0]
+}
+
+func historyTourStep(pattern string) TourStep {
+	return TourStep{
+		Method: http.MethodGet, Pattern: pattern, Status: http.StatusOK, Unowned: true,
+		Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+			tour.Set(t, sidebyside.State{History: &sidebyside.History{Session: apitest.PlannerSessionID, Before: "probe", Frame: json.RawMessage(apitest.AgentHistoryEmptyPage)}})
+			return TourRequest{
+				Path: map[string]string{"session_id": apitest.PlannerSessionID}, Query: url.Values{"before": {"probe"}}, As: TourPerson("alice"),
+			}
+		},
+	}
 }
