@@ -388,7 +388,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	writes := []servedDaemonWrite{
 		{
 			name:         "a role-holder set",
-			send:         write(http.MethodPut, "/api/v1/issues/"+daemonIssue+"/role-holders", nil, map[string]any{"holders": []map[string]string{{"role": "tester", "session": "ses-a-deposed-tester"}}, "actor": actor}),
+			send:         write(http.MethodPut, "/api/v2/issues/"+daemonIssue+"/role-holder-set", nil, map[string]any{"holders": []map[string]string{{"role": "tester", "session": "ses-a-deposed-tester"}}, "actor": actor}),
 			status:       http.StatusOK,
 			transactions: 1,
 			unstored: func(t *testing.T, what string) {
@@ -570,8 +570,8 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 }
 
-// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, at
-// /api/v1 and at /api/v2,
+// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, read
+// at /api/v1 and at /api/v2,
 // each on an issue of its own, written by FENCEA's daemon on its own broker token: a set never
 // written reads revision 0; a PUT of new pairs that names no revision is stored with a higher one,
 // and the revision it answers is the one a read gives; a PUT of the stored pairs leaves it; a PUT
@@ -597,7 +597,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 	} {
 		t.Run(route.version, func(t *testing.T) {
 			issue, _ := served.process.createIssueIn(t, servedFenceA, "Held at "+route.version, "The work.\n")
-			path := fmt.Sprintf(route.path, issue)
+			path, setPath := fmt.Sprintf(route.path, issue), "/api/v2/issues/"+issue+"/role-holder-set"
 			type roleHolders struct {
 				Holders []struct {
 					Role    string `json:"role"`
@@ -627,7 +627,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
-				return served.daemonWrite(t, servedFenceA, http.MethodPut, path, "", nil, encodedBody(t, body))
+				return served.daemonWrite(t, servedFenceA, http.MethodPut, setPath, "", nil, encodedBody(t, body))
 			}
 			stores := func(t *testing.T, what string, holders []map[string]string, expected ...int64) int64 {
 				t.Helper()
@@ -693,9 +693,11 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			var sent sync.WaitGroup
 			for index, set := range sets {
 				body := encodedBody(t, map[string]any{"holders": set, "actor": servedDaemonActor(servedFenceA), "expected_revision": stored})
-				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+path, servedDaemonToken(servedFenceA))
+				signed := served.daemon.Signed(t, http.MethodPut, servedFenceOrigin+setPath, servedDaemonToken(servedFenceA))
 				header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
-				sent.Go(func() { answers[index], failures[index] = served.process.trySend(http.MethodPut, path, body, header) })
+				sent.Go(func() {
+					answers[index], failures[index] = served.process.trySend(http.MethodPut, setPath, body, header)
+				})
 			}
 			storetest.WaitForLockWaiters(t, holder, len(sets))
 			if err := holder.Rollback(context.Background()); err != nil {
