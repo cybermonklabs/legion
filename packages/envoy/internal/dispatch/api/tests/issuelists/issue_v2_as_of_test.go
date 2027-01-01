@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -26,6 +27,7 @@ import (
 type issuePageAtCut struct {
 	Items []map[string]any `json:"items"`
 	Total int              `json:"total"`
+	Next  *string          `json:"next"`
 }
 
 func (p issuePageAtCut) keys() []string {
@@ -284,7 +286,7 @@ func listFormsRefusedAtACut(ancestor string) map[string]string {
 	}
 }
 
-var listFormsRefusedAtACutAlone = map[string]string{"page_token=anything": "page_token", "claim=takeable": "claim=takeable"}
+var listFormsRefusedAtACutAlone = map[string]string{"/api/v2/issues?claim=takeable": "claim=takeable"}
 
 func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	t.Parallel()
@@ -292,6 +294,7 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 	const project = "ATVR"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "What a cut refuses"}, "alice")
 	issue := apitest.CreateAtCutIssue(t, handler, project, "An issue", nil)
+	apitest.CreateAtCutIssue(t, handler, project, "An issue of the next page", nil)
 	cut := apitest.CutAfterSettling(t, database, settle)
 
 	forms := map[string]string{}
@@ -312,10 +315,16 @@ func TestTheV2IssueReadsRefuseAtACutWhatNoRecordGivesAndNameIt(t *testing.T) {
 			t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
 		}
 	}
-	for sent, named := range listFormsRefusedAtACutAlone {
-		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?"+sent, cut), nil, "alice")
+	continued, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, "/api/v2/issues?project="+project+"&limit=1&continuation=true")
+	if continued.Next == nil {
+		t.Fatal("the continued list of two issues names no page after its first issue")
+	}
+	alone := maps.Clone(listFormsRefusedAtACutAlone)
+	alone[*continued.Next] = "page_token"
+	for target, named := range alone {
+		past := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
 		if past.Code != http.StatusBadRequest || refusalCodeOf(past.Body.Bytes()) != contracts.DispatchAsOfNotServed || !strings.Contains(past.Body.String(), `"`+named+`: `) {
-			t.Errorf("GET /api/v2/issues?%s as of the cut: status=%d body=%s, want 400 %s that begins with %s", sent, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
+			t.Errorf("GET %s as of the cut: status=%d body=%s, want 400 %s that begins with %s", target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed, named)
 		}
 	}
 }
@@ -418,12 +427,8 @@ func TestEachFilterOfAV2ListIsAppliedOrRefusedAtACut(t *testing.T) {
 		t.Errorf("moved=true as of the cut lists %v, want every issue, %v", withMoves.keys(), whole.keys())
 	}
 
-	known := append(slices.Collect(maps.Keys(applied)), "moved", "sort", "limit", "offset")
+	known := append(slices.Collect(maps.Keys(applied)), "moved", "sort", "limit", "offset", "page_token")
 	for form := range listFormsRefusedAtACut(held) {
-		name, _, _ := strings.Cut(form, "=")
-		known = append(known, name)
-	}
-	for form := range listFormsRefusedAtACutAlone {
 		name, _, _ := strings.Cut(form, "=")
 		known = append(known, name)
 	}
@@ -475,17 +480,22 @@ func TestAV2ListByReferenceFollowsTheLinksOfTheCut(t *testing.T) {
 	}
 }
 
+// TestTheSecondPageOfAV2ListAtACutHoldsWhatFollowedTheFirstThen holds the pages of a list at a past time
+// to the list as it stood then, in each order, by offset and by the next of each page. The next of a page
+// reads the time of its page alone.
 func TestTheSecondPageOfAV2ListAtACutHoldsWhatFollowedTheFirstThen(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project = "ATVP"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Pages at a cut"}, "alice")
 	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", nil)
-	for index := range 5 {
+	for index := range 4 {
 		apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("Issue %d", index), map[string]any{"parent": parent})
 	}
+	earlier := apitest.CutAfterSettling(t, database, settle)
+	apitest.CreateAtCutIssue(t, handler, project, "Issue 4", map[string]any{"parent": parent})
 	cut := apitest.CutAfterSettling(t, database, settle)
-	orders := []string{"", "&sort=-status", "&sort=rank", "&sort=-rank"}
+	orders := []string{"", "&sort=-status", "&sort=rank", "&sort=-rank", "&sort=created", "&sort=-created"}
 	page := func(target string, offset int) issuePageAtCut {
 		t.Helper()
 		read, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, testserver.WithAsOf(t, fmt.Sprintf("%s&limit=2&offset=%d", target, offset), cut))
@@ -533,17 +543,47 @@ func TestTheSecondPageOfAV2ListAtACutHoldsWhatFollowedTheFirstThen(t *testing.T)
 		if !slices.Equal(read, was.whole) {
 			t.Errorf("GET %s: the pages as of the cut hold %v, want the list as it stood then, %v", target, read, was.whole)
 		}
+		followed, behind := was.first.keys(), was.first
+		for behind.Next != nil && len(followed) < len(was.whole) {
+			behind, _ = issuestest.ReadAsAlice[issuePageAtCut](t, handler, *behind.Next)
+			if behind.Total != len(was.whole) {
+				t.Errorf("GET %s: a page that next names counts %d issues as of the cut, want %d as on the first page", target, behind.Total, len(was.whole))
+			}
+			followed = append(followed, behind.keys()...)
+		}
+		if !slices.Equal(followed, was.whole) || behind.Next != nil {
+			t.Errorf("GET %s: the pages that next names hold %v as of the cut, want the list as it stood then, %v, and no page after it", target, followed, was.whole)
+		}
+		now := withoutAsOf(t, *was.first.Next)
+		for _, moved := range []string{now, testserver.WithAsOf(t, now, earlier)} {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, moved, nil, "alice"), http.StatusBadRequest, apicode.PageTokenFilters.Name())
+		}
 		if past := page(target, 90); len(past.Items) != 0 || past.Total != len(was.whole) {
 			t.Errorf("GET %s past the last issue as of the cut: %v of %d, want no issue of %d", target, past.keys(), past.Total, len(was.whole))
 		}
-		now, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target)
-		if !slices.Equal(now.keys(), was.whole) && slices.Contains(now.keys(), made) {
+		present, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target)
+		if !slices.Equal(present.keys(), was.whole) && slices.Contains(present.keys(), made) {
 			changed++
 		}
 	}
 	if changed != len(targets) {
 		t.Errorf("the writes between the pages changed %d of the %d lists: the others prove nothing", changed, len(targets))
 	}
+}
+
+func withoutAsOf(t *testing.T, target string) string {
+	t.Helper()
+	address, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := address.Query()
+	if !query.Has("as_of") {
+		t.Fatalf("%s names no past time", target)
+	}
+	query.Del("as_of")
+	address.RawQuery = query.Encode()
+	return address.String()
 }
 
 func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
