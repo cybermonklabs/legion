@@ -344,7 +344,7 @@ func TestTheQueueCountPostsEachSecondsCountAndTheLargest(t *testing.T) {
 	}) {
 		t.Errorf("readings.series db.search_items_queue.count is %+v, want %+v, each minute's largest count", points, wantPoints)
 	}
-	if md := renderReportMarkdown(rep); !strings.Contains(md, "| db.search_items_queue.count.max | pass | 7 count |") || !strings.Contains(md, "1-minute series: db.search_items_queue.count") {
+	if md := renderReportMarkdown(rep); !strings.Contains(md, "| db.search_items_queue.count.max | pass (reported) | 7 count |") || !strings.Contains(md, "1-minute series: db.search_items_queue.count") {
 		t.Errorf("REPORT.md gives no largest count of 7 or no count series:\n%s", md)
 	}
 }

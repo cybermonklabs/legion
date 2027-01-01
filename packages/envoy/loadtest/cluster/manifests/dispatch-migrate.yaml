@@ -8,11 +8,11 @@
 # pod of the copy but the restore's. cluster.sh creates it before any server of the build starts
 # (up, a step's reset, copy, start --reuse-copy, redeploy) and before a roll of the running copy
 # (rollout, replay-mix --rollout-at), waits for it, and stops when it fails. The command's own
-# output can quote the source's data, so it stays in the pod's volume, and the container's log and
-# termination message hold only what its shell rebuilds from it: each attempt's times, exit status,
-# failed step and SQLSTATE, and the release passes that filled rows. The Job stays until down, so
-# its completion time stands beside the pods it ran before. cluster.sh fills every placeholder
-# from validated values.
+# output can quote the source's data, so it stays in the pod's volume, and the log that server-log
+# keeps and the termination message hold only what its shell rebuilds from it: each attempt's
+# times, exit status, failed step and SQLSTATE, and the release passes that filled rows. The Job
+# stays until down, so its completion time stands beside the pods it ran before. cluster.sh fills
+# every placeholder from validated values.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -48,11 +48,28 @@ spec:
         - ip: "__STUB_EMBED_IP__"
           hostnames: ["__STUB_EMBED_ALIAS__"]
         # @end
+      initContainers:
+        - name: loadgen
+          image: __LOADGEN_IMAGE__
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [cp, /usr/local/bin/loadgen, /opt/loadgen/loadgen]
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
-          terminationMessagePolicy: File
-          command: [/bin/sh, -c]
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -run, __LOG_RUN__, -limit-bytes=1073741824, -hold-unread=2m, --, /bin/sh, -c]
           args:
             - |
               # @cloudsql
@@ -332,12 +349,17 @@ spec:
             requests:
               cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
-              ephemeral-storage: 2Gi
+              ephemeral-storage: 3Gi
             limits:
               cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
-              ephemeral-storage: 2Gi
+              ephemeral-storage: 3Gi
           volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+              readOnly: true
+            - name: server-log
+              mountPath: /var/run/server-log
             - name: home
               mountPath: /home/envoy
             - name: envoy-listener-token
@@ -368,6 +390,12 @@ spec:
               readOnly: true
       # @end
       volumes:
+        - name: loadgen
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: server-log
+          emptyDir:
+            sizeLimit: 2Gi
         - name: home
           emptyDir:
             sizeLimit: 1Gi

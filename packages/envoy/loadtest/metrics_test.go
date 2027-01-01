@@ -164,7 +164,7 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	if m.Scraped != 3 || m.Skipped != 1 {
 		t.Fatalf("scraped %d skipped %d, want 3 and 1", m.Scraped, m.Skipped)
 	}
-	req := m.Pools["requests"]
+	req := m.Pools["shared"]
 	if req.WaitingMax == nil || *req.WaitingMax != 40 || req.InUseMax == nil || *req.InUseMax != 64 {
 		t.Errorf("requests pool waiting %v in use %v, want maxima 40 and 64", req.WaitingMax, req.InUseMax)
 	}
@@ -197,8 +197,35 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 		t.Errorf("no scrape worked: %+v", none)
 	}
 	one := summarizeMetrics([]sample{metricsSample(0, first)}, 500)
-	if one.Pools["requests"].WaitingMax == nil || one.Pools["requests"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
+	if one.Pools["shared"].WaitingMax == nil || one.Pools["shared"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
 		t.Errorf("one sample: %+v", one)
+	}
+	current := map[string]float64{}
+	for key, value := range last {
+		current[key] = value
+	}
+	delete(current, pool("dispatch_db_pool_in_use_conns", "requests"))
+	delete(current, pool("dispatch_db_pool_waiting", "requests"))
+	current[pool("dispatch_db_pool_in_use_conns", "shared")] = 25
+	current[pool("dispatch_db_pool_waiting", "shared")] = 3
+	mixed := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(10, current)}, 500)
+	shared := mixed.Pools["shared"]
+	if shared.InUseMax == nil || *shared.InUseMax != 25 || shared.AcquireP99Ms == nil || *shared.AcquireP99Ms != 5 || shared.Checkouts == nil || *shared.Checkouts != 1000 {
+		t.Errorf("current gauge and legacy histogram split one pool: %+v", mixed.Pools)
+	}
+	if _, legacy := mixed.Pools["requests"]; legacy || mixed.CheckoutsPerRequest == nil || *mixed.CheckoutsPerRequest != 2 {
+		t.Errorf("legacy alias duplicated shared checkouts: %+v", mixed)
+	}
+	for _, le := range []string{"0.001", "0.005", "30", "+Inf"} {
+		current[bucket("shared", le)] = current[bucket("requests", le)]
+		delete(current, bucket("requests", le))
+	}
+	current[pool("dispatch_db_pool_acquire_seconds_count", "shared")] = 1100
+	delete(current, pool("dispatch_db_pool_acquire_seconds_count", "requests"))
+	renamed := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(10, current)}, 500)
+	canonical := renamed.Pools["shared"]
+	if canonical.Checkouts == nil || *canonical.Checkouts != 1000 || canonical.AcquireP99Ms == nil || *canonical.AcquireP99Ms != 5 || renamed.CheckoutsPerRequest == nil || *renamed.CheckoutsPerRequest != 2 {
+		t.Errorf("a legacy-to-current pool label change counted old checkouts again: %+v", renamed)
 	}
 }
 

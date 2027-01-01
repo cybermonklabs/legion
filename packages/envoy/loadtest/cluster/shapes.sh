@@ -191,10 +191,11 @@ shape_requests() {
 }
 
 shape_start_opts() {
-  local reuse=$1 by=${OPT[start-by]-} by_s ready_s
+  local reuse=$1 by=${OPT[start-by]-} by_s ready_s unindexed
   SHAPE_COPY_BUILD_START=$(jq -r '.source.build_started_at // empty' "$reuse") && SHAPE_COPY_READY_AT=$(jq -r '.ready_at // empty' "$reuse") &&
-    SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") ||
+    SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") && unindexed=$(jq -r '.source.unindexed_documents // empty' "$reuse") ||
     die "shape: --reuse-copy '$reuse' is not a copy.json"
+  SEED_UNINDEXED_DOCUMENTS=${unindexed:-$SEED_UNINDEXED_DOCUMENTS}
   [ -n "${OPT[start-by]+set}" ] || return 0
   [[ $by =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && by_s=$(date -u -d "$by" +%s 2>/dev/null) && [ "$(hold_at "$by_s")" = "$by" ] ||
     die "shape: --start-by '$by' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
@@ -502,6 +503,35 @@ shape_run() {
   SCRATCH_DELETE=""
 }
 
+# A route whose requests find no item to write leaves its lines unmeasured after the hour, so the run ends before a
+# server is up. The warm-up counts at its bound, since its requests use up items too.
+shape_targets_check() {
+  local dir=/work/targets mix schedule="" script rc
+  mix=$dir/$(mix_step_name "${OPT[mix]}")
+  runner_exec mkdir -p "$dir" || die "shape: mkdir $dir in the runner failed"
+  runner_put "${OPT[mix]}" "$mix"
+  if [ -n "${OPT[schedule]:-}" ]; then
+    schedule=$dir/${OPT[schedule]##*/}
+    runner_put "${OPT[schedule]}" "$schedule"
+  fi
+  [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "$dir/mix-top-up.json"
+  local args=(-mix "$mix" -copy "$COPY_DIR/copy.json" -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}"
+    -mix-hour "${OPT[mix-hour]}" -warmup "${SHAPE_CACHE_WARMUP_SECONDS}s" -duration "${OPT[duration]}")
+  [ -z "${OPT[registered-session-multiple]:-}" ] || args+=(-registered-session-multiple "${OPT[registered-session-multiple]}")
+  [ -z "${OPT[share]:-}" ] || args+=(-share "${OPT[share]}")
+  [ -z "$schedule" ] || args+=(-schedule "$schedule" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
+  [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "$dir/mix-top-up.json")
+  [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
+  script=$(printf '%s\n/work/loadgen mix-targets -pg-file "$f" -out %s/targets.json%s\n' "$COPY_DSN_ENV_PREFIX" "$dir" "$(printf ' %q' "${args[@]}")")
+  note "shape: counting the planned requests that find no item on the clone (loadgen mix-targets), before a Dispatch is up"
+  runner_start mix-targets sh -c "$script" sh
+  rc=$(runner_wait mix-targets 960)
+  [ "$rc" != 0 ] || return 0
+  [ ! -s "$RUN_DIR/logs/mix-targets.log" ] || note "$(tail -n 60 "$RUN_DIR/logs/mix-targets.log")"
+  die "shape: loadgen mix-targets ended with $rc, its words above: it names each route and caller that finds too few items on the clone; no Dispatch was started"
+}
+
 shape_upkeep_summary() {
   local out=$RUN_DIR/steps/shape/$UPKEEP_LINES_FILE logs=()
   if ! state_is '.index_upkeep_in_build // false'; then
@@ -749,6 +779,7 @@ after_hour_streams_stop() {
     wait "$pid" 2>/dev/null || true
   done
   AFTER_HOUR_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 after_hour_stand_ins() {
@@ -1027,9 +1058,9 @@ swap_seen() {
   if [ -n "$REPLAY_KILLED_POD" ] && pods=$(after_hour_pods); then swap_follow "$pods"; fi
   swap_build_lines
   if [ -n "$SWAP_END_LINE" ]; then
-    swap_end built "the build's end line: $SWAP_END_LINE"
+    swap_end built "the build's end line: $(server_log_typed <<<"$SWAP_END_LINE")"
   elif [ -n "$SWAP_FAIL_LINE" ]; then
-    swap_end build_failed "the build's first failure line, after which the server would try again a minute later and start a second build under load: $SWAP_FAIL_LINE"
+    swap_end build_failed "the build's first failure line, after which the server would try again a minute later and start a second build under load: $(server_log_typed <<<"$SWAP_FAIL_LINE"); the line stands in $RUN_DIR/steps/shape of the pod $HOSTNAME"
   elif swap_cut_seen; then
     :
   elif (($(now) >= REPLAY_WINDOW_END_S)); then
@@ -1101,8 +1132,8 @@ swap_post() {
   jq -n --arg mode "$SWAP_MODE" --arg asked "$SWAP_ASKED_AT" --arg up "$(swap_at "$SWAP_SCALE_UP_S")" --slurpfile pods <(printf '%s' "$SWAP_PODS_SEEN") \
     --arg bs "$(swap_at "$SWAP_BACK_START_S")" --arg be "$(swap_at "$SWAP_BACK_END_S")" --argjson times "$SWAP_PSQL_TIMES" --rawfile read <(printf '%s' "$SWAP_BACK_READ") \
     --arg main "$SWAP_MAIN_READ" --arg bound "$(swap_at "$SWAP_BOUND_END_S")" --argjson bound_s "$SWAP_BOUND_SECONDS" \
-    --rawfile sl <(printf '%s' "$SWAP_START_LINE") --arg sa "$(swap_at "$start_s")" --rawfile el <(printf '%s' "$SWAP_END_LINE") --arg ea "$(swap_at "$end_s")" \
-    --rawfile fl <(printf '%s' "$SWAP_FAIL_LINE") --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --rawfile def <(printf '%s' "$SWAP_DEF") \
+    --arg sl "$(server_log_typed <<<"$SWAP_START_LINE")" --arg sa "$(swap_at "$start_s")" --arg el "$(server_log_typed <<<"$SWAP_END_LINE")" --arg ea "$(swap_at "$end_s")" \
+    --arg fl "$(server_log_typed <<<"$SWAP_FAIL_LINE")" --arg fa "$(swap_at "$fail_s")" --arg stopped "$(swap_at "$SWAP_STOPPED_S")" --rawfile def <(printf '%s' "$SWAP_DEF") \
     --argjson next "$SWAP_NEXT" --argjson old "$SWAP_OLD" --arg ended "$SWAP_ENDED" --arg at "$(swap_at "$SWAP_ENDED_S")" --rawfile why <(printf '%s' "$SWAP_WHY") --argjson lb "$lb" "$ONE_DOCUMENT_JQ"'
     def t: if . == "" then null else . end;
     def line($l; $a): if $l == "" then null else {at: ($a | t), line: $l} end;
@@ -1728,6 +1759,7 @@ replay_prewarm_stream_stop() {
     wait "$pid" 2>/dev/null || true
   done
   PREWARM_STREAM_PIDS=()
+  ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
 
 replay_arm_prewarm() {

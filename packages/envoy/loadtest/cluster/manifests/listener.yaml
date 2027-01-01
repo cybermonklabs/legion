@@ -45,9 +45,27 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      initContainers:
+        - name: loadgen
+          image: __LOADGEN_IMAGE__
+          terminationMessagePolicy: FallbackToLogsOnError
+          command: [cp, /usr/local/bin/loadgen, /opt/loadgen/loadgen]
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+              ephemeral-storage: 512Mi
       containers:
         - name: envoy-listener
           image: __LISTENER_IMAGE__
+          command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -limit-bytes=536870912, -segment-bytes=16777216, --, /usr/local/bin/envoy-listener]
           env:
             - name: GOMEMLIMIT
               value: 2560MiB
@@ -130,8 +148,21 @@ spec:
             requests:
               cpu: "__LISTENER_CPU__"
               memory: __LISTENER_MEMORY__
-              ephemeral-storage: 1Gi
+              ephemeral-storage: 2Gi
             limits:
               cpu: "__LISTENER_CPU__"
               memory: __LISTENER_MEMORY__
-              ephemeral-storage: 1Gi
+              ephemeral-storage: 2Gi
+          volumeMounts:
+            - name: loadgen
+              mountPath: /opt/loadgen
+              readOnly: true
+            - name: server-log
+              mountPath: /var/run/server-log
+      volumes:
+        - name: loadgen
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: server-log
+          emptyDir:
+            sizeLimit: 1Gi

@@ -29,7 +29,7 @@ func (c *campaign) giveProductionFlags(ctx context.Context, j *campaignJob) erro
 	if j.Role != campaignRolePrepare && j.Role != campaignRoleDerive && j.Role != campaignRoleShape {
 		return nil
 	}
-	read, err := c.tools.ProductionFlags(ctx, c.st.Config.Project, c.st.Config.ProdInstance, c.now())
+	read, err := c.readProductionFlags(ctx)
 	if err != nil {
 		return fmt.Errorf("reading production's database flags, to which the instance of the Job %s (%s) is held: %w", j.Name, j.what(), err)
 	}

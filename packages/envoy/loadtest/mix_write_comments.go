@@ -42,30 +42,29 @@ func (l *mixWeighedLoad) comments(ctx context.Context) (mixKindDraw, error) {
 		return nil, err
 	}
 	l.weights.commentTexts = texts
-	made := `public.events e join public.comments c on c.id = (e.payload->>'id')::uuid`
-	when := `e.type = '` + evCommentCreated + `' and ` + l.day("e.created_at")
+	written := func(where string) string { return `made` + mixLookUp("comments", "c", `c.id = made.id and `+where) }
 	for _, kind := range kinds {
 		var named string
 		switch kind.name {
 		case mixKindReply:
-			named = `select distinct c.issue_key as key, root.id::text as pick, root.created_at as at from ` + made + `
-				join public.comments root on root.id = coalesce(c.reply_to, c.id) and root.issue_key = c.issue_key
-				where ` + when + ` and c.ask_id is null and root.ask_id is null and root.deleted_at is null`
+			named = `select distinct root.issue_key as key, root.id::text as pick, root.created_at as at from ` + written(`c.ask_id is null`) +
+				mixLookUp("comments", "root", `root.id = coalesce(c.reply_to, c.id) and root.issue_key = c.issue_key and root.ask_id is null and root.deleted_at is null`)
 		case mixKindAskReply:
-			named = `select distinct c.issue_key as key, k.id::text as pick, k.created_at as at from ` + made + `
-				join public.asks k on k.id = c.ask_id and k.issue_key = c.issue_key where ` + when
+			named = `select distinct k.issue_key as key, k.id::text as pick, k.created_at as at from ` + written(`c.ask_id is not null`) +
+				mixLookUp("asks", "k", `k.id = c.ask_id and k.issue_key = c.issue_key`)
 		case mixKindAnchored:
-			named = `select distinct a.issue_key as key, a.id::text as pick, a.created_at as at from ` + made + `
-				join public.artifacts a on a.id = (c.anchor->>'artifact_id')::uuid and a.issue_key = c.issue_key
-				where ` + when + ` and ` + mixLiveDocument
+			named = `select a.issue_key as key, a.id::text as pick, a.created_at as at
+				from (select distinct c.issue_key, (c.anchor->>'artifact_id')::uuid as id from ` + written(`c.anchor is not null`) + `) anchored` +
+				mixLookUp("artifacts", "a", `a.id = anchored.id and a.issue_key = anchored.issue_key and `+mixLiveDocument)
 		case mixKindSuggestion:
 			kind.notSent = mixNoSuggestion
 			continue
 		default:
 			continue
 		}
-		if err := l.targets(ctx, kind, mixTargetSpec{hole: "key", decode: decodePicks, held: `select q.key, '', '', ` + mixPicksOf + ` from (` + named + `) q
-			join public.issues i on i.key = q.key where ` + mixSharedTokenIssue + ` group by q.key`}); err != nil {
+		if err := l.targets(ctx, kind, mixTargetSpec{hole: "key", decode: decodePicks, held: `with ` + l.dayIDs(evCommentCreated, "id", "") + `
+			select q.key, '', '', q.picks from (select q.key, ` + mixPicksOf + ` as picks from (` + named + `) q group by q.key) q` +
+			mixLookUp("issues", "i", `i.key = q.key and `+mixSharedTokenIssue)}); err != nil {
 			return nil, err
 		}
 	}
@@ -78,9 +77,8 @@ func (l *mixWeighedLoad) commentEdits(ctx context.Context) (mixKindDraw, error) 
 }
 
 func (l *mixWeighedLoad) dayComments(ctx context.Context, event, kindOf string) (kinds mixKindDraw, held int, err error) {
-	rows, err := l.conn.Query(ctx, `with day as materialized (
-			select distinct c.id, `+kindOf+` as kind from public.events e join public.comments c on c.id = (e.payload->>'id')::uuid
-			where e.type = '`+event+`' and `+l.day("e.created_at")+` and c.deleted_at is null and c.issue_key is not null),
+	rows, err := l.conn.Query(ctx, `with `+l.dayIDs(event, "id", "")+`,
+		day as materialized (select c.id, `+kindOf+` as kind from made`+mixLookUp("comments", "c", `c.id = made.id and c.deleted_at is null and c.issue_key is not null`)+`),
 		drawn as (select id, kind, count(*) over (partition by kind) as n, row_number() over (partition by kind order by md5(id::text)) as o from day)
 		select d.kind, d.n, c.body, coalesce((select jsonb_agg(m.target order by m.target) from public.comment_mentions m where m.comment_id = c.id), '[]')::text,
 			coalesce((select min(m.delivery) from public.comment_mentions m where m.comment_id = c.id), '')

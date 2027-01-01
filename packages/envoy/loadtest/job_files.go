@@ -21,7 +21,10 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const loadtestFilePrefix = "loadtest-file"
+const (
+	loadtestFilePrefix  = "loadtest-file"
+	loadtestFilesPrefix = "loadtest-files"
+)
 
 const jobFileChunkBytes = 48 * 1024
 
@@ -40,6 +43,7 @@ func runJobFiles(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
 		_, _ = fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
 		_, _ = fmt.Fprintf(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per %d KiB, then 'loadtest-file <run> <name> end'.\n", jobFileChunkBytes/1024)
+		_, _ = fmt.Fprintln(fs.Output(), "The last line, 'loadtest-files <run> <name>...', names every file, so that a log that lost its first lines is told from a whole one.")
 		_, _ = fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
 		_, _ = fmt.Fprintf(fs.Output(), "With -tree it writes the files below a directory, the smallest first, as <prefix>/<path>, then\n<prefix>/%s: every file with its bytes and,\n", jobTreeListFile)
 		_, _ = fmt.Fprintln(fs.Output(), "where it was not written, held_as (the name under which the log holds the same bytes) or left_out")
@@ -78,12 +82,20 @@ func runJobFiles(args []string) error {
 		return errors.New("name at least one file of the step to write")
 	}
 	w := bufio.NewWriterSize(os.Stdout, 1<<20)
-	for _, name := range fs.Args() {
-		if err := frameStepFile(w, *step, *run, name); err != nil {
+	if err := frameStepFiles(w, *step, *run, fs.Args()); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+func frameStepFiles(w io.Writer, step, run string, names []string) error {
+	for _, name := range names {
+		if err := frameStepFile(w, step, run, name); err != nil {
 			return err
 		}
 	}
-	return w.Flush()
+	_, err := fmt.Fprintf(w, "%s %s %s\n", loadtestFilesPrefix, run, strings.Join(names, " "))
+	return err
 }
 
 func frameStepFile(w io.Writer, step, run, name string) error {
@@ -137,7 +149,8 @@ func runJobFilesFetch(args []string) error {
 
 func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("job-files-fetch", "", "")
-	project := fs.String("project", "", "the Google project whose Cloud Logging holds the Job's log (required)")
+	project := fs.String("project", "", "the Google project that the Job ran in (required)")
+	view := fs.String("view", "", "the log view that holds the Job's log, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (required)")
 	job := fs.String("job", "", "the Job's name, which labels.\"k8s-pod/job-name\" carries (required)")
 	run := fs.String("run", "", "the run id the framed lines carry (required)")
@@ -146,7 +159,7 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	out := fs.String("out", "", "the directory the reassembled files are written to (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -view <view> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the Job pod's container entries from Cloud Logging, reassembles each framed file, and")
 		_, _ = fmt.Fprintln(fs.Output(), "writes it to -out; a file with a missing chunk, a wrong byte count or a wrong sha256 is refused by name.")
 		fs.PrintDefaults()
@@ -158,7 +171,7 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *project == "":
-		return errors.New("-project is required: the Google project whose Cloud Logging holds the Job's log")
+		return errors.New("-project is required: the Google project that the Job ran in")
 	case *namespace == "":
 		return errors.New("-namespace is required: the Job pod's namespace")
 	case *job == "":
@@ -169,6 +182,9 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 		return errors.New("-from and -to are required: the time range to read, RFC3339")
 	case *out == "":
 		return errors.New("-out is required: the directory the reassembled files are written to")
+	}
+	if err := loggingViewGiven(*view); err != nil {
+		return err
 	}
 	from, err := time.Parse(time.RFC3339, *fromFlag)
 	if err != nil {
@@ -182,15 +198,15 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	if err != nil {
 		return err
 	}
-	return fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *out)
+	return fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *view, *namespace, *job, *run, from, to, *out)
 }
 
-func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, project, namespace, job, run string, from, to time.Time, out string) error {
+func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, view, namespace, job, run string, from, to time.Time, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
-	lr := &loggingReader{client: client, base: loggingAPI, tokens: tokens, views: []string{"projects/" + project}, pacing: pacing}
+	lr := &loggingReader{client: client, base: loggingAPI, tokens: tokens, views: []string{view}, pacing: pacing}
 	filter := jobFilesFilter(namespace, job, run) + " " + timeFilter(from.UTC(), to.UTC())
 	asm := newFileAssembler()
 	if err := lr.read(ctx, filter, loggingPageSize, func(entries []loggingEntry) bool {
@@ -201,9 +217,25 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 	}); err != nil {
 		return err
 	}
+	if lr.lines == 0 {
+		return lr.noLine(ctx, view, fmt.Sprintf("the Job %s for the run %s from %s to %s", job, run, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)))
+	}
 	files, refused := asm.assemble()
 	logger := newLogger("job-files-fetch")
-	var written []string
+	written, outside, err := writeJobFiles(out, files)
+	if err != nil {
+		return err
+	}
+	refused = append(refused, outside...)
+	logger.Printf("read %d pages, %d lines; wrote %d files (%s)", lr.pages, lr.lines, len(written), strings.Join(written, ", "))
+	if len(refused) > 0 {
+		sort.Strings(refused)
+		return &jobFilesNotWholeError{refused: refused}
+	}
+	return nil
+}
+
+func writeJobFiles(out string, files map[string][]byte) (written, refused []string, err error) {
 	for _, name := range sortedKeys(files) {
 		path, perr := stepFilePath(out, name)
 		if perr != nil {
@@ -211,19 +243,52 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if err := os.WriteFile(path, files[name], 0o644); err != nil {
-			return err
+			return nil, nil, err
 		}
 		written = append(written, name)
 	}
-	logger.Printf("read %d pages, %d lines; wrote %d files (%s)", lr.pages, lr.lines, len(written), strings.Join(written, ", "))
+	return written, refused, nil
+}
+
+// jobFilesOfLog writes the files that a Job framed into its own log. A kubelet serves a container's
+// newest log file alone, so a long log comes with its first lines gone: all files are whole, or none
+// is written.
+func jobFilesOfLog(log, run, out string) error {
+	asm := newFileAssembler()
+	var named []string
+	for line := range strings.Lines(log) {
+		asm.line(run, line)
+		if f := strings.Fields(line); len(f) > 2 && f[0] == loadtestFilesPrefix && f[1] == run {
+			named = append(named, f[2:]...)
+		}
+	}
+	if len(named) == 0 {
+		return fmt.Errorf("it has no line '%s %s <name>...', which names the files: it is cut, or the Job wrote none", loadtestFilesPrefix, run)
+	}
+	files, refused := asm.assemble()
+	for _, name := range named {
+		if asm.files[name] == nil {
+			refused = append(refused, name+": no line of it")
+		}
+		if _, err := stepFilePath(out, name); err != nil {
+			refused = append(refused, fmt.Sprintf("%s: %v", name, err))
+		}
+	}
 	if len(refused) > 0 {
 		sort.Strings(refused)
 		return &jobFilesNotWholeError{refused: refused}
 	}
-	return nil
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	_, refused, err := writeJobFiles(out, files)
+	if err == nil && len(refused) > 0 {
+		err = &jobFilesNotWholeError{refused: refused}
+	}
+	return err
 }
 
 type jobFilesNotWholeError struct{ refused []string }

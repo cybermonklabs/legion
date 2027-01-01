@@ -159,7 +159,7 @@ func TestCampaignRunsTheRecallCheckOnRealInstancesOnlyInADryRunOfTheSeed(t *test
 		})
 	}
 	f := newRecallLaunchFixture(t)
-	if err := (kubeCampaignCluster{cfg: f.campaign(true, f.seed).st.Config, dir: f.root}).Create(t.Context(), testLaunchAttempt, f.job().Args); !errors.Is(err, errRecallCustody) {
+	if err := (kubeCampaignCluster{cfg: f.campaign(true, f.seed).st.Config, dir: f.root}).Create(t.Context(), testLaunchAttempt, f.job().Args, ""); !errors.Is(err, errRecallCustody) {
 		t.Errorf("an adapter that no campaign opened answered %v", err)
 	}
 }

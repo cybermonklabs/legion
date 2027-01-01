@@ -246,7 +246,14 @@ func loadMeasures(in judgeInput) []measure {
 		}
 		lowest, highest, listed := f.SessionsListed.span()
 		var fewest *float64
-		if lowest != nil {
+		ofMix := listed
+		switch {
+		case f.SubscribersReason != "":
+			ofMix = joinReasons(listed, f.SubscribersReason)
+		case lowest != nil && f.Subscribers != nil:
+			fewest = new(float64(*lowest - *f.Subscribers))
+			ofMix = fmt.Sprintf("%s; the fewest less the %d of loadgen pr-subscribers, which are no session of the mix: %.0f", listed, *f.Subscribers, *fewest)
+		case lowest != nil:
 			fewest = new(float64(*lowest))
 		}
 		var registered *int64
@@ -255,7 +262,7 @@ func loadMeasures(in judgeInput) []measure {
 		}
 		heldReason = fmt.Sprintf("%s; the run was to register %d of its %d sessions", heldReason, f.RegisteredScheduled, f.SessionsScheduled)
 		return append(out,
-			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, fewest, listed),
+			line(measureLoadLiveSessions, unitSessions, compareAtLeast, tenfoldLiveSessions, fewest, ofMix),
 			line(measureLoadSessionsOff, unitRatio, compareAtMost, tenfoldSessionsOffSchedule, off(tenfoldLiveSessions, lowest, highest), listed),
 			line(measureLoadRegistered, unitSessions, compareAtLeast, tenfoldRegisteredSessions, held, heldReason),
 			line(measureLoadRegisteredOff, unitRatio, compareAtMost, tenfoldSessionsOffSchedule, off(tenfoldRegisteredSessions, registered), heldReason))

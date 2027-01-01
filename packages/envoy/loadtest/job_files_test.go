@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"errors"
 	"maps"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,11 +37,48 @@ func jobFilesFetchLines(t *testing.T, lines []string, maxPage int) (string, erro
 	defer srv.Close()
 	out := t.TempDir()
 	args := []string{
-		"-project", "example-project", "-namespace", "dispatch-scratch", "-job", "tenfold", "-run", "run-7",
+		"-project", "example-project", "-view", mixTestView, "-namespace", "dispatch-scratch", "-job", "tenfold", "-run", "run-7",
 		"-from", winStart.Format(time.RFC3339), "-to", winStart.Add(time.Hour).Format(time.RFC3339),
 		"-out", out, "-logging-api", srv.URL,
 	}
 	return out, jobFilesFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})
+}
+
+func TestJobFilesOfAPodsLogAreAllWholeOrNoneIsWritten(t *testing.T) {
+	t.Parallel()
+	step, want := jobFilesStep(t)
+	var log bytes.Buffer
+	log.WriteString("2026-12-31T10:00:00Z prepare: writing its files\n")
+	if err := frameStepFiles(&log, step, "run-7", sortedKeys(want)); err != nil {
+		t.Fatal(err)
+	}
+	log.WriteString("2026-12-31T10:00:01Z prepare: done\n")
+	lines := strings.SplitAfter(log.String(), "\n")
+	cuts := map[string]string{"an empty log": "", "a log of another run": strings.ReplaceAll(log.String(), " run-7 ", " run-8 "),
+		"a line cut in its middle": log.String()[len(lines[0])+len(lines[1])/2:], "its last lines lost": strings.Join(lines[:len(lines)-3], "")}
+	for n := 2; n < len(lines); n++ {
+		cuts["its first "+strconv.Itoa(n)+" lines lost"] = strings.Join(lines[n:], "")
+	}
+	for name, cut := range cuts {
+		out := filepath.Join(t.TempDir(), "out")
+		if err := jobFilesOfLog(cut, "run-7", out); err == nil {
+			t.Errorf("%s is taken as whole", name)
+		}
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s leaves files in %s: %v", name, out, err)
+		}
+	}
+	for name, whole := range map[string]string{"the whole log": log.String(), "the log less a line before the files": strings.Join(lines[1:], "")} {
+		out := t.TempDir()
+		if err := jobFilesOfLog(whole, "run-7", out); err != nil {
+			t.Errorf("%s is refused: %v", name, err)
+		}
+		for file, b := range want {
+			if got, err := os.ReadFile(filepath.Join(out, file)); err != nil || !bytes.Equal(got, b) {
+				t.Errorf("%s gives %s as %d bytes, want %d: %v", name, file, len(got), len(b), err)
+			}
+		}
+	}
 }
 
 func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
@@ -217,7 +256,7 @@ esac`
 					defer srv.Close()
 					out := t.TempDir()
 					args := []string{
-						"-project", "example-project", "-namespace", "dispatch-scratch", "-job", "campaign-shape", "-run", run,
+						"-project", "example-project", "-view", mixTestView, "-namespace", "dispatch-scratch", "-job", "campaign-shape", "-run", run,
 						"-from", winStart.Format(time.RFC3339), "-to", winStart.Add(time.Hour).Format(time.RFC3339),
 						"-out", out, "-logging-api", srv.URL,
 					}

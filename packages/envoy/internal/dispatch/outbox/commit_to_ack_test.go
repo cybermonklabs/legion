@@ -49,10 +49,9 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "subscription.removed", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
+		Payload: model.SubscriptionRemovedEventPayload{
+			SessionID: "planner", By: model.Actor{Kind: "user", ID: "alice"},
+			Topics: []string{"notifications.dispatch.issue.T-1.>"},
 		},
 	})
 	broker.Publish(event)

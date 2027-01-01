@@ -472,8 +472,7 @@
 #       to one and waited on, loadgen copy -rank -rank-side clone runs through it, then dispatch-rank
 #       is scaled to 0 and deleted and loadgen copy -drop-rank-copy drops dispatch_rank, whose disk
 #       the multiply needs. An image that lists no DISPATCH_ROLES is refused before the ranking copy
-#       is made. dispatch-rank writes its output to a file on its pod's volume and none to its
-#       container's log; a copy that ends while it is up reads that file into
+#       is made. A copy that ends while dispatch-rank is up reads the log that its pod keeps into
 #       <run>/logs/dispatch-rank.log and deletes it. restore and copy refuse a Postgres pod that
 #       writes its log anywhere but its private volume, then set role dispatch's log_parameter_max_length and
 #       log_parameter_max_length_on_error to 0 in the Postgres pod and read them on new connections,
@@ -593,7 +592,7 @@
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'redraw ...']...
 #                 [--mix-top-up FILE]
-#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE]
+#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                  [--background-base FILE --phase-pending P]]
@@ -628,7 +627,7 @@
 #       Each is checked before anything of the run is made. It applies the headless Service
 #       dispatch-pods so the sampler reaches each Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
 #       carries DISPATCH_FINAL_METRICS_LOG=1 where its build lists that setting, up's help), follows
-#       each Dispatch pod's log for its life (kubectl logs -f into the gzip file
+#       each Dispatch pod's log for its life (loadgen server-log-read in the pod, into the gzip file
 #       <step>/final-metrics-<pod>.log, a pod a rollout or kill replaces its own file; a follow that
 #       brings no line while the pod logs on starts again from its last line, and the run's log says
 #       how often), starts the per-process sampler (loadgen scrape-processes) and loadgen
@@ -652,9 +651,10 @@
 #       judge-input and loadgen job-files in the runner so the judge's input, the run's mix (as
 #       mix-*.json, where loadgen judge finds it with no -mix), fleet.json, copy.json,
 #       db-cpu.json, layout.json, rollout.json, hub-store.json, the background counts, the final
-#       metrics lines, envoy-processes-window.jsonl.gz (each Dispatch process's series at the window's edges)
-#       and cgroup-step.jsonl.gz (the run's cgroup samples from the step's start on)
-#       reach the Job's log; layout.json, rollout.json, hub-store.json and the run's cgroup.jsonl
+#       metrics lines and envoy-processes-window.jsonl.gz (each Dispatch process's series at the window's edges)
+#       reach the Job's log; on a copy of a seed the files that can quote the copy's text or an
+#       error's words go with them (REPLAY_SEED_LOG_FILES, the pre-window phase's among them), and on
+#       a copy of a dump they stay in the step's directory; layout.json, rollout.json, hub-store.json and the run's cgroup.jsonl
 #       go into the runner's step directory first, where judge-input reads them. The
 #       judge is no cluster.sh command: loadgen judge, in the issue pod, reads that log and gives
 #       the verdict (-floors tenfold for the ten-times run). With --probe both|one it
@@ -730,7 +730,7 @@
 #       pg-statements takes it as -reading, binding $1 to the window's start, $2 to its end (the
 #       start at the start edge) and $3 to the start edge's pg_current_snapshot() xmax. It keeps
 #       each edge's columns and rows, or not_run, timed_out or failed with the reason, in
-#       <step>/db-readings.json, which job-files ships, and the judge reports each as a line
+#       <step>/db-readings.json, which job-files ships on a copy of a seed, and the judge reports each as a line
 #       deciding nothing. A malformed value, a missing or empty file, a name given twice and a
 #       database that came from a dump, whose rows must not reach the Job's log, are refused before
 #       anything starts; after the drain the run waits for pg-statements to end.
@@ -1087,7 +1087,8 @@
 #                  [--db-reading NAME:EDGES:LIMIT=FILE]... [--pod-clocks on|off]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
-#                  [--embed-query-delays FILE] --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
+#                  [--embed-query-delays FILE] [--production-answers FILE] --stub-embed-documents-latency D
+#                  [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                   [--background-base FILE --phase-pending P]]
 #                  [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -1413,10 +1414,17 @@
 #       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
 #       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
 #       deadline) how long the restore waits for them; --dump-bucket, --dump-prefix and a sealed
-#       dump's two flags are refused beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
-#       --multiple other than 1, which it copies at (1 without it), each before the create. After
-#       up, loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture it
-#       prepares, or prepare stops before the restore. The restore Job is the dump's, as the
+#       dump's two flags are refused beside it, and so are a manifest with no seed, a failed seed check,
+#       no seed.bytes, no seed.migration or a field that no replay manifest has, and a --multiple other than 1, which
+#       it copies at (1 without it), each before the create. So is a seed that loadgen does not
+#       know: loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture
+#       of one project that it prepares. Two fields of the manifest's seed are optional.
+#       creator_event_prepared true says that the dump holds that preparation, whatever its number
+#       of projects; unindexed_documents N says how many of its documents no server can index (4
+#       without it), which the waits for the block index leave out, here and in each shape run on
+#       the copy. A manifest with either must say the same as the repository's manifest of that
+#       dump_sha256, one of the replay-*.json files that loadgen carries (loadgen
+#       replay-seed-named). The restore Job is the dump's, as the
 #       restore identity, with no dump mounted and its /work sized for the seed's parts and their
 #       joined dump; behind the same guards, loadgen restore -seed-manifest writes
 #       /work/seed/waiting and waits at most --seed-wait for the parts the issue pod's carrier
@@ -1429,9 +1437,12 @@
 #       preparation of the seed, in the SQL pod behind the copy's guard (seed-fixture): the restored
 #       seed's migration held to the manifest's seed.migration, loadgen replay-creator-sql's
 #       statement, whose record must say it ran on that dump and changed LINUX's one creation event
-#       to person-seed, and the older id map moved under the names loadgen reads; then the head's
+#       to person-seed (a seed with creator_event_prepared true takes no statement), and the older
+#       id map moved under the names loadgen reads; then the head's
 #       migrate step and the copy as above. state.json's restore and prepare.json's seed ({manifest,
-#       dump_sha256, issue, fixture_preparation}) name the seed; prepare.json's snapshot is null.
+#       dump_sha256, issue, fixture_preparation}) name the seed; fixture_preparation is that record,
+#       or {ran: false, seed_dump_sha256, creator_event_prepared: true}; prepare.json's snapshot is
+#       the seed's.
 #       --production-flags FILE is loadgen production-flags' reading of production's database flags, at
 #       most 24 hours old when the command starts. With the settings, before any load, each of its
 #       flags that the database runs without or with another value (16384 and 16GB are one value, and
@@ -2047,7 +2058,7 @@
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --production-peak, --hot-set-relations, --graph-kinds,
-#       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
+#       --embed-query-delays, --production-answers, --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --production-flags, --public-projects, --accept-private-projects, --mark-sql,
 #       --guard-sql and --before-multiply-sql
 #       (each of them, under keys
@@ -2099,8 +2110,10 @@
 #       built from packages/envoy/docker/loadtest.Dockerfile) carrying cluster.sh,
 #       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
 #       alone, and the command cluster.sh <args...> in
-#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with LOADTEST_JOB_DEADLINE_SECONDS=N
-#       and the --image as LOADTEST_IMAGE: in such
+#       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE, whose
+#       loadgen server-log keeps each server's log in its pod, with LOADTEST_LOG_RUN
+#       (i<4 digits>-<number>), which each command that starts a copy requires, as --log-run, and
+#       with LOADTEST_JOB_DEADLINE_SECONDS=N: in such
 #       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
 #       runner made by up lives. In such a Job the copy's multiply must end before the Job's
@@ -2456,9 +2469,8 @@
 # oldest unsent event 60 s old or more and the sends, summed over the pods that answered, unchanged
 # for 60 s (a change in those pods counts as a send): replay-mix then sends SIGQUIT to each Dispatch
 # pod's envoy-dispatch, standbys first and last the holder, the pod whose newest "dispatch outbox:
-# took|released|lost the publisher hold" line is the latest took, and saves each dumped container's
-# log (kubectl logs --previous once it restarts) as goroutines-<pod>.log, which job-files ships unless
-# the database came from a dump, naming each pod, its role and the time in outbox-dump.json, the
+# took|released|lost the publisher hold" line is the latest took, and saves the end of each dumped
+# server's log, its last 32 MiB, as goroutines-<pod>.log, naming each pod, its role and the time in outbox-dump.json, the
 # report's outbox.dump line and the run's log;
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
@@ -2960,22 +2972,21 @@ REPLAY_SCRAPE_INTERVAL=5
 REPLAY_DRAIN_SECONDS=60
 REPLAY_LOG_PIDS=()
 REPLAY_LOG_SEEN=" "
-# The kubelet rotates a busy pod's log every 8 to 15 s and gives a new follow only the newest file,
-# so a follow that missed a rotation has to start again before the next one.
 REPLAY_LOG_SILENT_SECONDS=3 REPLAY_LOG_QUIET_SECONDS=10 REPLAY_LOG_STOP_SECONDS=10
-# From the follows of replay_log_follows, each line of the log once and without the kubelet's time. The
-# mark after a follow also ends the line that the follow was cut in, which the next follow gives whole.
+SERVER_LOG_READ=(/opt/loadgen/loadgen server-log-read -dir /var/run/server-log)
+# The mark after a follow also ends the line that the follow was cut in, which the next follow gives whole.
 # shellcheck disable=SC2016 # awk's variables
 REPLAY_LOG_LINES='
 /\001$/ { again = 1; next }
-match($0, /^[0-9]+-[0-9]+-[0-9]+T[0-9:.]+Z /) {
-  at = substr($0, 1, RLENGTH - 1)
-  if (again && at <= last) next
+match($0, /^[0-9]+ [0-9]+-[0-9]+-[0-9]+T[0-9:.]+Z /) {
+  second = substr($0, 1, RLENGTH - 1)
+  $0 = substr($0, RLENGTH + 1)
+  at = substr(second, 1, index(second, " ") - 1)
+  if (again && last != "" && at + 0 <= last + 0) next
   again = 0
   last = at
-  $0 = substr($0, RLENGTH + 1)
-  second = substr(at, 1, 19)
-  if (second > newest) { newest = second; print newest >newest_file; close(newest_file) }
+  second = substr(second, length(at) + 2, 19)
+  if (second > newest) { newest = second; print at, second >newest_file; close(newest_file) }
 }
 { print }'
 # The index swap's log of a pod, without the request lines that carry no near_copy_step: at ten times
@@ -3006,7 +3017,7 @@ SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after t
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
-REPLAY_BASE_BUILD=""
+REPLAY_BASE_BUILD="" REPLAY_COPY_SOURCE=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
 REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
@@ -3203,8 +3214,8 @@ valid() {
     gib) re='^[1-9][0-9]{0,5}(\.[0-9]+)?$' ;;
     count) re='^[1-9][0-9]{0,11}$' ;;
     scratch_args) re='^\["[a-z]+"(,"[A-Za-z0-9_.:=/+,-]+")*\]$' ;;
-    command) re='^\[[-/A-Za-z0-9, ._]+\]$' ;;
-    log_path) re='^/home/envoy/[a-z][-a-z]*\.log$' ;;
+    command) re='^[-/A-Za-z0-9._]+(, [-/A-Za-z0-9._]+)*$' ;;
+    log_run) re='^i[0-9]{4}-[0-9]{1,6}$' ;;
     env_name) re='^[A-Za-z_][A-Za-z0-9_]*$' ;;
     recall_exec) re='^(/work/check/recall\.test|bash /etc/recall/[-._A-Za-z0-9]+)$' ;;
     abs_path) [[ $2 =~ ^/[A-Za-z0-9_./-]+$ && $2 != *'/../'* && $2 != */.. ]]; return ;;
@@ -3476,7 +3487,7 @@ production_file() {
 
 declare -A PLACEHOLDER_KIND=(
   [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
-  [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image [NATS_IMAGE]=image
+  [ENVOY_IMAGE]=image [LOADGEN_IMAGE]=image [LOG_RUN]=log_run [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image [NATS_IMAGE]=image
   [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting
@@ -3496,7 +3507,7 @@ declare -A PLACEHOLDER_KIND=(
   [RECALL_RUN]=pod [RECALL_CLAIM]=pod [RECALL_CLAIM_SIZE]=volume [RECALL_STORAGE_CLASS]=storage_class
   [RECALL_SOURCE_CONFIGMAP]=pod [RECALL_STAGE]=abs_path [RECALL_SOURCE]=abs_path [RECALL_GOARCH]=goarch
   [RECALL_CONTENT_VERSION]=sha256 [RECALL_FILE_VERSION]=sha256 [RECALL_BINARY_SHA]=sha256 [RECALL_HEAD]=commit [RECALL_MAIN]=commit
-  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [DISPATCH_LOG]=log_path
+  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=dispatch_memory [DISPATCH_LISTENER_CPU]=dispatch_cpu [DISPATCH_LISTENER_MEMORY]=dispatch_memory
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
@@ -3520,13 +3531,13 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS SCRATCH_SQL_RUN "
-OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DISPATCH_ROLES DISPATCH_LOG DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW DISPATCH_ACCESS_ACCOUNTS DISPATCH_VERSION_PASS ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW DISPATCH_ACCESS_ACCOUNTS DISPATCH_VERSION_PASS ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS "
 NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\}$'
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|dumpclaim|sealed|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3545,7 +3556,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @dumpclaim/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -3554,7 +3565,6 @@ render_manifest() {
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
-  [ -n "$embed" ] || [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @initcontainers$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_CLAIM="* ]] || script+='/^[[:space:]]*# @dumpclaim$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" GOOGLE_API_ADDRESS="* ]] || script+='/^[[:space:]]*# @sealed$/,/^[[:space:]]*# @end$/d'$'\n'
@@ -3563,7 +3573,7 @@ render_manifest() {
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|dumpclaim\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -3657,14 +3667,13 @@ manifest_values() {
   # shellcheck disable=SC2016 # $grace, $prestop and $billing_key are jq's variables
   deployments_jq '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
     (deployments[0] | dispatch_values), "DISPATCH_SERVICE=\($p)dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=", "DISPATCH_REPLICAS=0",
-    "DISPATCH_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch]" end)",
-    "DISPATCH_LOG=",
+    "DISPATCH_COMMAND=\(if .database == "cloudsql" then "/bin/sh, -ec" else "/usr/local/bin/envoy-dispatch" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
     "DISPATCH_OUTBOX_LANE_WINDOW=\(.outbox_lane_window // "")",
     "ENVOY_SERVICE=\(if .session_list then "session-list" else "dispatch-listener" end)",
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",
-    "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
+    "ENVOY_IMAGE=\(.images.dispatch)", "LOADGEN_IMAGE=\(.images.loadgen)", "LOG_RUN=\(.log_run)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     ($listener_sizes + . | "LISTENER_CPU=\(.listener_cpu)", "LISTENER_MEMORY=\(.listener_memory)",
@@ -4998,7 +5007,7 @@ wait_dispatch_healthy() {
       HEALTHZ=$body
       return 0
     fi
-    ((EPOCHSECONDS < deadline)) || die "Dispatch /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/${P}dispatch -c envoy-dispatch says why"
+    ((EPOCHSECONDS < deadline)) || die "Dispatch /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS exec deployment/${P}dispatch -c envoy-dispatch -- ${SERVER_LOG_READ[*]} says why"
     sleep 3
   done
 }
@@ -5013,7 +5022,7 @@ wait_notification_stream() {
     fi
     nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1 && return 0
     ((EPOCHSECONDS < deadline)) ||
-      die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS logs deployment/listener says why"
+      die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS exec deployment/${P}listener -c envoy-listener -- ${SERVER_LOG_READ[*]} says why"
     sleep 3
   done
 }
@@ -5406,7 +5415,7 @@ migrate_job_run() {
 }
 
 migrate_job_one() {
-  local job=$1 name=$2 seconds=$3 log=$RUN_DIR/logs/$1.log image values=() text manifest kv deadline body="" cond="" why msg="" seen said="" logs_read=true
+  local job=$1 name=$2 seconds=$3 log=$RUN_DIR/logs/$1.log image values=() text manifest kv deadline body="" cond="" why msg="" seen said="" kept logs_read=false
   local class exited="" failed="" ended
   shift 3
   image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
@@ -5433,9 +5442,11 @@ migrate_job_one() {
     (($(now) < deadline)) || break
     seen=$(migrate_pod_ended "$job")
     [ -z "$seen" ] || said=$seen
+    ! kube_for 60 exec "job/$job" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.new" 2>/dev/null || { mv -- "$log.new" "$log" && logs_read=true; }
     sleep 3
   done
-  kube_read logs "job/$job" -c envoy-dispatch >"$log" 2>&1 || logs_read=false
+  rm -f -- "$log.new"
+  $logs_read || echo 'kubectl gave no log of the Job' >"$log" || note "migrate step: writing $log failed"
   migrate_job_record "$job" "${job#migrate-}" "$image" "$seconds" "$cond" "$body" "$log" "$logs_read"
   case $cond in
     Complete)
@@ -5463,9 +5474,10 @@ migrate_job_one() {
   seen=$(migrate_pod_ended "$job")
   [ -z "$seen" ] || said=$seen
   exited=${said%% *} msg=${said#* }
+  kept=$(grep -m1 '^loadgen server-log: ' <<<"$msg") || kept=""
   if $logs_read && [[ ! $msg =~ $MIGRATE_RESULT_RE ]]; then msg=$(tail -n 1 -- "$log"); fi
   if [[ $msg =~ $MIGRATE_RESULT_RE ]]; then exited=${BASH_REMATCH[1]} failed=${BASH_REMATCH[3]}; else msg=""; fi
-  $logs_read || printf 'kubectl gave no log of the Job (above). The last result read from its container: %s\n' "${msg:-none was read}" >>"$log" ||
+  $logs_read || printf 'The last result read from its container: %s\n' "${msg:-none was read}" >>"$log" ||
     note "migrate step: writing the last result of the Job to $log failed"
   if [ "$cond" != Failed ]; then
     class=unended
@@ -5481,7 +5493,7 @@ migrate_job_one() {
   # shellcheck disable=SC2016 # $j and $e are jq's variables
   state_set '.migrate_jobs[$j].error = $e' --arg j "$job" --arg e "${msg:-the result of the command was not read}"
   ended=$(jq -r --arg j "$job" '.migrate_jobs[$j].ended_at // "no read time"' "$STATE") || ended="no read time"
-  MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: class $class, exit ${exited:-unread}, ended at $ended${failed:+, in step $failed}; its log is $log"
+  MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: class $class, exit ${exited:-unread}, ended at $ended${failed:+, in step $failed}${kept:+; $kept}; its log is $log"
   return 1
 }
 
@@ -6169,7 +6181,6 @@ sql_pod_psql() {
 COPY_DIR=/work/copy
 
 COPY_RANK_DB=dispatch_rank
-COPY_RANK_LOG=/home/envoy/dispatch-rank.log
 
 COPY_SEED_FINISH_STARTED="" COPY_SEED_FINISH_ENDED="" COPY_STEPS='[]' COPY_DISPATCH_STARTED=""
 
@@ -6344,8 +6355,7 @@ copy_rank_clone_done() {
 }
 
 RANK_VALUES=(DISPATCH_NAME="${P}dispatch-rank" DISPATCH_SERVICE="${P}dispatch-rank" DISPATCH_ROLE=dispatch-rank
-  "DSN_DBNAME=$COPY_RANK_DB" DATABASE_URL_KEY=RANK_DATABASE_URL DISPATCH_ROLES=api,rooms
-  "DISPATCH_COMMAND=[/bin/sh, -ec]" "DISPATCH_LOG=$COPY_RANK_LOG")
+  "DSN_DBNAME=$COPY_RANK_DB" DATABASE_URL_KEY=RANK_DATABASE_URL DISPATCH_ROLES=api,rooms)
 
 apply_dispatch_rank() {
   local values=() text manifest
@@ -6374,7 +6384,7 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
   | "\($run.namespace).svc" as $svc
   | [$pod.hostAliases[]? | select(.ip == $run.sign_in_ip or .ip == $run.embed_ip)] as $aliases
   | [(if $server.image != $run.image then "its image is \($server.image), not the run\u0027s \($run.image)" else empty end),
-    (if $server.command == ["/bin/sh", "-ec"] and any($server.args[]?; contains(">>\($log) 2>&1")) then empty
+    (if $server.command[:4] == ["/opt/loadgen/loadgen", "server-log", "-dir", "/var/run/server-log"] then empty
      else "its output goes to its container\u0027s log" end),
     (setting($env; "DISPATCH_ROLES") | if . != "api,rooms" then "DISPATCH_ROLES is \(if . == "" then "unset" else . end), not api,rooms" else empty end),
     (if $run.database == null then
@@ -6409,7 +6419,7 @@ dispatch_rank_check() {
       + (if .database == "cloudsql" then [.cloudsql.login_secret] else [] end))}') ||
     die "copy: reading what dispatch-rank may reach from state.json failed, so it was not started"
   deployment=$(kube_read get deployment dispatch-rank -o json) || die "copy: reading the applied dispatch-rank failed, so it was not started"
-  said=$(jq -r --argjson run "$run" --arg db "$COPY_RANK_DB" --arg log "$COPY_RANK_LOG" "$DISPATCH_RANK_JQ" <<<"$deployment") ||
+  said=$(jq -r --argjson run "$run" --arg db "$COPY_RANK_DB" "$DISPATCH_RANK_JQ" <<<"$deployment") ||
     die "copy: checking the applied dispatch-rank failed (above), so it was not started"
   [ "$said" = contained ] ||
     die "copy: dispatch-rank was not started on the source's data before the scrub: ${said:-kubectl gave no Deployment}"
@@ -6427,7 +6437,7 @@ RANK_DISPATCH_UP=""
 dispatch_rank_cancel() {
   [ -n "$RANK_DISPATCH_UP" ] || return 0
   RANK_DISPATCH_UP=""
-  kube_read exec deployment/dispatch-rank -c envoy-dispatch -- cat "$COPY_RANK_LOG" >"$RUN_DIR/logs/dispatch-rank.log" ||
+  kube_read exec deployment/dispatch-rank -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$RUN_DIR/logs/dispatch-rank.log" ||
     note "copy: dispatch-rank's private log could not be read (above), and it ends with its pod"
   isolated delete_dispatch_rank
   ((ISOLATED_RC == 0)) ||
@@ -6639,7 +6649,7 @@ check_dispatch_identity() {
   elif [ "$status" = 400 ] && jq -e '.expected == ["target_session"]' <<<"$body" >/dev/null 2>&1; then
     note "dispatch-listener admits Dispatch's token ($principal, issued by $(state .oidc_issuer)); its build reads no send's role mark, so the replay's role-routed sends reach their targets unmarked"
   else
-    die "dispatch-listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener still starting or one that cannot read its issuer. The replay's role-routed issues need it; kubectl -n $NS logs deployment/dispatch-listener says why"
+    die "dispatch-listener does not take a send's role mark from Dispatch's token: a send marked with the role -identity-probe, which no claim can name, on the token Dispatch's ENVOY_ACCOUNT_TOKEN_FILE holds was answered $status $body. A 400 naming the role means the mark was taken from $principal, and one naming target_session a listener that admitted the token and reads no mark; a 401 is a token the listener did not verify against $(state .oidc_issuer), a 403 another principal, and a 503 for all of $IDENTITY_CHECK_SECONDS s a listener still starting or one that cannot read its issuer. The replay's role-routed issues need it; kubectl -n $NS exec deployment/${P}dispatch-listener -c envoy-listener -- ${SERVER_LOG_READ[*]} says why"
   fi
 }
 
@@ -6834,6 +6844,10 @@ runner_wait() {
     if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
       ((sent == 0)) || rc=timeout
       break
+    fi
+    if ended=$(server_log_stopped); then
+      note "job $name: the log of $ended, so the wait ends now and gives no exit status"
+      return 1
     fi
     if ended=$(runner_ended); then
       note "job $name: the runner pod $RUNNER_POD has ended ($ended), so the wait ends now and gives no exit status"
@@ -7986,17 +8000,52 @@ write_copy_meta() {
       node_cpu_model: {dispatch: $cpu_d, postgres: $cpu_p}, pods: $pods}' "$STATE" >"$file"
 }
 
+# server_log_lines POD WORDS [FLAG...]: the lines of a Dispatch pod's log that hold WORDS, each behind its time.
+# grep runs in the pod, since an hour's whole log is more than one kubectl exec brings in its time.
+server_log_lines() {
+  # shellcheck disable=SC2016 # $words, $1 and $@ are the pod's sh's
+  kube_read exec "$1" -c envoy-dispatch -- sh -c 'words=$1; shift; "$@" | grep -F -- "$words"' sh "$2" "${SERVER_LOG_READ[@]}" -timestamps "${@:3}" 2>/dev/null
+}
+
+server_log_since() {
+  kube exec "$1" -c "$2" -- "${SERVER_LOG_READ[@]}" -since-time="$3" >"$4" 2>"$4.said" ||
+    note "${4##*/} does not hold the whole log of $1 since $3: $(server_log_said "$4.said")"
+}
+
+server_log_typed() {
+  awk '{
+    said = ""
+    if (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][.0-9]*(Z|[-+][0-9][0-9]:[0-9][0-9])/)) said = " " substr($0, RSTART, RLENGTH)
+    if (match($0, /(search index |index=)search_items_[a-z0-9_]+/)) {
+      name = substr($0, RSTART, RLENGTH)
+      sub(/^(search index |index=)/, "", name)
+      said = said " index=" name
+    }
+    if (match($0, /migrate database: (apply migration )?[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9](_[a-z0-9_]+)?/)) {
+      name = substr($0, RSTART, RLENGTH)
+      sub(/^migrate database: (apply migration )?/, "", name)
+      said = said " migration=" name
+    }
+    if (match($0, /SQLSTATE [0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]/)) said = said " " substr($0, RSTART, RLENGTH)
+    print substr(said, 2)
+  }'
+}
+
+server_log_said() { grep -v '^command terminated with exit code ' "$1" | tail -n 1; }
+
+server_log_stopped() { cat -- "$RUN_DIR"/tmp/*.log-stopped 2>/dev/null | grep -m1 .; }
+
 save_pod_logs() {
   local dir=$1 since=$2 pod role i pids=()
   pod=$(running_pod "$COPY_PODS" dispatch)
   if [ -n "$pod" ]; then
-    kube logs "$pod" -c envoy-dispatch --since-time="$since" >"$dir/dispatch.log" 2>&1 &
+    server_log_since "$pod" envoy-dispatch "$since" "$dir/dispatch.log" &
     pids+=($!)
   fi
   for role in listener dispatch-listener; do
     pod=$(running_pod "$COPY_PODS" "$role")
     [ -n "$pod" ] || continue
-    kube logs "$pod" -c envoy-listener --since-time="$since" >"$dir/$role.log" 2>&1 &
+    server_log_since "$pod" envoy-listener "$since" "$dir/$role.log" &
     pids+=($!)
   done
   for i in 0 1 2; do
@@ -8284,7 +8333,20 @@ replay_seed_refusal() {
     printf "the manifest %s names no seed (seed is null): INFRA-639's seed is not uploaded yet\n" "${1##*/}"
     return 0
   fi
-  jq -r '.seed.check as $c | if ($c | type) != "object" then "the manifest'"'"'s seed has no check"
+  jq -r '(keys - ["bundle", "project", "schema", "seed", "window"]) as $top
+    | .seed
+    | (keys - ["bytes", "check", "compression", "counts", "creator_event_prepared", "dispatch_commit", "dispatch_tree", "dump_sha256", "go_version",
+        "keys_file", "migration", "parts", "patch", "patch_sha256", "postgres_version", "seed_seconds", "unindexed_documents"]) as $own
+    | .check as $c
+    | [(($top + ($own | map("seed." + .)))[] | "the manifest has the unknown field \(.)"),
+       (if has("creator_event_prepared") and (.creator_event_prepared | type) != "boolean"
+          then "seed.creator_event_prepared is \(.creator_event_prepared | tojson), not true or false" else empty end),
+       (if has("unindexed_documents") and (.unindexed_documents | type != "number" or . < 0 or . != floor)
+          then "seed.unindexed_documents is \(.unindexed_documents | tojson), not a whole number of 0 or more" else empty end),
+       (if ((has("creator_event_prepared") | not) or .creator_event_prepared == false) and (.counts.projects? // 1) != 1
+          then "the seed holds \(.counts.projects) projects and its creator event is not prepared (seed.creator_event_prepared), and loadgen prepares a seed of one project alone" else empty end)]
+    | if length > 0 then join("; ")
+    elif ($c | type) != "object" then "the manifest'"'"'s seed has no check"
     else [(if $c.passed != true then "check.passed is \($c.passed)" else empty end),
       (if $c.version_size_mismatches != 0 then "version_size_mismatches is \($c.version_size_mismatches)" else empty end),
       (if $c.anchors_outside_logged_block != 0 then "anchors_outside_logged_block is \($c.anchors_outside_logged_block)" else empty end)]
@@ -8840,7 +8902,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
@@ -9052,6 +9114,10 @@ up_run() {
     fi
   fi
 
+  valid image "${LOADTEST_IMAGE:-}" ||
+    die "up: LOADTEST_IMAGE '${LOADTEST_IMAGE:-}' is not registry/repository@sha256:<digest>: the image whose loadgen keeps the servers' logs (run-job sets it)"
+  valid log_run "${LOADTEST_LOG_RUN:-}" ||
+    die "up: LOADTEST_LOG_RUN '${LOADTEST_LOG_RUN:-}' is not i<4 digits>-<number>: the run that the servers' lines name"
   local dispatch_image listener_image pg_image socat_image runner_image nats_images
   dispatch_image=$(image_for_commit "$commit")
   [ -z "${OPT[seed-image]:-}" ] || dispatch_image=${OPT[seed-image]}
@@ -9156,7 +9222,7 @@ up_run() {
     --arg outbox_lane_window "$lane_window" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
-    --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
+    --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" --arg loadgen "$LOADTEST_IMAGE" --arg log_run "$LOADTEST_LOG_RUN" \
     --arg pg "$pg_image" --arg pg_ext "$PG_EXTENSIONS_IMAGE" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson listener_sizes "$listener_sizes" --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --argjson chat_answers "$chat_answers" --arg stub_merge_window "$merge_window_answer" --rawfile ct <(random_hex 32) \
@@ -9169,7 +9235,7 @@ up_run() {
       billing_label_key: (if $billing_key == "" then null else $billing_key end), database: $database,
       cloudsql: (if $database == "cloudsql" then {host: $csh, port: $csp, instance: $csi, login_secret: $csl,
         prod_address: $csa, instance_prefix: $csx} else null end),
-      images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, postgres_extensions: $pg_ext, socat: $socat, runner: $runner} + $nats),
+      log_run: $log_run, images: ({dispatch: $dispatch, loadgen: $loadgen, listener: $listener, postgres: $pg, postgres_extensions: $pg_ext, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, dispatch_env: $dispatch_env, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_deadline_seconds: $migrate_deadline, migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
@@ -9632,6 +9698,8 @@ replay_mix_check_opts() {
     die "$cmd: --hot-set-relations '${OPT[hot-set-relations]}' is not a file: one relation name a line, # for a comment, which loadgen pg-statements sizes at the window's start"
   [ -z "${OPT[embed-query-delays]:-}" ] || [ -f "${OPT[embed-query-delays]}" ] ||
     die "$cmd: --embed-query-delays '${OPT[embed-query-delays]}' is not a file: the stub embedder's delays by query, for loadgen stub-embed -query-delays"
+  [ -z "${OPT[production-answers]:-}" ] || [ -f "${OPT[production-answers]}" ] ||
+    die "$cmd: --production-answers '${OPT[production-answers]}' is not a file: production's median answer by route, for loadgen judge-input -production-answers"
   if [ -n "${OPT[graph-kinds]:-}" ]; then
     [ -f "${OPT[graph-kinds]}" ] ||
       die "$cmd: --graph-kinds '${OPT[graph-kinds]}' is not a file: loadgen meaning-bounds -out's JSON record of each kind's key, column, predicate and bound"
@@ -9749,9 +9817,9 @@ db_readings_wait() {
   done
   note "replay-mix $name: waiting up to $bound s for loadgen pg-statements to end, so its readings are in db-readings.json before job-files"
   if rc=$(runner_wait "pg-$name" "$bound" "$dir"); then
-    [ "$rc" = 0 ] || note "replay-mix $name: loadgen pg-statements ended with exit $rc; job-files ships whatever db-readings.json it wrote"
+    [ "$rc" = 0 ] || note "replay-mix $name: loadgen pg-statements ended with exit $rc; the step keeps whatever db-readings.json it wrote"
   else
-    note "replay-mix $name: no exit status of loadgen pg-statements was read; job-files ships whatever db-readings.json it wrote"
+    note "replay-mix $name: no exit status of loadgen pg-statements was read; the step keeps whatever db-readings.json it wrote"
   fi
 }
 
@@ -10209,10 +10277,9 @@ replay_dispatch_pods() {
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
 }
 
-# replay_log_lines POD STARTED NEWEST: a Dispatch pod's whole log, for the life of the container that
-# started at STARTED, or that runs where STARTED is empty, and until the file NEWEST.stop is there.
-# NEWEST names the file that holds the newest line's second, and NEWEST.again gets how often a follow
-# was started again.
+# replay_log_lines POD STARTED NEWEST: POD's log for the life of its container that started at STARTED,
+# or that runs where STARTED is empty. NEWEST names the file that holds the newest second's first position
+# and the second, and NEWEST.again gets how often a follow was started again.
 replay_log_lines() {
   : >"$3"
   # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
@@ -10221,42 +10288,50 @@ replay_log_lines() {
 
 # A follow is asked about once it has been silent for ask seconds.
 replay_log_follows() {
-  local pod=$1 started=$2 newest=$3 log follow at=1970-01-01T00:00:00 second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0
-  log=(logs "$pod" -c envoy-dispatch)
+  local pod=$1 started=$2 newest=$3 log=(kubectl -n "$NS" exec "$1" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -positions -timestamps) follow from="" at="" position second running line silent=0 ask=$REPLAY_LOG_SILENT_SECONDS again=0 gone=0 rc
   set +e
-  kubectl -n "$NS" "${log[@]}" -f --timestamps 2>&1 &
+  "${log[@]}" -follow 2>"$newest.said" &
   follow=$!
   while :; do
-    if read -r second <"$newest" && [ "$second" != "$at" ]; then at=$second silent=0 ask=$REPLAY_LOG_SILENT_SECONDS; fi
+    if read -r position second <"$newest" && [ "$position" != "$from" ]; then from=$position at=$second silent=0 ask=$REPLAY_LOG_SILENT_SECONDS; fi
     if [ -n "$follow" ] && ! kill -0 "$follow" 2>/dev/null; then
+      wait "$follow"
+      rc=$?
+      [ "$rc" != 0 ] || return 0
       replay_log_follow_end
+      if ((rc == 3 || rc == 4)); then
+        printf '%s: %s\n' "$pod" "$(server_log_said "$newest.said")" >"$newest.log-stopped"
+        return 0
+      fi
       silent=$ask
     fi
-    if ((silent < ask)) && [ ! -e "$newest.stop" ]; then
+    if ((silent < ask)); then
       sleep 1
       silent=$((silent + 1))
       continue
     fi
     ask=$((silent + (${#follow} > 0 ? REPLAY_LOG_QUIET_SECONDS : REPLAY_LOG_SILENT_SECONDS)))
-    running=""
-    [ -e "$newest.stop" ] || running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    running=$(kube_for 20 get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
       jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state | .running.startedAt // (if .waiting then "waiting" else empty end)][0] // ""') || continue
     [ "$running" != waiting ] || continue
     started=${started:-$running}
     if [ -z "$running" ] || [ "$running" != "$started" ]; then
+      if [ -n "$follow" ] && ((gone++ < 3)); then
+        ask=$((silent + 1))
+        continue
+      fi
       replay_log_follow_end
-      [ -n "$running" ] || kube_for 60 "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null
-      printf '\001\n'
+      printf '%s\n' "$pod" >"$newest.cut"
       return 0
     fi
-    line=$(kube_for 20 "${log[@]}" --tail=1 --timestamps 2>/dev/null)
-    [[ $line =~ ^[0-9-]+T[0-9:]{8} ]] || continue
-    ! read -r second <"$newest" || at=$second
-    [[ ${BASH_REMATCH[0]} > $at ]] || continue
+    line=$(kube_for 20 "${log[@]:3}" -tail=1 2>/dev/null)
+    [[ $line =~ ^[0-9]+\ ([0-9-]+T[0-9:]{8}) ]] || continue
+    ! read -r position second <"$newest" || from=$position at=$second
+    [[ ${BASH_REMATCH[1]} > $at ]] || continue
     replay_log_follow_end
     again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     printf '%s\n' "$again" >"$newest.again"
-    kubectl -n "$NS" "${log[@]}" -f --timestamps --since-time="${at}Z" 2>&1 &
+    "${log[@]}" -follow ${from:+-from="$from"} 2>"$newest.said" &
     follow=$!
   done
 }
@@ -10293,7 +10368,7 @@ replay_logs_follow() {
 }
 
 replay_logs_stop() {
-  local name=$1 pid pod again counts=""
+  local name=$1 pid pod again counts="" cut="" stopped
   for pid in ${REPLAY_LOG_PIDS[@]+"${REPLAY_LOG_PIDS[@]}"}; do
     [ -n "$pid" ] || continue
     wait "$pid" 2>/dev/null || true
@@ -10302,8 +10377,11 @@ replay_logs_stop() {
   for pod in $REPLAY_LOG_SEEN; do
     again=$(cat -- "$RUN_DIR/tmp/follow-$name-$pod.again" 2>/dev/null) || again=0
     counts+="${counts:+, }$pod $again"
+    [ ! -s "$RUN_DIR/tmp/follow-$name-$pod.cut" ] || cut+="${cut:+, }$pod"
   done
   note "replay-mix $name: how often the follow of each Dispatch pod's log was started again, since the pod logged on and the follow did not: ${counts:-no pod was followed}"
+  [ -z "$cut" ] || note "replay-mix $name: the servers of these pods ended before their logs were read to the end, so final-metrics-<pod>.log lacks their last lines: $cut"
+  ! stopped=$(server_log_stopped) || die "replay-mix $name: the log of $stopped"
 }
 
 settings_lacking() {
@@ -10726,12 +10804,23 @@ replay_collect() {
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
-REPLAY_STEP_OWN_FILES=(fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json)
+REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json)
+REPLAY_LOG_FILES=(copy.json 'census-*.md' 'rank-*.json' migrate-jobs.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json outbox-dump.json
+  replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv)
+# step_files.go keeps these out of the Job's log, since on a copy of production's data they can quote it. On a
+# seed's copy the judge in the issue pod reads them there.
+REPLAY_SEED_LOG_FILES=(copy-steps.json production-peak.json outbox-healthz.json outbox-watch.jsonl 'goroutines-*.log' cgroup-step.jsonl.gz cgroup.json db-readings.json pod-clocks.json)
+REPLAY_SEED_LOG_PHASE_FILES=(phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json 'phase-probes/*')
 replay_judge() {
-  local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f note_text goroutines='goroutines-*.log'
-  # Each of these logs is a Dispatch container's whole log.
-  [ -z "$SOURCE_DATA" ] || goroutines=""
+  local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f note_text names="${REPLAY_LOG_FILES[*]}" phase=""
+  if [ -z "$SOURCE_DATA" ] && [ "$REPLAY_COPY_SOURCE" = seed ]; then
+    names+=" ${REPLAY_SEED_LOG_FILES[*]}" phase="${REPLAY_SEED_LOG_PHASE_FILES[*]}"
+  fi
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "$step/query-delays.txt")
+  if [ -n "${OPT[production-answers]:-}" ]; then
+    runner_put "${OPT[production-answers]}" "$step/production-answers.json"
+    args+=(-production-answers "$step/production-answers.json")
+  fi
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   ! state_is '.sql_proxy != null' || args+=(-sql-proxy)
   [ -z "$SOURCE_DATA" ] || args+=(-no-statement-text)
@@ -10745,7 +10834,7 @@ replay_judge() {
     [ "$(step_file "$name" "$f")" != "$f" ] || own+=("$f")
   done
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json '"$goroutines"' replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json pod-clocks.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done) "$@"' sh \
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls '"$names"' "$warm" "$log" "$rate" 2>/dev/null) $(for f in '"$phase"'; do [ ! -f "$f" ] || printf "%s\n" "$f"; done) "$@"' sh \
     "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
     "$(step_file "$name" graphs-warm.json)" "${own[@]}" | job_log_keep ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
@@ -11016,6 +11105,7 @@ OUTBOX_DUMP_FILE=outbox-dump.json
 OUTBOX_DUMP_DONE=outbox-dump.step
 OUTBOX_DUMP_WAIT_SECONDS=120
 OUTBOX_DUMP_POLL_SECONDS=5
+OUTBOX_DUMP_BYTES=33554432
 OUTBOX_AGE_SECONDS=20
 OUTBOX_AGE_SQL="select coalesce(floor(greatest(extract(epoch from clock_timestamp() - least(
     (select min(created_at) from public.events where published_at is null and next_attempt_at is null and (payload ->> 'pending') is distinct from 'true'),
@@ -11048,7 +11138,7 @@ replay_outbox_healthz() {
       error=${out:-kubectl exec exited $rc} status=0 body=null
     fi
     warned=false
-    [ "$(kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | grep -cF -- "$OUTBOX_NO_FAST_BATCH_LINE" || true)" = 0 ] || warned=true
+    [ -z "$(server_log_lines "$pod" "$OUTBOX_NO_FAST_BATCH_LINE" || true)" ] || warned=true
     records=$(jq -c --arg p "$pod" --argjson s "$status" --argjson b "$body" --arg e "$error" --argjson w "$warned" \
       '. + [{pod: $p, status: $s, healthz: $b, error: (if $e == "" then null else $e end), no_fast_batch_line: $w}]' <<<"$records")
   done < <(replay_dispatch_pods)
@@ -11181,7 +11271,7 @@ outbox_holder() {
   local pod
   while IFS= read -r pod; do
     [ -n "$pod" ] || continue
-    kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | awk -v pod="$pod" -v re="$OUTBOX_HOLD_RE" '
+    server_log_lines "$pod" ' the publisher hold"' | awk -v pod="$pod" -v re="$OUTBOX_HOLD_RE" '
       $0 ~ re {
         stamp = $1; sub(/Z$/, "", stamp); frac = ""
         if (index(stamp, ".")) { frac = substr(stamp, index(stamp, ".") + 1); stamp = substr(stamp, 1, index(stamp, ".") - 1) }
@@ -11203,9 +11293,9 @@ outbox_dispatch_listing() {
 }
 
 outbox_dump() {
-  local name=$1 dir=$2 why=$3 holder="" instance="" pod role at sent listing deadline file restarted what
-  local pods=() order=() previous=() records='[]'
-  local -A before=()
+  local name=$1 dir=$2 why=$3 holder="" instance="" pod role at sent listing deadline file what started
+  local pods=() order=() records='[]'
+  local -A before=() log=()
   printf '%s\n' "$name" >"$RUN_DIR/$OUTBOX_DUMP_DONE"
   read -r holder instance < <(outbox_holder) || true
   mapfile -t pods < <(replay_dispatch_pods 2>/dev/null)
@@ -11218,7 +11308,10 @@ outbox_dump() {
     role=standby
     [ "$pod" != "$holder" ] || role=holder
     at=$(utc_now) sent=false what="kubectl exec failed, so it was not sent"
-    if kube exec "$pod" -c envoy-dispatch -- sh -c 'kill -QUIT 1' >/dev/null 2>&1; then sent=true what=sent; fi
+    # The server's start names the directory of its log; server-log-read prints the newest start alone, which
+    # is the next one once the dump has ended this server.
+    if started=$(kube exec "$pod" -c envoy-dispatch -- sh -c 'ls /var/run/server-log | sort -n | tail -n 1 && kill -QUIT 1' 2>/dev/null); then sent=true what=sent; fi
+    log[$pod]=/var/run/server-log/$started
     note "replay-mix $name: SIGQUIT to $pod's envoy-dispatch, the $role, at $at: $what"
     # shellcheck disable=SC2016 # $p, $r, $a and $s are jq's variables
     records=$(jq -c --arg p "$pod" --arg r "$role" --arg a "$at" --argjson s "$sent" '. + [{pod: $p, role: $r, at: $a, sent: $s, log: null}]' <<<"$records")
@@ -11227,16 +11320,19 @@ outbox_dump() {
   for pod in "${order[@]}"; do
     # shellcheck disable=SC2016 # $p is jq's variable
     jq -e --arg p "$pod" 'any(.[]; .pod == $p and .sent)' <<<"$records" >/dev/null || continue
-    restarted=false
+    what="dumped container"
     while :; do
       listing=$(outbox_dispatch_listing)
-      if (($(outbox_restart_count "$listing" "$pod") > ${before[$pod]})); then restarted=true; break; fi
-      (($(now) < deadline)) || break
+      (($(outbox_restart_count "$listing" "$pod") <= ${before[$pod]})) || break
+      (($(now) < deadline)) || {
+        what="container, which did not restart within $OUTBOX_DUMP_WAIT_SECONDS s"
+        break
+      }
       sleep "$OUTBOX_DUMP_POLL_SECONDS"
     done
-    file=goroutines-$pod.log previous=() what="container, which did not restart within $OUTBOX_DUMP_WAIT_SECONDS s"
-    if [ "$restarted" = true ]; then previous=(--previous) what="dumped container (kubectl logs --previous)"; fi
-    if kube_read logs "$pod" -c envoy-dispatch ${previous[@]+"${previous[@]}"} >"$dir/$file" 2>/dev/null &&
+    file=goroutines-$pod.log
+    # shellcheck disable=SC2016 # $1 and $2 are the pod's sh's
+    if kube_read exec "$pod" -c envoy-dispatch -- sh -c 'cat -- $(ls -- "$1"/*.log | tail -n 2) | tail -c "$2"' sh "${log[$pod]}" "$OUTBOX_DUMP_BYTES" >"$dir/$file" 2>/dev/null && [ -s "$dir/$file" ] &&
       (runner_put "$dir/$file" "/work/steps/$name/$file"); then
       # shellcheck disable=SC2016 # $p and $f are jq's variables
       records=$(jq -c --arg p "$pod" --arg f "$file" 'map(if .pod == $p then .log = $f else . end)' <<<"$records")
@@ -11296,8 +11392,7 @@ tree_fill_read() {
 tree_fill_last_line() {
   local since=$1 pod
   while IFS='|' read -r pod _; do
-    [ -z "$pod" ] || kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$since" 2>/dev/null |
-      grep -F 'msg="dispatch: display tree fill' || true
+    [ -z "$pod" ] || server_log_lines "$pod" 'msg="dispatch: display tree fill' -since-time="$since" || true
   done < <(replay_dispatch_pods) | sort | tail -n 1
 }
 
@@ -11418,6 +11513,7 @@ replay_mix_run() {
   fi
   copy_source=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') ||
     die "replay-mix: reading the copy's source from $COPY_DIR/copy.json in the runner failed; nothing was started"
+  REPLAY_COPY_SOURCE=$copy_source
   if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$fake_latency" ]; }; then
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
@@ -11693,7 +11789,7 @@ replay_mix_run() {
 }
 
 replay_rollback_after_ddl() {
-  local name=$1 commit=${OPT[rollback-after-ddl]} image ready=/healthz pod body="" log logs
+  local name=$1 commit=${OPT[rollback-after-ddl]} image ready=/healthz pod body="" log said
   image=$(image_for_commit "$commit")
   migrate_probe_start "$image"
   migrate_probe_result "$image"
@@ -11726,9 +11822,9 @@ replay_rollback_after_ddl() {
     note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy ($ready ${body:-unavailable})"
   else
     log=$RUN_DIR/logs/rollback-$commit.log
-    (umask 077 && kube logs "deployment/${P}dispatch" -c envoy-dispatch --tail=20 >"$log" 2>/dev/null) || true
-    logs=$(log_said 20 "$log")
-    note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (it was not ready on $ready, exit $ISOLATED_RC); the refusal it logged: ${logs:-none}"
+    (umask 077 && kube exec "deployment/${P}dispatch" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -tail=20 >"$log" 2>/dev/null) || true
+    said=$(server_log_typed <"$log" | sed '/^$/d' | tr '\n' ' ')
+    note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (it was not ready on $ready, exit $ISOLATED_RC); the last lines it logged are in $log, and they give: ${said:-none}"
   fi
 }
 
@@ -12198,7 +12294,7 @@ cmd_run_job() {
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
       --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
-        --hot-set-relations | --graph-kinds | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
+        --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
@@ -12263,6 +12359,10 @@ cmd_run_job() {
     esac
   done
   run_job_public_check "${inner[@]}"
+  if [ -n "${LOADTEST_LOG_RUN:-}" ]; then
+    valid log_run "$LOADTEST_LOG_RUN" || die "run-job: LOADTEST_LOG_RUN '$LOADTEST_LOG_RUN' is not i<4 digits>-<number>: the run that the servers' lines name"
+    rewritten+=(--log-run "$LOADTEST_LOG_RUN")
+  fi
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
   runjob_listeners_check "${inner[@]}"
@@ -12381,6 +12481,7 @@ reuse_copy_run() {
   runner_put "$file" "$COPY_DIR/copy.json"
   note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's listeners and Dispatch"
   github_fake_start
+  [ "$CMD" != shape ] || shape_targets_check # after the pull request heads that github_fake_start writes, which the mix reads
   start_copy
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
@@ -12683,6 +12784,10 @@ main() {
   [ -z "$RUN_NAME" ] || [[ ${#RUN_NAME} -le $RUN_NAME_MAX && $RUN_NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
     die "LOADTEST_RUN_NAME '$RUN_NAME' is not lower-case letters, digits and '-' of at most $RUN_NAME_MAX characters, beginning and ending with a letter or digit, which every object name of the run takes ahead of its own"
   [ $# -eq 0 ] || shift
+  if (($# >= 2)) && [ "$CMD" != run-job ] && [ "${*: -2:1}" = --log-run ]; then
+    LOADTEST_LOG_RUN=${*: -1}
+    set -- "${@:1:$#-2}"
+  fi
   case $CMD in
     up) cmd_up "$@" ;;
     seed) cmd_seed "$@" ;;

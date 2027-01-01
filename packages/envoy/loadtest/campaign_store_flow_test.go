@@ -115,7 +115,7 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	cfg := st.Config
 	cfg.ClusterSh = script
-	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args); err != nil {
+	if err := (kubeCampaignCluster{cfg: cfg, dir: dir}).Create(context.Background(), run, tc.cluster.jobs[run].args, tc.cluster.jobs[run].logRun); err != nil {
 		t.Fatal(err)
 	}
 	if given, err := os.ReadFile(script + ".args"); err != nil || !strings.Contains(string(given), "--active-deadline-seconds\n"+strconv.FormatInt(int64(deadline.Seconds()), 10)+"\n") {

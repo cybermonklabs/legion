@@ -320,6 +320,7 @@ Each project-size group shows its wanted share, its selected copy project's actu
 Numeric sizes use the nearest positive project without a new tolerance, and absent small or empty groups alone require explicit replacement.
 Without this file, plans and reports identify search text as a diagnostic model rather than production's workload.
 A dry run with no schedule starts only as a rehearsal (`-rehearsal WHY`, with `-dry-run`). It writes no counted run, and its result and shapes reports say why it is a rehearsal, so none of its records is the dry run's.
+`-no-recall-check` starts a rehearsal with no recall check, and its result and shapes reports say that the check did not run. It is refused for a counted run, beside `-recall-command`, and for a table that holds `seed-shared`.
 A campaign at ten times reads both dry-run halves through `-dry-run-alone SHAPES_JSON` and `-dry-run-shared SHAPES_JSON`.
 The alone report names its counted `ep-32-cache` run, including a stored run judged again; the shared report names its counted `seed-shared` run.
 Each run entry's directory supplies its own report.json.
@@ -637,6 +638,28 @@ A shape's run.json records the same, since it ships with the measured step: the 
 `loadgen shapes-report -sql-proxy-version` reads run.json, and voids a run (class `sql_proxy`) whose servers, or whose neighbour load, connected directly or through another version, whatever its lines say.
 A dry run may connect directly: none of its CPU figures is used, no run of it is void for its connections, and its shapes-result.md says how it connected.
 
+## The end of a campaign without its pod
+
+`cluster/end-job.sh` makes the Job `clean-<campaign>`, which deletes everything that is named for a campaign, in the namespace and in Cloud SQL, with no process outside the cluster.
+Start it before the campaign's leading Job, the Job with the label `dispatch-loadtest/role=campaign-lead`; with `--create` it returns once the Job's pod has read the namespace, and only then may the leading Job start:
+
+```sh
+cluster/end-job.sh --campaign ID --at 2027-01-02T18:00:00Z --namespace NS --image REF@sha256:DIGEST \
+  --instance-prefix P --tool-configmap NAME --tool-key KEY --create
+```
+
+The deletion begins `--after-lead` (2 hours) after the last leading Job ended or failed, `--after-wait` (12 hours) after its `podFailurePolicy` ended it on a code that waits or after it went away, and at `--at` at the latest.
+A leading Job that runs again takes the clock back.
+Until then the Job deletes nothing, and its log names the claims it keeps and until when; the time kept ends at `--at` too, so set `--at` that long after the latest end you expect.
+The records' claim and each evidence claim go as well, with no look at a recorded disposition: restore the records with `loadgen campaign-records -out` before.
+
+The leading Job goes first, then what makes objects, then the rest with the claims last. Once no Job and no pod is left the instances go too, by the deployment's scratch-instance tool under the restore identity.
+Before the first delete the log holds every name and each claim's disk.
+A name is found by the pattern `<campaign>-`, alone or after `migrate-`, `dispatch-copy-`, `dispatch-copy-prepared-`, `word-` or `data-`, an instance's by the deployment's prefix and then `<campaign>-` or, a prepared copy, `prepared-<campaign>-`, and compared once more without a pattern before each delete; where one does not fit, the pod ends with an error and deletes none of them.
+Each pod has 55 minutes, and the next one goes on with the start that stands on the Job.
+The last line of the log is `DONE <campaign>` with the start, the end and the seconds.
+Where an instance, a Secret, a claim or a snapshot still carries the campaign's ID in its name, a label or the annotation `dispatch-loadtest/campaign` in another form, the pod deletes none of these, names each and ends with `NOT EVERYTHING IS GONE` instead; a later pod says `DONE` once they are gone.
+
 ## The campaign's records off its pod
 
 `loadgen campaign` keeps its records on the PersistentVolumeClaim `<campaign>-records` of `-namespace`, 10 GiB, which its start makes, with a pod of the same name that mounts it, before anything else in the cluster.
@@ -679,6 +702,18 @@ At the campaign's end its pod is deleted and the claim stays, which `instances-a
 Those are each copy's instance that is still listed, a failed copy's among them, and a run's clone kept for a fix of its copy's recall check.
 `loadgen campaign-records -namespace NS -campaign ID -out DIR` restores the records into an empty directory, to read or compare them, and changes nothing on the claim.
 `loadgen campaign-records -namespace NS -campaign ID -delete -disposed OPERATOR-STATE` deletes the records' pod and claim alone, and refuses, naming each, while an attempt's evidence claim the records name is in the namespace or has no published deletion among the `recall-dispose` operator directories given.
+
+## A campaign carried by a process with no Google identity
+
+A Job in the cluster can carry a campaign with Kubernetes alone, from the campaign's records, between two processes that read at Google:
+
+1. `loadgen campaign ... -hand-over`, at the start or with `-resume`, does what needs Google and ends with exit 7 as soon as the campaign waits for the cluster alone: the seed's parts are in their copy's pod, no recall check runs, each ended Job is read, and a counted campaign has production's load. It writes production's database flags into the state with their time.
+2. `loadgen campaign -resume -google-later` takes it up within 24 hours of those flags. It makes the Jobs, holds each new instance to the handed-over flags, and reads a copy's files from the pod's own log. It judges and counts no run.
+3. It ends with exit 6 where the campaign goes on only with a reading at Google: a verdict, a paused run's recall check, an index swap's answer, the campaign's end, flags over 24 hours old, a failed copy, or a copy's log that is not whole. `loadgen campaign -resume` then makes the readings and judges, and with `-hand-over` it hands over again.
+
+The state's `left_readings` names each reading left out with its Job, its instance and its exact times: a run's files and verdict, its warm-up's disk reads and CPU, and a copy's memory in each step. `shapes-result.md` and the last line of output name those not read yet, and no campaign ends with one of them.
+The warm-up of a measured step runs to its 2-hour limit in such a process, since its end is decided from the instance's disk reads and CPU.
+A kubelet serves only the newest file of a container's log. `job-files` therefore ends with a line that names every file it wrote, and a copy's files are taken from the log only where each is whole.
 
 ## Prepared recall binding and retained claims
 

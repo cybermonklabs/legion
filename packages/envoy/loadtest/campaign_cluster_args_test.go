@@ -109,7 +109,7 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 		cmd := exec.Command("bash", append([]string{"cluster/cluster.sh"}, args...)...)
 		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(kubectl)+":"+os.Getenv("PATH"), "LOADTEST_CLUSTER_IN_CLUSTER=1", "LOADTEST_CLUSTER_ROOT="+t.TempDir(),
 			"LOADTEST_CLUSTER_LOADGEN="+loadgen, "LOADTEST_CLUSTER_FIXTUREBUCKETS="+loadgen, "LOADTEST_IMAGE=example.invalid/loadtest"+testDigest,
-			"LOADTEST_RUN_NAME=example-run", "LOADTEST_JOB_DEADLINE_SECONDS=126000", "LEGION_ISSUE=EXAMPLE-2", "POD_UID=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37")
+			"LOADTEST_RUN_NAME=example-run", "LOADTEST_LOG_RUN=i0002-7", "LOADTEST_JOB_DEADLINE_SECONDS=126000", "LEGION_ISSUE=EXAMPLE-2", "POD_UID=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37")
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			t.Fatalf("cluster.sh went past a create that kubectl refused:\n%s", out)
@@ -329,7 +329,7 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")
 	for file, text := range map[string]string{
 		kubectl: "#!/usr/bin/env bash\necho \"$*\" >>\"$0.log\"\ncase \" $* \" in *\" delete \"*) rm -f \"$0.made\" ;; *jsonpath*) echo 1 ;; *' logs '*) cat \"$0.announcement\" ;; *) cat \"$0.made\" 2>/dev/null || true ;; esac\n",
-		cluster: "#!/usr/bin/env bash\n(IFS=$'\\t'; printf '%s\\n' \"$*\" >>\"$0.calls\")\nwhile [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n",
+		cluster: "#!/usr/bin/env bash\n(IFS=$'\\t'; printf '%s\\n' \"$*\" >>\"$0.calls\")\necho \"number $LOADTEST_LOG_RUN\" >>\"$0.numbers\"\nwhile [ \"$1\" != --name ]; do shift; done\necho \"$2\"\n",
 	} {
 		if err := os.WriteFile(file, []byte(text), 0o755); err != nil {
 			t.Fatal(err)
@@ -340,7 +340,7 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	create := func(args ...string) [][]string {
 		t.Helper()
 		_ = os.Remove(cluster + ".calls")
-		if err := k.Create(t.Context(), "c1-d1-w1-r1", args); err != nil {
+		if err := k.Create(t.Context(), "c1-d1-w1-r1", args, "i0002-7"); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(cluster + ".calls")
@@ -365,6 +365,9 @@ func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	}
 	if got := calls[1][slices.Index(calls[1], "--")+1:]; !slices.Equal(got, run) {
 		t.Errorf("the run's Job runs %q, want %q", got, run)
+	}
+	if b, err := os.ReadFile(cluster + ".numbers"); err != nil || string(b) != "number \nnumber i0002-7\n" {
+		t.Errorf("cluster.sh had the numbers %q (%v), want the run's for its own Job and none for its end-run Job", b, err)
 	}
 	cmd := exec.Command("bash", append([]string{"cluster/cluster.sh"}, slices.DeleteFunc(slices.Clone(calls[0]), func(a string) bool { return a == "--create" })...)...)
 	cmd.Env = append(os.Environ(), "LEGION_ISSUE=EXAMPLE-2", "LOADTEST_CLUSTER_ROOT="+t.TempDir())
@@ -470,7 +473,7 @@ func TestCampaignMakesNoRunUntilItsCleanupIsReadyAndNamesTheRunAndTime(t *testin
 			}
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 			k := kubeCampaignCluster{cfg: campaignConfig{ClusterSh: cluster, Namespace: "example-ns", Image: "example.invalid/loadtest" + testDigest, JobDeadline: campaignDuration(6 * time.Hour)}}
-			err := k.Create(t.Context(), "guarded-run", []string{"shape", "--delete-after", stampUTC(life)})
+			err := k.Create(t.Context(), "guarded-run", []string{"shape", "--delete-after", stampUTC(life)}, "i0002-7")
 			b, readErr := os.ReadFile(cluster + ".calls")
 			if readErr != nil && !os.IsNotExist(readErr) {
 				t.Fatal(readErr)

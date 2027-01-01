@@ -526,28 +526,27 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
 		families = `with ids as materialized (` + ids + `),
 			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text),
-			mapped as (select record->>'id' as id, record->>'source' as source, replica
+			families as (select h.id, h.person, h.session, h.extra, h.proven, null as origin, null::integer as k, false as recorded from h
+				union all select case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end, null, null, null, null, source.id, r.k, false
+				from originals source cross join generate_series(0, $3::integer - 1) r(k)
+				union all select record->>'id', null, null, null, null, record->>'source', replica, true
 				from public.loadtest_copy_progress where copy_id = $4 and step = 'mix-target-family'
 					and table_name = $5 || ':' || (record->>'source') and replica between 0 and $3::integer - 1),
-			known as (
-				select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
-				join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end
-				where not exists (select 1 from mapped m where m.id = h.id)
-				union all select h.*, m.source, m.replica from mapped m join h on h.id = m.id)
-			select * from known`
+			placed as (select families.*, coalesce(max(origin) filter (where recorded) over family, max(origin) over family) as source,
+				coalesce(max(k) filter (where recorded) over family, max(k) over family) as replica from families window family as (partition by id))
+			select id, person, session, extra, proven, source, replica from placed where origin is null and source is not null`
 		args = append(args, f.copyID, f.table.Table)
 	}
 	args = append(args, f.closes.ids(), f.owner)
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
 			from (`+held+`) t(id, person, session, extra)
-			where not exists (select 1 from unnest($`+strconv.Itoa(len(args)-1)+`::text[]) closing(id) where closing.id = t.id)),
-		f as materialized (`+families+`),
-		s as (select source, row_number() over (order by (source = any($1)) desc, md5(source)) o
-			from (select distinct source from f) sources order by o limit $2)
+			where t.id <> all(coalesce($`+strconv.Itoa(len(args)-1)+`::text[], '{}'))),
+		f as (`+families+`)
 		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners
 			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`),
-			array(select login from public.session_owners where session_id = f.session order by first_at desc fetch first row with ties), s.source, f.replica from s
-		join f on f.source = s.source order by s.o, f.replica, f.person`, args...)
+			array(select login from public.session_owners where session_id = f.session order by first_at desc fetch first row with ties), f.source, f.replica
+		from (select f.*, dense_rank() over (order by (f.source = any($1)) desc, md5(f.source), f.source) as o from f) f
+		where f.o <= $2 order by f.o, f.replica, f.person`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -573,7 +572,7 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 }
 
 func (s *mixSetup) recordTargetFamily(ctx context.Context, target mixTarget) error {
-	if s.pools.dry {
+	if s.pools.dry || s.unsent {
 		return nil
 	}
 	if s.edits == nil {

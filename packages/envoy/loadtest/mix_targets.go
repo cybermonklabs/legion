@@ -60,8 +60,10 @@ const (
 	mixApprovedAtNewest  = `exists (select 1 from (select kind, state, version from public.artifact_reviews
 			where artifact_id = a.id and ` + docs.CurrentReviewAuthoritySQL + ` order by ` + docs.ReviewOrder + ` limit 1) newest
 		where newest.kind = '` + docs.ReviewKindPerson + `' and newest.state = 'approved' and newest.version = ` + mixNewestNumber + `)`
-	mixOpenApprovalAsk = `exists (select 1 from (select a.id::text as artifact) document, public.asks a
-		where a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ? document.artifact)`
+	// The planner expects a thousand documents of each request, too many to hash, and would read
+	// all requests again for each document; distinct brings its estimate down to a size it hashes.
+	mixOpenApprovalAsk = `a.id::text in (select distinct document #>> '{}' from public.asks k, jsonb_path_query(k.approval, '$.documents[*].artifact_id') document
+		where k.kind = 'approval' and k.state = 'open')`
 )
 
 var (
@@ -71,6 +73,7 @@ var (
 	mixSharedTokenComment   = access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("c")
 	mixSharedTokenResult    = access.IssueProjectClause("r.issue_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer) + `)`
 	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null and ` + access.DocumentClause("a", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("a.project_key")
+	mixNodesOpenIssue       = mixLookUp("issues", "i", `i.key = n.attributes->>'issue' and i.closed_at is null and `+mixSharedTokenIssue)
 	mixPlanDocument         = mixRoleDocument("plan")
 	mixVerificationDocument = mixRoleDocument("verification")
 	mixRecordedChecks       = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', a.issue_key, 'document', a.slug,
@@ -174,8 +177,7 @@ const (
 )
 
 func mixWorkflowNodes(kind, where string) string {
-	return `select n.id::text, '', '', n.attributes::text from public.workflow_nodes n
-		join public.issues i on i.key = n.attributes->>'issue' and i.closed_at is null and ` + mixSharedTokenIssue + `
+	return `select n.id::text, '', '', n.attributes::text from public.workflow_nodes n` + mixNodesOpenIssue + `
 		where n.kind = '` + kind + `'` + where
 }
 

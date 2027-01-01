@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -214,4 +215,31 @@ func TestServerStepCommandWritesWithExitThreeAndRefusesWrongInput(t *testing.T) 
 	if _, err := os.Stat(args[len(args)-1]); !os.IsNotExist(err) {
 		t.Fatalf("wrong input published output: %v", err)
 	}
+}
+
+// loadgen copy -image-migrated refuses a dump whose migrations no ledger lists, so a tree with a new
+// migration needs the ledger of the server that runs it.
+func TestACopyLedgerListsThisTreesMigrations(t *testing.T) {
+	migrations, err := pgmigrate.LoadBuilt(store.Migrations(), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []copySchemaMigration
+	for _, migration := range migrations {
+		recorded := migration.RecordedIdentity()
+		want = append(want, copySchemaMigration{Version: int64(migration.Version), Name: recorded.Name, Checksum: recorded.Checksum})
+	}
+	ledgers, err := supportedCopyLedgers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failures []string
+	for _, ledger := range ledgers {
+		differences := copyLedgerDifferences(want, ledger.Migrations)
+		if len(differences) == 0 {
+			return
+		}
+		failures = append(failures, ledger.ServerCommit+": "+strings.Join(differences, "; "))
+	}
+	t.Fatalf("no copy-ledger-*.json lists the %d migrations of this tree: write the served commit's with testdata/fillcompat/server-step.sh:\n%s", len(want), strings.Join(failures, "\n"))
 }

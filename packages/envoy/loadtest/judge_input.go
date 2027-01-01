@@ -59,17 +59,19 @@ func runJudgeInput(args []string) error {
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
 	noStatementText := fs.Bool("no-statement-text", false, "leave the text of Postgres's slowest statements out of judge-input.json, where queryid still names each: a utility statement's text holds the values it was given")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
+	productionAnswers := fs.String("production-answers", "", "production's median answer by route, a JSON list of {route, median_bytes, median_db_ms, median_db_calls}, for "+routeAnswersFile+" (default: the mix's medians, and no database time)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	sqlProxy := fs.Bool("sql-proxy", false, "the run's servers and driver connect through the Cloud SQL Auth Proxy: sql_proxies then names the proxy of each Dispatch pod that envoy-processes.jsonl names, and the driver's, unmeasured where cgroup.jsonl holds no sample of it in the window")
 	var notes reportNotes
 	fs.Var(&notes, "report-note", "a note the run's report states as a line under REPORT.md's header and in report.json's notes, in the order given; repeatable, and it decides nothing")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]... [-embed-query-delays <file>] [-base-build] [-sql-proxy]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]... [-embed-query-delays <file>] [-production-answers <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
 		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into")
 		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, which loadgen judge reads; runs in the run's Job. Beside it, "+judgedMixFile+" is the mix")
-		_, _ = fmt.Fprintln(fs.Output(), "without its routes' keys, for the judge to take the planned rates from.")
+		_, _ = fmt.Fprintln(fs.Output(), "without its routes' keys, for the judge to take the planned rates from. "+routeAnswersFile+" gives, for each route that the driver")
+		_, _ = fmt.Fprintln(fs.Output(), "sent, the median bytes, database time and database calls of an answer beside production's, or why one is not known.")
 		_, _ = fmt.Fprintln(fs.Output(), "Its void block holds what a run void for counts for nothing on: the query-embedding answer")
 		_, _ = fmt.Fprintln(fs.Output(), "times the stub embedder drew in the window ("+stubEmbedLogFile+"'s lines ending \", query delay <n>us\")")
 		_, _ = fmt.Fprintln(fs.Output(), "beside -embed-query-delays', each p50, p95 and p99 by nearest rank in microseconds; each Dispatch")
@@ -99,6 +101,10 @@ func runJudgeInput(args []string) error {
 	if *out == "" {
 		*out = *step
 	}
+	production, err := readProductionRouteAnswers(*productionAnswers)
+	if err != nil {
+		return err
+	}
 	j, err := assembleJudgeInput(*step, *mix, *embedDelays, *sqlProxy)
 	if err != nil {
 		return err
@@ -126,6 +132,9 @@ func runJudgeInput(args []string) error {
 		return err
 	}
 	if err := writeJudgedMix(*out, doc, sha); err != nil {
+		return err
+	}
+	if err := writeRouteAnswers(*out, routeAnswersOf(j.Run.Window, j.calls, &doc, production)); err != nil {
 		return err
 	}
 	newLogger("judge-input").Printf("wrote %s: %d families, %d routes over %d a day, %d replay entries, window %s to %s",
@@ -346,7 +355,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
-	j.RouteCalls = lines.calls.runRoutes()
+	j.RouteCalls, j.calls = lines.calls.runRoutes(), lines.calls
 	if r := sum.Resources; r != nil && r.PGConnsTotal.N > 0 {
 		j.DBConnectionsMax = new(r.PGConnsTotal.Max)
 	}

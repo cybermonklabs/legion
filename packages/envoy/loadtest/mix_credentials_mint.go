@@ -77,6 +77,9 @@ func runMixCredentialsCommand(args []string) error {
 	return mintMixCredentials(context.Background(), target, rec, *out, *lifetime)
 }
 
+// mixCredentialOwnerSQL finds the person of the load's personal token and of its broker tokens.
+const mixCredentialOwnerSQL = `select email from people order by email limit 1`
+
 func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, out string, lifetime time.Duration) error {
 	if target == nil || lifetime <= 0 || len(rec.ProjectSpans) == 0 {
 		return fmt.Errorf("credential mint requires a guarded target, project spans and a positive lifetime")
@@ -104,7 +107,7 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		return fmt.Errorf("credential output directory must be a directory of mode 700")
 	}
 	var owner string
-	if err := database.Pool.QueryRow(ctx, `select email from people order by email limit 1`).Scan(&owner); err != nil {
+	if err := database.Pool.QueryRow(ctx, mixCredentialOwnerSQL).Scan(&owner); err != nil {
 		return fmt.Errorf("the copy must hold a person to own its replay credentials: %w", err)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
