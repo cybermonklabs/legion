@@ -40,7 +40,7 @@ func mixSharedTokenItem(alias string) string {
 	return `(select case when owning.project_key is null then ` + access.OwnedRowClause("null::text", file, mixSharedTokenViewer) + `
 			else owning.project_key in ` + mixReadable + ` end
 		from (select coalesce((select issue.project_key from public.issues issue where issue.key = ` + alias + `.issue_key),
-			(select document.project_key from public.artifacts document where document.id = ` + alias + `.artifact_id)) as project_key offset 0) owning)
+			(select document.issue_key from public.artifacts document where document.id = ` + alias + `.artifact_id)) as project_key offset 0) owning)
 		and ` + outsideProbeItems(alias)
 }
 
