@@ -525,8 +525,7 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   expect(view.getByTestId("where").textContent).toBe(`/issues/${KEY}/conversation#b-kept`);
 
   const foot = view.getByRole("button", FOOT_CONTROL);
-  const mark = () =>
-    foot.querySelector('svg[aria-hidden="true"] path')?.getAttribute("d") ?? "no mark";
+  const mark = () => foot.querySelector('svg[aria-hidden="true"]')?.outerHTML ?? "no mark";
   const folded = mark();
   expect(folded).not.toBe("no mark");
   expect(foot.textContent).not.toMatch(/[▾▸]/u);

@@ -1,5 +1,5 @@
 import type { Artifact, IssueDetails } from "@legion/contracts";
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -603,10 +603,10 @@ export function DecisionsFilterBody({
             data-decisions-foot=""
           >
             <PaletteScope name="page">
-              <TextButton
+              <DisclosureButton
                 aria-controls={footShown ? footRows : undefined}
-                aria-expanded={footShown}
                 data-decisions-heading=""
+                dense
                 id={foot}
                 onBlur={footTaken}
                 onClick={(event) => {
@@ -617,19 +617,19 @@ export function DecisionsFilterBody({
                 onKeyDown={footTaken}
                 onMouseDown={(event) => event.preventDefault()}
                 onPointerDown={footTaken}
+                open={footShown}
                 ref={footRef}
-                tone="inherit"
-                wrap
                 {...pageChrome}
               >
-                <FoldMark open={footShown} />{" "}
-                <span data-decisions-count="" {...authorText}>
-                  {parts.agents.length}
-                </span>{" "}
-                {parts.agents.length === 1
-                  ? DECISIONS_WORDS.agents_one
-                  : DECISIONS_WORDS.agents_many}
-              </TextButton>
+                <span>
+                  <span data-decisions-count="" {...authorText}>
+                    {parts.agents.length}
+                  </span>{" "}
+                  {parts.agents.length === 1
+                    ? DECISIONS_WORDS.agents_one
+                    : DECISIONS_WORDS.agents_many}
+                </span>
+              </DisclosureButton>
             </PaletteScope>
           </div>
           {footShown ? (
@@ -659,19 +659,6 @@ export function DecisionsFilterBody({
     </section>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
-}
-
-function FoldMark({ open }: { open: boolean }): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className="inline-block size-[1em] shrink-0 align-middle"
-      focusable="false"
-      viewBox="0 0 16 16"
-    >
-      <path d={open ? "M4.5 6.5h7L8 10.5z" : "M6.5 4.5v7L10.5 8z"} fill="currentColor" />
-    </svg>
-  );
 }
 
 function rowOf(container: HTMLElement | null, id: string): HTMLElement | null {

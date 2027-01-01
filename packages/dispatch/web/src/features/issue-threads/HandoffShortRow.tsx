@@ -1,5 +1,5 @@
 import type { HandoffSummary } from "@legion/contracts";
-import { KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
@@ -54,7 +54,7 @@ export function HandoffShortRow({
                 role="img"
               >
                 <span aria-hidden="true">
-                  <KindGlyph kind="handoff" />
+                  <Sign sign="handoff" />
                 </span>
               </span>
             );
