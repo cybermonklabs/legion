@@ -1,12 +1,15 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 const (
@@ -320,5 +324,105 @@ func TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext(t *testing.T)
 	})
 	if got.err != nil || got.reply != answer {
 		t.Fatalf("the call whose close stalls answered %v, %v after %s, want its own answer", got.reply, got.err, got.took)
+	}
+}
+
+type pingCutDialer struct {
+	mu   sync.Mutex
+	conn *pingCutConn
+}
+
+func (d *pingCutDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (d *pingCutDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	cut := &pingCutConn{Conn: conn}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.conn = cut
+	return cut, nil
+}
+
+func (d *pingCutDialer) cutAtTheNextPing() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn != nil {
+		d.conn.armed.Store(true)
+	}
+}
+
+type pingCutConn struct {
+	net.Conn
+	armed atomic.Bool
+	cut   atomic.Bool
+}
+
+func (c *pingCutConn) Read(p []byte) (int, error) {
+	if c.cut.Load() {
+		return 0, io.EOF
+	}
+	n, err := c.Conn.Read(p)
+	if c.cut.Load() {
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+func (c *pingCutConn) Write(p []byte) (int, error) {
+	if c.armed.Load() && bytes.Contains(p, []byte("PING\r\n")) {
+		c.cut.Store(true)
+	}
+	return c.Conn.Write(p)
+}
+
+// TestARefusedReplySubscriptionStaysTheAnswerWhereTheConnectionIsLostAfterIt asks on a connection whose
+// user may not subscribe to its inbox, and cuts the connection at the next PING once the ask returned the
+// refusal of its reply subscription. DefiniteOn must give that refusal. It catches a DefiniteOn that
+// sends a flush after such a refusal and, with the connection lost, answers nothing.
+func TestARefusedReplySubscriptionStaysTheAnswerWhereTheConnectionIsLostAfterIt(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { deny: ["_INBOX.>"] } }`})
+	dialer := &pingCutDialer{}
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed), nats.SetCustomDialer(dialer)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		reply, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: "definite.refusedreply"})
+		dialer.cutAtTheNextPing()
+		return reply, err
+	})
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) {
+		t.Fatalf("the ask whose reply subscription was refused answered %v, want that refusal", got.err)
+	}
+}
+
+// TestDefiniteCallsOfOneDialWithAClientDialerKeepEachOthersConnections runs a definite call within
+// another, both through one DialWith whose options hold a natsconn.ClientDialer, and asks on the outer
+// call's connection once the inner call ended. The outer call must get its answer. It catches a DialWith
+// that dials through the ClientDialer itself, whose dial closes the socket of the dial before it, so that
+// the inner call's dial cuts the outer call's connection.
+func TestDefiniteCallsOfOneDialWithAClientDialerKeepEachOthersConnections(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	responder := testnats.Connect(t, url)
+	if _, err := responder.Subscribe("definite.kept", func(msg *nats.Msg) { _ = msg.Respond([]byte("kept")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	dial := DialWith(url, nats.SetCustomDialer(natsconn.NewClientDialer((&net.Dialer{}).DialContext)))
+	got := definiteWithin(t, connectBudget, dial, func(ctx context.Context, outer *nats.Conn) (*nats.Msg, error) {
+		if _, err := DefiniteOn(ctx, dial, askFor("definite.kept")); err != nil {
+			return nil, fmt.Errorf("the inner call: %w", err)
+		}
+		return AskDefinitely(ctx, outer, &nats.Msg{Subject: "definite.kept"})
+	})
+	if got.err != nil || got.reply == nil || string(got.reply.Data) != "kept" {
+		t.Fatalf("the outer call after an inner call of the same DialWith answered %v, %v, want its answer", got.reply, got.err)
 	}
 }

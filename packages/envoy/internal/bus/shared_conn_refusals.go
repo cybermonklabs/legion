@@ -38,10 +38,11 @@ func RefusedOn[T any](ctx context.Context, conn *nats.Conn, subjects []string, s
 
 // DefiniteOn runs call on a connection of its own that dial opens, which carries call's publishes
 // alone, so a refusal of a publish on it is call's own: ErrPublishDenied, returned only after the answer
-// to a PING behind the publishes. ctx bounds every wait, RequestTimeout where ctx has no deadline, and
-// DefiniteOn returns when ctx ends even where call or the connection's close has not. The connection
-// closes when call ends. Where the connection answers nothing, or is lost before call's answer, the
-// outcome matches ErrNoDefiniteAnswer.
+// to a PING behind the publishes. So is a refusal of one of its subscriptions that call returns, also
+// where the connection is lost after it. ctx bounds every wait, RequestTimeout where ctx has no
+// deadline, and DefiniteOn returns when ctx ends even where call or the connection's close has not. The
+// connection closes when call ends. Where the connection answers nothing, or is lost before call's
+// answer, the outcome matches ErrNoDefiniteAnswer.
 func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var none T
@@ -59,9 +60,10 @@ func DefiniteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 // with DefiniteOn's settings last. Each dial builds its connection from urls and options alone, and
 // reads no other connection's state. ctx ends the dial and every wait of the connection: each socket
 // that the dial opened closes when ctx ends, at once where the dial fails, and when the dial goes on to
-// the next server. A nats.CustomDialer
-// among options dials each socket; one with no DialContext method dials beside ctx, and a socket that
-// it gives after ctx ended closes. A refusal of one of the connection's subscriptions fails its
+// the next server. A nats.CustomDialer among options dials each socket, with its dial function where
+// it is or embeds a natsconn.ClientDialer (natsconn.ForAnotherClient), so that no dial closes the
+// socket of another; one with no DialContext method dials beside ctx, and a socket that it gives after
+// ctx ended closes. A refusal of one of the connection's subscriptions fails its
 // NextMsg calls (nats.PermissionErrOnSubscribe), so AskDefinitely returns a refusal of its reply
 // subject.
 func DialWith(urls string, options ...nats.Option) DefiniteDial {
@@ -97,13 +99,15 @@ type definiteSockets struct {
 }
 
 func (s *definiteSockets) use(o *nats.Options) error {
-	switch custom := o.CustomDialer.(type) {
+	switch custom := natsconn.ForAnotherClient(o.CustomDialer).(type) {
 	case nil:
 		dialer := o.Dialer
 		if dialer == nil {
 			dialer = &net.Dialer{Timeout: o.Timeout}
 		}
 		s.dial = dialer.DialContext
+	case natsconn.DialFunc:
+		s.dial = custom
 	case interface {
 		DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	}:

@@ -100,16 +100,17 @@ func consumersOf(t testing.TB, rig liveRig) []string {
 	return all
 }
 
-// TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer loses the answer to a
-// reader's create of its consumer, which the server makes all the same, and passes the answer to the
-// create's repeat on a connection of its own. Open returns a reader that reads message 1 on that
-// consumer, the only one that the stream holds. It catches an Open that fails where only the repeat was
-// answered.
+// TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer loses the answer to each
+// create of a reader's consumer on the reader's connection, though the server makes the consumer, and
+// passes the answer to the create's repeat on a connection of its own. Open returns a reader that reads
+// message 1 on that consumer, the only one that the stream holds, after one create on the reader's
+// connection. It catches an Open that fails where only the repeat was answered, or that takes the
+// consumer by another create on the reader's connection.
 func TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer(t *testing.T) {
 	t.Parallel()
 	rig, dial := newRepeatRig(t)
 	rig.publish(t, 1)
-	var lost atomic.Bool
+	var lost atomic.Int32
 	var again atomic.Int32
 	conn := rig.conn
 	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
@@ -119,11 +120,11 @@ func TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsume
 		case fromAgain(req):
 			again.Add(1)
 			return false
-		case lost.CompareAndSwap(false, true):
+		default:
+			lost.Add(1)
 			answerNobody(conn, target, req)
 			return true
 		}
-		return false
 	})
 	r, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial))
 	if err != nil {
@@ -134,8 +135,8 @@ func TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsume
 			t.Error(err)
 		}
 	})
-	if again.Load() != 1 {
-		t.Fatalf("the create went out %d times on a connection of its own, want once", again.Load())
+	if again.Load() != 1 || lost.Load() != 1 {
+		t.Fatalf("the create went out %d times on a connection of its own and %d times on the reader's, want once on each", again.Load(), lost.Load())
 	}
 	if names := consumersOf(t, rig); !slices.Equal(names, []string{r.consumer}) {
 		t.Fatalf("the stream holds consumers %v, want the reader's %s alone", names, r.consumer)
@@ -227,6 +228,50 @@ func TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer(t *testing.T) {
 	if names := consumersOf(t, rig); len(names) != 0 {
 		t.Fatalf("the stream holds consumers %v after an Open that failed, want none", names)
 	}
+}
+
+// TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteWithoutWaiting has the server make a
+// reader's consumer, loses the create's answer and ends Open's context as it does, and loses the answer
+// to each delete. Open returns within a second of that end, and the stream soon holds no consumer. It
+// catches an Open whose cleanup waits out the whole of the JetStream client's timeout for the delete's
+// answer after its caller ended.
+func TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	rig := newOneServerRig(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var ended atomic.Int64
+	var deletes atomic.Int32
+	conn := rig.conn
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		switch {
+		case strings.HasPrefix(target, apiCreate):
+			if _, err := conn.RequestWithContext(testwait.Context(t), target, req.Data); err != nil {
+				t.Error(err)
+			}
+			ended.Store(time.Now().UnixNano())
+			cancel()
+			return true
+		case strings.HasPrefix(target, apiDelete):
+			deletes.Add(1)
+			answerNobody(conn, target, req)
+			return true
+		}
+		return false
+	})
+	js, err := jetstream.NewWithAPIPrefix(conn, "standin.API", jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, js, "LOG", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Open whose caller ended during its create: %v, want context.Canceled", err)
+	}
+	if took := time.Since(time.Unix(0, ended.Load())); ended.Load() == 0 || took > time.Second {
+		t.Fatalf("Open returned %s after its caller ended, want within 1s", took.Round(time.Millisecond))
+	}
+	testwait.Eventually(t, "the stream to hold no consumer after the delete that Open sent", func() bool {
+		return deletes.Load() > 0 && len(consumersOf(t, rig)) == 0
+	})
 }
 
 // TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade loses the answer to a reader's

@@ -76,7 +76,8 @@ type Info struct {
 
 // Open owns an ephemeral reading from from, inclusive; CheckSettings is separate. It refuses a stream
 // name that the JetStream client refuses before it sends anything. Where it fails after a create of the
-// reader's consumer that may have made it, it deletes that consumer before it returns.
+// reader's consumer that may have made it, it sends the delete of that consumer before it returns, and
+// waits for the delete's answer only while ctx lasts.
 func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint64, opts ...Option) (*Reader, error) {
 	if from == 0 {
 		return nil, errors.New("log read start must be greater than zero")
@@ -103,7 +104,7 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 	if err := r.createConsumer(ctx); err != nil {
 		r.cancel()
 		if r.naming != "" {
-			if deleteErr := r.deleteConsumer(r.naming); deleteErr != nil {
+			if deleteErr := r.deleteConsumer(ctx, r.naming); deleteErr != nil {
 				err = errors.Join(err, fmt.Errorf("delete consumer %s of %s: %w", r.naming, r.stream, deleteErr))
 			}
 		}
@@ -279,16 +280,20 @@ func (r *Reader) Close() error {
 		r.pending = route.Message{}
 		switch {
 		case r.handle != nil:
-			r.closeErr = r.deleteConsumer(r.consumer)
+			r.closeErr = r.deleteConsumer(context.Background(), r.consumer)
 		case r.naming != "":
-			r.closeErr = r.deleteConsumer(r.naming)
+			r.closeErr = r.deleteConsumer(context.Background(), r.naming)
 		}
 	})
 	return r.closeErr
 }
 
-func (r *Reader) deleteConsumer(name string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
+func (r *Reader) deleteConsumer(ctx context.Context, name string) error {
+	if ctx.Err() != nil {
+		conn := r.js.Conn()
+		return conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+name), conn.NewInbox(), nil)
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
 	defer cancel()
 	if err := r.js.DeleteConsumer(ctx, r.stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		return err
@@ -457,8 +462,7 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	create := func(ctx context.Context) (jetstream.Consumer, error) {
-		handle, err := r.js.CreateConsumer(ctx, r.stream, config)
+	made := func(handle jetstream.Consumer, err error) (jetstream.Consumer, error) {
 		if err != nil {
 			return nil, err
 		}
@@ -466,6 +470,9 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 			return nil, err
 		}
 		return handle, nil
+	}
+	create := func(ctx context.Context) (jetstream.Consumer, error) {
+		return made(r.js.CreateConsumer(ctx, r.stream, config))
 	}
 	handle, err := ask(ctx, r, create, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
 		info, err := consumerMade(reply)
@@ -475,7 +482,9 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 		return nil, r.madeAs(info, name)
 	})
 	if err == nil && handle == nil {
-		handle, err = unanswered.Ask(ctx, r.js.Options().DefaultTimeout, create)
+		handle, err = unanswered.Ask(ctx, r.js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Consumer, error) {
+			return made(r.js.Consumer(ctx, r.stream, name))
+		})
 	}
 	if err == nil {
 		r.naming = ""

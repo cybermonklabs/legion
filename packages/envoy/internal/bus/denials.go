@@ -742,7 +742,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 	}()
 	select {
 	case got := <-answered:
-		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) || errors.Is(got.err, nats.ErrPermissionViolation) {
 			return got.value, got.err
 		}
 		if denial := refusalOn(ctx, nc); denial != nil {
@@ -764,7 +764,7 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 			select {
 			case got := <-calls:
 				calls = nil
-				if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+				if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) || errors.Is(got.err, nats.ErrPermissionViolation) {
 					return got.value, got.err
 				}
 			case denial := <-flushed:

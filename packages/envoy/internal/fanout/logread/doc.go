@@ -29,7 +29,10 @@
 // succeeds, so a create whose answer was lost and that made the consumer all the same gets that
 // consumer when it goes out again. A refusal of a create, or a JetStream error in answer to it,
 // says nothing about an earlier send of it, so the name stays. Where Open fails after such a
-// create, and where Close comes after one, the consumer of that name is deleted.
+// create, it sends the delete of the consumer of that name and waits for its answer only while its
+// context lasts; Close deletes that consumer where it comes after one. Where only a create's repeat
+// on a connection of its own was answered, the reader takes the consumer by a read of its state, not
+// by another create.
 //
 // A server answers no request that the reader has no right to send, or whose answer it has no
 // right to hear. The reader's connection, which other senders share, keeps one last error, and
