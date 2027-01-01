@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
 import { type CorpusWrites, guardCorpus, plainObject, stringList } from "./corpus-guard";
-import type { SeededReadMarks } from "./review-routes";
+import type { SeededReadMarks } from "./review-kit";
 
 const SHOT_READS_FILE = new URL(
   "../../envoy/internal/dispatch/api/testdata/visual-shot-reads.json",

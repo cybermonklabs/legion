@@ -9,11 +9,11 @@ type RelatedAsk struct {
 }
 
 // RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
-// answers as api.relatedCheckStatsV2: how the related-item checks recorded in related_checks within
+// answers as asks.relatedCheckStatsV2: how the related-item checks recorded in related_checks within
 // one window went, so a deploy's checks can be counted against its targets. On /api/v1, Project,
 // SourceKind, From and To echo the filters, each null when not given (every project, every source
 // kind, no lower or upper bound); /api/v2 echoes project as the list project= names, [] for none
-// (api.relatedCheckStatsV2). From is inclusive and To exclusive.
+// (asks.relatedCheckStatsV2). From is inclusive and To exclusive.
 //
 // BySourceKind, ByOutcome, BySearch and ByReason count the checks by each column; BySearch counts
 // a check not made under "not_made", and ByReason leaves out the checks that had no reason (those
@@ -98,6 +98,15 @@ const (
 	// RewriteFailed is a person's Rewrite that failed or was not applied; the text is as it was.
 	RewriteFailed = "failed"
 )
+
+// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
+// ask's question (Body), options and choice, and any other kind's body.
+type TextWording struct {
+	Title    string      `json:"title,omitempty"`
+	Body     string      `json:"body"`
+	Options  []AskOption `json:"options,omitempty"`
+	Multiple bool        `json:"multiple,omitempty"`
+}
 
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,

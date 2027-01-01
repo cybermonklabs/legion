@@ -157,14 +157,14 @@ func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
 		nil,
 		[]string{
 			"directive=connect-src format=reports+json blocked_origin=wss://sockets.example.com page=/projects/ACME disposition=report",
-			"directive=script-src-elem format=reports+json blocked_origin=inline page=/people/sami@d.example disposition=enforce",
+			"directive=script-src-elem format=reports+json blocked_origin=inline page=/people/{name} disposition=enforce",
 		},
 		map[string]int64{reportSeries("connect-src", "reports+json"): 1, reportSeries("script-src-elem", "reports+json"): 1})
 	takes("a CSP2 report of a directive CSP3 has no name for", "application/csp-report; charset=utf-8",
 		mark.Replace(`{"csp-report":{"document-uri":"https://dispatch.test/issues/ACME-2/artifact/spec.md#MARK",`+
 			`"violated-directive":"Made-Up-Src 'none'","blocked-uri":"data:image/png;base64,MARK","original-policy":"MARK"}}`),
 		nil,
-		[]string{"directive=other format=csp-report blocked_origin=data page=/issues/ACME-2/artifact/spec.md disposition=other"},
+		[]string{"directive=other format=csp-report blocked_origin=data page=/issues/ACME-2/artifact/{name} disposition=other"},
 		map[string]int64{reportSeries("other", "csp-report"): 1})
 	takes("a report-uri report sent as application/json", "application/json",
 		mark.Replace(`{"csp-report":{"document-uri":"https://dispatch.test/issues/ACME-3/conversation?MARK","violated-directive":"font-src",`+

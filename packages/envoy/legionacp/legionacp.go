@@ -13,6 +13,8 @@ package legionacp
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -33,6 +35,14 @@ const (
 	KeyDeliveryID = Namespace + "/deliveryId"
 	KeyWake       = Namespace + "/wake"
 	KeySource     = Namespace + "/source"
+	// KeyMessageID holds a UUID in session/prompt and _session/steering of an agent program that a launcher
+	// runs: the ID under which the program saves the message. The program's answer to initialize has true
+	// under it in its _meta when the program reads it.
+	KeyMessageID = Namespace + "/messageId"
+	// KeyMessageKey is the dedupe_key of the envelope that brought the message. Envoy's program sends it
+	// beside KeyDeliveryID. In a copy for the holder of a role, Envoy can put another key than the sender's.
+	// The key does not say who wrote the message. A message without an envelope or without a key has none.
+	KeyMessageKey = Namespace + "/key"
 	// KeyAgent, KeyAgentDefinition, KeyWorkspace and KeyTools are read from session/new, whose
 	// KeyDeliveryID makes a repeated session/new answer the first session. KeyAgent names an
 	// agent definition and KeyAgentDefinition carries one (an AgentDefinition); a session/new
@@ -51,6 +61,8 @@ const (
 	KeyLoad = Namespace + "/load"
 	// KeyTurnEnded holds a TurnEnded in session/prompt's answer.
 	KeyTurnEnded = Namespace + "/turnEnded"
+	// KeyQuarantineReason is on an accepted close whose session is set aside.
+	KeyQuarantineReason = Namespace + "/quarantineReason"
 
 	// KeySeq is on every session/update that shows a committed event: the event's seq (for a
 	// checkpoint's window items, the checkpoint's).
@@ -135,6 +147,9 @@ const (
 	// ErrSessionEnded refuses an input to a session that has ended, and answers a prompt whose
 	// session ended before a turn took its input.
 	ErrSessionEnded = "session_ended"
+	// ErrSessionQuarantined means the session is set aside and cannot take a prompt now.
+	ErrSessionQuarantined = "session_quarantined"
+	ErrUnsupportedEvent   = "unsupported_event"
 	// ErrSessionNotFound names a session id the harness does not hold.
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
@@ -158,10 +173,13 @@ var stopReasons = map[string]acp.StopReason{
 	"done":             acp.StopReasonEndTurn,
 	"cancelled":        acp.StopReasonCancelled,
 	"context_overflow": acp.StopReasonMaxTokens,
+	"output_limit":     acp.StopReasonMaxTokens,
 	"cost_limit":       acp.StopReasonMaxTurnRequests,
+	"step_limit":       acp.StopReasonMaxTurnRequests,
 	"refused_loop":     acp.StopReasonMaxTurnRequests,
 	"model_refused":    acp.StopReasonRefusal,
 	"provider_error":   acp.StopReasonEndTurn,
+	"history_refused":  acp.StopReasonEndTurn,
 }
 
 // StopReason is the ACP stop reason of a turn code, and whether the table holds the code; an
@@ -172,6 +190,11 @@ func StopReason(code string) (acp.StopReason, bool) {
 		return acp.StopReasonEndTurn, false
 	}
 	return reason, true
+}
+
+// StopReasonCodes lists the turn codes StopReason's table holds, in sorted order.
+func StopReasonCodes() []string {
+	return slices.Sorted(maps.Keys(stopReasons))
 }
 
 // Delta is KeyDelta's value. After is the seq of the last committed event the stream sent before
@@ -202,8 +225,9 @@ type WorkspaceRef struct {
 // LoadResult is KeyLoad's value: the seq session/load replayed to, and whether it opened with the
 // newest checkpoint.
 type LoadResult struct {
-	HeadSeq        int64 `json:"headSeq"`
-	FromCheckpoint bool  `json:"fromCheckpoint"`
+	HeadSeq         int64 `json:"headSeq"`
+	FromCheckpoint  bool  `json:"fromCheckpoint"`
+	ReplayStoppedAt int64 `json:"replayStoppedAt,omitempty"`
 }
 
 // Usage is what a turn's model calls consumed.
@@ -247,9 +271,10 @@ type SubmitParams struct {
 // committed, 0 for none. A wake input that joined a running turn is listed in that turn's
 // turn_ended; one that commits as the turn ends starts the next turn instead.
 type SubmitResult struct {
-	Seq        int64 `json:"seq"`
-	Dup        bool  `json:"dup"`
-	JoinedTurn int   `json:"joinedTurn"`
+	Seq              int64  `json:"seq"`
+	Dup              bool   `json:"dup"`
+	JoinedTurn       int    `json:"joinedTurn"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }
 
 // SessionParams names a session: MethodState's request.
@@ -280,7 +305,8 @@ type StateResult struct {
 	LeaseExpires  *time.Time    `json:"leaseExpiresAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
 
-	AgentDefinition *DefinitionSource `json:"agentDefinition,omitempty"`
+	AgentDefinition  *DefinitionSource `json:"agentDefinition,omitempty"`
+	QuarantineReason string            `json:"quarantineReason,omitempty"`
 }
 
 type DefinitionSource struct {
@@ -346,6 +372,8 @@ const (
 	IdlePromptRequired    = "promptRequired"
 	OutcomeInjected       = "injected"
 	OutcomeStartedNewTurn = "startedNewTurn"
+	// OutcomeQueued means the input is kept but the driver cannot start it now.
+	OutcomeQueued         = "queued"
 	OutcomePromptRequired = "promptRequired"
 	ReasonNoRunningTurn   = "noRunningTurn"
 	ReasonStopped         = "stopped"
@@ -361,11 +389,13 @@ type SteeringMeta struct {
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
 // no turn ran and the client asked to send the prompt itself. With another Reason the client must not
 // send the prompt yet, and asks again when a turn begins or ends: with ReasonStopped a person's stop
-// holds the message, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
+// holds the message, or it is a command and an earlier message waits for the next turn, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
 // command of the program, or one that a turn before did not take.
+// OutcomeQueued with QuarantineReason keeps the input for a session set aside.
 type SteeringResult struct {
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
+	Outcome          string `json:"outcome"`
+	Reason           string `json:"reason,omitempty"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }
 
 // SteeringSupported is SteeringKey's value in initialize's own _meta.
@@ -404,6 +434,7 @@ const (
 // its seq, and whether its delivery id was already in the log. The session's driver acts on the
 // request when it reads it.
 type Committed struct {
-	Seq int64 `json:"seq"`
-	Dup bool  `json:"dup"`
+	Seq              int64  `json:"seq"`
+	Dup              bool   `json:"dup"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }

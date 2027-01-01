@@ -42,9 +42,11 @@ A slot is one issue the daemon has started, a root or a child, so a tree of four
 holds four of them. An issue keeps its slot through a wait on you, on a review or on another issue,
 and its agents stay live beside it. Two daemon paths do not keep that rule yet: outside the task
 path, a declared wait can give the slot back once no other step of the issue has work, and a wait on
-another issue can give it back; and a parent that an open
-child of its own holds stops its phase and waits in `awaiting_children`, with no slot, until no
-child under it is open. In `accepting`, `retro` and
+another issue can give it back; and a parent whose plan names no role, or whose workflow route
+Dispatch does not serve, stops its phase when a child of its own is open and waits in
+`awaiting_children`, with no slot, until no child under it is open.
+An open child does not stop any other parent: the parent's tasks that need the child wait for it, and its other tasks run.
+In `accepting`, `retro` and
 `merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
 that slot there until the merge moves it out of `merging` or until it leaves the workflow; without
 that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
@@ -69,11 +71,11 @@ labelled `legion`.
 
 Give a child issue the `legion` label too, whatever project its parent is in: a child in `todo`
 without the label is not admitted, even under an admitted root. An issue under a parent of another
-project is the top of a tree of its own, and runs in its own project. The children do
-the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
-so a parent's own pull request is built and merged after its children's. A child filed under an
-issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
-by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+project is the top of a tree of its own, and runs in its own project.
+A parent's tasks that need a child wait for that child, and its other tasks run while the child is open ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+Under a plan that names no role, or when Dispatch does not serve the issue's workflow route, the children do the work first: the issue starts no phase of its own while Dispatch shows an open child under it.
+A child filed under such an issue while it works stops its phase.
+The issue waits, shown `in_progress`, and goes on by itself once its children are done.
 
 ## Answer the questions and approve the spec
 
@@ -91,7 +93,7 @@ options and a recommendation, and it reaches your Inbox.
 
 No code is written until you approve.
 The approval is for that version of the spec: if the spec changes afterwards, you are asked again.
-(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document when the architect asks you to approve both in one request, and a deployment can add the issue's Verification document, approved the same way.
+(`gates.design` says which documents of the root issue a person approves: by default the spec, and a deployment can add the issue's Verification document, approved the same way.
 A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
@@ -119,8 +121,8 @@ later phases fill in their own lines:
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- Each check that runs after the merge, in that same read. The read shows it with no result until
-  a result is recorded for it. A requirement observed as not met is a `fail`.
+- **Checks due after delivery** appear in that same read.
+  A check has no result until one is recorded, and a requirement observed as unmet is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -145,12 +147,14 @@ Dispatch records a check failure after delivery as a defect for the next change 
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the plan names architect acceptance, that task judges its assigned revisions against the goal, requirements and checks.
-After the merge the issue waits for the results of its checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
-Legion opens no production check and starts no look of one.
+For post-merge checks that still need a pass, Legion sends the close refusal to the architect.
+The architect can run the checks and record the results at each applicable delivering merge or assign the work to a task in the plan.
+The pull request's **Checks** line gives the `dispatch results` command to read the results.
+See the [rules for results at delivery](/legion/legion/concepts/#the-close).
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
-An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+An issue can keep its pod past verified close while its retro or a previously taken Dispatch production task finishes.
 
 ## Stop, park or rerun
 

@@ -36,9 +36,11 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 	return caller.Presenting(t, method, path, token.Token, body)
 }
 
-func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route core.ApiRouteForTest) *http.Request {
+// Probe asks for route where table serves it (AtPublicAddress).
+func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
-	request := token.Presenting(t, caller, route.Method, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	request := token.Presenting(t, caller, asked.Method, asked.Target, asked.Body)
 	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}
@@ -100,9 +102,14 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	return tokens
 }
 
+// DeclaredClass is the read class that the declaration of route states. It panics for a route with
+// cases, whose entries each state their own.
 func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
+	if route.HasCases() {
+		panic(route.Method + " " + route.Pattern + " states no read class: ask its entries (core.RoutesAndEntries)")
+	}
 	if core.ApiRouteColumnsForTest(&route) {
-		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
+		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
 	}
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
@@ -116,8 +123,18 @@ func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
 
 var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
 	reads := map[string]core.ReadEntryForTest{}
-	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		reads[row.Method+" "+row.Pattern] = row.Read
+	rows := api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}}))
+	for _, build := range MadeUpCases() {
+		rows = append(rows, build(&core.Server{}))
+	}
+	for _, row := range rows {
+		stated := row.EntriesOfCases()
+		if !row.HasCases() {
+			stated = append(stated, row)
+		}
+		for _, one := range stated {
+			reads[one.Method+" "+one.Pattern] = one.Read
+		}
 	}
 	return reads
 })

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,7 +115,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 		t.Fatalf("the agent or its person wrote %d comment, ask or follower row(s), want none: the decision and the reading are their only acts", otherActs)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.Database, "over an agent whose only acts are a decision and a reading",
-		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, refs.TupleShaped, "reading_parent")
+		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, graphstore.TupleShaped, "reading_parent")
 }
 
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
@@ -153,7 +154,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	defer tx.Rollback(ctx)
 	change := asks.Reopened()
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC(), graphstore.NoEvent
-	if settled, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
+	if settled, err := askstest.SettleAtOnce(ctx, tx, askID, change); err != nil || settled.State != asks.StateOpen || settled.Answer != nil {
 		t.Fatalf("reopen the ask: %+v, %v; want it open with no answer", settled, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

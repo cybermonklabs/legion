@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 type guardedGoingPlan struct {
@@ -25,21 +26,21 @@ type guardedGoingPlan struct {
 
 func readsGoingPlan(t *testing.T, g *guarding) guardedGoingPlan {
 	t.Helper()
-	plan := apitest.DecodeBody[guardedGoingPlan](t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/going-runs/" + g.record + "/plan"}))
+	plan := apitest.DecodeBody[guardedGoingPlan](t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/going-runs/" + g.record + "/plan"}))
 	if plan.Version == "" || len(plan.Rows) == 0 || plan.Rows[0].Arguments.Issue == "" {
 		t.Fatalf("the plan of the run %s names no version or no issue: %+v", g.record, plan)
 	}
 	return plan
 }
 
-func guardedTasks(request func(t *testing.T, g *guarding) callerSend) func(t *testing.T, g *guarding) {
+func guardedTasks(request func(t *testing.T, g *guarding) callerfixture.CallerSend) func(t *testing.T, g *guarding) {
 	return func(t *testing.T, g *guarding) {
 		t.Helper()
-		g.built = g.w.writesBuild(g.mount, func(t *testing.T) callerSend {
+		g.built = g.w.WritesBuild(g.mount, func(t *testing.T) callerfixture.CallerSend {
 			t.Helper()
-			issue := g.w.tour.Issue(t)
+			issue := g.w.Tour.Issue(t)
 			g.record = issue.Key
-			g.tasks = testserver.TaskWorkflowRig{RouteTour: g.w.tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, g.w.tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			g.tasks = testserver.TaskWorkflowRig{RouteTour: g.w.Tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, g.w.Tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 			return request(t, g)
 		})(t)
 	}
@@ -49,14 +50,14 @@ func buildTask(merges bool) map[string]any {
 	return map[string]any{"id": "build", "role": "implementer", "merges": merges}
 }
 
-func (g *guarding) selects(t *testing.T, plan string, body map[string]any) callerSend {
+func (g *guarding) selects(t *testing.T, plan string, body map[string]any) callerfixture.CallerSend {
 	t.Helper()
-	return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "id": plan}, nil), body: body}
+	return callerfixture.CallerSend{Method: g.mount.Method, Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "id": plan}, nil), Body: body}
 }
 
 func selectPlan(t *testing.T, g *guarding, plan string, body map[string]any) {
 	t.Helper()
-	g.caller(t, callerSend{method: http.MethodPut, target: "/api/v2/issues/" + g.record + "/plans/" + plan, body: body})
+	g.caller(t, callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/v2/issues/" + g.record + "/plans/" + plan, Body: body})
 }
 
 func selectSteps(t *testing.T, g *guarding, generation int) {
@@ -72,8 +73,8 @@ func replannedSince(t *testing.T, g *guarding) {
 
 func planDocument(t *testing.T, g *guarding, versions int) string {
 	t.Helper()
-	document := testserver.CreateIssueDocument(t, g.w.handler, g.record, "plan.md", ":::plan_task{#build steps=\"implementer\"}\nBuild the parser.\n:::\n").ID
-	testserver.AwaitSettled(t, g.w.database, document)
+	document := testserver.CreateIssueDocument(t, g.w.Handler, g.record, "plan.md", ":::plan_task{#build steps=\"implementer\"}\nBuild the parser.\n:::\n").ID
+	testserver.AwaitSettled(t, g.w.Database, document)
 	for version := 2; version <= versions; version++ {
 		revisePlanDocument(t, g, document, version)
 	}
@@ -82,8 +83,8 @@ func planDocument(t *testing.T, g *guarding, versions int) string {
 
 func revisePlanDocument(t *testing.T, g *guarding, document string, version int) {
 	t.Helper()
-	apitest.EditToVersion(t, g.w.handler, document, version, map[string]any{"op": "replace", "find": "the parser", "with": "the parser again"})
-	testserver.AwaitSettled(t, g.w.database, document)
+	apitest.EditToVersion(t, g.w.Handler, document, version, map[string]any{"op": "replace", "find": "the parser", "with": "the parser again"})
+	testserver.AwaitSettled(t, g.w.Database, document)
 }
 
 func ownedPlan(document string) map[string]any {
@@ -94,7 +95,7 @@ func editedPlan(document string) map[string]any {
 	return apitest.WithFields(ownedPlan(document), map[string]any{"plan_group": "owner", "tasks": []map[string]any{}})
 }
 
-func importedPlan(t *testing.T, g *guarding) callerSend {
+func importedPlan(t *testing.T, g *guarding) callerfixture.CallerSend {
 	t.Helper()
 	document, plan, imported := planDocument(t, g, 3), uuid.NewString(), uuid.NewString()
 	apitest.CheckImportReceipt(t, g.tasks.Call(t, http.MethodPut, "/workflow/import", g.tasks.Daemon, map[string]any{
@@ -106,8 +107,9 @@ func importedPlan(t *testing.T, g *guarding) callerSend {
 }
 
 type guardedPlanRead struct {
-	Generation int64 `json:"generation"`
-	Version    *int  `json:"version"`
+	Generation int64  `json:"generation"`
+	Document   string `json:"artifact_id"`
+	Version    *int   `json:"version"`
 }
 
 func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
@@ -121,33 +123,44 @@ func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
 	return *plan
 }
 
+func planVersionRead(member string) func(t *testing.T, g *guarding) map[string]any {
+	return func(t *testing.T, g *guarding) map[string]any {
+		t.Helper()
+		selected := readsPlan(t, g).Version
+		if selected == nil {
+			t.Fatalf("the plan selected on %s names no version of its document", g.record)
+		}
+		return map[string]any{member: *selected}
+	}
+}
+
 func planGenerationRead(t *testing.T, g *guarding) map[string]any {
 	t.Helper()
 	return map[string]any{"generation": readsPlan(t, g).Generation}
 }
 
-func (g *guarding) launches(t *testing.T, task string) callerSend {
+func (g *guarding) launches(t *testing.T, task string) callerfixture.CallerSend {
 	t.Helper()
 	team := uuid.NewString()
-	return callerSend{method: g.mount.method,
-		target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "run": g.tasks.Take(t, task, team), "number": "1"}, nil),
-		body:   map[string]any{"team_run": team, "binding_id": uuid.NewString()}}
+	return callerfixture.CallerSend{Method: g.mount.Method,
+		Target: callerfixture.CallerFilled(t, g.mount.Pattern, map[string]string{"key": g.record, "run": g.tasks.Take(t, task, team), "number": "1"}, nil),
+		Body:   map[string]any{"team_run": team, "binding_id": uuid.NewString()}}
 }
 
 func launchReadinessRead(t *testing.T, g *guarding) map[string]any {
 	t.Helper()
-	return map[string]any{"readiness_revision": g.tasks.LaunchRevision(t, g.mount.pathValues(g.built.send.target)["run"])}
+	return map[string]any{"readiness_revision": g.tasks.LaunchRevision(t, g.mount.PathValues(g.built.Send.Target)["run"])}
 }
 
-func launchedOnAPull(t *testing.T, g *guarding) callerSend {
+func launchedOnAPull(t *testing.T, g *guarding) callerfixture.CallerSend {
 	t.Helper()
 	const number = 73
 	project := core.LegionProjectOfForTest(g.record)
 	repository := "acme/" + strings.ToLower(project)
 	repositoryID, _ := apitest.TestPullIDs(repository, number)
-	apitest.SeedExec(t, g.w.database, "GitHub's id of the project's repository",
+	apitest.SeedExec(t, g.w.Database, "GitHub's id of the project's repository",
 		`insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3)`, project, repository, repositoryID)
-	testserver.SetDefaultRepository(t, g.w.handler, project, repository)
+	testserver.SetDefaultRepository(t, g.w.Handler, project, repository)
 	readPullHead(t, g, repository, number, apitest.TaskWorkflowHead)
 	g.tasks.SetPlan(t, map[string]any{"id": "check", "role": "tester", "repository": repository, "pull_request": number})
 	g.last = func(t *testing.T) {
@@ -159,8 +172,8 @@ func launchedOnAPull(t *testing.T, g *guarding) callerSend {
 
 func readPullHead(t *testing.T, g *guarding, repository string, number int, head string) {
 	t.Helper()
-	apitest.WriteHead(t, g.w.database, repository, number, head, "open", g.record)
-	apitest.VerifyFixturePullRepository(t, g.w.database, repository, number)
+	apitest.WriteHead(t, g.w.Database, repository, number, head, "open", g.record)
+	apitest.VerifyFixturePullRepository(t, g.w.Database, repository, number)
 }
 
 func boundPull(t *testing.T, g *guarding) apitest.OriginalPullSnapshot {
@@ -174,12 +187,12 @@ func boundPull(t *testing.T, g *guarding) apitest.OriginalPullSnapshot {
 
 func deploysAt(t *testing.T, g *guarding, generation int64) {
 	t.Helper()
-	g.alice(t, http.MethodPost, "/api/v1/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
+	g.alice(t, http.MethodPost, "/api/v2/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
 }
 
 func deployedAt(t *testing.T, g *guarding) int64 {
 	t.Helper()
-	listed := apitest.CurrentGenerationDeploys(t, g.w.handler, "v1")
+	listed := apitest.CurrentGenerationDeploys(t, g.w.Handler, "v1")
 	for _, deploy := range listed {
 		if deploy.Program == g.record && deploy.Generation != nil {
 			return *deploy.Generation

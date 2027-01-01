@@ -1,6 +1,5 @@
 import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
-
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
   moveTheBox,
@@ -9,12 +8,14 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { ROW_SELECTOR } from "./row-marker";
 
 const FORM_FIELDS = ["button", "textarea", "input", "select"];
@@ -363,6 +364,49 @@ function markedListAround(bar: Element, marked: readonly Element[]): Element | n
   return null;
 }
 
+const dialogOpeners = new WeakMap<Element, () => Element | null>();
+
+export function registerDialogOpener(dialog: Element, read: () => Element | null): void {
+  dialogOpeners.set(dialog, read);
+}
+
+export function forgetDialogOpener(dialog: Element): void {
+  dialogOpeners.delete(dialog);
+}
+
+function dialogOpenerAround(element: Element): Element | null {
+  for (let around: Element | null = element; around !== null; around = around.parentElement) {
+    const read = dialogOpeners.get(around);
+    if (read !== undefined) return read();
+  }
+  return null;
+}
+
+function panelTriggerOf(control: Element | null): Element | null {
+  const panel = control?.closest(`[${PANEL_ATTRIBUTE}]`);
+  if (panel == null || panel.id === "") return control;
+  return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? control;
+}
+
+function dialogOpenersOf(element: Element): Element[] {
+  const openers: Element[] = [];
+  let opener = panelTriggerOf(dialogOpenerAround(element));
+  while (opener !== null && !openers.includes(opener)) {
+    openers.push(opener);
+    opener = panelTriggerOf(dialogOpenerAround(opener));
+  }
+  return openers;
+}
+
+export function controlBehind(root: Element | null, element: Element | null): Element | null {
+  if (root === null || element === null || root.contains(element)) return element;
+  return dialogOpenersOf(element).find((opener) => root.contains(opener)) ?? element;
+}
+
+export function focusedControlFor(root: Element): Element | null {
+  return controlBehind(root, panelTriggerOf(document.activeElement));
+}
+
 const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
 
 const PRESS_REGION = `${DIALOG}, ${SELECTION_BAR}`;
@@ -702,6 +746,10 @@ function clippingBoxesFrom(
     if (clipping) boxes.push(box);
   }
   return boxes;
+}
+
+export function roomOver(element: Element): number {
+  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
 }
 
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
@@ -1255,8 +1303,10 @@ function armPress(
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const placesAtArm = new WeakSet<Element>();
-  for (let place = control.parentElement; place !== null; place = place.parentElement) {
-    placesAtArm.add(place);
+  for (const from of [control, ...dialogOpenersOf(control)]) {
+    for (let place = from.parentElement; place !== null; place = place.parentElement) {
+      placesAtArm.add(place);
+    }
   }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();

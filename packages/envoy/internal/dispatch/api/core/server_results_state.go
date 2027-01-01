@@ -3,17 +3,14 @@ package core
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type ServerResultsState struct {
 	SpecReads           specresults.Reads                                               `json:"-" dispatch:"private"`
-	ResultRolesNamed    *metrics.Counter                                                `json:"-" dispatch:"private"`
 	ProcessLiveWindow   time.Duration                                                   `json:"-" dispatch:"private"`
 	ResultsClock        func() time.Time                                                `json:"-" dispatch:"private"`
 	CiReadHold          func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
@@ -21,30 +18,26 @@ type ServerResultsState struct {
 	CommitPulls         delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
 	CheckStatesSchedule CheckStatesSchedule                                             `json:"-" dispatch:"private"`
 	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	resultsReads        resultsReadLimit
-	checkReads          resultsReadLimit
+	ResultsReads        resultsReadLimit                                                `json:"-" dispatch:"private"`
+	CheckReads          resultsReadLimit                                                `json:"-" dispatch:"private"`
 	resultsLearningMu   sync.Mutex
 	resultsLearning     map[string]chan struct{}
 }
 
-const resultsReadConcurrency = ciHeadReadConcurrency
-
 const resultsComputationConcurrency = 8
 
 type resultsReadLimit struct {
-	once    sync.Once
-	slots   chan struct{}
-	waiting atomic.Pointer[func(context.Context)]
+	once  sync.Once
+	slots chan struct{}
+	hooks resultsReadTestHooks
 }
 
-func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
+func (l *resultsReadLimit) Take(ctx context.Context) (func(), error) {
 	l.once.Do(func() {
 		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
 	release := func() { <-l.slots }
-	if observe := l.waiting.Load(); observe != nil && len(l.slots) == cap(l.slots) {
-		(*observe)(ctx)
-	}
+	l.hooks.beforeTake(ctx, l.slots)
 	select {
 	case l.slots <- struct{}{}:
 		if err := ctx.Err(); err != nil {
@@ -58,9 +51,9 @@ func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
 }
 
 // Serialize discovery for this issue so the next writer can use the stored answers.
-func (s *Server) takeResultsReadForWriter(ctx context.Context, issue string, limit *resultsReadLimit) (func(), func(), error) {
+func (s *Server) TakeResultsReadForWriter(ctx context.Context, issue string, limit *resultsReadLimit) (func(), func(), error) {
 	for {
-		release, err := limit.take(ctx)
+		release, err := limit.Take(ctx)
 		if err != nil {
 			return nil, nil, err
 		}

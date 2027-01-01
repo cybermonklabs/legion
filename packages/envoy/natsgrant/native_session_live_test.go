@@ -55,24 +55,22 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	own, anotherSession, anotherContext := ".session.ses_a."+contextID, ".session.ses_b."+contextID, ".session.ses_a."+otherContext
 
-	ownCalls := []string{
-		"envoy.catchup.v1.heartbeat" + own, "envoy.catchup.v1.list" + own, "envoy.catchup.v1.mail" + own,
-		"envoy.catchup.v1.receipt" + own, "envoy.catchup.v1.refuse" + own,
+	var ownCalls, foreignCalls []string
+	for _, verb := range []string{"heartbeat", "list", "mail", "receipt", "refuse", "read"} {
+		call := "envoy.catchup.v1." + verb
+		ownCalls = append(ownCalls, call+own)
+		foreignCalls = append(foreignCalls, call+anotherSession, call+anotherContext, call+own+".x")
 	}
 	ownPublishes := slices.Concat(ownCalls, []string{
 		"envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own,
 		"_INBOX.x.ses_a.x", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.x",
 	})
-	foreignPublishes := []string{
-		"envoy.catchup.v1.read" + own, "envoy.roles.v1.send" + anotherSession, "envoy.roles.v1.send" + anotherContext, "envoy.roles.v1.claim" + anotherSession, "envoy.roles.v1.claim" + anotherContext, "envoy.roles.v1.pass.send",
+	foreignPublishes := slices.Concat(foreignCalls, []string{
+		"envoy.catchup.v1.delete" + own, "envoy.roles.v1.send" + anotherSession, "envoy.roles.v1.send" + anotherContext, "envoy.roles.v1.claim" + anotherSession, "envoy.roles.v1.claim" + anotherContext, "envoy.roles.v1.pass.send",
 		"_INBOX_envoy" + own + ".catchup.x", "_INBOX_envoy" + own + ".roles.x", "_INBOX.x", "_INBOX.x.ses_b.x",
 		"envoy.live" + own, "agentstream.ses_a.control", "agentstream.ses_b.frames", "notifications.envoy.deliver.ses_a", "$JS.API.x",
 		"envoy.acp.ses_b.up.x", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.x",
-	}
-	for _, call := range ownCalls {
-		verb := strings.TrimSuffix(call, own)
-		foreignPublishes = append(foreignPublishes, verb+anotherSession, verb+anotherContext, call+".x")
-	}
+	})
 	for _, patterns := range storedByStream(t) {
 		for _, pattern := range patterns {
 			foreignPublishes = append(foreignPublishes, literal(pattern))

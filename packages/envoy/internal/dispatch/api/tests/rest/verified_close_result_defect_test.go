@@ -10,11 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -88,14 +90,14 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			if tc.private != "" {
 				apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, tc.private)
 				keys, says = []string{}, "at least one defect of another project still needs tasks"
-				if state := rig.CloseState(t, testserver.TourPerson("alice")); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+				if state := rig.CloseState(t, testserver.TourPerson("alice")); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 					return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
 				}) {
 					t.Fatalf("a person who sees the child reads the blockers %+v, want the late result %s", state.Blockers, late.ID)
 				}
 			}
 			state := rig.CloseState(t, rig.Daemon)
-			open := slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+			open := slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 				return blocker.Rule == apicode.CloseDefectOpen.Name() && blocker.Count == len(keys) && slices.Equal(blocker.Keys, keys)
 			})
 			if open != (tc.verified && !tc.retract) {
@@ -130,5 +132,24 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				testserver.WantCloseError(t, plan, apicode.PlanInput)
 			}
 		})
+	}
+}
+
+func TestAPlanThatFixesACheckResultNamesItsUnloadableVerification(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCRU")
+	verification := rig.Verification(t, apitest.CloseDocumentCheck)
+	failed := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, apitest.WantStatus(t, "record the failure that the plan fixes",
+		testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody("d1", "fail", apitest.MergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Served).Docs)
+	if !ok {
+		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Served).Docs)
+	}
+	testserver.AwaitSettled(t, rig.Database, verification)
+	testserver.MakeDocumentUnloadable(t, testserver.RepairFixture{Handler: rig.Handler, Database: rig.Database, Documents: documents}, verification)
+
+	plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": failed.ID})}})
+	if code, _ := testserver.RefusalOf(t, plan); plan.Code != http.StatusConflict || code != "DOCUMENT_UNLOADABLE" {
+		t.Fatalf("put a plan that fixes a failed result of an unloadable verification document: status=%d body=%s, want 409 DOCUMENT_UNLOADABLE", plan.Code, plan.Body.String())
 	}
 }

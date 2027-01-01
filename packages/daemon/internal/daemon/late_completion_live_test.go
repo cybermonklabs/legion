@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -149,11 +149,13 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 	inputs := loadTwoTreeInputs(t)
 	if inputs == nil || inputs.Old == nil {
 		r := newLateCompletionLive(t, backend, inputs, "", homeRoot)
+		if inputs != nil {
+			readRateLaneLive(t, r.js)
+		}
 		r.proveLateCompletions()
 		r.recordTwoTreePairing()
 		return
 	}
-	natsURL := lateCompletionNATSURL(t, inputs)
 	subcases := []oldSubcase{oldEarlyRetro, oldHeldMerger}
 	if inputs.ViaSupport && inputs.Old.Contract < 312 {
 		subcases[0] = oldRetroBeforeMerge
@@ -169,10 +171,11 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 				t.Setenv(liveDaemonLogEnv, filepath.Join(evidence, "daemon.log"))
 			}
 			if i > 0 {
-				testnats.Empty(t, natsURL)
+				testnats.Empty(t, os.Getenv(liveNATSURLEnv))
 			}
 			fmt.Printf("== subcase %s\n", subcase)
 			r := newLateCompletionLive(t, backend, inputs, string(subcase), homeRoot)
+			readRateLaneLive(t, r.js)
 			r.proveLateCompletions()
 			runs = append(runs, r.twoTreeRun())
 		})
@@ -197,34 +200,8 @@ func (r *lateCompletionLive) proveLateCompletions() {
 	}
 }
 
-func lateCompletionNATSURL(t *testing.T, inputs *twoTreeInputs) string {
-	t.Helper()
-	natsURL := os.Getenv(liveNATSURLEnv)
-	if inputs == nil {
-		return natsURL
-	}
-	if strings.TrimSpace(strings.ReplaceAll(natsURL, ",", "")) == "" {
-		t.Fatal("LEGION_E2E_NATS_URL is unset or blank for the two-tree rig")
-	}
-	for _, server := range strings.Split(natsURL, ",") {
-		server = strings.TrimSpace(server)
-		if server == "" {
-			continue
-		}
-		if !strings.Contains(server, "://") {
-			server = "nats://" + server
-		}
-		endpoint, err := url.Parse(server)
-		if err != nil || endpoint.Hostname() == "" {
-			t.Fatal("LEGION_E2E_NATS_URL must give an explicit broker host for the two-tree rig")
-		}
-	}
-	return natsURL
-}
-
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
 	t.Helper()
-	natsURL := lateCompletionNATSURL(t, inputs)
 	omp := os.Getenv(liveOmpPathEnv)
 	if omp == "" {
 		if backend != runtime.BackendClaude {
@@ -248,9 +225,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	var proof liveProof
 	if inputs != nil {
-		proof = newLiveProofWith(t, natsURL, true, false)
-		readRateLaneAt(t, natsURL)
-	} else if backend == runtime.BackendClaude && natsURL == "" {
+		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
+	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
 			if err := os.MkdirAll(evidence, 0o700); err != nil {
@@ -269,6 +245,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
 	if inputs == nil {
+		if err := sqlcheck.Load(t.Context(), proof.st.Pool()); err != nil {
+			t.Fatalf("load the current SQL fences before booting the retained database: %v", err)
+		}
 		st, dsn := storeOfTheReleaseBefore(t)
 		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
@@ -334,11 +313,16 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.legion = buildProofLegion(t, root, work)
 	}
 	r.profile = "legion-late-completion-" + strings.ToLower(r.cfg.Project)
-	if homeRoot == "" {
-		r.home = filepath.Join(work, "omp-home")
-		installProofPlugins(t, root, work, r.home, r.profile, omp)
-	} else {
+	r.home = filepath.Join(work, "omp-home")
+	if homeRoot != "" {
 		r.home = filepath.Join(homeRoot, r.profile)
+	} else {
+		t.Cleanup(func() { takeDownOmpHome(t, r.home) })
+	}
+	if inputs != nil && r.initialTwoTreeServer().Commit != inputs.Client.Commit {
+		// Each release gets a profile with its own plugins, and nothing starts Oh My Pi in this one.
+		makeProofHome(t, r.home, omp)
+	} else {
 		packProofPlugins(t, root, work, r.home, r.profile, omp)
 	}
 	if backend == runtime.BackendClaude {
@@ -570,6 +554,54 @@ func (r *lateCompletionLive) testFacts() report.Facts {
 
 func (r *lateCompletionLive) testing() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass", "report": r.report("test")}
+}
+
+const handoffReportMarker = "Task report identity: "
+
+type handoffReportIdentity struct {
+	Run          string `json:"run"`
+	Launch       int    `json:"launch"`
+	BindingID    string `json:"binding_id"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Phase        string `json:"phase"`
+	Branch       string `json:"branch,omitempty"`
+}
+
+func taskReportIdentity(t *testing.T, task string) (*handoffReportIdentity, string) {
+	t.Helper()
+	var binding *handoffReportIdentity
+	var carried string
+	for line := range strings.SplitSeq(task, "\n") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), handoffReportMarker); ok {
+			if binding != nil {
+				t.Fatal("one task contained multiple report identities")
+			}
+			var got handoffReportIdentity
+			if err := json.Unmarshal([]byte(text), &got); err != nil || got.Run == "" || got.Launch <= 0 || got.BindingID == "" || got.Phase == "" {
+				t.Fatalf("the delivered task did not carry a complete report identity: %v", err)
+			}
+			binding, carried = &got, text
+		}
+	}
+	return binding, carried
+}
+
+func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
+	t.Helper()
+	binding, carried := taskReportIdentity(t, call.task)
+	if binding != nil {
+		call.input["task_report"] = json.RawMessage(carried)
+	}
+	return binding
+}
+
+func requireHandoffReportInputs(t *testing.T, setup string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if os.Getenv(name) == "" {
+			t.Fatalf("%s is unset; see %s", name, setup)
+		}
+	}
 }
 
 func (r *lateCompletionLive) unimportedClaimIsRefused() {
@@ -1241,7 +1273,9 @@ type paneCall struct {
 	search  string
 	refused chan string
 	held    chan struct{}
+	again   bool
 	release func()
+	reach   func()
 	reached chan struct{}
 	task    string
 	result  chan toolResult
@@ -1278,9 +1312,10 @@ func (c *paneCall) then(input map[string]any, held bool) *paneCall {
 
 func (s *completionStandin) newCall(marker string, input map[string]any, held bool) *paneCall {
 	s.calls++
+	reached := make(chan struct{})
 	call := &paneCall{
 		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, s.calls),
-		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1), refused: make(chan string, 1),
+		release: func() {}, reach: sync.OnceFunc(func() { close(reached) }), reached: reached, result: make(chan toolResult, 1), refused: make(chan string, 1),
 	}
 	if held {
 		hold := make(chan struct{})
@@ -1299,7 +1334,7 @@ func (s *completionStandin) goOn(call *paneCall) *paneCall {
 	}
 	next.tool, next.task = call.tool, call.task
 	s.made = append(s.made, next)
-	close(next.reached)
+	next.reach()
 	return next
 }
 
@@ -1399,7 +1434,7 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	if call, deferred := s.callFor(request, turn); call != nil {
-		close(call.reached)
+		call.reach()
 		if deferred != "" {
 			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + deferred})
 			return
@@ -1417,6 +1452,11 @@ func (s *completionStandin) makeCall(w http.ResponseWriter, req *http.Request, c
 		case <-req.Context().Done():
 			return
 		}
+	}
+	if call.again {
+		s.mu.Lock()
+		s.armed = slices.DeleteFunc(s.armed, func(armed *paneCall) bool { return armed == call })
+		s.mu.Unlock()
 	}
 	streamAnthropicToolUse(w, s.name, call.id, call.tool, call.input)
 }
@@ -1482,9 +1522,13 @@ func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock
 				return nil, ""
 			}
 		}
-		s.armed = slices.Delete(s.armed, i, i+1)
-		s.made = append(s.made, call)
-		call.task = text
+		if !call.again {
+			s.armed = slices.Delete(s.armed, i, i+1)
+		}
+		if !slices.Contains(s.made, call) {
+			s.made = append(s.made, call)
+			call.task = text
+		}
 		if at >= 0 {
 			call.tool = request.Tools[at].Name
 		} else {

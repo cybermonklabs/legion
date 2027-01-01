@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,8 +83,8 @@ func (w *armsWorld) search(t *testing.T, target string) string {
 
 func (w *armsWorld) inline(t *testing.T, target string) string {
 	t.Helper()
-	w.served.MeaningArmsInline = true
-	defer func() { w.served.MeaningArmsInline = false }()
+	w.served.Hooks.MeaningArmsInline = true
+	defer func() { w.served.Hooks.MeaningArmsInline = false }()
 	return w.search(t, target)
 }
 
@@ -100,8 +103,8 @@ func (w *armsWorld) warmPool(t *testing.T) {
 func (w *armsWorld) beside(t *testing.T, target string) string {
 	t.Helper()
 	w.warmPool(t)
-	w.served.MeaningConn0OffShared = true
-	defer func() { w.served.MeaningConn0OffShared = false }()
+	w.served.Hooks.MeaningConn0OffShared = true
+	defer func() { w.served.Hooks.MeaningConn0OffShared = false }()
 	return w.search(t, target)
 }
 
@@ -141,7 +144,7 @@ func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	w.growProject(t, large, 25)
 	w.embedder.Vectors["reef sounding"] = apitest.AngledVector(0.7, 6)
 	graphs(t, w.database)
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
+	searchkit.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
@@ -213,7 +216,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				t.Fatalf("before the hide %s answered %s, without the document %s, so the hide changes nothing", target, before, w.document)
 			}
 			var hides int
-			w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+			w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 				hides++
 				if _, err := w.database.Pool.Exec(context.Background(),
 					`delete from meaning_vectors where project_key = 'PRAC' and kind = 'document_block' and owner_id = $1`, w.document); err != nil {
@@ -225,7 +228,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				return snapshot, settings
 			}
 			beside := w.beside(t, target)
-			w.served.BeforeMeaningArmsOpen = nil
+			w.served.Hooks.BeforeMeaningArmsOpen = nil
 			if hides != 1 {
 				t.Fatalf("the hide ran %d times, want once", hides)
 			}
@@ -250,7 +253,7 @@ func exportedSnapshot(t *testing.T, database *store.Store) (snapshot string) {
 		return ""
 	}
 	testcleanup.Add(t, func() { _ = exporter.Rollback(context.Background()) })
-	if err := exporter.QueryRow(context.Background(), core.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
+	if err := exporter.QueryRow(context.Background(), searchkit.MeaningArmsExportSQLForTest).Scan(&snapshot); err != nil {
 		t.Errorf("export a snapshot: %v", err)
 	}
 	return snapshot
@@ -322,8 +325,7 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 		if _, err := tx.Exec(ctx, failing); err == nil {
 			t.Fatalf("%s ran, so it fails nothing", failing)
 		}
-		var pgErr *pgconn.PgError
-		if _, err := tx.Exec(ctx, "select 1"); !errors.As(err, &pgErr) || pgErr.Code != "25P02" {
+		if _, err := tx.Exec(ctx, "select 1"); !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) {
 			t.Errorf("after the failed export the transaction's next statement answered %v, want SQLSTATE 25P02", err)
 		}
 	})
@@ -335,15 +337,15 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 // and does not wait, which returns before the helper ends.
 func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	t.Parallel()
-	waits := func(stop func(*core.MeaningQueueForTest)) (waited bool, err error) {
+	waits := func(stop func(*searchkit.MeaningQueueForTest)) (waited bool, err error) {
 		synctest.Test(t, func(t *testing.T) {
-			q := &core.MeaningQueueForTest{}
-			(*core.MeaningQueueChangedForTest(q)) = sync.NewCond(core.MeaningQueueMuForTest(q))
+			q := &searchkit.MeaningQueueForTest{}
+			(*searchkit.MeaningQueueChangedForTest(q)) = sync.NewCond(searchkit.MeaningQueueMuForTest(q))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			(*core.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
+			(*searchkit.MeaningQueueCancelsForTest(q)) = []context.CancelFunc{cancel}
 			done, returned := make(chan struct{}), make(chan struct{})
-			core.MeaningQueueWaitForTest(q).Go(func() {
+			searchkit.MeaningQueueWaitForTest(q).Go(func() {
 				<-ctx.Done()
 				<-done
 			})
@@ -369,11 +371,11 @@ func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 		})
 		return waited, err
 	}
-	if waited, err := waits(core.MeaningQueueStopForTest); !waited || err != nil {
+	if waited, err := waits(searchkit.MeaningQueueStopForTest); !waited || err != nil {
 		t.Errorf("stop waited for the helper %t (%v), want it to return only once the helper ended", waited, err)
 	}
-	if waited, _ := waits(func(q *core.MeaningQueueForTest) {
-		for _, cancel := range *core.MeaningQueueCancelsForTest(q) {
+	if waited, _ := waits(func(q *searchkit.MeaningQueueForTest) {
+		for _, cancel := range *searchkit.MeaningQueueCancelsForTest(q) {
 			cancel()
 		}
 	}); waited {
@@ -409,32 +411,32 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	apitest.SeedExec(t, database, "the dropped items' projects", `insert into projects (key, name, default_assignee)
 		select 'DROP' || lpad(n::text, 6, '0'), 'Dropped ' || n, 'alice' from generate_series(0, 12) n`)
 	fake := clocktest.New(time.Now())
-	parameters := core.SearchParameters{Text: "cold queue", Limit: core.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
-	q := core.ServerNewMeaningQueueForTest(served.Server, parameters, []*core.MeaningVectorArmKindForTest{core.MeaningVectorIssueArmForTest, core.MeaningVectorAskArmForTest, core.MeaningVectorMessageArmForTest},
-		nil, fake.Now().Add(time.Minute), "", nil)
-	(*core.MeaningQueueColdSpentForTest(q)) = core.MeaningColdBudgetForTest
+	parameters := searchkit.SearchParameters{Text: "cold queue", Limit: searchkit.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
+	q := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{searchkit.MeaningVectorIssueArmForTest, searchkit.MeaningVectorAskArmForTest, searchkit.MeaningVectorMessageArmForTest},
+		nil, fake.Now().Add(time.Minute), "")
+	(*searchkit.MeaningQueueColdSpentForTest(q)) = searchkit.MeaningColdBudgetForTest
 	refusing := refusingMeaningTx{err: errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
 	for index := range 13 {
-		arm := core.MeaningQueueArmsFieldForTest(q)[index%len(core.MeaningQueueArmsFieldForTest(q))]
+		arm := searchkit.MeaningQueueArmsFieldForTest(q)[index%len(searchkit.MeaningQueueArmsFieldForTest(q))]
 		project := fmt.Sprintf("DROP%06d", index)
-		dropped = append(dropped, [2]string{core.MeaningVectorArmKindKindForTest(arm), project})
-		item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: core.MeaningWalkItemForTest, Arm: arm, Project: project, Cold: true})
-		answer, err := core.MeaningQueueRunItemForTest(q, t.Context(), refusing, core.NewMeaningConnStateForTest(core.MeaningConnStateFieldsForTest{Role: core.MeaningConn0ForTest}), item)
-		(*core.MeaningQueueRunningForTest(q))++
-		if stop := core.MeaningQueueSettleForTest(q, t.Context(), core.MeaningConn0ForTest, item, answer, err); stop {
+		dropped = append(dropped, [2]string{searchkit.MeaningVectorArmKindKindForTest(arm), project})
+		item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: searchkit.MeaningWalkItemForTest, Arm: arm, Project: project, Cold: true})
+		answer, err := searchkit.MeaningQueueRunItemForTest(q, t.Context(), refusing, searchkit.NewMeaningConnStateForTest(core.MeaningConnStateFieldsForTest{Role: searchkit.MeaningConn0ForTest}), item)
+		(*searchkit.MeaningQueueRunningForTest(q))++
+		if stop := searchkit.MeaningQueueSettleForTest(q, t.Context(), searchkit.MeaningConn0ForTest, item, answer, err); stop {
 			t.Fatalf("dropping cold item %v ended the queue: %v", dropped[index], err)
 		}
 	}
-	trace := core.NewSearchTrace()
-	core.SearchTraceTakeForTest(trace, directSearchOrigin(), parameters)
-	core.MeaningQueueRecordColdDropsForTest(q, trace)
-	core.SearchTraceNoteDegradedForTest(trace, "meaning_partial", "graph_cold")
-	core.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: "meaning_partial"}, nil)
+	trace := searchkit.NewSearchTrace()
+	searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), parameters)
+	searchkit.MeaningQueueRecordColdDropsForTest(q, trace)
+	searchkit.SearchTraceNoteDegradedForTest(trace, "meaning_partial", "graph_cold")
+	searchkit.SearchTraceSettleForTest(trace, t.Context(), displaymodel.SearchResponse{Degraded: "meaning_partial"}, nil)
 	api.ServerStoreSearchRecordForTest(served, t.Context(), trace)
 	api.ServerDetachedForTest(served).Wait()
-	record := searchRecordThroughAPI(t, handler, core.SearchTraceIdForTest(trace))
-	at := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepColdDroppedForTest })
+	record := searchRecordThroughAPI(t, handler, searchkit.SearchTraceIdForTest(trace))
+	at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
 	if at < 0 || record.Steps[at].Dropped == nil {
 		t.Fatalf("the record contains no cold-budget drops: %+v", record.Steps)
 	}
@@ -452,7 +454,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 		}
 		seen[pair] = true
 	}
-	stored := oneSearchRecord(t, database, "id = $1::uuid", core.SearchTraceIdForTest(trace))
+	stored := oneSearchRecord(t, database, "id = $1::uuid", searchkit.SearchTraceIdForTest(trace))
 	if len(stored.ResultIDs) != 0 {
 		t.Errorf("a queue of dropped slices recorded results %v, want none", stored.ResultIDs)
 	}
@@ -486,13 +488,13 @@ func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 		t.Fatalf("control: conn 0 alone answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
 	}
 	var opened atomic.Int64
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 		opened.Add(1)
 		return snapshot, settings + armsFailOnOpen
 	}
 	w.warmPool(t)
 	answer := w.search(t, target)
-	w.served.BeforeMeaningArmsOpen = nil
+	w.served.Hooks.BeforeMeaningArmsOpen = nil
 	if opened.Load() == 0 {
 		t.Error("the search opened no helper, so no item failed on one")
 	}
@@ -513,13 +515,13 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) { return snapshot, settings + armsSleepOnOpen }
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) { return snapshot, settings + armsSleepOnOpen }
 	w.warmPool(t)
 	started := time.Now()
 	response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
 	took := time.Since(started)
 	api.ServerDetachedForTest(w.served).Wait()
-	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
+	timedOut := response.Code == http.StatusServiceUnavailable && apitest.GateRefusalOf(response).Code == apicode.SearchTimeout.V1Name()
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
 	if !timedOut && !fellBack {
 		t.Errorf("with its helper ended at the bound the search answered %d %.200s, want the keyword fallback or 503 SEARCH_TIMEOUT",
@@ -545,7 +547,7 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
 	api.ServerDetachedForTest(w.served).Wait()
 	testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-	w.served.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
+	w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 		return snapshot, settings + "; set local lock_timeout = 0; select pg_sleep(" + pause + ")"
 	}
 	release := apitest.HoldMeaningStatements(t, w.database)
@@ -556,7 +558,7 @@ func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	took := time.Since(started)
 	release()
 	api.ServerDetachedForTest(w.served).Wait()
-	if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
+	if limit := armsBoundForTest + searchkit.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
 		t.Errorf("the search answered %d in %s, want under %s: each item should end at the search's bound %s",
 			response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 	}
@@ -581,7 +583,7 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PLKD"}})
 			api.ServerDetachedForTest(w.served).Wait()
 			testserver.EndSearchStatementsAt(t, w.served, armsBoundForTest)
-			w.served.MeaningArmsInline = row.inline
+			w.served.Hooks.MeaningArmsInline = row.inline
 			release := apitest.HoldMeaningStatements(t, w.database)
 			defer release()
 			w.warmPool(t)
@@ -590,7 +592,7 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			took := time.Since(started)
 			release()
 			api.ServerDetachedForTest(w.served).Wait()
-			if limit := armsBoundForTest + core.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
+			if limit := armsBoundForTest + searchkit.ServerSearchFallbackAllowanceForTest(w.served.Server) + armsBoundForTest/4; took >= limit {
 				t.Errorf("with embeddings locked the search answered %d in %s, want under %s: the bound %s, the keyword fallback and a margin",
 					response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 			}
@@ -617,10 +619,10 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 			}
 			api.ServerDetachedForTest(w.served).Wait()
 			w.warmPool(t)
-			w.served.MeaningConn0OffShared = true
+			w.served.Hooks.MeaningConn0OffShared = true
 			response := apitest.ServeSearch(w.handler, apitest.SearchAs(target, "alice", ""))
 			api.ServerDetachedForTest(w.served).Wait()
-			w.served.MeaningConn0OffShared = false
+			w.served.Hooks.MeaningConn0OffShared = false
 			if !row.fails {
 				if response.Code != http.StatusOK || armsDegraded(t, response) != "" {
 					t.Errorf("control: with the embedding answering the search answered %d %s, want 200 unmarked", response.Code, response.Body.String())
@@ -648,7 +650,7 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	reference := w.inline(t, target)
 	(*api.ServerDepsForTest(w.served)).Store = apitest.WithShortIdleBound(t, w.database, nil)
 	var held, ended atomic.Bool
-	w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 		if core.MeaningItemSeenConnForTest(&seen) == 0 || held.Swap(true) {
 			return nil
 		}
@@ -679,5 +681,33 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	}
 	if answer != reference {
 		t.Errorf("after the wait the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
+	}
+}
+
+// A cancelled statement ends one item where the item's own share of the time ran out, and the whole search where
+// the search's bound ran out or its caller left.
+func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.T) {
+	t.Parallel()
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for _, row := range []struct {
+		name    string
+		ctx     context.Context
+		timeout time.Duration
+		stops   bool
+	}{
+		{"the item's own share ran out", t.Context(), time.Second, false},
+		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
+		{"the caller left", ended, time.Second, true},
+	} {
+		q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test")
+		(*searchkit.MeaningQueueRunningForTest(q)) = 1
+		item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{
+			Kind: searchkit.MeaningWalkItemForTest, Arm: searchkit.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})
+		answer := searchkit.NewMeaningItemAnswerForTest(searchkit.MeaningItemAnswerFieldsForTest{Timeout: row.timeout, Left: 10 * time.Second, RolledBack: true})
+		if stops := searchkit.MeaningQueueSettleForTest(q, row.ctx, searchkit.MeaningFirstHelperForTest, item, *answer,
+			&pgconn.PgError{Code: pgerrcode.QueryCanceled}); stops != row.stops {
+			t.Errorf("%s: a cancelled statement ends the search %t, want %t", row.name, stops, row.stops)
+		}
 	}
 }

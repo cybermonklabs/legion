@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -22,8 +24,6 @@ type lostSource struct {
 	fromKind, fromID, toKind, toID string
 	marker                         string
 }
-
-const lostItem = "6e000000-0000-4000-8000-00000000000f"
 
 var lostSources = map[string]struct {
 	insert  string
@@ -149,6 +149,7 @@ func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 				t.Parallel()
 				database, classes := openLateLinkStore(t)
 				facts.LetRowsDiffer(t, database.Pool)
+				changeRow(t, database, `delete from graph_tuples`)
 				changeRow(t, database, insertHiddenIssue)
 				if !ruled {
 					stamp, err := classes.stampSQL("graph_tuples")

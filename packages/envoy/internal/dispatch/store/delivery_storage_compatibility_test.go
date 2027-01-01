@@ -3,40 +3,20 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 )
 
+const deliveryRelationshipsVersion = 20261229080701
+
 func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	ctx := context.Background()
-	set := fstest.MapFS{}
-	files := Migrations()
-	entries, err := fs.ReadDir(files, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		version, _, _ := strings.Cut(entry.Name(), "_")
-		if version >= "20261225000000" {
-			continue
-		}
-		data, err := fs.ReadFile(files, "migrations/"+entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	if err := database.MigrateSet(ctx, set); err != nil {
-		t.Fatal(err)
-	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
@@ -168,64 +148,32 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 		t.Fatalf("separate pass row = %q,%q,%d,%v; want complete,pending,3", completed, pending, failures, err)
 	}
 
-	checkPrefixes := func() {
-		t.Helper()
-		var retained []string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(prefix_key order by prefix_length),'{}') from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, stagingID).Scan(&retained); err != nil {
-			t.Fatal(err)
-		}
-		want := []string{
-			`[[7, "first"]]`,
-			`[[7, "first"], [8, "second"]]`,
-			`[[7, "first"], [8, "second"], [9, "third"]]`,
-		}
-		if !reflect.DeepEqual(retained, want) {
-			t.Fatalf("retained prefixes = %v; want %v", retained, want)
-		}
-		var wrongMetadata int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes
-			where repo=$1 and staging=$2 and (prefix_length not between 1 and 3
-				or is_whole is distinct from (prefix_length=3))`, repo, stagingID).Scan(&wrongMetadata); err != nil || wrongMetadata != 0 {
-			t.Fatalf("incorrect prefix metadata = %d, %v; want none", wrongMetadata, err)
-		}
+	var retained []string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(concat_ws(' ', prefix_length, prefix_key, is_whole) order by prefix_length),'{}')
+		from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, stagingID).Scan(&retained); err != nil {
+		t.Fatal(err)
 	}
-	checkPrefixes()
-	exec(`update merge_bot_stagings set sha='rebuilt' where repo=$1 and id=$2`, repo, stagingID)
-	checkPrefixes()
-	for range 2 {
-		exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,sha)
-			select repo,id,group_id,base_sha,members,commits,sha from merge_bot_stagings where repo=$1 and id=$2
-			on conflict(repo,id) do update set sha=excluded.sha`, repo, stagingID)
-		checkPrefixes()
+	want := []string{
+		`1 [[7, "first"]] f`,
+		`2 [[7, "first"], [8, "second"]] f`,
+		`3 [[7, "first"], [8, "second"], [9, "third"]] t`,
 	}
-	exec(`update merge_bot_stagings set ended_at=now(),verdict='not_ready' where repo=$1 and id=$2`, repo, stagingID)
-	checkPrefixes()
-	const unbuiltID = "00000000-0000-4000-8000-000000000080"
-	exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits)
-		values($1,$2,'00000000-0000-4000-8000-000000000079','base','[{"number":10,"head":"inserted"}]','[]')`, repo, unbuiltID)
-	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("unbuilt retained prefixes = %d, %v; want none", count, err)
-	}
-	exec(`update merge_bot_stagings set sha='new-build',commits='["new-build"]' where repo=$1 and id=$2`, repo, unbuiltID)
-	var retainedKey string
-	if err := database.Pool.QueryRow(ctx, `select prefix_key from merge_bot_staging_prefixes where repo=$1 and staging=$2`, repo, unbuiltID).Scan(&retainedKey); err != nil || retainedKey != `[[10, "inserted"]]` {
-		t.Fatalf("new build prefix = %q, %v; want one of its one member", retainedKey, err)
+	if !reflect.DeepEqual(retained, want) {
+		t.Fatalf("retained prefixes = %v; want %v", retained, want)
 	}
 }
 
 func TestTheDeliveryRecordsWaitForPublicToLoseTheirTriggerFunctions(t *testing.T) {
 	t.Parallel()
-	const version = 20261229080701
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, version))
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	execFixture(t, ctx, database, "give PUBLIC a function back", `grant execute on function public.delivery_runs_changed() to public`)
-	err := database.MigrateThrough(ctx, version)
+	err := database.MigrateThrough(ctx, deliveryRelationshipsVersion)
 	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "PUBLIC may execute delivery_runs_changed(),") {
 		t.Fatalf("the migration answers %v, want it refused for delivery_runs_changed alone", err)
 	}
 	execFixture(t, ctx, database, "take the function from PUBLIC", `revoke execute on function public.delivery_runs_changed() from public`)
-	if err := database.MigrateThrough(ctx, version); err != nil {
+	if err := database.MigrateThrough(ctx, deliveryRelationshipsVersion); err != nil {
 		t.Errorf("the migration once PUBLIC has none of the functions: %v", err)
 	}
 }

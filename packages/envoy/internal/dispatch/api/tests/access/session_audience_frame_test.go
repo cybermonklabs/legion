@@ -3,7 +3,6 @@
 package access_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -12,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,60 +191,19 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		t.Fatalf("the intent before its first relay is %+v, want pending and untried", intent)
 	}
 	fake := clocktest.New(now)
-	callStore, pid := apitest.OneConnectionStoreOn(t, f.Database.Pool.Config())
+	audience := &apitest.StatementHook{SQL: "from public.session_owners tied", Before: func() { fake.Set(created.Add(72*time.Hour + time.Second)) }}
 	deps := f.Deps
-	deps.Store, deps.Clock = callStore, fake
-	relay := testserver.RelayOf(deps)
-	holder, err := f.Database.Pool.Begin(ctx)
+	deps.Clock = fake
+	deps.Store = storetest.Reopened(t, f.Database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = audience })
+	outcome, err := testserver.RelayOf(deps)(ctx, intent, nil, model.Fence{})
 	if err != nil {
-		t.Fatalf("begin the audience query's lock holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table public.session_owners in access exclusive mode`); err != nil {
-		t.Fatalf("hold the actual receiving-session audience query: %v", err)
-	}
-	type relayResult struct {
-		outcome model.IntentOutcome
-		err     error
-	}
-	answered := make(chan relayResult, 1)
-	done := make(chan struct{})
-	relayCtx, cancel := context.WithCancel(ctx)
-	testcleanup.Add(t, func() {
-		cancel()
-		_ = holder.Rollback(ctx)
-		testwait.Receive(t, "the audience-held relay to stop", done)
-	})
-	go func() {
-		defer close(done)
-		outcome, err := relay(relayCtx, intent, nil, model.Fence{})
-		answered <- relayResult{outcome: outcome, err: err}
-	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the relay answered %+v, %v before its actual audience query queued behind the lock", answer.outcome, answer.err)
-	}
-	var query string
-	if err := holder.QueryRow(ctx, `
-		select query from pg_stat_activity where datname = current_database() and pid = $1
-	`, pid).Scan(&query); err != nil {
-		t.Fatalf("read the held relay's statement: %v", err)
-	}
-	if !strings.Contains(query, "from public.session_owners tied") {
-		t.Fatalf("the relay waits in %q, want its receiving-session audience query", query)
-	}
-	fake.Set(created.Add(72*time.Hour + time.Second))
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the audience query after the send bound: %v", err)
-	}
-	answer := testwait.Receive(t, "the relay to settle after its audience query crosses the send bound", answered)
-	if answer.err != nil {
-		t.Fatalf("relay the audience-held intent: %v", answer.err)
+		t.Fatalf("relay the intent whose audience read crosses the send bound: %v", err)
 	}
 	if sends := received.Sent(); len(sends) != 0 {
 		t.Errorf("the listener received %d send request(s) after audience preparation crossed the 72-hour bound, want none: %+v", len(sends), sends)
 	}
-	if !answer.outcome.Settled || answer.outcome.State != model.IntentFailed || answer.outcome.Retry {
-		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", answer.outcome)
+	if !outcome.Settled || outcome.State != model.IntentFailed || outcome.Retry {
+		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", outcome)
 	}
 	const pastBound = "not sent: the relay could not send it within 72 hours of its write"
 	stored := testserver.IntentsOf(t, f.Database, replyID)[0]

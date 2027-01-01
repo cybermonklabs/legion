@@ -30,7 +30,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -164,6 +167,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
+			if guestRelease != nil {
+				r.settleRefusedAdoption(ctx, l, err)
+			}
 			return fail("ensure its sandbox", err)
 		}
 	}
@@ -189,6 +195,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
+	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
+		if pod, err = r.apiPod(bounded, s.Name); err != nil {
+			return fail("read its pod, whose launcher no longer answers", err)
+		}
+		if ownedBy(pod, s.UID) && frozen(pod) {
+			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
+				return fail("end its pod, whose launcher no longer answers", err)
+			}
+		}
+	}
 	if spec.WaitForPodRound && !taskPod {
 		pod, err = r.pinnedIssuePod(bounded, s)
 		if err != nil {
@@ -389,16 +405,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		} else {
 			l.kept = &kept
 			physicalRepo := l.spec.Repository
-			if l.spec.KeepIssueVolume && !kept.virtual {
-				if from, named := fetchRepository(pod); named && from != physicalRepo {
-					if !r.renames.Same(from.String(), physicalRepo.String()) {
-						return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-							Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-							Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
-						})
-					}
-					physicalRepo = from
-				}
+			from, named, err := r.checkoutRepository(bounded, s, pod)
+			if err != nil {
+				return fail("read the repository its kept pod was built with", err)
+			}
+			retained := l.spec.KeepIssueVolume && !kept.virtual
+			switch {
+			case named && (strings.EqualFold(from.String(), physicalRepo.String()) || retained && r.renames.Same(from.String(), physicalRepo.String())):
+				physicalRepo = from
+			case named && retained:
+				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+					Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
+				})
 			}
 			if err := l.keepWorkspace(physicalRepo); err != nil {
 				return fail("locate the workspace its kept pod was built with", err)
@@ -494,6 +513,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		switch {
 		case live:
+			if kind == roundReplacement {
+				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
+					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
+						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+						Reason: "the eviction of the update round's pod did not land: " + err.Error(),
+					})
+				}
+			}
 			suspended, err := r.suspendDisplacing(bounded, s, pod, kind)
 			if err != nil {
 				return fail("suspend its sandbox", err)
@@ -510,7 +537,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		old, err := r.awaitPodGone(bounded, s, replacement == "")
 		if err != nil {
-			return fail("wait out its previous pod", err)
+			return fail("wait out its previous pod", r.podFailed(ctx, s, spec.Claim, "", err))
 		}
 		if replacement != "" {
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
@@ -562,6 +589,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
+			err = r.podFailed(ctx, running, spec.Claim, "", err)
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
 			return fail("wait for its new pod", err)
 		}
@@ -577,11 +605,19 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s)
 	if err != nil {
-		return fail("wait for its role launcher", err)
+		if !podServes(r.storedPod(s.Name)) {
+			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
+		}
+		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))
 	}
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
+			if cause = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, cause); errors.Is(cause, runtime.ErrPodFailed) {
+				return fail("wait for its role launcher", cause)
+			}
+		}
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
@@ -594,7 +630,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
+		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -630,6 +667,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	)
 	if err != nil {
 		return fail("serve the shared public leak check", err)
+	}
+	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
+		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+		if task.Revision != "" {
+			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+		}
+		return fail("prepare its assigned worktree", err)
 	}
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
@@ -678,10 +722,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
+	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
+		dir, err := workspace.TaskDir(l.workspace, task.Name)
+		if err != nil {
+			return fail("locate its assigned worktree", err)
+		}
+		command.Agent.Directory = dir
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
 	if err := r.launchers.CheckAgentRun(spec.Claim, session, command); err != nil {
+		if errors.Is(err, runtime.ErrProgramMissing) {
+			err = errors.Join(supervise.ErrLaunchWaits, err)
+		}
 		return fail("check the launcher's agent program", err)
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
@@ -738,12 +792,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
 		}
+		var refused launcherconn.StartRefusal
+		if spec.TaskWorktree != nil && errors.As(err, &refused) && refused.CheckoutUnavailable {
+			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
+		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}
-	if len(l.codexArms.notCarried) > 0 {
+	if len(l.codexArms.NotCarried) > 0 {
 		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
-			"leftOut", l.codexArms.leftOut, "notCarried", l.codexArms.notCarried)
+			"leftOut", l.codexArms.LeftOut, "notCarried", l.codexArms.NotCarried)
 	} else if l.kept != nil && len(l.kept.leftOut) > 0 {
 		r.log.Warn("sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced",
 			"issue", spec.Issue, "role", spec.Role, "generation", spec.Generation, "pod", pod.UID,
@@ -931,7 +989,7 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 		tell(entry)
 	}
 	for _, variant := range l.spec.Variants {
-		field, whole := armOverlaysField(variant), true
+		field, whole := rolestart.ArmOverlaysField(variant), true
 		for _, file := range variant.ConfigFiles {
 			whole = tell(overlayEntry{source: field, file: file, inRecord: state == overlaysRecorded && slices.Contains(arms, file)}) && whole
 		}
@@ -946,13 +1004,6 @@ func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []
 			leave(entry, overlayNotRecorded)
 		}
 	}
-}
-
-func armOverlaysField(variant runtime.Variant) string {
-	if variant.MemoryBlock {
-		return memoryOverlayField
-	}
-	return variant.ConfigFilesField
 }
 
 func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
@@ -1037,7 +1088,18 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.Stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
+	awaiting, endAwait := context.WithCancel(stopping)
+	defer endAwait()
+	if closed := r.launchersClosed; closed != nil {
+		go func() {
+			select {
+			case <-closed:
+				endAwait()
+			case <-awaiting.Done():
+			}
+		}()
+	}
+	if err := r.launchers.StopAwaiting(awaiting, stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
@@ -1145,7 +1207,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	ended := false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
-	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
+	err := r.awaitChange(ctx, backstop, what, true, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
 		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			return false, nil
@@ -1160,6 +1222,9 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		}
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
+		}
+		if frozen(view.pod) {
+			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
@@ -1240,6 +1305,9 @@ func (r *Runtime) suspendFailedLaunch(ctx context.Context, token claim.Token, s 
 }
 
 func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error) {
+	if err := r.refuseLeftTree(ctx, l); err != nil {
+		return nil, err
+	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
 	var refused error
 	var refusedAt string
@@ -1265,7 +1333,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			// An adopted warm pod that is gone is not made again under its name: the launch's
 			// next try names the issue's own Sandbox (sandboxOf), which it makes.
 			if strings.HasPrefix(l.name, poolNamePrefix) {
-				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
+				return nil, adoptedGuestGone(l.name)
 			}
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
@@ -1306,6 +1374,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if err != nil {
 			return nil, err
 		}
+		if strings.HasPrefix(l.name, poolNamePrefix) && s.Labels[labelIssue] != labelValue(l.spec.Issue) {
+			return nil, adoptedGuestGone(l.name)
+		}
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
@@ -1321,19 +1392,46 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				return s, nil
 			}
 			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
-			// patch of the tree label alone that ends no pod: no tree's role ran there before.
+			// patch of the tree label alone that ends no pod: no tree's role ran there before. A
+			// warm pod that refuses that label holds no data of the issue, so it is deleted rather
+			// than tried again by each launch.
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
-				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})
+				labelled, err := r.patch(ctx, s, treeLabelOps(s, l.spec.Tree)...)
+				if err == nil {
+					return labelled, nil
+				}
+				if !patchRefused(err) {
+					return nil, fmt.Errorf("label the warm pod %s the issue adopted for tree %s: %w", l.name, tree, err)
+				}
+				refusal := fmt.Errorf("the warm pod %s the issue adopted refused its label for tree %s: %w", l.name, tree, err)
+				if err := r.deleteSandbox(ctx, u); err != nil {
+					return nil, fmt.Errorf("%w; deleting it failed: %w", refusal, err)
+				}
+				r.forgetAdoption(labelValue(l.spec.Issue), s.UID)
+				r.log.Info("sandbox runtime: deleted a warm pod its issue adopted that refused its tree label",
+					"sandbox", l.name, "uid", s.UID, "issue", l.spec.Issue, "tree", tree, "err", err)
+				return nil, fmt.Errorf("%w; it is deleted, and the next try takes another warm pod or makes the issue's own Sandbox", refusal)
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)
 			}
-			ops := []jsonPatchOp{
-				{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
-				{Op: "add", Path: labelPatchPath(labelTree), Value: tree},
+			ops := treeLabelOps(s, l.spec.Tree)
+			home, held, _, err := r.sandboxHome(ctx, l.spec.Issue, s.Labels[labelTree])
+			if err != nil {
+				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 			}
-			if s.mode() != modeSuspended {
+			if home != "" && home != l.spec.Tree {
+				return nil, r.launchOfLeftTree(ctx, l, home)
+			}
+			// A role of the issue that still runs in the tree on the label holds the Sandbox: the launch waits, and
+			// a later read relabels it and keeps its pod once that role has stopped. Only a Sandbox with no home
+			// ends its pod here.
+			if home == l.spec.Tree && held != "" && s.mode() != modeSuspended {
+				return nil, fmt.Errorf("%w: sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree], tree, held)
+			}
+			endsPod := s.mode() != modeSuspended && home != l.spec.Tree
+			if endsPod {
 				if l.spec.WaitForPodRound {
 					pod, err := r.pinnedIssuePod(ctx, s)
 					if err != nil {
@@ -1402,6 +1500,35 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			return nil, err
 		}
 	}
+}
+
+func (r *Runtime) refuseLeftTree(ctx context.Context, l launch) error {
+	if _, controller := l.kind.(controllerPod); controller {
+		return nil
+	}
+	home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+	if err != nil {
+		return fmt.Errorf("sandbox %s for tree %s: %w", l.name, l.spec.Tree, err)
+	}
+	if home == "" || home == l.spec.Tree {
+		return nil
+	}
+	return r.launchOfLeftTree(ctx, l, home)
+}
+
+func (r *Runtime) launchOfLeftTree(ctx context.Context, l launch, home string) error {
+	if home == l.spec.Issue {
+		live, err := r.store.TreeLive(ctx, r.project, home)
+		if err != nil {
+			return fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, home, err)
+		}
+		if !live {
+			return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue waits to enter; a launch of tree %s waits until that wait ends",
+				runtime.ErrPreviousTreeInUse, l.name, home, l.spec.Tree)
+		}
+	}
+	return fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is in; a launch of tree %s does not take it back",
+		runtime.ErrLaunchOfLeftTree, l.name, home, l.spec.Tree)
 }
 
 func (l launch) checkIssueVolume(s *sandbox) error {
@@ -2071,10 +2198,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile:      []byte(token),
-			GitHubDefaultKey:       []byte(bundle.Default),
-			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
-			PrepushRepositoriesKey: []byte(r.prepushRepositories),
+			LauncherTokenFile:                 []byte(token),
+			GitHubDefaultKey:                  []byte(bundle.Default),
+			GitHubPairsKey:                    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			earlierPodsPrepushRepositoriesKey: {},
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]
@@ -2301,6 +2428,7 @@ const (
 
 const (
 	endedPodAnnotation    = "legion.dev/ended-pod"
+	frozenPodAnnotation   = "legion.dev/frozen-pod"
 	endedPodEndAnnotation = "legion.dev/ended-pod-end"
 )
 
@@ -2451,6 +2579,17 @@ func (r *Runtime) patch(ctx context.Context, s *sandbox, ops ...jsonPatchOp) (*s
 		return nil, err
 	}
 	return decodeSandbox(u)
+}
+
+func adoptedGuestGone(name string) error {
+	return fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", name)
+}
+
+func treeLabelOps(s *sandbox, tree string) []jsonPatchOp {
+	return []jsonPatchOp{
+		{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
+		{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(tree)},
+	}
 }
 
 func sandboxPatchBody(uid types.UID, ops []jsonPatchOp) ([]byte, error) {

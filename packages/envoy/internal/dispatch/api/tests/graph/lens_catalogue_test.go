@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"reflect"
@@ -15,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -29,8 +31,9 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	ctx := context.Background()
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
-	read, _ := testserver.ReadBlockSchemaRoute(t, handler)
-	for _, kind := range read.LensKinds {
+	schemaBefore := testserver.ReadBlockSchemaRoute(t, handler)
+	read := testserver.ReadLensKindsRoute(t, handler)
+	for _, kind := range read {
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
 		}
@@ -53,14 +56,14 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("commit the add: %v", err)
 	}
 
-	again, _ := testserver.ReadBlockSchemaRoute(t, handler)
+	again := testserver.ReadLensKindsRoute(t, handler)
 	found := false
-	for _, kind := range again.LensKinds {
+	for _, kind := range again {
 		if kind.ID != added.ID {
 			continue
 		}
 		found = true
-		want := core.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
+		want := graphkit.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
 		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}
@@ -68,8 +71,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if !found {
 		t.Fatalf("the catalogue read after the add answers no %s: the read holds a copy of the catalogue", added.ID)
 	}
-	if len(again.LensKinds) != len(read.LensKinds)+1 {
-		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
+	if len(again) != len(read)+1 {
+		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again), len(read)+1)
 	}
 
 	lens := uuid.NewString()
@@ -80,11 +83,11 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("begin the lens: %v", err)
 	}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+		Type: graphstore.TypeLens, ID: lens,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent,
 	}}, []graphstore.Tuple{{
-		FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.TupleHasKind,
+		FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.LinkHasKind,
 		ToKind: graphstore.KindLensKind, ToID: added.ID,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
@@ -124,7 +127,7 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	issue := apitest.CreateInteractionIssue(t, handler, "LKC", "Lens kind catalogue", "A paragraph a lens stands on.\n")
 	lensesBefore, _ := stored()
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": "dispatch://" + issue.Key + "/spec", "kind": unknown,
 	}, "alice")
 	t.Logf("a lens of the kind %s: status=%d body=%s", unknown, refused.Code, refused.Body.String())
@@ -134,15 +137,15 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	if refused.Code != http.StatusBadRequest {
 		t.Errorf("a lens of the kind %s answers status=%d body=%s, want 400 INVALID_POINTER", unknown, refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.V1Name() || !strings.Contains(refusal.Error, unknown) {
-		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.V1Name())
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.Name() || !strings.Contains(refusal.Error, unknown) {
+		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.Name())
 	}
 
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {
 		t.Errorf("the store's block schema version is %d after the add, want %d as before it", versionAfter, versionBefore)
 	}
-	if again.Version != read.Version {
-		t.Errorf("the route answers block schema version %d after the add, want %d as before it", again.Version, read.Version)
+	if schemaAfter := testserver.ReadBlockSchemaRoute(t, handler); !bytes.Equal(schemaAfter, schemaBefore) {
+		t.Errorf("the block schema route answers another schema after the add:\n%s\nwant it as before the add:\n%s", schemaAfter, schemaBefore)
 	}
 }
 

@@ -128,24 +128,22 @@ func TestADaemonThatHoldsNoStoreYetRefusesAnEndSoTheLauncherKeepsIt(t *testing.T
 	}
 }
 
-func TestATurnEndFromAnEarlierPodIsNotSavedAndCannotResetTheCurrentPodsNotices(t *testing.T) {
+func TestATurnEndFromAnEarlierPodIsNotSaved(t *testing.T) {
 	t.Parallel()
 	recorder := &endRecorder{}
 	runs, token := turnEndRuns(t, recorder, time.Now())
-	shortened := 0
-	runs.tellAgain(func(claim.Token) { shortened++ })
 	ended := turnEnd(7, "ses-7", "replayed-turn", 1)
 	if err := runs.TurnEnded(t.Context(), token, "earlier-pod", ended); err == nil {
 		t.Error("the earlier pod's turn end was accepted")
 	}
-	if got := recorder.ends(); len(got) != 0 || shortened != 0 {
-		t.Fatalf("the earlier pod saved %+v and shortened %d notices, want neither", got, shortened)
+	if got := recorder.ends(); len(got) != 0 {
+		t.Fatalf("the earlier pod saved %+v, want nothing", got)
 	}
 	if err := runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
 		t.Fatalf("the current pod could not replay its earlier generation: %v", err)
 	}
-	if got := recorder.ends(); len(got) != 1 || shortened != 1 {
-		t.Fatalf("the current pod saved %+v and shortened %d notices, want one of each", got, shortened)
+	if got := recorder.ends(); len(got) != 1 {
+		t.Fatalf("the current pod saved %+v, want one end", got)
 	}
 }
 
@@ -153,7 +151,7 @@ func TestATurnEndOfAnAgentThatIsGoneIsSaved(t *testing.T) {
 	t.Parallel()
 	recorder := &endRecorder{}
 	runs, token := turnEndRuns(t, recorder, time.Now())
-	runs.Forgot(token)
+	runs.Forgot(token, false)
 	if err := runs.TurnEnded(t.Context(), token, "pod-8", turnEnd(8, "ses-8", "last-turn", 1)); err != nil {
 		t.Fatalf("the agent died before its launcher could tell the end of its turn, and no run of it comes any more: %v", err)
 	}

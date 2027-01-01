@@ -20,6 +20,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",

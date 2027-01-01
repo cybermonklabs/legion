@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -30,6 +31,14 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		return 0, "", false, false
 	}
 	c := m.Claim()
+	if c.Issue != "" {
+		if _, err := s.letPodTriesGoOn(r.Context(), c.Issue, by); err != nil {
+			s.logRequestFailure(r, err, "api: let the tries to start the pod of a retried agent's issue go on", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not let the tries to start the pod of %s go on before the retry of %s: %v", c.Issue, token, err))
+			return 0, "", false, false
+		}
+	}
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
 		launch, issues, taskHeld, err := s.taskHeldRetry(r, c)
@@ -150,7 +159,7 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	}
 	for _, wait := range snapshot.TaskWaits() {
 		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
-			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, saved.TaskWaitProof()); err != nil {
+			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof()}); err != nil {
 				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
 			}
 		}

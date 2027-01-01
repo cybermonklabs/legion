@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-const openSocketsEnv = "LEGION_LAUNCHER_TEST_OPEN_SOCKETS"
+const (
+	openSocketsEnv = "LEGION_LAUNCHER_TEST_OPEN_SOCKETS"
+	openFilesEnv   = "LEGION_LAUNCHER_TEST_OPEN_FILES"
+)
 
 func init() { mainHelpers[openSocketsEnv] = openSockets }
 
@@ -31,6 +35,9 @@ func openSockets() {
 			}
 			return nil
 		})
+	}
+	if dir := os.Getenv(openFilesEnv); dir != "" {
+		fmt.Printf("%s %s\n", filepath.Base(dir), openFiles(dir))
 	}
 }
 
@@ -44,6 +51,28 @@ func openSocket(path string) string {
 	}
 	_ = conn.Close()
 	return "opened"
+}
+
+// openFiles opens each file that dir, a /proc/<pid>/fd directory, lists. It answers "opened" when one
+// opens, "refused" when dir cannot be listed or no file in it opens, and "unknown" when dir lists no
+// file, so that an empty list is not read as a refusal. Each open is read-only and nonblocking and
+// takes no controlling terminal, so that a pipe or a terminal in the list cannot hold the probe.
+func openFiles(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "refused"
+	}
+	if len(entries) == 0 {
+		return "unknown"
+	}
+	for _, entry := range entries {
+		file, err := os.OpenFile(filepath.Join(dir, entry.Name()), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+		if err == nil {
+			_ = file.Close()
+			return "opened"
+		}
+	}
+	return "refused"
 }
 
 func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
@@ -68,7 +97,7 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 			settings, _, err := r.m.agentSettings(shimwire.LauncherStart{Generation: 5, Agent: &shimwire.LauncherAgentOrder{
 				Program: shimwire.AgentProgramClaudeCode, Role: r.role,
 				RoleTextFile: filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md"),
-			}}, []string{"XDG_STATE_HOME=" + state}, dir)
+			}}, []string{"XDG_STATE_HOME=" + state}, dir, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,13 +127,15 @@ func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 				r.cover.FixedRoot, r.cover.RolesDir, state,
 				settings.Clients,
 				fmt.Sprintf("/proc/%d/root%s", os.Getpid(), settings.Clients),
-				fmt.Sprintf("/proc/%d/fd", os.Getpid()),
 			}
+			files := fmt.Sprintf("/proc/%d/fd", os.Getpid())
 			ctx, cancel := context.WithTimeout(t.Context(), waitBound(t))
 			defer cancel()
 			active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}), agentSpawned: make(chan struct{})}
 			process, err := (&agentHost{m: r.m, generation: 5, active: active}).Start(ctx, agentrun.Command{
-				Argv:        []string{"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), self},
+				Argv: []string{
+					"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), openFilesEnv + "=" + files, self,
+				},
 				Environment: os.Environ(),
 			})
 			if err != nil {

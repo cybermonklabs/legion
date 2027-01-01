@@ -170,7 +170,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 		if hidden {
 			return f.HiddenSession, true
 		}
-		return "session-of-nobody-0001", true
+		return "session-beside-the-walk", true
 	case "person":
 		return "alice", true
 	case "phase":
@@ -309,6 +309,8 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 	switch option {
 	case "person=in", "person=none":
 		return []string{"order=activity"}
+	case "include=text,blocks,task_identities":
+		return []string{"version=1"}
 	case "comparisons=none":
 		return []string{"results=standing"}
 	case "include_issue_open=1":
@@ -319,6 +321,11 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 		return []string{"artifact=" + document}
 	case "keywords_only=true":
 		return []string{"q=" + sightProjectNames[of.Key]}
+	case "within=true":
+		return []string{"kind=prevented_by,part_of"}
+	case "include=asks,pod":
+		session, _ := f.driveValue("session", of)
+		return []string{"ids=" + session}
 	}
 	return nil
 }

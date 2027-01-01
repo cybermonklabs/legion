@@ -1,9 +1,11 @@
-import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
+import { Button, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
+import { NAV_ROWS } from "./nav-look";
 
-const folded = (stored: string | null) => stored === "true";
+const asStored = (text: string | null) => text ?? "";
+const toStore = (text: string) => text;
 
 export interface SectionRead {
   isPending: boolean;
@@ -31,10 +33,10 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, folded, String);
-  const [unstored, setUnstored] = useState<{ closed: boolean; over: boolean }>();
-  if (unstored !== undefined && unstored.over !== stored) setUnstored(undefined);
-  const closed = unstored?.closed ?? stored;
+  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, toStore);
+  const [unstored, setUnstored] = useState<{ closed: boolean; over: string }>();
+  if (unstored !== undefined && (empty || unstored.over !== stored)) setUnstored(undefined);
+  const closed = unstored?.closed ?? stored === "true";
   const local = useRef<HTMLElement>(null);
   const section = region ?? local;
   const [retrying, setRetrying] = useState(false);
@@ -45,7 +47,7 @@ export function NavSection({
 
   function fold(next: boolean) {
     try {
-      store(next);
+      store(String(next));
       setUnstored(undefined);
     } catch {
       setUnstored({ closed: next, over: stored });
@@ -67,11 +69,11 @@ export function NavSection({
     retrying || read.isLoadingError || read.isRefetchError ? (
       <div id={replaces ? controls : undefined}>
         {retrying ? (
-          <p className="text-sm text-text-muted" role="status">
+          <p className="px-2 text-sm text-text-muted" role="status">
             Loading {words}…
           </p>
         ) : (
-          <p className="text-sm text-danger" role="alert">
+          <p className="px-2 text-sm text-danger" role="alert">
             {read.isLoadingError ? "Could not load" : "Could not refresh"} {words}.
           </p>
         )}
@@ -99,10 +101,10 @@ export function NavSection({
         variant="navigation"
         triggerLabel={`${closed ? "Show" : "Hide"} ${label.toLowerCase()}`}
       >
-        <div className={`flex min-w-0 flex-col ${CONTROL_GAP}`} ref={handOn}>
+        <div className={NAV_ROWS} ref={handOn}>
           {notice}
           {replaces ? null : read.isPending ? (
-            <p className="text-sm text-text-muted" id={controls}>
+            <p className="px-2 text-sm text-text-muted" id={controls}>
               Loading {words}…
             </p>
           ) : (

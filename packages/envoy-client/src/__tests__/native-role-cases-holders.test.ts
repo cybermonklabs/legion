@@ -11,13 +11,22 @@ import {
 import {
   epochOf,
   FOURTH_SESSION,
+  forced,
   free,
+  HELD,
   held,
   heldWithOpen,
   holdOf,
   idle,
+  LOST,
+  LOST_TO_B,
+  losses,
+  NAMELESS,
   newBench,
+  OWN_REFUSAL,
+  PENDING,
   runTo,
+  SOFT,
   THIRD_SESSION,
   takeOver,
   told,
@@ -25,28 +34,9 @@ import {
 } from "../../test/native/role-cases";
 
 const HALF_AN_HOUR = 30 * MINUTE;
-const LOST = "reviewer lost to ";
-const LOST_TO_B = `${LOST}${OTHER_SESSION}`;
-const HELD = "reviewer held";
-const PENDING = "reviewer pending";
-const NAMELESS = '{"protocol":1,"result":"refused","reason":"held_by_other"}';
 const SUPERSEDED = '{"protocol":1,"result":"superseded"}';
-const ownRefusal = encodeRoleClaimAnswer({
-  result: "refused",
-  reason: "held_by_other",
-  holder: {
-    session: SESSION,
-    client_instance_id: "process-1",
-    holder_state: "live",
-    last_seen: null,
-    handed_back: false,
-  },
-});
-const SOFT = "claim reviewer soft";
-const forced = (epoch: bigint) => `claim reviewer hard seen ${epoch}`;
 const about = (seconds: readonly number[]) => seconds.map((wait) => expect.closeTo(wait, 0));
 const ofRole = (heard: readonly string[]) => heard.filter((word) => word.startsWith("reviewer"));
-const losses = (heard: readonly string[]) => heard.filter((word) => word.startsWith(LOST));
 
 describe("a look that names this session", () => {
   test("K14, 4: it confirms the hold that the host has claimed again, and the claim without an answer does not go again", async () => {
@@ -321,7 +311,7 @@ describe("a claim that the service has told to wait half an hour", () => {
       await runTo(bench, 29 * MINUTE);
       expect(losses(bench.hears())).toEqual([]);
       await runTo(bench, 31 * MINUTE);
-      expect(bench.asked("claim")).toEqual(["claim reviewer hard", SOFT]);
+      expect(bench.asked("claim")).toEqual([SOFT, SOFT]);
       expect(bench.hears()).toContain(HELD);
     });
   }
@@ -572,7 +562,7 @@ describe("a claim that is answered in this session's own name", () => {
     for (const isWanted of [true, false]) {
       const bench = await held();
       bench.service.loseLeases();
-      bench.service.instead = (verb) => (verb === "claim" ? ownRefusal : undefined);
+      bench.service.instead = (verb) => (verb === "claim" ? OWN_REFUSAL : undefined);
       if (isWanted) bench.program.mail.want(REVIEWER);
       await runTo(bench, 14 * MINUTE);
       expect(bench.hears()).toEqual(["reviewer silent"]);
@@ -722,7 +712,7 @@ describe("a claim by force with an epoch that is over", () => {
     const bench = await idle();
     const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
     free(bench);
-    bench.service.plan("claim", { answer: { raw: ownRefusal } });
+    bench.service.plan("claim", { answer: { raw: OWN_REFUSAL } });
     bench.program.mail.take(REVIEWER, epoch);
     await bench.run(5);
     expect(bench.asked("claim")).toEqual([forced(epoch), SOFT]);
@@ -732,7 +722,7 @@ describe("a claim by force with an epoch that is over", () => {
   test("K22, 9: every claim is refused in that name, and the soft one that goes in its place counts for the pauses", async () => {
     const bench = await idle();
     const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
-    bench.service.instead = (verb) => (verb === "claim" ? ownRefusal : undefined);
+    bench.service.instead = (verb) => (verb === "claim" ? OWN_REFUSAL : undefined);
     bench.program.mail.take(REVIEWER, epoch);
     await bench.run(40);
     expect(bench.asked("claim")).toEqual([forced(epoch), ...Array(4).fill(SOFT)]);

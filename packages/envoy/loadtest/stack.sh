@@ -39,9 +39,7 @@
 #                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
-#                           once that build has migrated it (a tree without migration 20261224144057,
-#                           whose task_run_starts the list seed writes, is refused by name before
-#                           anything is dropped), and runs loadgen seed-lists after
+#                           once that build has migrated it, and runs loadgen seed-lists after
 #                           seed-refs, then starts Dispatch once more (LOADTEST_CORPUS_BOOT_SECONDS
 #                           bounds the wait, and LOADTEST_CORPUS_DUMP_OUT and _IN keep the filled
 #                           database and use it again, below);
@@ -158,7 +156,8 @@
 # which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
-# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree).
+# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree,
+# or that a baseline of it covers).
 # No seed is made or reused while bin/envoy-dispatch.json holds a dispatch_binary_sha256 other than
 # bin/envoy-dispatch's; stack.sh setup writes both again.
 #
@@ -386,14 +385,15 @@ json_set() {
   local file=$1 filter=$2
   shift 2
   local tmp
-  tmp=$(mktemp "$file.XXXXXX")
-  jq "$@" "$filter" "$file" >"$tmp"
-  mv -f -- "$tmp" "$file"
+  tmp=$(mktemp "$file.XXXXXX") || return
+  if ! { jq "$@" "$filter" "$file" >"$tmp" && mv -f -- "$tmp" "$file"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 stack_set() {
-  json_set "$STACK" "$@"
-  chmod 600 "$STACK"
+  json_set "$STACK" "$@" && chmod 600 "$STACK"
 }
 
 # shellcheck disable=SC2016 # jq expands the filter's variables.
@@ -932,11 +932,7 @@ newest_migration() {
 }
 
 migration_versions() {
-  local file
-  for file in "$1"/internal/dispatch/store/migrations/[0-9]*.up.sql; do
-    file=${file##*/}
-    printf '%s\n' "$((10#${file%%_*}))"
-  done | sort -n | jq -s -c .
+  build_migration_versions "$1/internal/dispatch/store/migrations" | jq -s -c .
 }
 
 write_build_json() {
@@ -1150,9 +1146,11 @@ extend_events() {
       select p.*, i.last_seq + row_number() over (partition by p.issue_key order by p.g) as seq
       from plan p join issues i on i.key = p.issue_key
     ), ins as (
-      insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-      select issue_key, seq, type, actor, payload, notify, now() from numbered order by g
-      returning issue_key, seq
+      insert into events (issue_key, seq, type, actor, payload, notify)
+      select issue_key, seq, type, actor, payload, notify from numbered order by g
+      returning id, issue_key, seq
+    ), delivered as (
+      insert into event_delivery_state (id, published_at) select id, now() from ins
     ), bump as (
       update issues i set last_seq = m.seq
       from (select issue_key, max(seq) as seq from ins group by issue_key) m
@@ -1380,7 +1378,7 @@ cmd_seed() {
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
   trap 'stop_one dispatch' EXIT
   if [ -n "$locks" ]; then
-    trap 'stop_one dispatch; restart_postgres' EXIT
+    trap 'stop_one dispatch || note "Dispatch did not stop cleanly"; restart_postgres' EXIT
     restart_postgres "$locks"
   fi
   sql postgres 'create database dispatch' >/dev/null
@@ -1466,6 +1464,11 @@ cmd_restart_dispatch() {
   printf '\nstack.sh: %s: pid %s stopped at %s; starting again\n\n' "$command" "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append "$env_file"
   note "$command: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
+}
+
+cmd_loadgen() {
+  if [ "${1:-}" = run ] && running postgres; then postgres_locks_check 64; fi
+  exec_loadgen "$@"
 }
 
 cmd_pg_statements() {
@@ -1570,6 +1573,6 @@ case ${1:-} in
   replay-prepare) cmd_replay_prepare "${@:2}" ;;
   status) cmd_status ;;
   build-info) cmd_build_info ;;
-  loadgen) exec_loadgen "${@:2}" ;;
+  loadgen) cmd_loadgen "${@:2}" ;;
   *) usage ;;
 esac

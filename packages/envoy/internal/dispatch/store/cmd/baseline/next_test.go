@@ -19,176 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
 )
-
-const (
-	nextOlder = "20261201000000_baseline.up.sql"
-	nextA     = "0001_a.up.sql"
-	nextB     = "0002_b.up.sql"
-	nextC     = "20261202000000_c.up.sql"
-	nextLate  = "20261130000000_late.up.sql"
-	nextName  = "20261210000000_baseline.up.sql"
-
-	nextRunner = "example-runner"
-)
-
-const nextStoreBuild = "go_test(\n    name = \"store_test\",\n    shards = 7,  # keep\n)\n"
-
-const nextWorkflow = "jobs:\n  calibrate:\n    strategy:\n      matrix:\n        runner: [" + nextRunner + "]\n        run: [1, 2, 3]\n"
-
-type cutCheckout struct {
-	*scratchRepo
-	server    string
-	set       crafted
-	ranInFull string
-	recorded  string
-	lookPath  func(program string) (string, error)
-	at        string
-	do        func()
-}
-
-func (r *scratchRepo) hold(name, text string) {
-	r.t.Helper()
-	file := filepath.Join(r.dir, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
-func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
-	t.Helper()
-	server := testServer(t)
-	repo := newScratchRepo(t)
-	repo.hold(pinsPath, "{}\n")
-	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
-	repo.hold(workflowPath, nextWorkflow)
-	repo.hold(storeBuildPath, nextStoreBuild)
-	first := crafted{
-		nextA: "create table next_a (id integer primary key, made_at timestamptz not null default now());\ninsert into next_a (id) values (2), (1);\n",
-		nextB: "create table next_b (id integer primary key);\n",
-	}
-	source := repo.commit(first)
-	repo.git("tag", "legion-envoy-v1.0.0")
-	repo.setMain(source)
-	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ran := first.with(crafted{nextOlder: older, nextC: "create index next_a_made_at on next_a (made_at);\n"}).with(more)
-	ranInFull := repo.commit(ran)
-	tip := ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
-	repo.commit(tip)
-	repo.git("tag", "legion-envoy-v1.1.0")
-	repo.setMain("HEAD")
-	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, recorded: copyOfVersions(t, migrated(t, server, ran))}
-}
-
-func copyOfVersions(t *testing.T, database testdb.Scratch) string {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	var copied bytes.Buffer
-	if _, err := conn.PgConn().CopyTo(ctx, &copied, recordedQuery); err != nil {
-		t.Fatal(err)
-	}
-	return writeRecorded(t, copied.String())
-}
-
-func writeRecorded(t *testing.T, text string) string {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "recorded.tsv")
-	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return file
-}
-
-func (c *cutCheckout) run(args ...string) (int, string, string) {
-	c.t.Helper()
-	return c.runOn("template0", args...)
-}
-
-func (c *cutCheckout) runOn(template string, args ...string) (int, string, string) {
-	c.t.Helper()
-	stdout, stderr := watched{at: c.at, do: c.do}, bytes.Buffer{}
-	next := &nextCut{stdout: &stdout, stderr: &stderr, template: template, now: func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }, lookPath: c.lookPath}
-	if c.lookPath == nil {
-		next.lookPath = exec.LookPath
-	}
-	code := next.run(append([]string{"--repo", c.dir}, args...))
-	c.t.Logf("baseline cut %q exited %d\nstdout:\n%sstderr:\n%s", args, code, stdout.String(), stderr.String())
-	return code, stdout.String(), stderr.String()
-}
-
-func (c *cutCheckout) changes() []string {
-	c.t.Helper()
-	if status := c.git("status", "--porcelain", "--untracked-files=all"); status != "" {
-		return strings.Split(status, "\n")
-	}
-	return nil
-}
-
-func (c *cutCheckout) requireUnchanged() {
-	c.t.Helper()
-	if changes := c.changes(); len(changes) > 0 {
-		c.t.Errorf("the run changed the checkout: %q", changes)
-	}
-}
-
-func recordOf(baseline string, job int, setBlocks int64) calibration.Record {
-	return calibration.Record{
-		Baseline: baseline,
-		Commit:   strings.Repeat("c", 40),
-		Job:      fmt.Sprintf("https://example.com/job/%d", job),
-		Runner:   nextRunner,
-		Race:     true,
-		Set:      calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
-		Replay:   calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
-		Newest:   calibration.Migration{Files: 3, Time: 6 * time.Second, Blocks: 300_000},
-	}
-}
-
-func recordsIn(t *testing.T, records ...calibration.Record) string {
-	t.Helper()
-	dir := t.TempDir()
-	for i, record := range records {
-		run := filepath.Join(dir, fmt.Sprintf("cold-migration-calibration-%d", i+1))
-		if err := os.Mkdir(run, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(run, "calibration.json"), record.Text(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
-func requireWords(t *testing.T, text string, words ...string) {
-	t.Helper()
-	for _, w := range words {
-		if !strings.Contains(text, w) {
-			t.Errorf("the output does not hold %q", w)
-		}
-	}
-}
-
-func requireNoWords(t *testing.T, text string, words ...string) {
-	t.Helper()
-	for _, w := range words {
-		if strings.Contains(text, w) {
-			t.Errorf("the output holds %q", w)
-		}
-	}
-}
 
 func (c *cutCheckout) goesOn(says, not []string, args ...string) {
 	c.t.Helper()
@@ -292,6 +124,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(choicesPath))); err != nil {
 		t.Fatal(err)
 	}
+	c.goesOn([]string{commitRecordLine, "a baseline of 3 migrations"}, []string{commitCutLine, pushScratchLine}, "--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 400_000), recordOf(nextName, 3, 450_000)))
 }
 
 func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
@@ -303,8 +136,8 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), more))
 	c.hold(pinsPath, c.rightPins())
 	c.committed()
-	raceless, faster, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
-	raceless.Race, faster.Runner, otherCommit.Commit = false, "faster-runner", strings.Repeat("d", 40)
+	raceless, otherCommit := recordOf(nextName, 1, 500_000), recordOf(nextName, 3, 500_000)
+	raceless.Race, otherCommit.Commit = false, strings.Repeat("d", 40)
 	for _, row := range []struct {
 		name    string
 		records []calibration.Record
@@ -313,10 +146,9 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 		{"records of the older baseline", []calibration.Record{recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000)}, []string{nextOlder, nextName}},
 		{"two records", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000)}, []string{"2 records"}},
 		{"four records of three jobs", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000), recordOf(nextName, 3, 500_000)}, []string{"4 records of 3 jobs"}},
-		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"1 jobs"}},
+		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"3 records of 1 jobs"}},
 		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
 		{"records of two commits", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), otherCommit}, []string{"two commits", otherCommit.Commit}},
-		{"another runner class", []calibration.Record{faster, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"faster-runner", nextRunner}},
 	} {
 		code, _, stderr := c.run("--calibration", recordsIn(t, row.records...))
 		if code != exitNoAnswer {
@@ -373,24 +205,27 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	full := recordOf(nextName, 1, 1_000_000)
-	full.Set.Time = 12 * time.Second
+	full.Set.Time = 13 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
-	lowest := recordOf(nextName, 2, 400_000)
-	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 450_000)))
+	lowest := recordOf(nextName, 2, 300_000)
+	lowest.Runner, lowest.Processor, lowest.Load = "quiet-runner", "Quiet CPU", "0.31"
+	lowest.Set.Time, lowest.Replay.Time, lowest.Newest.Time = lowest.Set.Time/2, lowest.Replay.Time/2, lowest.Newest.Time/2
+	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 400_000)))
 	if code != exitDone {
 		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
 	}
+	requireWords(t, stdout, "job/1 on "+nextRunner+" ("+nextProcessor+"), at a load average of 59.84\n", "job/2 on quiet-runner (Quiet CPU), at a load average of 0.31\n")
 	recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(recorded, lowest.Text()) {
-		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
+		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest bound\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "400000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "$(seq 7)", "a baseline of 3 migrations")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
@@ -402,12 +237,13 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{readScratchLine, pushScratchLine, calibration.CutCommand + " --calibrate"}, []string{makeBranchLine, commitCutLine, runTestsLine}, "--calibrate")
 	const entry = entriesPath + "/EXAMPLE-1-Changed-20261210-000000.yaml"
 	c.hold(entriesPath+"/EXAMPLE-1-Fixed-20261210-000000.yaml", "kind: Fixed\nbody: 'Another change.'\n")
+	c.hold(entriesPath+"/EXAMPLE-2-Changed-20261210-000000.yaml", "kind: Changed\nbody: '`baseline cut` takes another statement into a baseline.'\n")
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "another entry")
 	c.goesOn([]string{addEntryLine}, nil)
-	c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+	c.hold(entry, "kind: Changed\nbody: 'A new database is ready sooner.'\n")
 	c.git("add", "-A")
-	c.git("commit", "-q", "-m", "the entry")
+	c.git("commit", "-q", "-m", "docs(dispatch): the changelog entry of "+nextName)
 	const choices = "each edit of " + choicesPath
 	c.goesOn([]string{entry, runTestsLine}, []string{addEntryLine, commitRecordLine, choices})
 	c.hold(choicesPath, "package main\n")
@@ -415,6 +251,8 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("commit", "-q", "-m", "a decision on a statement")
 	c.goesOn([]string{choices}, nil)
 }
+
+const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
@@ -440,7 +278,7 @@ func failsItsProof(t *testing.T, late string, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
@@ -592,9 +430,9 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 		t.Errorf("with three records, the run exited %d; want %d", code, exitDone)
 	}
 	if recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
-		t.Errorf("the calibration in force is %q, %v; want the record with the lowest 20 s figure", recorded, err)
+		t.Errorf("the calibration in force is %q, %v; want the record with the lowest bound", recorded, err)
 	}
-	requireWords(t, stdout, "500000 blocks", calibration.Path)
+	requireWords(t, stdout, "500000 blocks", calibration.Path, fmt.Sprintf("cut: the 40 s figure is %d blocks", lowest.Figure(40)), fmt.Sprintf("the 24 s figure is %d blocks", lowest.Figure(24)))
 	requireNoWords(t, stdout, "a new cut is due")
 	if want := []string{"M " + calibration.Path}; !slices.Equal(c.changes(), want) {
 		t.Errorf("the run changed %q; want %q", c.changes(), want)
@@ -674,9 +512,44 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	execOn(t, c.server, "create database "+other+" template template0 locale 'C'")
 	t.Cleanup(func() { execOn(t, c.server, "drop database "+other) })
 	server, production := []string{"--database-url", c.server}, []string{"--recorded", "production=" + c.recorded}
+	startsAServer := []string{
+		"On a machine with Docker, start a server.",
+		"packages/envoy/scripts/dev-postgres.sh",
+		"In a Legion pod, the login of the pod's test server is not a superuser. Start another server:",
+		`
+     server="${TMPDIR:-/tmp}/next-baseline-server"
+     mkdir -p "$server"
+`,
+		"-c port=55432", "-c autovacuum=off",
+		`
+   Then give its URL:
+     --database-url "postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable"
+`,
+	}
+	readsEachDatabase := []string{
+		"Run this query on each database that a running Dispatch server uses.",
+		"\n     " + recordedQuery + "\n",
+		"The guide of your deployment gives the list of its databases",
+		`
+   Keep the files outside the checkout:
+     rows="${TMPDIR:-/tmp}/next-baseline-rows"
+     mkdir -p "$rows"
+   To run the query with psql, run this line for each database, with a file of its own.`,
+		"\n     psql \"<URL>\" --no-psqlrc -c \"" + recordedQuery + "\" > \"$rows/production.tsv\"",
+		`
+   Give each file with a name that you choose:
+     --recorded production="$rows/production.tsv" --recorded staging="$rows/staging.tsv"
+`,
+		"Name each database.",
+		`In "$rows/reads.txt", write how you found each database`,
+	}
+	const runsAgain = `
+Then run this command from the root of the checkout, with one --recorded for each database:
+     ` + calibration.CutCommand + ` --database-url <URL> --recorded <name>=<file>
+`
 
 	c.refusesEach(t,
-		refusal{"no input", "", nil, exitNoAnswer, []string{"1. --database-url", "dev-postgres.sh", "2. --recorded", recordedQuery}, ""},
+		refusal{"no input", "", nil, exitNoAnswer, slices.Concat([]string{"If an earlier session started another cut, go to the branch that holds it. Then run this command again.", "1. --database-url"}, startsAServer, []string{"2. --recorded"}, readsEachDatabase, []string{runsAgain}), ""},
 		refusal{"no server", "", production, exitNoAnswer, []string{"1. --database-url"}, "postgresql://"},
 		refusal{"no database", "", server, exitNoAnswer, []string{"1. --recorded", recordedQuery}, ""},
 		refusal{"a server that does not answer", "", append([]string{"--database-url", "postgres://user:canary-word@127.0.0.1:1/none"}, production...), exitNoAnswer, []string{"1. --database-url", "connection refused"}, ""},
@@ -704,7 +577,7 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 		if code != exitNoAnswer {
 			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 		}
-		requireWords(t, stderr, "1. The replays and the proof use the client programs", `pg_dump is "pg_dump (PostgreSQL) 17.5", not of PostgreSQL 18`, "pg_restore is not on PATH", "psql is not on PATH")
+		requireWords(t, stderr, "1. The replays and the proof use the client programs", `pg_dump is "pg_dump (PostgreSQL) 17.5", not of PostgreSQL 18`, "pg_restore is not on PATH", "psql is not on PATH", "Install them.", `export PATH="/usr/lib/postgresql/18/bin:$PATH"`)
 		requireNoWords(t, stdout, "replays and the proof start")
 		c.requireUnchanged()
 	})
@@ -746,6 +619,71 @@ func TestACutThatCannotFinishSaysWhyAndChangesNoFile(t *testing.T) {
 	})
 }
 
+func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
+	t.Parallel()
+	const (
+		tables, sequences     = "20261202000001_tables.up.sql", "20261202000002_sequences.up.sql"
+		firstTake, firstBlock = "20261202000003_first_revoke.up.sql", "20261202000004_first_block.up.sql"
+		nextTake, nextBlock   = "20261202000005_second_revoke.up.sql", "20261202000006_second_block.up.sql"
+		testsTheChange        = `
+Test your change with the same server:
+     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+`
+	)
+	kinds := crafted{
+		tables:    "alter default privileges revoke all on tables from public;\n",
+		sequences: "alter default privileges revoke all on sequences from public;\n",
+	}
+	revokes := crafted{
+		firstTake:  "revoke all on next_a from public;\n",
+		firstBlock: "do $$ begin alter table next_a rename to away; alter table away rename to next_a; end $$;\n",
+		nextTake:   "revoke all on next_b from public;\n",
+		nextBlock:  "do $$ begin alter table next_b rename to away; alter table away rename to next_b; end $$;\n",
+	}
+	namesKinds := []string{
+		tables + ": alter default privileges revoke all on tables from public",
+		sequences + ": alter default privileges revoke all on sequences from public",
+		"The line gives only the start of each statement. Read the full statement in its file.",
+		"Ask one question for each statement: does pg_dump of a clean server show what the statement does?",
+		"If it does, add the kind of the statement to the list carried.",
+		"If it does, and the statement is a DO block, its kind is in the list already.",
+		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
+		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
+		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
+		testsTheChange,
+	}
+	namesRevokes := []string{
+		firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can",
+		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
+		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
+		"If the object still has the same name after the block, add the REVOKE to the list guards.",
+		"If the block drops the object, add the REVOKE to the list dumpedBlocks.",
+		"If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name.",
+		addItsFile + " Add the file of the block to that list too.",
+		testsTheChange,
+	}
+	for _, row := range []struct {
+		name  string
+		files crafted
+		says  []string
+	}{
+		{"of a kind that no cut takes", kinds, namesKinds},
+		{"that take a right on an object which a block can rename", revokes, namesRevokes},
+		{"of both", kinds.with(revokes), slices.Concat(namesKinds, namesRevokes)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCutCheckout(t, row.files)
+			code, _, stderr := c.run(c.inputs(c.server)...)
+			if code != exitNoAnswer {
+				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+			}
+			requireWords(t, stderr, row.says...)
+			c.requireUnchanged()
+		})
+	}
+}
+
 func TestACutOverRowsThatItCannotUseSaysWhyAndChangesNoFile(t *testing.T) {
 	t.Parallel()
 	c := newRefusingCheckout(t)
@@ -785,4 +723,16 @@ func TestACutOverRowsThatItCannotUseSaysWhyAndChangesNoFile(t *testing.T) {
 		refusal{"a database that lacks a covered file and records another text of the other one", "", append(c.inputs(c.server), "--recorded", "staging="+writeRecorded(t, strings.ReplaceAll(strings.Join(lacksB, ""), rowOfA, foreignA))), exitFinding, []string{"staging records " + nextA, "staging did not run " + nextB + ". No deploy runs it there before the row is repaired", "read the table again"}, "Wait for a deploy"},
 		refusal{"a database that ran nothing newer than the newest baseline", "", append(slices.Clone(server), "--recorded", "production="+writeRecorded(t, notNewer)), exitFinding, []string{"no more files", nextOlder, "deploy"}, ""},
 	)
+
+	t.Run("the rows that the printed lines read from a database", func(t *testing.T) {
+		_, _, stderr := c.run(server...)
+		lines := printedLines(t, stderr, "rows=") + printedLines(t, stderr, `mkdir -p "$rows"`) + printedLines(t, stderr, `psql "<URL>"`) + `cat "$rows/production.tsv"`
+		read, err := c.shell(t.TempDir(), strings.Replace(lines, "<URL>", c.deployed, 1))
+		if err != nil {
+			t.Fatalf("the printed lines ended with %v\n%s", err, read)
+		}
+		if read != string(rows) {
+			t.Errorf("the printed lines read %q; want %q, which the cut takes", read, rows)
+		}
+	})
 }

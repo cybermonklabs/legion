@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -105,18 +106,21 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 		strings.Repeat("x", 512<<10)); err != nil {
 		t.Fatal(err)
 	}
-	register := func(deps core.Deps) http.Handler {
+	register := func(deps core.Deps) (http.Handler, api.Background) {
 		mux := http.NewServeMux()
 		background := api.Register(mux, t.Context(), deps)
 		t.Cleanup(background.Wait)
-		return mux
+		return mux, background
 	}
-	stored := register(deps)
+	stored, _ := register(deps)
 	deps.Store = nil
-	storeless := register(deps)
+	storeless, background := register(deps)
+	if err := background.PrepareOpenAPI(); err != nil {
+		t.Fatal(err)
+	}
 	for path, handler := range map[string]http.Handler{
 		"/api/v1/projects": stored, "/api/v2/projects": stored,
-		"/api/v1/whoami": storeless, api.OpenAPIV2Path: storeless,
+		"/api/v1/whoami": storeless, requestkit.OpenAPIV2Path: storeless,
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()

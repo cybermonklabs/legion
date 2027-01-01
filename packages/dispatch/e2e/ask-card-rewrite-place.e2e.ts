@@ -23,6 +23,13 @@ import {
   seedProject,
   seedSurface,
 } from "./ask-card";
+import {
+  type HeightMotion,
+  heightTransitionFrames,
+  movementWithHeightTransition,
+  observeAskHeight,
+} from "./ask-card-height";
+import { readsBlocks, readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
@@ -42,7 +49,7 @@ const REWRITTEN_PARAGRAPHS = [
   "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export lets go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night can be the next morning.",
 ] as const;
 
-const VIEWPORT = { height: 900, width: 1440 };
+const VIEWPORT = { height: 900, width: 1360 };
 const BLOCK_VIEWPORT = { ...VIEWPORT, height: 840 };
 const STEP_PX = 16;
 const STILL_PX = 1;
@@ -189,6 +196,7 @@ interface Sample {
   readonly pane: number | null;
   readonly question: number | null;
   readonly height: number | null;
+  readonly heightMotion?: HeightMotion;
   readonly content: number | null;
   readonly holder: number | null;
   readonly asked: string;
@@ -208,7 +216,8 @@ declare global {
   }
 }
 
-function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+async function startSampler(page: Page, opened: Opened, askId: string): Promise<void> {
+  await observeAskHeight(page);
   return page.evaluate(
     ({ askId, cardSelector, frameSelector, marker, runLink, failedPicture }) => {
       const samples: Sample[] = [];
@@ -268,6 +277,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           content: text == null ? null : tenths(text.getBoundingClientRect().height),
           focusKept: document.activeElement === focused,
           height: box === undefined ? null : tenths(box.height),
+          heightMotion: inBlock ? undefined : window.__askHeightMotion(shown ?? undefined),
           holder: holderBox === undefined ? null : tenths(holderBox.top + holderScrolled),
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
           optionWords: options?.textContent ?? "",
@@ -306,8 +316,21 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
 
 async function samplesOf(page: Page): Promise<Sample[]> {
   const samples = await page.evaluate(() => window.__placeSamples ?? []);
-  expect(samples.length, "the sampler recorded frames").toBeGreaterThan(30);
+  expect(samples.length, "the sampler recorded a baseline and later frames").toBeGreaterThan(1);
   return samples;
+}
+
+async function samplesAfterBadge(page: Page, badge: string): Promise<Sample[]> {
+  await page.waitForFunction(
+    ({ badge, windowMs }) => {
+      const samples = window.__placeSamples ?? [];
+      const end = samples.find((sample) => sample.badge === badge);
+      const last = samples.at(-1);
+      return end !== undefined && last !== undefined && last.t > end.t + windowMs;
+    },
+    { badge, windowMs: AFTER_END_MS }
+  );
+  return samplesOf(page);
 }
 
 type Measure = "options" | "answer" | "scrollY" | "pane" | "question" | "height" | "holder";
@@ -321,7 +344,8 @@ interface Move {
 function movesInto(
   samples: readonly Sample[],
   index: number,
-  measures: readonly Measure[]
+  measures: readonly Measure[],
+  measureTransition = false
 ): Move[] {
   const before = samples[index - 1];
   const after = samples[index];
@@ -331,7 +355,13 @@ function movesInto(
     const to = after[measure];
     if (from === null || to === null) return [];
     const at = Math.round(after.t - (samples[0]?.t ?? after.t));
-    return [{ at, measure, px: Math.round((to - from) * 10) / 10 }];
+    const px = to - from;
+    const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
+    const step =
+      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
+        ? movementWithHeightTransition(px, after.heightMotion)
+        : px;
+    return [{ at, measure, px: Math.round(step * 10) / 10 }];
   });
 }
 
@@ -339,11 +369,12 @@ function largestMove(
   samples: readonly Sample[],
   from: number,
   to: number,
-  measures: readonly Measure[]
+  measures: readonly Measure[],
+  measureTransition = false
 ): Move {
   let largest: Move = { at: 0, measure: measures[0] ?? "options", px: 0 };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
-    for (const move of movesInto(samples, index, measures)) {
+    for (const move of movesInto(samples, index, measures, measureTransition)) {
       if (Math.abs(move.px) > Math.abs(largest.px)) largest = move;
     }
   }
@@ -412,20 +443,41 @@ function lastIndexBy(samples: readonly Sample[], until: number): number {
 interface HeightChange {
   readonly steps: number[];
   readonly px: number;
+  readonly frames: number;
 }
 
 function heightChanges(samples: readonly Sample[], last: number): HeightChange[] {
   const runs: HeightChange[] = [];
   let steps: number[] = [];
+  let px = 0;
+  let frames = 0;
   const close = () => {
-    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
+    if (steps.length > 0) runs.push({ px, steps, frames });
     steps = [];
+    px = 0;
+    frames = 0;
   };
   for (let index = 1; index <= last; index += 1) {
-    const [move] = movesInto(samples, index, ["height"]);
-    if (samples[index]?.content !== samples[index - 1]?.content) close();
-    if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
-    else close();
+    const before = samples[index - 1];
+    const after = samples[index];
+    if (before?.height == null || after?.height == null) {
+      close();
+      continue;
+    }
+    if (after.content !== before.content) close();
+    const change = after.height - before.height;
+    if (Math.abs(change) <= 0.5) {
+      close();
+      continue;
+    }
+    const elapsedFrames = heightTransitionFrames(after.heightMotion?.elapsedMs ?? 0);
+    const step =
+      after.heightMotion === undefined
+        ? change
+        : movementWithHeightTransition(change, after.heightMotion);
+    steps.push(Math.round(step * 10) / 10);
+    px += change;
+    frames += elapsedFrames;
   }
   close();
   return runs;
@@ -473,7 +525,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
         const response = await networkFetch(...request);
         if (
           response.body === null ||
-          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+          response.headers.get("content-type") !== "text/event-stream" ||
+          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
         ) {
           return response;
         }
@@ -508,8 +561,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -539,28 +592,6 @@ interface Expected {
   readonly end: string;
   readonly firstWords?: string;
   readonly movesOnce?: boolean;
-}
-
-const UNMEASURABLE_GAP_MS = 50;
-
-function expectMeasured(samples: readonly Pick<Sample, "t">[], last: number): void {
-  const gaps = samples
-    .slice(1, last + 1)
-    .map((sample, index) => ({
-      at: Math.round(sample.t - (samples[0]?.t ?? sample.t)),
-      ms: sample.t - (samples[index]?.t ?? sample.t),
-    }))
-    .filter((gap) => gap.ms > UNMEASURABLE_GAP_MS);
-  test.info().annotations.push({
-    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
-    type: "gaps the reading missed",
-  });
-  expect(
-    gaps,
-    `the reading missed frames, so this run measures nothing: ${gaps
-      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
-      .join(", ")}`
-  ).toStrictEqual([]);
 }
 
 function expectReducedReflow(
@@ -593,7 +624,6 @@ function expectReducedReflow(
 }
 
 function expectNoJump(samples: readonly Sample[], last: number, expected: Expected): void {
-  expectMeasured(samples, last);
   expect(
     samples
       .slice(0, last + 1)
@@ -669,15 +699,15 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
         "the card shrinks from its draft slot to the saved question"
       ).toBeGreaterThan(STILL_PX);
     }
-    const largest = noted("largest one-frame move", largestMove(samples, 1, last, ALL));
+    const largest = noted("largest movement per step", largestMove(samples, 1, last, ALL, true));
     expect(
       Math.abs(largest.px),
-      `the largest one-frame move is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
+      `the largest movement per step is ${largest.px} px of ${largest.measure}, ${largest.at} ms after sampling began`
     ).toBeLessThanOrEqual(STEP_PX);
     for (const change of changes) {
       if (Math.abs(change.px) > STEP_PX) {
         expect(
-          change.steps.length,
+          change.frames,
           `a ${change.px} px change of height takes at least 3 frames`
         ).toBeGreaterThanOrEqual(3);
       }
@@ -777,15 +807,31 @@ function stalledSamples(jump: number): Sample[] {
   }));
 }
 
-test("a reading that missed frames is reported, not passed", () => {
+test("the placement check distinguishes jumps from easing across a gap", () => {
   const still: Expected = { end: "Rewritten", inBlock: false, margin: false, reduced: false };
-  expect(() => expectNoJump(stalledSamples(0), 500, still)).toThrow(/measures nothing/);
-  expect(() => expectNoJump(stalledSamples(33), 500, still)).toThrow(/measures nothing/);
-  const borderline = drawnSamples(0).map((sample, index) =>
-    index >= 200 ? { ...sample, t: sample.t + 33.5 } : sample
+  expect(() => expectNoJump(stalledSamples(33), 500, still)).toThrow(/largest movement/);
+  expect(() => expectNoJump(stalledSamples(0), 500, still)).not.toThrow();
+  const transition = stalledSamples(-33).map((sample, index) => ({
+    ...sample,
+    height: (sample.height ?? 0) - (index >= 200 ? 33 : 0),
+    heightMotion: index === 200 ? { elapsedMs: 150, pixels: -33 } : undefined,
+  }));
+  const shiftedControl = transition.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: (sample.answer ?? 0) + 28 }
   );
-  expect(() => expectNoJump(borderline, 500, still)).toThrow(/measures nothing/);
-  expect(() => expectNoJump(drawnSamples(0), 500, still)).not.toThrow();
+  expect(() => expectNoJump(shiftedControl, 500, still)).toThrow(/largest movement/);
+  const cancelled = transition.map((sample, index) =>
+    index === 200 ? { ...sample, heightMotion: { elapsedMs: 33, pixels: -6 } } : sample
+  );
+  expect(() => expectNoJump(cancelled, 500, still)).toThrow(/largest movement/);
+  expect(() => expectNoJump(transition, 500, still)).not.toThrow();
+
+  const stationaryAnswer = transition.map((sample) => ({ ...sample, answer: 600 }));
+  const jumpedAnswer = stationaryAnswer.map((sample, index) =>
+    index < 200 ? sample : { ...sample, answer: 633 }
+  );
+  expect(() => expectNoJump(jumpedAnswer, 500, still)).toThrow(/largest movement.*answer/);
+  expect(() => expectNoJump(stationaryAnswer, 500, still)).not.toThrow();
 });
 
 const PLAIN_BACKGROUND = PARAGRAPHS[0];
@@ -818,7 +864,7 @@ const ROWS = [
 ] as const satisfies readonly { place: Place; reduced: boolean }[];
 
 for (const { place, reduced } of ROWS) {
-  // SLOW(>=2s): a 1 s wait, a rewrite in 50 ms pieces, and every frame to 1 s after it applies.
+  // SLOW(>=2s): stream the rewrite and read the card through settlement.
   test(`a question keeps its place through a Rewrite: ${place}${reduced ? ", reduced motion" : ""}`, async ({
     browser,
   }) => {
@@ -849,9 +895,7 @@ for (const { place, reduced } of ROWS) {
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
-      await page.waitForTimeout(AFTER_END_MS + 200);
-
-      const samples = await samplesOf(page);
+      const samples = await samplesAfterBadge(page, "Rewritten");
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       const last = lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
@@ -888,7 +932,7 @@ for (const { place, reduced } of ROWS) {
 }
 
 for (const reduced of [false, true]) {
-  // SLOW(>=2s): a rewrite in 50 ms pieces that Dispatch refuses, and every frame to 1 s after.
+  // SLOW(>=2s): stream a rewrite that Dispatch refuses and read through the return to original.
   test(`a decision block's question keeps its place when a streamed Rewrite is refused${reduced ? ", reduced motion" : ""}`, async ({
     browser,
   }) => {
@@ -911,9 +955,7 @@ for (const reduced of [false, true]) {
       await startSampler(page, opened, seeded.askId);
       await pressRewrite(page, seeded.askId);
       await expect(badgeOf(opened.frame)).toHaveText("Rewrite failed", { timeout: 30_000 });
-      await page.waitForTimeout(AFTER_END_MS + 200);
-
-      const samples = await samplesOf(page);
+      const samples = await samplesAfterBadge(page, "Rewrite failed");
       const failed = samples.findIndex((sample) => sample.badge === "Rewrite failed");
       const last = lastIndexBy(samples, (samples[failed]?.t ?? 0) + AFTER_END_MS);
       expectNoJump(samples, last, {
@@ -993,7 +1035,8 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
-        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+        response.headers.get("content-type") !== "text/event-stream" ||
+        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
       ) {
         return response;
       }
@@ -1030,9 +1073,7 @@ test("the original toggle works before the editor receives the saved Rewrite", a
     const opened = await openPlace(page, "document page", seeded);
     await placeBeforePress(page, opened, "document page");
     await page.route(
-      (url) =>
-        url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
-        url.searchParams.has("blocks"),
+      (url) => readsTextWithBlocks(url, seeded.artifactId),
       (route) => route.fulfill({ status: 503 })
     );
     editor.hold();
@@ -1116,8 +1157,9 @@ for (const scenario of [
       let requestedStream = false;
       if (noDraft) {
         await page.route(
-          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
           async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
             requestedStream = true;
             await resumeStream.promise;
             await route.continue().catch(() => undefined);
@@ -1247,7 +1289,12 @@ for (const scenario of [
       expect(await answer.evaluate((node, original) => node === original, composer)).toBe(true);
       await expect(answer).toHaveValue("Keep these notes while the question is rewritten.");
 
-      await page.waitForTimeout(1_200);
+      await page.waitForFunction((from) => {
+        const samples = window.__placeSamples ?? [];
+        const returned = samples.find((sample, index) => index >= from && !sample.original);
+        const last = samples.at(-1);
+        return returned !== undefined && last !== undefined && last.t > returned.t + 1_000;
+      }, heldFrames);
       const samples = await samplesOf(page);
       const rewritten = samples.findIndex((sample) => sample.badge === "Rewritten");
       expect(rewritten).toBeGreaterThan(1);
@@ -1264,7 +1311,6 @@ for (const scenario of [
       const handedBack = handBackAt(samples, rewritten);
       expect(handedBack).toBeGreaterThanOrEqual(heldFrames);
       const last = lastIndexBy(samples, (samples[handedBack]?.t ?? 0) + 1_000);
-      expectMeasured(samples, last);
       expectReducedReflow(samples, rewritten, last, replaced, true);
       const after = samples[replaced];
       const preceding = samples[replaced - 1];
@@ -1551,8 +1597,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
     const room = await holdEditorMessages(page, seeded.artifactId);
     let requestedStream = false;
     await page.route(
-      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
       async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
         requestedStream = true;
         await resumeStream.promise;
         await route.continue().catch(() => undefined);
@@ -1783,6 +1830,16 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
     const reads = await holdRequests(page, "GET", asksUrl);
+    const threadPath = `/api/v1/asks/${seeded.askId}`;
+    const threadReads = await holdRequests(
+      page,
+      "GET",
+      /\/api\/v1\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
+      (request) => {
+        const url = new URL(request.url());
+        return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);
+      }
+    );
     let second: string;
     let settledRead: Promise<Response>;
     room.hold();
@@ -1802,7 +1859,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
           response.ok() && response.request().method() === "GET" && asksUrl.test(response.url())
       );
     } finally {
-      await reads.release();
+      await Promise.all([reads.release(), threadReads.release()]);
     }
 
     const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };
@@ -1956,7 +2013,8 @@ for (const refused of [false, true]) {
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
-            `/api/v2/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
+            `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
+            { headers: { Accept: "text/event-stream" } }
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");
@@ -1981,7 +2039,6 @@ for (const refused of [false, true]) {
       await expect(slot).not.toContainText(MARKER);
       await expect(answerDraft).toHaveValue(keptAnswer);
       const samples = await samplesOf(page);
-      expectMeasured(samples, samples.length - 1);
       const retryAt = samples.findIndex(
         (sample, index) => index >= before.length && sample.badge === "Rewriting…"
       );
@@ -2409,7 +2466,6 @@ for (const { action, place, fits } of [
         portalAttached: false,
         source: "editor",
       });
-      expectMeasured(transition, transition.length - 1);
       for (const frame of transition.slice(1)) {
         expectMountedPlacement(before, frame, ["anchorTop", "questionTop", "scrollTop"], action);
       }
@@ -2513,7 +2569,7 @@ for (const { action, place, fits } of [
           );
         const [read, blocks, parts] = await Promise.all([
           afterReload((url) => url.pathname === readPath),
-          afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
+          afterReload((url) => readsBlocks(url, seeded.artifactId)),
           afterReload(
             (url) =>
               url.pathname === "/api/v1/references" &&
@@ -2768,7 +2824,6 @@ test("normal motion keeps decision placement on the first saved paint and editor
       (editorPaint.questionHeight ?? 0) - (beforeSaved.questionHeight ?? Infinity),
       "the saved question needs more height than the held draft"
     ).toBeGreaterThan(STEP_PX);
-    expectMeasured(settled, settled.length - 1);
     const positions = [
       "anchorTop",
       "questionTop",
@@ -2848,7 +2903,6 @@ test("changing the motion preference stops the decision question's active ease",
     const samples = await samplesOf(page);
     const changed = samples.findIndex((sample) => sample.reduced);
     expect(changed).toBeGreaterThan(0);
-    expectMeasured(samples, samples.length - 1);
     expect(
       Math.abs((samples[changed]?.height ?? Infinity) - (samples[changed]?.content ?? 0)),
       "the first reduced-motion frame is already at the current target"

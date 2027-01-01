@@ -40,9 +40,10 @@ import {
   usePlainHeadline,
 } from "../refs/plain-text";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
-import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { keptChangeNote } from "./change-anchor";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -507,13 +508,12 @@ function DecisionActs({
       {keep === undefined || keep.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert" {...marks?.pageChrome}>
           {}
-          {keep.error instanceof SendStoppedError
-            ? stoppedWriteNote(
-                `${stopped.keep.before}${name}${stopped.keep.after}`,
-                stopped.keep_done,
-                { anew: stopped.keep_anew }
-              )
-            : keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${stopped.keep.before}${name}${stopped.keep.after}`,
+            stopped.keep_done,
+            stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {}
@@ -522,19 +522,13 @@ function DecisionActs({
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
               alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              message={keptChangeNote(change.kept)}
               onRetry={change.kept.retry}
               retrying={change.pending}
             />
           ) : (
             <>
-              <QueryError
-                alert={change.kept.alert}
-                message={stoppedWriteNote(stopped.change, stopped.change_done, {
-                  anew: stopped.change_anew,
-                  stopped: change.kept.refusal,
-                })}
-              />
+              <QueryError alert={change.kept.alert} message={keptChangeNote(change.kept)} />
               {change.kept.body === undefined ? null : (
                 <CardButton
                   look="primary"
@@ -660,12 +654,8 @@ function ChangeForm({
       {change.error === null ? null : (
         <p className={`text-sm ${tones.failed}`} role="alert">
           {}
-          {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                anew: stopped.change_anew,
-                stopped: change.error,
-              })
-            : change.error.message}
+          {doubtedNote(change.error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            change.error.message}
         </p>
       )}
       <div className={`flex flex-wrap gap-2 ${pressClearance}`}>

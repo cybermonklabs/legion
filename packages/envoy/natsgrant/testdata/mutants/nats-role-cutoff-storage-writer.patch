@@ -4,8 +4,8 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -93,7 +93,7 @@
- 		family(topology.ControlPrefix+"fanout.>", writerFanout),
+@@ -118,7 +118,7 @@
+ 		family(levelFourFanoutControl, writerFanout),
  		family(bus.KeptTopicPrefix + "session.>"),
  		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
 -		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),

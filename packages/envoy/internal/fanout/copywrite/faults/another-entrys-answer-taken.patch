@@ -1,11 +1,12 @@
---- a/packages/envoy/internal/fanout/copywrite/copywrite.go
-+++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -596,7 +596,7 @@
- 		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
- 			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
- 		})
--		if err == nil && found.Sequence != seq {
-+		if err == nil && found.Sequence != seq && found.Sequence == 0 {
- 			err = fmt.Errorf("%w: the read of entry %d was answered with entry %d", bus.ErrOtherAnswer, seq, found.Sequence)
- 		}
- 		if !bus.LeaderReturnedNoMessage(err) {
+diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+--- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
++++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
+@@ -39,7 +39,7 @@
+ func (m Mailboxes) At(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error) {
+ 	return m.read(ctx, fmt.Sprintf("entry %d", seq), func(ctx context.Context) (*nats.RawStreamMsg, error) {
+ 		return m.reads.GetMsg(m.stream, seq, nats.Context(ctx))
+-	}, func(found *nats.RawStreamMsg) bool { return found.Sequence == seq }, func(leader bus.JetStreamAPI) (bool, error) {
++	}, func(found *nats.RawStreamMsg) bool { return found.Sequence != 0 }, func(leader bus.JetStreamAPI) (bool, error) {
+ 		held, isReached, err := bus.ReachedSequence(ctx, leader, m.stream, seq)
+ 		if err == nil && !isReached {
+ 			err = fmt.Errorf("%w: entry %d", errAboveEnd, seq)

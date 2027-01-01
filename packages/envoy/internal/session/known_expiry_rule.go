@@ -320,6 +320,11 @@ func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
 	return oldest
 }
 
+// Untold reports whether a loss is on the record that no report covers.
+func (e *KnownExpiry) Untold() bool {
+	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
+}
+
 // Owes reports whether the session is owed the message under key.
 func (e *KnownExpiry) Owes(key ExpiryKey) bool {
 	for owed := range e.EachOwed() {
@@ -452,6 +457,30 @@ func (e *KnownExpiry) open(owed ExpiryCandidate) *ExpiryOpenSet {
 	}
 	e.Open = append(e.Open, ExpiryOpenSet{StreamID: owed.StreamID, Sequence: owed.Sequence, StoredAt: owed.StoredAt, AccessFacts: owed.AccessFacts})
 	return &e.Open[len(e.Open)-1]
+}
+
+// Return begins the account of the stay with the number stay, in which a session that has come back from the new path
+// follows topics from start on, and does so once. The walk has recorded nothing for the session while the other path
+// served it, so an open set from start on stands for that mail. What lies through start is settled there.
+func (k *KnownSession) Return(stay uint64, streamID string, start uint64, topics []string) {
+	if k.Returned != nil && k.Returned.Stay == stay {
+		return
+	}
+	k.Returned = &KnownReturn{Stay: stay}
+	if k.Expiry == nil {
+		k.Expiry = &KnownExpiry{}
+	}
+	e := k.Expiry
+	if e.StreamID == "" {
+		e.StreamID = streamID
+	}
+	if e.StreamID == streamID {
+		e.RegisteredAfter = min(e.RegisteredAfter, start)
+		e.Follows = slices.DeleteFunc(slices.Clone(e.Follows), func(follow ExpiryFollow) bool { return slices.Contains(topics, follow.Topic) })
+	}
+	e.KeepSettled(ExpirySettled{StreamID: streamID, FirstSequence: 1, Sequence: start})
+	e.take(func(owed ExpiryCandidate) bool { return owed.StreamID == streamID && owed.Sequence <= start })
+	e.open(ExpiryCandidate{StreamID: streamID, Sequence: start})
 }
 
 // Settles reports whether a saved position settles each message from first through through.

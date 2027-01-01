@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/staticcensus"
@@ -66,8 +67,14 @@ func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		a := withCallout(t, hub(t))
 		a.Layout, a.EdgeMachines, a.StaticUsersTCPOnly = step, []string{"example-edge"}, true
+		for _, call := range natsgrant.FanoutCalls() {
+			a.StaticPublishDeny = append(a.StaticPublishDeny, call.Subject)
+		}
 		hubs[string(step)] = a
 	}
+	native := withCallout(t, core.Authorization{})
+	native.Layout = natslayout.StepNative
+	hubs[string(native.Layout)] = native
 	for _, level := range []int{0, natslevel.Newest()} {
 		a := withCallout(t, hub(t))
 		a.LoginLevel = &level

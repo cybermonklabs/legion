@@ -1,0 +1,17 @@
+# nats-sets-new-servers-without-the-label: the new servers' auth service writes its login level and its refusal into the gauges of today's servers.
+# package: ./cmd/cipherd/
+# must fail: TestNewServersThatRefuseTheServiceKeepNoPodOut/its_key
+# must fail: TestNewServersThatRefuseTheServiceKeepNoPodOut/each_level
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -181,8 +181,8 @@
+ 	if state.Refused {
+ 		refused = 1
+ 	}
+-	m.level.set(m.set, int64(state.Level))
+-	m.refused.set(m.set, refused)
++	m.level.set(nil, int64(state.Level))
++	m.refused.set(nil, refused)
+ }
+ 
+ func (m *Metrics) dropped(reason string, n int64) {

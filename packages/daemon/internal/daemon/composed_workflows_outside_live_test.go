@@ -132,6 +132,7 @@ type composedOutside struct {
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
 	launchFailure    *composedLaunchFailure
+	homePods         func(*composedWorkerRuntime, *store.Store) runtime.Runtime
 	origin           string
 }
 
@@ -338,6 +339,9 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 				if err == nil && f.decorateRuntime != nil {
 					return f.decorateRuntime(r, workers), nil
 				}
+				if err == nil && r == home && f.homePods != nil {
+					return f.homePods(workers, st), nil
+				}
 				return rt, err
 			}
 			o.getenv = getenv
@@ -509,15 +513,6 @@ func (f *composedOutside) callKeyedWith(client *http.Client, label, method, path
 type composedOutsideDefinition struct {
 	ID         string `json:"id"`
 	ChildIssue string `json:"child_issue"`
-}
-
-type composedOutsideSlot struct {
-	ID                string `json:"id"`
-	TeamRun           string `json:"team_run"`
-	Key               string `json:"key"`
-	ReadinessRevision int64  `json:"readiness_revision"`
-	Attempt           string `json:"attempt"`
-	Ready             bool   `json:"ready"`
 }
 
 type composedOutsidePull struct {

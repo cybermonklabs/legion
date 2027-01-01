@@ -1,28 +1,28 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import type { Ask, Comment } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   pressEachControlAtItsOwnPlace,
   waitOutTheSecondOfANewVersion,
 } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
-import type { Ask, Comment } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import {
   answerDraft,
@@ -388,8 +388,8 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
       (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
   } finally {
-    afterWrites.clear();
     after.view.unmount();
+    afterWrites.clear();
     realClock();
   }
 });
@@ -849,12 +849,12 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
       )
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(writes.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
+    expect(writes.rows()).toHaveLength(1);
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -1767,6 +1767,82 @@ function editedCard(open: Ask, edited: Ask, client: QueryClient) {
   );
 }
 
+test("an answer that may have been saved, then refused because the question changed, says both and offers no Retry", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(dropped())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(new ApiError(409, { code: "ASK_EDITED", error: "the ask was edited" }));
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(open, [])}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const doubt = "Dispatch has not confirmed your answer: it may have been saved.";
+    expect(card.getByRole("alert").textContent).toStartWith(doubt);
+
+    await user.click(card.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+    expect(card.getByRole("alert").textContent).toBe(
+      `${doubt} The last try was not saved, because the question changed.`
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
+test("an answer that may have been saved names no Retry once the card shows the ask as answered", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
+  answerAskAnswers().mockRejectedValueOnce(dropped()).mockRejectedValueOnce(refusedBeforeKey());
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(saved)}
+      initialThread={thread(open, [])}
+    />,
+    signedInClient()
+  );
+  const card = within(view.container);
+
+  try {
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    await tick(2_000);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["ask-thread"] });
+    });
+    await tick(0);
+    expect(card.getByText(/Answered by/)).toBeInTheDocument();
+    expect(card.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
+    );
+    expect(card.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});
+
 const EDITED_AT = "2026-10-09T00:00:00Z";
 const ANSWER_SPOT = { clientX: 300, clientY: 200 };
 
@@ -2316,10 +2392,10 @@ test("a kept answer's refused own Retry is the card's one alert, in Dispatch's w
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(card).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2347,8 +2423,8 @@ test("a kept answer's Retry refused because the question changed says so and rea
     await waitFor(() => expect(getAskThread.mock.calls.length).toBeGreaterThan(reads));
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2387,8 +2463,8 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
     expect(refusals).toHaveLength(1);
     expect(refusals[0]?.textContent).toContain(specFormRefusalBody.refusal);
   } finally {
-    writes.clear();
     page.unmount();
+    writes.clear();
   }
 });
 
@@ -2555,7 +2631,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       await act(async () => {
         retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
       });
-      await waitFor(() => expect(writes.rows()).toEqual([]));
+      await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
 
       page.rerender(renderTab(false));
       await waitFor(() =>
@@ -2565,7 +2641,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
       expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
-      expect(writes.rows()).toEqual([]);
+      expect(writes.rows()).toHaveLength(1);
     } finally {
       page.unmount();
       writes.clear();
