@@ -29,7 +29,7 @@ func plantMovedTo(t *testing.T, database *store.Store, pairs ...[2]string) {
 	tuples := make([]graphstore.Tuple, 0, len(pairs))
 	for _, pair := range pairs {
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: pair[0], Kind: graphstore.TupleMovedTo,
+			FromKind: refs.BlockNodeKind, FromID: pair[0], Kind: graphstore.LinkMovedTo,
 			ToKind: refs.BlockNodeKind, ToID: pair[1],
 			At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})

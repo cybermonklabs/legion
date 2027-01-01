@@ -68,7 +68,7 @@ func mergedPullDetail(number int, sha, titledIssue, merge string, at time.Time) 
 		pullID, number, titledIssue+" the work", parityRepo, number, at.Format(time.RFC3339), merge, sha, repoID, parityRepo, repoID, parityRepo)
 }
 
-func TestCIIsReadAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
+func TestABeforeMergeCheckStandsAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
 	t.Parallel()
 	ci := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
 	for _, row := range []struct {

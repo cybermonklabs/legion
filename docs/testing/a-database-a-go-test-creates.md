@@ -86,8 +86,6 @@ The package's `TestMain` drops the templates of earlier versions by `testdb.Tear
 A test that moves its copy further forward applies only the migrations past its version (`migrateAbove`), not the whole history again, and a test that only needs a schema takes a copy rather than running `Migrate` on an empty database, which only the tests of the runner itself do, and three tests that need an empty database.
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
 After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
-Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
-The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty file by file, without the set's baseline, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 Each copy is made through `testdb.DatabaseOn`, which bounds its connections and cleanup, and its pool closes through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
@@ -192,7 +190,8 @@ Each test that asks for one of them must call `t.Parallel` first.
 A test that asks for one before it is made waits in `slotwait.ForSlot`, so the case cap charges the wait to no case; the clone and the rest of the test stay its own.
 Each of them must be made within `storetest.BesideTemplateLimit` (2 minutes) of its start, and before the binary's waits give up.
 One that could not be made, or was not made in time, fails each test that asks for it with its key and its time, and the binary exits 1 with the same line, though every test passed.
-The search tests' `TestMain` makes the search-at-a-cut corpus and the hidden-rows templates this way (`besideTemplates` in `eager_templates_test.go`).
+The search tests' `TestMain` makes the templates of the hidden rows and of the search results this way (`besideTemplates` in `eager_templates_test.go`).
+`storetest.RunFromBeside` makes `OpenFrom` templates by the same rules: the tests of `internal/dispatch/docs` make a database at an older migration this way (`storetest.Through`).
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.

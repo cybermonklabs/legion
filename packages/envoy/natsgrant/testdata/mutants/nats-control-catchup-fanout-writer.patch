@@ -1,15 +1,14 @@
-# nats-control-catchup-fanout-writer: fan-out may write the read service's records in the control store.
+# nats-control-catchup-fanout-writer: fan-out may write the read service's records under the control prefix.
 # package: ./natsgrant/
 # must fail: TestEarlyFamilyExports
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -89,7 +89,7 @@
+@@ -114,7 +114,6 @@
  		family(envoyLane + "mark.*.*"),
  		family(envoyLane + "ownerwake.>"),
- 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
--		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
-+
- 		family(topology.ControlPrefix+"fanout.>", writerFanout),
+ 		family(levelOneControl, writerCatchupStore, writerFanout),
+-		family(levelFourCatchupControl, writerCatchupStore),
+ 		family(levelFourFanoutControl, writerFanout),
  		family(bus.KeptTopicPrefix + "session.>"),
  		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),

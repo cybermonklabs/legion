@@ -319,6 +319,44 @@ test.each([
   }
 );
 
+test("a replaced session that runs again hears maybe of each event up to the last that its reader has finished in another mailbox", async () => {
+  const bench = new Bench();
+  for (const session of [E, A]) bench.service.predecessor(session, "ended", RIGHTS);
+  bench.store(1);
+  for (let n = 2; n <= 24; n++)
+    bench.service.storeForAll([E, A], { id: id(n), body: envelopeText(`m${n}`), project: "ACME" });
+  bench.hold = "session";
+  const reader = bench.opening(C);
+  const replaced = [{ session: E }, { session: A }];
+  const mail = openSessionMail({ ...reader, start: { ...reader.start, replaced } });
+  await bench.run(1_000);
+  for (const text of texts(2, 9)) bench.answer(text, "handled");
+  await bench.run(1_000);
+  expect(new Set(bench.seen)).toEqual(new Set(texts(1, 24)));
+
+  const words: (readonly [string, string | undefined])[] = [];
+  const back = bench.opening(A);
+  const again = openSessionMail({
+    ...back,
+    start: { ...back.start, isNew: false },
+    host: {
+      ...back.host,
+      give: (item) => {
+        if (item.kind === "message" && !("role" in item))
+          words.push([item.envelope.payload_summary, item.handledElsewhere]);
+        item.answer("handled");
+      },
+    },
+  });
+  await bench.run(10 * 60_000);
+  expect(words).toEqual([
+    ...texts(1, 9).map((text) => [text, "maybe"] as const),
+    ...texts(10, 24).map((text) => [text, undefined] as const),
+  ]);
+  await again.close(0);
+  await mail.close(0);
+});
+
 describe("a message that nobody holds any more is read again", () => {
   test("SU3: where it waited in the mailbox of a session that runs again, and lies in the own one too", async () => {
     const bench = new Bench();

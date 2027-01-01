@@ -39,7 +39,7 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 	}
 	stateOf := func(node Node, state string) Tuple {
 		return Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: state,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeState, ToKind: KindValue, ToID: state,
 			At: node.MadeAt, Who: node.MadeBy, Asserted: true,
 		}
 	}
@@ -92,29 +92,29 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 					select kind, to_id, source_event from graph_tuples
 					where from_kind = $1 and from_id = $2 and to_kind = $3
 					order by seq
-				`, node.Kind, node.ID, KindValue)
+				`, node.Type.Kind(), node.ID, KindValue)
 				if err != nil {
-					t.Fatalf("read the base attributes of %s/%s: %v", node.Kind, node.ID, err)
+					t.Fatalf("read the base attributes of %s/%s: %v", node.Type.Kind(), node.ID, err)
 				}
 				var kind, value string
 				var event int64
 				if _, err := pgx.ForEachRow(rows, []any{&kind, &value, &event}, func() error {
 					if event != cause {
-						t.Errorf("%s/%s states %s under event %d, want the cause %d", node.Kind, node.ID, kind, event, cause)
+						t.Errorf("%s/%s states %s under event %d, want the cause %d", node.Type.Kind(), node.ID, kind, event, cause)
 					}
 					held = append(held, kind+"="+value)
 					return nil
 				}); err != nil {
-					t.Fatalf("read the base attributes of %s/%s: %v", node.Kind, node.ID, err)
+					t.Fatalf("read the base attributes of %s/%s: %v", node.Type.Kind(), node.ID, err)
 				}
 				if !slices.Equal(held, test.want) {
-					t.Errorf("%s states %v of %s/%s, want %v", writer, held, node.Kind, node.ID, test.want)
+					t.Errorf("%s states %v of %s/%s, want %v", writer, held, node.Type.Kind(), node.ID, test.want)
 				}
 				var source int64
 				if err := database.Pool.QueryRow(context.Background(), `
 					select source_event from graph_nodes where kind = $1 and id = $2
-				`, node.Kind, node.ID).Scan(&source); err != nil || source != cause {
-					t.Errorf("the row of %s/%s is at event %d (%v), want the cause %d", node.Kind, node.ID, source, err, cause)
+				`, node.Type.Kind(), node.ID).Scan(&source); err != nil || source != cause {
+					t.Errorf("the row of %s/%s is at event %d (%v), want the cause %d", node.Type.Kind(), node.ID, source, err, cause)
 				}
 			})
 		}
@@ -131,26 +131,26 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 		node := IssueNode("CORE-1", "CORE", who, at)
 		writeNode(t, ctx, database, node)
 		writeNode(t, ctx, database, node)
-		requireProjectRow(t, ctx, database, node.Kind, node.ID, "CORE", nil)
-		requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeProject, "CORE")
-		requireNeverStated(t, ctx, database, node.Kind, node.ID, AttributeParties)
+		requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "CORE", nil)
+		requireStatedOnce(t, ctx, database, node.Type.Kind(), node.ID, AttributeProject, "CORE")
+		requireNeverStated(t, ctx, database, node.Type.Kind(), node.ID, AttributeParties)
 	})
 
 	t.Run("a node made with no project takes it from the first write that names one", func(t *testing.T) {
 		bare, _ := CommentFacts(nil, "11111111-1111-4111-8111-111111111111", who, at, NoEvent, "", "", "", nil)
 		writeNode(t, ctx, database, bare)
-		requireProjectRow(t, ctx, database, bare.Kind, bare.ID, "", nil)
-		requireNeverStated(t, ctx, database, bare.Kind, bare.ID, AttributeProject)
+		requireProjectRow(t, ctx, database, bare.Type.Kind(), bare.ID, "", nil)
+		requireNeverStated(t, ctx, database, bare.Type.Kind(), bare.ID, AttributeProject)
 
 		filled := bare
 		filled.Project = "CORE"
 		filled.MadeAt = at.Add(time.Minute)
 		writeNode(t, ctx, database, filled)
 		writeNode(t, ctx, database, filled)
-		requireProjectRow(t, ctx, database, bare.Kind, bare.ID, "CORE", nil)
-		requireStatedOnce(t, ctx, database, bare.Kind, bare.ID, AttributeProject, "CORE")
+		requireProjectRow(t, ctx, database, bare.Type.Kind(), bare.ID, "CORE", nil)
+		requireStatedOnce(t, ctx, database, bare.Type.Kind(), bare.ID, AttributeProject, "CORE")
 		for _, attribute := range []string{AttributeVisibility, AttributeState} {
-			if history := historyOf(t, ctx, database, bare.Kind, bare.ID, attribute); len(history) != 1 {
+			if history := historyOf(t, ctx, database, bare.Type.Kind(), bare.ID, attribute); len(history) != 1 {
 				t.Errorf("the fill of the project stated %s again: %d tuples, want the first write's 1", attribute, len(history))
 			}
 		}
@@ -162,9 +162,9 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 		writeNode(t, ctx, database, node)
 		writeNode(t, ctx, database, node)
 		want := []string{"person:alice", "session:s-1"}
-		requireProjectRow(t, ctx, database, node.Kind, node.ID, "", want)
-		requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeParties, "person:alice session:s-1")
-		requireNeverStated(t, ctx, database, node.Kind, node.ID, AttributeProject)
+		requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "", want)
+		requireStatedOnce(t, ctx, database, node.Type.Kind(), node.ID, AttributeParties, "person:alice session:s-1")
+		requireNeverStated(t, ctx, database, node.Type.Kind(), node.ID, AttributeProject)
 	})
 
 	t.Run("an uncaused node write and Caused state the parties with the other base attributes", func(t *testing.T) {
@@ -179,9 +179,9 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 			}
 			return Caused(ctx, tx, write, 9500003)
 		})
-		requireProjectRow(t, ctx, database, node.Kind, node.ID, "", []string{"session:s-2"})
-		requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeParties, "session:s-2")
-		requireNeverStated(t, ctx, database, node.Kind, node.ID, AttributeProject)
+		requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "", []string{"session:s-2"})
+		requireStatedOnce(t, ctx, database, node.Type.Kind(), node.ID, AttributeParties, "session:s-2")
+		requireNeverStated(t, ctx, database, node.Type.Kind(), node.ID, AttributeProject)
 	})
 
 	t.Run("the publisher's arms state the project of a node they make", func(t *testing.T) {
@@ -204,8 +204,8 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit: %v", err)
 		}
-		requireProjectRow(t, ctx, database, node.Kind, node.ID, "CORE", nil)
-		requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeProject, "CORE")
+		requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "CORE", nil)
+		requireStatedOnce(t, ctx, database, node.Type.Kind(), node.ID, AttributeProject, "CORE")
 	})
 }
 
@@ -232,14 +232,14 @@ func TestANodeCannotMoveProject(t *testing.T) {
 			t.Errorf("a write moving %s answered %v, want ErrProjectMoved", name, err)
 		}
 	}
-	requireProjectRow(t, ctx, database, node.Kind, node.ID, "CORE", nil)
+	requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "CORE", nil)
 
 	unnamed := node
 	unnamed.Project = ""
 	unnamed.State = StateGone
 	writeNode(t, ctx, database, unnamed)
-	requireProjectRow(t, ctx, database, node.Kind, node.ID, "CORE", nil)
-	requireStatedOnce(t, ctx, database, node.Kind, node.ID, AttributeProject, "CORE")
+	requireProjectRow(t, ctx, database, node.Type.Kind(), node.ID, "CORE", nil)
+	requireStatedOnce(t, ctx, database, node.Type.Kind(), node.ID, AttributeProject, "CORE")
 }
 
 func TestArtifactRefKeyIsTheTriggers(t *testing.T) {
