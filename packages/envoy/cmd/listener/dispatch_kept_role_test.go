@@ -987,6 +987,29 @@ func provisionFullControllerFeedReceipts(t *testing.T, client *bus.Client) {
 	}
 }
 
+// requireFullReceiptsCounted requires that the listener logged each receipt the full store refused
+// once at ERROR and counted it.
+func requireFullReceiptsCounted(t *testing.T, harness listenerDeliveryHarness, want int) {
+	t.Helper()
+	logged := 0
+	for line := range strings.Lines(harness.logs.String()) {
+		var record struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != controllerFeedReceiptFullLine {
+			continue
+		}
+		if record.Level != "ERROR" {
+			t.Fatalf("the listener logged a receipt the full store refused at %s, want ERROR: %s", record.Level, line)
+		}
+		logged++
+	}
+	if counted := counterValue(t, metricsBody(t, harness), "test_controller_feed_receipts_full"); logged != want || counted != int64(want) {
+		t.Fatalf("the listener logged %d receipts the full store refused and counted %d, want %d of each", logged, counted, want)
+	}
+}
+
 // A holder takes two controller feeds while the receipt store is full, so the listener stores
 // neither receipt. Here the holder's consumer holds one unacknowledged message at a time, so a
 // taken feed the listener does not acknowledge holds back the next message. No feed is lost, the
@@ -1036,6 +1059,7 @@ func TestAFullReceiptStoreSendsTheControllerFeedHolderAtMostOneMoreCopy(t *testi
 			t.Fatalf("the full store holds a receipt of %s from %s (%v), want none", feed.item.EventID, accepted, err)
 		}
 	}
+	requireFullReceiptsCounted(t, rig.harness, 2)
 	testwait.Eventually(t, "Dispatch to record both feeds' publication", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil && publishedEventAt(t, database, second.ID) != nil
 	})
@@ -1101,6 +1125,7 @@ func TestAFullReceiptStoreSendsTheControllerFeedHolderAtMostOneMoreCopy(t *testi
 		}
 	}
 	awaitAcked(t, rig.consumers, receiptsFullHolder, last)
+	requireFullReceiptsCounted(t, rig.harness, 4)
 	checkCustody("while the holder's mailbox holds the copies custody sent")
 	holder.none(t, time.Second)
 	t.Logf("the holder took feeds %s and %s twice each: from the outbox while the receipt store was full, then once from custody after their copies left the stream", taken.item.EventID, next.item.EventID)

@@ -25,12 +25,18 @@ import (
 const controllerFeedProofOrigin = "https://controller-feed-receipt.invalid"
 const controllerFeedProofMaxBytes = 64 << 10
 
+// The shared listener answers an intake accepted once it stored the receipt, full once it verified
+// the proof and the receipt store refused the receipt at its limit, and refused otherwise. A
+// listener released before the full answer reads it as refused.
 const (
 	controllerFeedIntakeAccepted = "accepted"
+	controllerFeedIntakeFull     = "full"
 	controllerFeedIntakeRefused  = "refused"
 )
 
 var errControllerFeedIntakeRefused = errors.New("the shared listener did not record the controller feed receipt")
+
+var errControllerFeedIntakeFull = fmt.Errorf("the shared listener verified the controller feed receipt and could not store it: %w", bus.ErrControllerFeedReceiptsFull)
 
 type controllerFeedProof struct {
 	Authorization string `json:"authorization"`
@@ -85,10 +91,13 @@ func sendControllerFeedIntake(ctx context.Context, client *bus.Client, project, 
 	if err != nil {
 		return err
 	}
-	if string(reply.Data) != controllerFeedIntakeAccepted {
-		return errControllerFeedIntakeRefused
+	switch string(reply.Data) {
+	case controllerFeedIntakeAccepted:
+		return nil
+	case controllerFeedIntakeFull:
+		return errControllerFeedIntakeFull
 	}
-	return nil
+	return errControllerFeedIntakeRefused
 }
 
 func serveControllerFeedIntake(ctx context.Context, client *bus.Client, verifier *ciphertoken.Verifier,
@@ -106,27 +115,25 @@ func serveControllerFeedIntake(ctx context.Context, client *bus.Client, verifier
 		var intake controllerFeedIntake
 		if len(message.Data) <= controllerFeedProofMaxBytes && json.Unmarshal(message.Data, &intake) == nil && intake.presented() {
 			request, cancel := context.WithTimeout(ctx, relayReceiptPublishBound)
-			if acceptControllerFeedIntake(request, client, verifier, registry, sessions, project, machine, intake) {
-				answer = controllerFeedIntakeAccepted
-			}
+			answer = answerControllerFeedIntake(request, client, verifier, registry, sessions, project, machine, intake)
 			cancel()
 		}
 		_ = message.Respond([]byte(answer))
 	}, bus.ControllerFeedIntakeQueue)
 }
 
-func acceptControllerFeedIntake(ctx context.Context, client *bus.Client, verifier *ciphertoken.Verifier,
-	registry *store.Registry, sessions *session.SessionRegistry, project, machine string, intake controllerFeedIntake) bool {
+func answerControllerFeedIntake(ctx context.Context, client *bus.Client, verifier *ciphertoken.Verifier,
+	registry *store.Registry, sessions *session.SessionRegistry, project, machine string, intake controllerFeedIntake) string {
 	if !natsgrant.SessionToken(intake.Recipient) || intake.StreamID == "" || len(intake.StreamID) > 128 || intake.Sequence == 0 {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	digest := intake.FrameDigest
 	if len(digest) != 64 || strings.ContainsAny(digest, "/?#%") {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, intake.proofTarget(machine), nil)
 	if err != nil {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	request.Header.Set("Authorization", intake.Authorization)
 	request.Header.Set("DPoP", intake.DPoP)
@@ -136,35 +143,42 @@ func acceptControllerFeedIntake(ctx context.Context, client *bus.Client, verifie
 	if err != nil || caller.Session != intake.Recipient || caller.ReadOnly ||
 		(caller.ProjectScope != ciphertoken.ProjectScopeNamed && caller.ProjectScope != ciphertoken.ProjectScopePerson) ||
 		!slices.Contains(caller.Projects, project) {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	registered, ok, err := sessions.StoredByWriter(ctx, intake.Recipient)
 	if err != nil || !ok || registered.SessionID != intake.Recipient || !registered.SelfSubscribed ||
 		bus.ListenerSpelling(registered.MachineID) != machine || !slices.Contains(registered.Projects, project) {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	streamID, err := client.StreamID(ctx)
 	if err != nil || streamID != intake.StreamID {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	stored, _, err := bus.BoundedOnConnection(ctx, client, func() (*nats.RawStreamMsg, error) {
 		return client.JS().GetMsg(bus.Stream, intake.Sequence, nats.Context(ctx))
 	})
 	if err != nil || stored.Sequence != intake.Sequence || !sessionCopySubject(stored.Subject, intake.Recipient) {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	feed, ok := witnessedControllerFeed(stored.Data, digest)
 	if !ok || feed.Project != project {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	claim, err := registry.RoleClaimFromLeader(ctx, feed.Role)
 	if err != nil || claim.HolderSessionID != intake.Recipient {
-		return false
+		return controllerFeedIntakeRefused
 	}
 	if _, _, err := verifier.Recheck(ctx, request, verified); err != nil {
-		return false
+		return controllerFeedIntakeRefused
 	}
-	return client.StoreControllerFeedReceipt(ctx, feed, intake.ControllerFeedReceipt) == nil
+	err = client.StoreControllerFeedReceipt(ctx, feed, intake.ControllerFeedReceipt)
+	switch {
+	case err == nil:
+		return controllerFeedIntakeAccepted
+	case errors.Is(err, bus.ErrControllerFeedReceiptsFull):
+		return controllerFeedIntakeFull
+	}
+	return controllerFeedIntakeRefused
 }
 
 func witnessedControllerFeed(stored []byte, digest string) (bus.ControllerFeedID, bool) {

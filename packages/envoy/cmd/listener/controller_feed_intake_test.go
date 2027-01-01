@@ -199,6 +199,7 @@ func checkEdgeControllerFeedIntake(t *testing.T, full bool) {
 		if _, accepted, err := client.ReadControllerFeedReceipt(ctx, feedID); err != nil || !accepted.IsZero() {
 			t.Fatalf("the full store holds a receipt of %s from %s (%v), want none", feed.EventID, accepted, err)
 		}
+		requireFullReceiptsCounted(t, rig.harness, 1)
 		later, laterSeq := rig.storeEvent(t, subject)
 		next := socket.next(15 * time.Second)
 		if sequence := natsgo.Header(next.Headers).Get(bus.RelayHeaderStreamSeq); sequence != strconv.FormatUint(laterSeq, 10) {

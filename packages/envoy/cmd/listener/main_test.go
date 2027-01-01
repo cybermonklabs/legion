@@ -3009,6 +3009,7 @@ func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interest
 		originCopiesTooLarge:  newOriginCopiesTooLargeCounter(met),
 		originsDropped:        newOriginsDroppedCounter(met),
 		roleReceipts:          met.NewCounter("test_role_receipts", "test"),
+		feedReceiptsFull:      met.NewCounter("test_controller_feed_receipts_full", "test"),
 		roleKeptExpiryNotices: met.NewCounter("test_role_kept_expiry_notices", "test"),
 		roleKeptUndecodable:   met.NewCounter("test_role_kept_undecodable", "test"),
 		roleKeptSweepWalked:   met.NewCounter("test_role_kept_sweep_walked", "test"),
