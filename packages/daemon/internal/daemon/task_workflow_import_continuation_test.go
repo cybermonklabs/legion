@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -88,11 +89,12 @@ func TestTaskWorkflowImportContinuesALeftReviewAtThePassItAttests(t *testing.T) 
 }
 
 // The release before left task a at its review, step 3, after its tester's step 2 ended with a pass.
-// The tester's run kept the commit it started at but none it ended at; its phase row kept the head it
-// handed off, the same commit. The boot found the ended tester after the rest of the issue was
-// imported. Its continuation carries a terminal report only when the tester's own record proves it
-// (ArchivedPhaseReport): the commit the import takes from the phase row is no such proof, since the
-// phase row would then match itself.
+// The tester's run kept the commit it started at; its phase row kept the head it handed off, the same
+// commit. The boot found the ended tester after the rest of the issue was imported. Its continuation
+// carries a terminal report only when the tester's own record proves it (ArchivedPhaseReport): a run
+// that kept the commit it ended at continues with the report of its phase row, and a run that kept
+// none is refused, since the commit the import then takes from the phase row would match the row
+// itself.
 func TestTaskWorkflowImportContinuesAnEndedTesterOnlyOnTheCommitItsRunKept(t *testing.T) {
 	t.Parallel()
 	const (
@@ -108,40 +110,66 @@ func TestTaskWorkflowImportContinuesAnEndedTesterOnlyOnTheCommitItsRunKept(t *te
 		session     = "ses_tester_trc0c4db-1"
 		head        = "cccccccccccccccccccccccccccccccccccccccc"
 	)
-	stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1, Imported: true, PendingRun: pending, Tasks: json.RawMessage(`[
-		{"id":"a","role":"implementer","type":"implementation","generation":1,"legacy_task":"a","legacy_place":1},
-		{"id":"converted-test","role":"tester","type":"testing","generation":1,"legacy_task":"a","legacy_place":2,
-		 "needs":["a"],"attests":["a"]},
-		{"id":"converted-review","role":"reviewer","type":"review","generation":1,"legacy_task":"a","legacy_place":3,
-		 "needs":["converted-test"],"attests":["a"]}
-	]`), Legacy: json.RawMessage(fmt.Sprintf(`{
-		"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":3,"step_wait":"","plan_version":1}],
-		"phases":[{"role":"tester","claim":%q,"entry":2,"step_task":"a","step_place":2,"completed_at":"2026-12-27T22:00:00Z",
-			"handoff_commit":%q,"handoff_record":%q,"handoff_version":1,"handoff_session":%q,"verdict":"pass","summary":"Tested the change."}],
-		"claims":[{"token":%q,"role":"tester","session":%q,"generation":1,"state":"idle","serving_generation":1,"served_entry":2}],
-		"runs":[{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"entry":1,"run":"ended","claim":%q,"role":"implementer",
-			"started_at":"2026-12-27T19:00:00Z","end_commit":%q,
-			"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0c4db-1","result":"passed","ended_at":"2026-12-27T20:00:00Z"}},
-			{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"entry":2,"run":"ended","claim":%q,"role":"tester",
-			"started_at":"2026-12-27T21:00:00Z","start_commit":%q,
-			"record":{"id":%q,"type":"testing","session":%q,"result":"passed","report":%q,"ended_at":"2026-12-27T22:00:00Z"}}]
-	}`, tester, head, handoff, session, tester, session, implementer, head, implemented, tester, head, pending, session, handoff))}
-	original := dispatch.TaskWorkflowImport{ID: importID, TeamRun: team, Plan: &dispatch.TaskImportPlan{
-		WorkflowPlan: dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default"},
-		Tasks: []dispatch.TaskImportPlanTask{
-			{WorkflowTask: dispatch.WorkflowTask{ID: "a", Role: "implementer", Type: "implementation", Needs: []string{}}},
-			{WorkflowTask: dispatch.WorkflowTask{ID: "converted-test", Role: "tester", Type: "testing", Needs: []string{"a"}, Attests: []string{"a"}}},
-			{WorkflowTask: dispatch.WorkflowTask{ID: "converted-review", Role: "reviewer", Type: "review", Needs: []string{"converted-test"}, Attests: []string{"a"}}},
-		},
-	}, Attempts: []dispatch.TaskImportAttempt{{ID: implemented, Task: "a", TeamRun: team, Current: true, Decision: "pass",
-		Report: &report.Receipt{Issue: issue, Run: implemented, Facts: report.Facts{Verdict: "pass", Commit: head}}}}}
-	var source legacyTaskWorkflow
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		t.Fatal(err)
-	}
-	next, err := source.continuation(issue, team, stage, original, nil)
-	if !errors.Is(err, store.ErrRetainedTaskInput) {
-		t.Fatalf("the continuation of the ended tester %s of %s is %+v, %v: want the refusal %v, since the tester's run kept no commit "+
-			"it ended at and only its phase row names %s", pending, issue, next.Attempt.Report, err, store.ErrRetainedTaskInput, head)
+	for _, tc := range []struct {
+		name  string
+		ended string
+	}{
+		{"its run kept no commit it ended at", ""},
+		{"its run kept the commit it ended at", fmt.Sprintf(`,"end_commit":%q`, head)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1, Imported: true, PendingRun: pending, Tasks: json.RawMessage(`[
+				{"id":"a","role":"implementer","type":"implementation","generation":1,"legacy_task":"a","legacy_place":1},
+				{"id":"converted-test","role":"tester","type":"testing","generation":1,"legacy_task":"a","legacy_place":2,
+				 "needs":["a"],"attests":["a"]},
+				{"id":"converted-review","role":"reviewer","type":"review","generation":1,"legacy_task":"a","legacy_place":3,
+				 "needs":["converted-test"],"attests":["a"]}
+			]`), Legacy: json.RawMessage(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":3,"step_wait":"","plan_version":1}],
+				"phases":[{"role":"tester","claim":%q,"entry":2,"step_task":"a","step_place":2,"completed_at":"2026-12-27T22:00:00Z",
+					"handoff_commit":%q,"handoff_record":%q,"handoff_version":1,"handoff_session":%q,"verdict":"pass","summary":"Tested the change."}],
+				"claims":[{"token":%q,"role":"tester","session":%q,"generation":1,"state":"idle","serving_generation":1,"served_entry":2}],
+				"runs":[{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"entry":1,"run":"ended","claim":%q,"role":"implementer",
+					"started_at":"2026-12-27T19:00:00Z","end_commit":%q,
+					"record":{"id":%q,"type":"implementation","session":"ses_implementer_trc0c4db-1","result":"passed","ended_at":"2026-12-27T20:00:00Z"}},
+					{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"entry":2,"run":"ended","claim":%q,"role":"tester",
+					"started_at":"2026-12-27T21:00:00Z","start_commit":%q%s,
+					"record":{"id":%q,"type":"testing","session":%q,"result":"passed","report":%q,"ended_at":"2026-12-27T22:00:00Z"}}]
+			}`, tester, head, handoff, session, tester, session, implementer, head, implemented, tester, head, tc.ended, pending, session, handoff))}
+			original := dispatch.TaskWorkflowImport{ID: importID, TeamRun: team, Plan: &dispatch.TaskImportPlan{
+				WorkflowPlan: dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default"},
+				Tasks: []dispatch.TaskImportPlanTask{
+					{WorkflowTask: dispatch.WorkflowTask{ID: "a", Role: "implementer", Type: "implementation", Needs: []string{}}},
+					{WorkflowTask: dispatch.WorkflowTask{ID: "converted-test", Role: "tester", Type: "testing", Needs: []string{"a"}, Attests: []string{"a"}}},
+					{WorkflowTask: dispatch.WorkflowTask{ID: "converted-review", Role: "reviewer", Type: "review", Needs: []string{"converted-test"}, Attests: []string{"a"}}},
+				},
+			}, Attempts: []dispatch.TaskImportAttempt{{ID: implemented, Task: "a", TeamRun: team, Current: true, Decision: "pass",
+				Report: &report.Receipt{Issue: issue, Run: implemented, Facts: report.Facts{Verdict: "pass", Commit: head}}}}}
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+				t.Fatal(err)
+			}
+			next, err := source.continuation(issue, team, stage, original, nil)
+			if tc.ended == "" {
+				if !errors.Is(err, store.ErrRetainedTaskInput) {
+					t.Fatalf("the continuation of the ended tester %s of %s is %+v, %v: want the refusal %v, since the tester's run kept no commit "+
+						"it ended at and only its phase row names %s", pending, issue, next.Attempt.Report, err, store.ErrRetainedTaskInput, head)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("continue the ended tester %s of %s, whose run kept the commit %s it ended at: %v", pending, issue, head, err)
+			}
+			got := next.Attempt.Report
+			if next.Attempt.ID != pending || next.Attempt.Task != "converted-test" || got == nil || got.HandoffID != handoff ||
+				got.Facts.Commit != head || got.Facts.Verdict != "pass" || got.Session != session {
+				t.Fatalf("the continuation of the ended tester %s of %s is the attempt %+v with the report %+v, want the pass of its phase row "+
+					"at %s, handed off as %s in %s", pending, issue, next.Attempt, got, head, handoff, session)
+			}
+			if want := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}; !slices.Equal(next.Attempt.Inputs, want) {
+				t.Fatalf("the continued tester %s of %s has the inputs %+v, want %+v", pending, issue, next.Attempt.Inputs, want)
+			}
+		})
 	}
 }

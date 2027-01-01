@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +137,60 @@ func TestTheArchitectHearsOnceOfALeftCheckWithNoInputWhenTheImportIsTriedAgain(t
 	if heard := r.importNoticesOf(imported.Attempts[review].ID); len(heard) != 1 || heard[0].Role != claim.RoleArchitect {
 		t.Fatalf("after two tries of the import of %s the architect heard %+v of the review %s, want one notice", r.key, heard,
 			imported.Attempts[review].ID)
+	}
+}
+
+// The release before left task a at its review, step 2, and the review's attestation names another
+// head than the one the implementer's pass handed off. Dispatch refuses each import of the issue's
+// task workflow until the daemon stops, and the daemon that boots next imports it. The architect
+// hears once that the import gives the review no input.
+func TestTheArchitectHearsOnceOfALeftCheckWithNoInputAcrossARestart(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Bool
+	var refused atomic.Int64
+	front := newExchangeRecorder(t, func(w http.ResponseWriter, req *http.Request) bool {
+		if opened.Load() || req.Method != http.MethodPut || !strings.HasSuffix(req.URL.Path, "/workflow/import") {
+			return false
+		}
+		refused.Add(1)
+		http.Error(w, `{"error":{"code":"IMPORT_UNAVAILABLE","message":"the test refuses each import until the daemon restarts"}}`,
+			http.StatusServiceUnavailable)
+		return true
+	})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_PROOF_ORIGINS=" + front.url}})
+	front.forward(t, scratch.base)
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), scratch, leftInReviewing)
+	r.cfg.DispatchURL = front.url
+	r.attestsAnotherHead(r.left.place, 1)
+	told := func() []record.Notice {
+		var heard []record.Notice
+		for _, notice := range r.queuedNotices(record.MessageRefusedNotice) {
+			if strings.Contains(notice.Reason, "The task workflow import of "+r.key) {
+				heard = append(heard, notice)
+			}
+		}
+		return heard
+	}
+	r.boot()
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return refused.Load() > 0 && len(told()) > 0 }) {
+		t.Fatalf("the daemon told the architect of %s %+v before Dispatch refused %d imports, want a notice before a refusal",
+			r.key, told(), refused.Load())
+	}
+	r.d.stop()
+	before, heardBefore := refused.Load(), told()
+	opened.Store(true)
+	rebindHeldPorts(t, &r.cfg)
+	r.boot()
+	imported := r.importedWorkflow()
+	review := slices.IndexFunc(imported.Attempts, func(attempt dispatch.TaskImportAttempt) bool {
+		return attempt.LegacyPlace == 2 && attempt.Current
+	})
+	if review < 0 || len(imported.Attempts[review].Inputs) != 0 {
+		t.Fatalf("the import of %s holds the attempts %+v, want the current review with no input", r.key, imported.Attempts)
+	}
+	if heard := told(); len(heard) != 1 || heard[0].Role != claim.RoleArchitect || !strings.Contains(heard[0].Reason, imported.Attempts[review].ID) {
+		t.Fatalf("after %d refused imports of %s and a restart, the architect heard %+v (before the restart %+v), want one notice of the review %s",
+			before, r.key, heard, heardBefore, imported.Attempts[review].ID)
 	}
 }
 
