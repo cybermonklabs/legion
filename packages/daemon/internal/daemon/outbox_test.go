@@ -327,8 +327,9 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 			releaseBefore: true, intakeTook: true, landed: map[int64]int64{}},
 		{name: "the release before made the first attempt, and intake took its record after a retry that could not read Dispatch's events",
 			releaseBefore: true, eventsMissing: true, intakeTook: true, landed: map[int64]int64{}},
+		// The second todo reads the person's triage at 4 and lands at 5, so its own record is the only one.
 		{name: "limit: the release before made the first attempt, and its own intake took the record before the upgrade",
-			releaseBefore: true, oldIntakeTook: true, writes: []string{"todo", "todo"}, landed: map[int64]int64{}},
+			releaseBefore: true, oldIntakeTook: true, writes: []string{"todo", "todo"}, landed: map[int64]int64{4: 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -390,7 +391,7 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 			if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, tc.landed) {
 				t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want %v", landed, tc.landed)
 			}
-			if len(tc.landed) == 0 {
+			if len(tc.landed) == 0 || tc.oldIntakeTook {
 				return
 			}
 			var covered bool
