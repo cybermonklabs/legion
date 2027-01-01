@@ -960,8 +960,9 @@ func TestDirectRouteLaterAttemptRepairsTheRecordABucketLacks(t *testing.T) {
 // Review finding 1 in the builder: the Job reads and records a run's target in the configured
 // bucket pair, whose first region decides the run, and writes nothing to a bucket whose role it
 // could not verify. On the production route with both roles verified the Job records the tip in
-// both buckets and builds it; with either role unverified it refuses the attempt as a source
-// failure before any GitHub lookup, fetch, record or build.
+// both buckets and builds it; with either role unverified, because its marker read is refused,
+// it refuses the attempt as a source failure before any GitHub lookup, fetch, record or build,
+// and the store's answer to the marker read reaches neither the returned error nor the reason.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process
 // environment, and the fixture replaces http.DefaultTransport to answer the GitHub lookup.
@@ -979,6 +980,11 @@ func TestDirectRouteRecordsOnlyWhenBothBucketRolesAreVerified(t *testing.T) {
 			f := newTargetFixture(t, job)
 			tip := f.commits[1]
 			req := f.production(f.req, tc.verified...)
+			for _, bucket := range f.req.Buckets {
+				if !slices.Contains(tc.verified, bucket) {
+					f.refuseRead(bucket, "v1/bucket-role.json", http.StatusForbidden, -1)
+				}
+			}
 			err := Execute(t.Context(), jobspec.Full, req, io.Discard)
 			receipt := f.receipt(t, job, targetFirstPod)
 			if len(tc.verified) == 2 {
@@ -994,6 +1000,9 @@ func TestDirectRouteRecordsOnlyWhenBothBucketRolesAreVerified(t *testing.T) {
 			}
 			if err == nil || receipt.Outcome != "source" {
 				t.Fatalf("the Job with roles verified only in %v returned %v, run result %+v; want a source refusal", tc.verified, err, receipt)
+			}
+			if strings.Contains(err.Error(), targetTestPlanted) || strings.Contains(receipt.Reason, targetTestPlanted) {
+				t.Errorf("the store's answer to the role marker read reached the Job's error %q or the reason %q", err, receipt.Reason)
 			}
 			if got := f.builds(t); len(got) != 0 || len(f.fetches(t)) != 0 || f.github.Load() != 0 {
 				t.Errorf("the refused Job built %q, fetched %q and sent %d GitHub lookups, want none", got, f.fetches(t), f.github.Load())
