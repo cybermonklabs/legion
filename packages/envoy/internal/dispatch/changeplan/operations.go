@@ -94,9 +94,14 @@ const fewerChanges = "None: `request` asks for fewer than %d changes."
 // that is no such change. A write chosen for an earlier change may make a later one too, and is
 // then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
+	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
+	return chosen, err
+}
+
+func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	return c.choose()
 }
@@ -123,17 +128,17 @@ type chooser struct {
 	groups    map[string][]goingapi.Operation
 }
 
-func (c chooser) choose() ([]string, error) {
+func (c chooser) choose() ([]string, []string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
 		"route":   c.choice(c.options(nil, noWrite, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 		"several": noul("%s%s", askedOn, severalQuestion),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	route, writes := bestWrite(found["route"])
 	if route == "" || found["route"].Probabilities[noWrite]*nothingMargin > writes {
-		return nil, nil
+		return nil, nil, nil
 	}
 	changes := []string{route}
 	if found.yes("several") {
@@ -143,7 +148,7 @@ func (c chooser) choose() ([]string, error) {
 		}
 		later, err := c.decide(questions)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for number := 2; number <= maxWrites; number++ {
 			next := later.pick(changeID(number))
@@ -164,7 +169,7 @@ func (c chooser) choose() ([]string, error) {
 
 func changeID(number int) string { return fmt.Sprintf("change:%d", number) }
 
-func (c chooser) beyondAsked(chosen []string) ([]string, error) {
+func (c chooser) beyondAsked(chosen []string) ([]string, []string, error) {
 	questions := map[string]agentloop.Question{}
 	for _, name := range chosen {
 		operation, _ := c.catalogue.Named(name)
@@ -175,15 +180,16 @@ func (c chooser) beyondAsked(chosen []string) ([]string, error) {
 		}
 	}
 	if len(questions) == 0 {
-		return chosen, nil
+		return chosen, nil, nil
 	}
 	found, err := c.decide(questions)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var kept []string
+	var kept, folded []string
 	for _, name := range chosen {
 		if _, asked := questions["beyond:"+name]; asked && !found.yes("beyond:"+name) {
+			folded = append(folded, name)
 			operation, _ := c.catalogue.Named(name)
 			other, _ := c.catalogue.Named(operation.Same)
 			name = other.Name
@@ -192,7 +198,39 @@ func (c chooser) beyondAsked(chosen []string) ([]string, error) {
 			kept = append(kept, name)
 		}
 	}
-	return kept, nil
+	return kept, folded, nil
+}
+
+func sameValues(catalogue goingapi.Catalogue, folded []string) map[string]string {
+	values := map[string]string{}
+	several := map[string]bool{}
+	for _, name := range folded {
+		operation, _ := catalogue.Named(name)
+		same, held := catalogue.Named(operation.Same)
+		var body map[string]any
+		if !held || json.Unmarshal(same.Body, &body) != nil {
+			continue
+		}
+		properties, _ := resolvedSchema(catalogue, body)["properties"].(map[string]any)
+		for _, picked := range operation.Picks {
+			value, text := picked.(string)
+			for member, schema := range properties {
+				sub, _ := schema.(map[string]any)
+				allowed, _ := resolvedSchema(catalogue, sub)["enum"].([]any)
+				if !text || !slices.Contains(allowed, any(value)) {
+					continue
+				}
+				if earlier, held := values[member]; held && earlier != value {
+					several[member] = true
+				}
+				values[member] = value
+			}
+		}
+	}
+	for member := range several {
+		delete(values, member)
+	}
+	return values
 }
 
 func beyondWords(operation goingapi.Operation) []string {
