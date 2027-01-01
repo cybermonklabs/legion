@@ -72,8 +72,8 @@ Then:
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 
 - The DSN's role, `legion_test`, is granted `SET` on the parameter `deadlock_timeout` (`grant set on parameter deadlock_timeout`), so a test may set how long its own transaction waits before Postgres checks it for a deadlock, for that transaction alone.
-  The version-count fill's deadlock subtest in `packages/envoy/internal/dispatch/store/version_count_test.go` sets it on both transactions of its deadlock, so that Postgres ends the fill's statement whatever the timing, and the broker's `packages/envoy/internal/cipher/requests/withheld_race_test.go` sets it where its role may.
-  Without it the store subtest fails in the pod alone with `permission denied to set parameter "deadlock_timeout"` (SQLSTATE 42501), and the broker's test keeps the server's `deadlock_timeout`.
+  The store test in `packages/envoy/internal/dispatch/store/owner_lock_gate_retired_call_test.go` sets it on its reader's transaction, so that Postgres checks that transaction for a deadlock after 100 ms, and the broker's `packages/envoy/internal/cipher/requests/withheld_race_test.go` sets it where its role may.
+  Without it the store test fails in the pod alone with `permission denied to set parameter "deadlock_timeout"` (SQLSTATE 42501), and the broker's test keeps the server's `deadlock_timeout`.
   The grant reaches that one setting, and `ensure` also grants it to a server already running without it, with no restart.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
 

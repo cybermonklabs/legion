@@ -318,20 +318,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 	case cleared != held:
 		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
 	}
-
-	report, err := service.BackfillAnchorBlocks(context.Background())
-	if err != nil {
-		t.Fatalf("run the anchor block backfill: %v", err)
-	}
-	if report.Comments != 0 {
-		t.Errorf("the backfill pinned %d comments, want none: the row holds a block of its own", report.Comments)
-	}
-	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
-	case block != restored.BlockID:
-		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
-	case cleared != held:
-		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
-	}
 }
 
 func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {

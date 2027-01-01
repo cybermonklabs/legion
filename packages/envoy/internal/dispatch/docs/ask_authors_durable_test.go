@@ -119,9 +119,7 @@ func TestAStampedAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T)
 	if recorded := recordedAskAuthors(t, pair.database, pair.artifactID); len(recorded) != 0 {
 		t.Fatalf("doc_ask_block_authors holds %+v for a block id Postgres cannot store, want no row", recorded)
 	}
-	if report := pair.taskA.backfillBlockIDs(context.Background(), pair.artifactID); report.Err != nil || report.Stamped == 0 {
-		t.Fatalf("backfill the document's block ids = %+v, want a stamp", report)
-	}
+	commitTheStampAlone(t, pair.taskA, pair.artifactID, moveTheRoomsGeneration(pair.taskA, pair.artifactID))
 	recorded := recordedAskAuthors(t, pair.database, pair.artifactID)
 	if len(recorded) != 1 {
 		t.Fatalf("doc_ask_block_authors after the stamp = %+v, want the minted id recorded as bob", recorded)
