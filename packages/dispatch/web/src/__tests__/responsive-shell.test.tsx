@@ -757,11 +757,37 @@ test("the column and the narrow rail draw their buttons with the shared controls
   expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
 });
 
-test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
-  const drawn = (control: HTMLElement) => ({
-    shape: control.querySelector("svg")?.getAttribute("data-icon"),
-    text: control.textContent,
-  });
+test("the open agents and their narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const beside = await within(column).findByRole("button", { name: "Open Planner to the side" });
+  expectRailControls(column, [
+    "Collapse open agents",
+    "Drag to reorder Planner",
+    "Open Planner to the side",
+    "Close Planner",
+  ]);
+  expect(beside).toHaveAccessibleDescription("The window is too narrow for two views.");
+  expect(await tabComesBackTo(user, beside)).toBe(false);
+  act(() => beside.focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("region", { name: "Right pane" })).not.toBeInTheDocument();
+  expect(beside).toHaveFocus();
+  await user.click(within(column).getByRole("button", { name: "Collapse open agents" }));
+  expectRailControls(await screen.findByTestId("open-agents-rail"), ["Expand open agents"]);
+  await user.click(screen.getByRole("button", { name: "Expand open agents" }));
+  expect(await screen.findByTestId("open-agents-column")).toBeInTheDocument();
+});
+
+const drawn = (control: HTMLElement) => ({
+  shape: control.querySelector("svg")?.getAttribute("data-icon"),
+  text: control.textContent,
+});
+
+test("the Open agents button, an open agent's buttons and a pane's buttons draw their signs as shapes", async () => {
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
@@ -772,9 +798,15 @@ test("the Open agents button, an open agent's grip and open beside, and a pane's
     shape: "square-plus",
     text: "",
   });
+  expect(drawn(await button("Close Planner"))).toEqual({ shape: "close", text: "" });
+  expect(drawn(await button("Collapse open agents"))).toEqual({ shape: "chevron-right", text: "" });
   expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
     { shape: "square-plus", text: "" }
   );
+  expect(drawn(screen.getByRole("button", { name: "Close left pane" }))).toEqual({
+    shape: "close",
+    text: "",
+  });
 
   cleanup();
   renderShellAt(1024, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
@@ -825,6 +857,12 @@ test.each([
         "data-session-id",
         "reviewer-session"
       );
+      for (const side of ["left", "right"]) {
+        expect(drawn(screen.getByRole("button", { name: `Move to ${side} pane` }))).toEqual({
+          shape: `arrow-${side}`,
+          text: "",
+        });
+      }
     }
   } finally {
     wide.mockRestore();

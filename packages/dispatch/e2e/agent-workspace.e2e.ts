@@ -233,6 +233,55 @@ test("by touch at 1280 px each button of a pane takes a whole 44 px press that l
   );
 });
 
+// SLOW(>=2s): a sign-in on a touch screen, two loads of the live view and its list at four widths.
+test("by touch each button of the open agents is 28 px, 36 px on a phone, and takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await withAlice(
+    browser,
+    async (page) => {
+      const whole = async (buttons: Locator, count: number, face: number, where: string) => {
+        await expect(buttons, where).toHaveCount(count);
+        for (const read of await readPresses(buttons)) {
+          const at = `${where}: ${read.name}`;
+          expect.soft(read.face, at).toEqual({ height: face, width: face });
+          expect.soft(read.press.height, at).toBeGreaterThanOrEqual(44);
+          expect.soft(read.press.width, at).toBeGreaterThanOrEqual(44);
+          expect.soft(read.faults, at).toEqual([]);
+        }
+      };
+      for (const agent of [first, second]) {
+        await page.goto(liveAddress(agent));
+        await expectPane(pane(page, "left"), agent);
+      }
+      const column = openColumn(page);
+      await expectOrder(column, [first, second]);
+      for (const width of [1440, 1280]) {
+        await page.setViewportSize({ height: 900, width });
+        await whole(column.getByRole("button"), 7, 28, `the column at ${width} px`);
+      }
+      await column.getByRole("button", { name: "Collapse open agents" }).click();
+      const expand = page.getByRole("button", { name: "Expand open agents" });
+      await whole(expand, 1, 28, "the narrow rail");
+
+      const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+      for (const [width, face] of [
+        [820, 28],
+        [390, 36],
+      ] as const) {
+        await page.setViewportSize({ height: 900, width });
+        await page.getByRole("button", { name: "Open agents", exact: true }).tap();
+        await expectOrder(sheet, [first, second]);
+        await whole(sheet.getByRole("button"), 5, face, `the sheet at ${width} px`);
+        await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();
+        await expect(sheet).toHaveCount(0);
+      }
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1440 } }
+  );
+});
+
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.
 test("c2 the open order and split survive reload, not a second page in the same context", async ({
   context,
@@ -1231,8 +1280,8 @@ test("the outline of a focused message box is whole on each side in both panes @
   }
 });
 
-// SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
-test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
+// SLOW(>=2s): read back in a streamed transcript, then refuse a row action by resize and Shift+S.
+test("Jump to latest returns focus to the pane and a refused row action keeps it @webkit", async ({
   page,
 }) => {
   const [first, second] = await seedWorkspaceAgents(2);
@@ -1272,9 +1321,14 @@ test("Jump to latest and disabled row actions return focus to the pane @webkit",
   await split.focus();
   await expect(split).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toHaveAttribute("aria-disabled", "true");
+  await expect(split).toHaveAccessibleDescription(/\S/);
   await expect(split).toBeVisible();
-  await expect(left, "The pane must take focus after Open to the side is disabled").toBeFocused();
+  await expect(split, "A row action refused by a resize keeps the focus").toBeFocused();
+  await page.keyboard.press("Enter");
+  await nextFrames(page);
+  await expect(pane(page, "right"), "A refused row action opens nothing").toHaveCount(0);
+  await expect(split).toBeFocused();
 
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await expect(split).toBeEnabled();
@@ -1283,12 +1337,9 @@ test("Jump to latest and disabled row actions return focus to the pane @webkit",
   await page.keyboard.press("Shift+S");
   expect(await page.evaluate(() => window.innerWidth)).toBe(1280);
   await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
-  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toHaveAttribute("aria-disabled", "true");
   await expect(split).toBeVisible();
-  await expect(
-    left,
-    "Shift+S must hand the disabled workspace control's focus to the pane"
-  ).toBeFocused();
+  await expect(split, "A row action refused by Shift+S keeps the focus").toBeFocused();
 });
 
 // SLOW(>=2s): seed two agents and a transcript, load the live view, then publish a live frame.

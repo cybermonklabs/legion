@@ -1,6 +1,6 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Icon } from "@legion/design/ui";
+import { CONTROL_GAP, DragHandle, IconButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type MouseEvent,
@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { refusedFor } from "../../components/held-press";
 import {
   backdrop50,
   focusVisibleRing,
@@ -29,7 +30,6 @@ import {
   railBadgeText,
   railBg,
   railBorder,
-  railHoverBg,
   railSecondaryText,
   railText,
 } from "../../theme/shell-classes";
@@ -57,7 +57,6 @@ import {
 } from "./workspace-width";
 
 const OPEN_AGENTS_ID = "open-agents-list";
-const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
@@ -188,40 +187,25 @@ function OpenAgentRow({
             </span>
           ) : null}
         </div>
-        <div className="ml-auto flex shrink-0 items-center">
-          <button
-            aria-label={`Drag to reorder ${name}`}
-            className={`${BUTTON} touch-none cursor-grab`}
-            ref={setActivatorNodeRef}
-            type="button"
+        <div className={`ml-auto flex shrink-0 items-center ${CONTROL_GAP}`}>
+          <DragHandle
             {...listeners}
-          >
-            <Icon name="grip" />
-          </button>
+            draggable={false}
+            label={`Drag to reorder ${name}`}
+            ref={setActivatorNodeRef}
+          />
           {compact ? null : (
-            <button
-              aria-description={unavailable}
-              aria-label={`Open ${name} to the side`}
-              className={`${BUTTON} disabled:opacity-50`}
-              disabled={unavailable !== undefined}
+            <IconButton
+              icon="square-plus"
+              label={`Open ${name} to the side`}
               onClick={() => workspace.openAt(sessionId, otherPane(workspace.active), true)}
-              title={unavailable}
-              type="button"
-            >
-              <Icon name="square-plus" />
-            </button>
+              {...refusedFor(unavailable)}
+            />
           )}
-          <button
-            aria-label={`Close ${name}`}
-            className={BUTTON}
-            onClick={() => onClose(sessionId)}
-            type="button"
-          >
-            <span aria-hidden="true">×</span>
-          </button>
+          <IconButton icon="close" label={`Close ${name}`} onClick={() => onClose(sessionId)} />
         </div>
       </div>
-      <div className={`pb-1 pl-1 text-xs ${railSecondaryText}`}>
+      <div className={`pb-1 pl-1 text-xs xl:any-pointer-coarse:pt-2 ${railSecondaryText}`}>
         <span>{state}</span>
         {pane === undefined ? null : <span> · {PANE_LABELS[pane]}</span>}
       </div>
@@ -467,41 +451,34 @@ export function OpenAgentsColumn({
         className={`fixed inset-y-0 right-0 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
         data-testid="open-agents-rail"
       >
-        <button
-          aria-description={expandBlocked ? "The column does not fit beside two views." : undefined}
-          aria-label="Expand open agents"
-          className={`${BUTTON} min-h-11 min-w-11`}
-          disabled={expandBlocked}
+        <IconButton
+          icon="chevron-left"
+          label="Expand open agents"
           onClick={() => {
             if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
           }}
           ref={toggle}
-          type="button"
-        >
-          <span aria-hidden="true">‹</span>
-        </button>
+          {...refusedFor(expandBlocked ? "The column does not fit beside two views." : undefined)}
+        />
       </aside>
     );
   } else if (rowsShown) {
     const contents = (
       <>
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-1 xl:any-pointer-coarse:pb-2">
           <h2 className="text-sm font-semibold">Open agents</h2>
-          <button
-            aria-label={compact ? "Close open agents" : "Collapse open agents"}
-            className={BUTTON}
+          <IconButton
+            icon={compact ? "close" : "chevron-right"}
+            label={compact ? "Close open agents" : "Collapse open agents"}
             onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
             ref={toggle}
-            type="button"
-          >
-            <span aria-hidden="true">{compact ? "×" : "›"}</span>
-          </button>
+          />
         </div>
         {empty ? <WorkspaceEmptyLine ref={emptyLine} variant="column" /> : null}
         <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
           <ul
             aria-label="Open agents"
-            className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1"
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1 py-1 xl:any-pointer-coarse:py-2"
             id={OPEN_AGENTS_ID}
           >
             {opened.map((sessionId) => (
@@ -570,7 +547,7 @@ export function OpenAgentsColumn({
       <span aria-live="polite" className="sr-only">
         {announcement}
       </span>
-      {body}
+      <PaletteScope name="rail">{body}</PaletteScope>
     </>
   );
 }
