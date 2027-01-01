@@ -1847,6 +1847,10 @@ rolling back the image. If you must roll back, do it in this order:
    answer is anything else, do not start the earlier release.
 4. Start the earlier release.
 
+Before the release that runs the controller in namespaces of its own (dispatch://INFRA-8609), the daemon started the controller's launcher without `--roles-dir`, unless `runtime.kubernetes.session_database.writer_audience` was set.
+So a rollback across that release goes image first, then daemon, or both together.
+A daemon from before it starts the launcher of a newer image without that flag: in a microVM whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` that launcher exits with `launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir`, and otherwise it runs the controller with no memory guard or guest memory watch, and no line says so.
+
 ### On your machine
 
 The controller runs in your terminal as an interactive Oh My Pi session. It reads a small file of
