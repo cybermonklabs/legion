@@ -279,6 +279,18 @@ func (r *StoreReport) Refused() bool {
 	return len(r.Unpopulated()) > 0 || r.Differences() > 0 || r.ProjectFindings() > 0 || r.Unresolved() > 0
 }
 
+type censusTimingKey struct{}
+
+func WithCensusTiming(ctx context.Context, record func(string)) context.Context {
+	return context.WithValue(ctx, censusTimingKey{}, record)
+}
+
+func recordCensusTiming(ctx context.Context, phase string) {
+	if record, ok := ctx.Value(censusTimingKey{}).(func(string)); ok {
+		record(phase)
+	}
+}
+
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the settings it opens
@@ -334,29 +346,36 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
+		recordCensusTiming(ctx, "census-setup")
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
 			return nil, err
 		}
+		recordCensusTiming(ctx, "kinds-complete")
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
 			return nil, err
 		}
+		recordCensusTiming(ctx, "store-only")
 		work, err := ReadRestoreWork(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
 		report.Collisions = CollisionsOf(work)
+		recordCensusTiming(ctx, "restore-work")
 		if report.Dangling, err = danglingCitations(ctx, tx, work, declined); err != nil {
 			return nil, err
 		}
+		recordCensusTiming(ctx, "dangling-citations")
 		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
 			return nil, err
 		}
+		recordCensusTiming(ctx, "project-counts")
 		if report.ProjectFindings() > 0 {
 			limit := reportedDifferences
 			if report.ProjectIncomplete, err = ProjectIncomplete(ctx, tx, &limit); err != nil {
 				return nil, err
 			}
 		}
+		recordCensusTiming(ctx, "project-details")
 	}
 	if sizing {
 		sized, err := readSizing(ctx, tx)
@@ -644,6 +663,7 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
 	}
+	recordCensusTiming(ctx, "kind-counts/"+held.name)
 	var err error
 	if kind.RowDifferences > 0 {
 		kind.ReportedRows, err = readDifferences(ctx, tx, held.name, read.rowsFound, args)
@@ -657,6 +677,7 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 			return KindReport{}, err
 		}
 	}
+	recordCensusTiming(ctx, "kind-details/"+held.name)
 	return kind, nil
 }
 

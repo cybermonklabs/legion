@@ -117,7 +117,21 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Errorf("the document holds no mark of this build's after the previous release indexed the version, want the mark it cannot clear kept")
 	}
 	phase("check-previous-release-rows")
-	if before := takeStoreCensus(t, database); !before.Refused() {
+	readCensus := func(stage string) *graphcensus.StoreReport {
+		t.Helper()
+		last := time.Now()
+		censusCtx := graphcensus.WithCensusTiming(context.Background(), func(phase string) {
+			now := time.Now()
+			t.Logf("docs deferred census %s phase=%q elapsed=%v", stage, phase, now.Sub(last))
+			last = now
+		})
+		report, err := graphcensus.StoreCensus(censusCtx, database.Pool.Config().ConnString(), false, ReturnDeclined)
+		if err != nil {
+			t.Fatalf("take the store census: %v", err)
+		}
+		return report
+	}
+	if before := readCensus("refusal"); !before.Refused() {
 		t.Fatalf("the census passes over the rows the previous release left, so this test proves nothing")
 	}
 
@@ -141,7 +155,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, address, link.kind, link.toKind, link.toID)
 	}
 	phase("check-reconciled-rows")
-	census := takeStoreCensus(t, database)
+	census := readCensus("final")
 	phase("final-census")
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
