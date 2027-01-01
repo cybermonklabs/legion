@@ -43,10 +43,6 @@
         }
       ]
     },
-    "check_in_reminder": {
-      "$ref": "#/components/schemas/CheckInReminderRecord",
-      "description": "The reminder that the body's check_in_reminder recorded or, where it was recorded already, recorded before; absent for check_in."
-    },
     "claim": {
       "anyOf": [
         {

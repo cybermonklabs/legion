@@ -5,7 +5,7 @@ body: |-
   records the reminders that the session asks for; no plugin of this release asks for them, so no
   session gets one by itself. An issue has at most one check-in that is not removed, with its own
   prompt of 1 to 4000 characters and an interval of 1, 2, 4, 12 or 24 hours. Dispatch stores
-  reminders as events. A check-in is a part of its issue and has no address of its own. A reader
+  reminders as events. A check-in is a part of its issue. A reader
   of the issue reads its check-in with `GET /api/v2/issues/{key}?include=check_in` and the newest
   200 reminders with `include=check_in_reminders`. A person turns it on with `PATCH
   /api/v2/issues/{key}` and the member `check_in`, which names `thread_id` and `session_id`, with
@@ -19,14 +19,13 @@ body: |-
   check-in in the state it had, active or paused, until its owner removes it. A takeover of the
   issue's claim moves a check-in that names the session that lost the claim to the session that
   takes it. The session a check-in names reads its check-ins with
-  `GET /api/v2/issues?check_in=<session_id>&include=check_in`, and records each reminder with
-  `PATCH /api/v2/issues/{key}` and the member `check_in_reminder`, which names `check_in_id` and
-  `due_at`, the `next_due_at` that the session read. The record starts the next interval, writes
-  no comment and leaves the owner's thread read or unread as it was. The answer carries
-  `check_in_reminder.message`, the whole text for the agent, which Dispatch composes, and
-  `check_in_reminder.repeated`, true where an earlier request recorded that reminder; such a
-  repeat writes nothing. The reminder history gives the prompt alone as its `text`. `check_in` and
-  `check_in_reminder` each go alone in the body, with `actor` at most, and each answers 200 with
+  `GET /api/v2/issues?check_in=<session_id>&include=check_in` or `GET
+  /api/v2/agents/{session_id}/check-ins`, and records each reminder with `POST
+  /api/v2/issues/{key}/check-in/reminders` and its `check_in_id`. The record starts the next
+  interval, writes no comment and leaves the owner's thread read or unread as it was. The answer
+  carries `reminder.message`, the whole text for the agent, which Dispatch composes. A second
+  record at one due time is early. The reminder history gives the prompt alone as its `text`.
+  `check_in` goes alone in the body, with `actor` at most, and answers 200 with
   the issue and its `check_in`. The issue lists take `check_in=` from any reader and show only the
   issues the caller can read; they refuse it beside `changed_after`. The session records reminders
   only for issues its credential can read. A reopen of the issue starts a new interval of an

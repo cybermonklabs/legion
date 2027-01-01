@@ -18,7 +18,7 @@
       "$ref": "#/components/schemas/CheckInMark"
     },
     "next_due_at": {
-      "description": "Null while the check-in is paused or its issue is closed. The session sends it back as it reads it, microseconds and all, as check_in_reminder.due_at.",
+      "description": "Null while the check-in is paused or its issue is closed.",
       "format": "date-time",
       "type": [
         "null",

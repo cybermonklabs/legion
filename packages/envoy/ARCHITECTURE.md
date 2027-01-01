@@ -2631,20 +2631,19 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A check-in (`internal/dispatch/checkins`) makes its own prompt due to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
   An issue has at most one check-in that is not removed (`check_ins_one_per_issue`).
-  The check-in is a part of its issue and has no address of its own: any reader of the issue reads it with `GET /api/v2/issues/{key}?include=check_in`, and a person turns it on, changes it and removes it with the member `check_in` of `PATCH /api/v2/issues/{key}`.
-  That PATCH picks the write, and with it who may make it, by the body's top-level members, so `check_in` and `check_in_reminder` each go alone in the body, with `actor` at most.
+  The check-in is a part of its issue: any reader of the issue reads it with `GET /api/v2/issues/{key}?include=check_in`, and a person turns it on, changes it and removes it with the member `check_in` of `PATCH /api/v2/issues/{key}`.
+  That PATCH picks the write, and with it who may make it, by the body's top-level members, so `check_in` goes alone in the body, with `actor` at most.
   A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
   A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
   An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
-  The session reads its check-ins with the filter of the issue list (`GET /api/v2/issues?check_in=<session_id>&include=check_in`), and it records each due reminder with the member `check_in_reminder` of the same PATCH, which names the check-in's `id` and the `next_due_at` that it read.
+  The session reads its check-ins with the filter of the issue list (`GET /api/v2/issues?check_in=<session_id>&include=check_in`) or at `GET /api/v2/agents/{session_id}/check-ins`, and it records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`).
   The record starts the next interval.
   The list shows only the issues that its caller may read, so any reader may use the filter, and the session must be able to read the issue to record its reminder.
   The filter refuses `changed_after`: an issue whose check-in goes to another session leaves the filter, which such a list never says, and a reminder appends no event of the issue.
   No plugin in this release makes these calls, so no session is reminded by itself.
-  Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `check_in_reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
+  Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
   Any reader of the issue can read the newest 200 reminders with `GET /api/v2/issues/{key}?include=check_in_reminders`, where each reminder's `text` holds the person's prompt.
-  The record runs under the issue's lock and the check-in's row lock, so a second record for one due time reads the first one's reminder: it writes nothing and gets that reminder again with `repeated` true, also as a repeat after a lost answer.
-  Of several processes of one session, only the one that gets `repeated` false shows the reminder.
+  The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.

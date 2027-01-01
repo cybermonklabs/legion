@@ -680,7 +680,7 @@ and it creates no reference graph edges.
 A person can turn on a check-in for a comment thread of an issue.
 The check-in names one agent session and a prompt.
 Once in each interval, the prompt becomes due to that session.
-A check-in is a part of its issue, and only the record of its reminders has an address of its own.
+A check-in is a part of its issue.
 `GET /api/v2/issues/{key}?include=check_in` gives the issue's check-in as the member `check_in`, or null where the issue has none.
 `include=check_in_reminders` gives the newest 200 reminders of the issue, oldest first.
 

@@ -8,7 +8,7 @@
       "type": "string"
     },
     "due_at": {
-      "description": "The check-in's due time now, by Dispatch's check-in clock. It can be past already where a change of the interval or a resume moved it: send the reminder again with this due_at, after due_at - now, at once where that is not positive.",
+      "description": "The due time the record is early for, by Dispatch's check-in clock.",
       "format": "date-time",
       "type": "string"
     },
@@ -16,7 +16,7 @@
       "type": "string"
     },
     "now": {
-      "description": "Dispatch's check-in clock at the refusal: wait due_at - now, not a time of your own clock.",
+      "description": "Dispatch's check-in clock at the refusal: ask again after due_at - now, not by a time of your own clock.",
       "format": "date-time",
       "type": "string"
     }

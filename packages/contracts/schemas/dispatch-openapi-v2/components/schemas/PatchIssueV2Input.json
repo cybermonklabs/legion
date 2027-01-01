@@ -59,9 +59,6 @@
         }
       ]
     },
-    "check_in_reminder": {
-      "$ref": "#/components/schemas/CheckInReminderInput"
-    },
     "components": {
       "anyOf": [
         {

@@ -122,6 +122,13 @@ func checkInsTourSteps() []TourStep {
 			Setup: on(checkedIn(nil)),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue, session := tourCheckedIn(t, tour)
+				return TourRequest{Path: map[string]string{"session_id": session}, As: tourRecipientCaller(t, tour, issue, session)}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: reminders, Status: http.StatusCreated, Missing: issueMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue, session, id := tourDueCheckIn(t, tour)
