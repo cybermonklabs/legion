@@ -86,6 +86,7 @@ type shadowWorldTrain struct {
 	runs                 map[string]int
 	workspace            string
 	extra                []string
+	noEvidence           bool
 }
 
 func trainExit(bep *bepRead) int {
@@ -206,6 +207,17 @@ func newShadowWorldC(t *testing.T) *shadowWorld {
 	w.resetPushes(shadowGroupStaging)
 	w.firstRunB(1)
 	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+	return w
+}
+
+func newShadowWorldF4(t *testing.T) *shadowWorld {
+	t.Helper()
+	w := newShadowWorldB(t)
+	w.resetPushes(shadowGroupStaging)
+	both := map[string]string{shadowA: "FAILED", shadowB: "FAILED"}
+	records := map[string][]string{shadowA: {"new-a"}, shadowB: {"new-b"}}
+	w.push(shadowGroupStaging, 1, "first", nil, 0, both, records)
+	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, both, records)
 	return w
 }
 
@@ -645,11 +657,15 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 			exit = *train.exit
 		}
 		s.stub.objects[train.archive] = archive
+		evidence := map[string]any{"object": train.archive, "sha256": hex.EncodeToString(sum[:])}
+		if train.noEvidence {
+			evidence = nil
+		}
 		s.stub.objects[train.url] = mustJSON(t, map[string]any{
 			"runner": map[string]any{"version": "1"},
 			"test_run": map[string]any{"commit": train.commit, "base_sha": shadowBaseCommit, "base_rule": "merge-base", "labels": train.labels,
 				"flags": []string{"--build_metadata=COMMIT_SHA=" + train.commit}, "exit": exit,
-				"evidence": map[string]any{"object": train.archive, "sha256": hex.EncodeToString(sum[:])}, "job": map[string]any{"name": "train-1", "namespace": "train"}},
+				"evidence": evidence, "job": map[string]any{"name": "train-1", "namespace": "train"}},
 		})
 	}
 	stagings := mustJSON(t, w.stagings)

@@ -60,6 +60,8 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"train-bep-at-another-commit-beside-an-unread-log":       {2, "the unread test.log reads UNKNOWN beside the commit its BEP names"},
 		"github-tester-group-with-a-merge-and-a-post":            {3, "the tester, the merge call and its post each FAIL"},
 		"both-groups-tested-by-github":                           {3, "each tester FAILs, and the build service's run rules judged no staging"},
+		"train-record-at-another-commit-with-no-evidence":        {2, "the record's commit FAILs beside its unread archive"},
+		"first-run-omits-a-test-beside-an-unread-test-xml":       {2, "coverage FAILs beside another part's unread test.xml"},
 	}
 	mergeCall := func(w *shadowWorld) {
 		w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
@@ -82,7 +84,10 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		w.parts["mbm-0000-1-p1"] = part
 	}
 	also := map[string]string{
-		"both-groups-tested-by-github": "UNKNOWN: no selected staging was tested by the build service, so its run rules judged nothing",
+		"both-groups-tested-by-github":                    "UNKNOWN: no selected staging was tested by the build service, so its run rules judged nothing",
+		"train-record-at-another-commit-with-no-evidence": "UNKNOWN: train run " + shadowTrainRun + " was not read: its run record names no gs:// evidence object with a SHA-256",
+		"first-run-omits-a-test-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: test.xml: //c:c_test[0] is unreadable: part mbb-0001-1-p2's object " +
+			"testlogs/c/c_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p2/testlogs/c/c_test/test.xml#",
 		"first-run-part-with-no-cache-beside-an-unread-test-xml": "UNKNOWN: run " + g + "/1: test.xml: //a:a_test[0] is unreadable: part mbb-0001-1-p1's object " +
 			"testlogs/a/a_test/test.xml at " + stubObjects + "rk-mbb-0001-1-p1/testlogs/a/a_test/test.xml#",
 		"train-bep-at-another-commit-beside-an-unread-log": "UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " +
@@ -316,6 +321,14 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 				r.TestXML = map[string][]testCase{}
 			})
 		}, 1, "run " + g + "/1: no part tested //c:c_test, a test of //..."},
+		{"first-run-omits-a-test-beside-an-unread-test-xml", nil, func(w *shadowWorld) {
+			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) {
+				r.BEP.Built = []string{shadowA, "//a:lib"}
+				delete(r.BEP.Tests, shadowB)
+				r.TestXML = map[string][]testCase{shadowA: r.TestXML[shadowA]}
+			})
+			w.failOn = "rk-mbb-0001-1-p2/testlogs/c/c_test/test.xml"
+		}, 1, "run " + g + "/1: no part tested //b:b_test, a test of //..."},
 
 		{"first-run-part-with-a-size-filter", nil, func(w *shadowWorld) {
 			setPart(w, "mbb-0001-1-p1", func(r *buildPartRead) { r.BEP.SizeFilters = []string{"small"} })
@@ -687,6 +700,22 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			s.Tester = "github"
 			s.Pushes = []buildPush{{N: 1, Ref: "checks/staged/" + p + "/1", Reason: "first", IntendedAt: s.StartedAt}}
 		}, 1, "staging " + p + " was tested by github, not the build service"},
+		{"train-summary-repeated-in-one-configuration-stays-a-new-failure", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].extra = []string{`{"id":{"testSummary":{"label":"//b:b_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1}}`}
+		}, 1, trainKeepsB},
+		{"train-build-result-repeated-in-one-configuration-stays-a-new-failure", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].extra = []string{`{"id":{"targetCompleted":{"label":"//b:b_test","configuration":{"id":"k8"}}},"completed":{"success":true}}`}
+		}, 1, trainKeepsB},
+		{"second-run-leaves-a-failure-the-train-matches-at-the-base", newShadowWorldF4, func(*shadowWorld) {}, 1,
+			"the failed tests left after the second run of staging " + g + " differ from the train's new failures: //b:b_test only after the second run"},
+		{"train-record-at-another-commit-with-no-evidence", nil, func(w *shadowWorld) {
+			w.train[0].commit = shadowOther
+			w.train[0].noEvidence = true
+		}, 1, "train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
+		{"planted-staging-holds-a-member-twice", nil, func(w *shadowWorld) {
+			s := w.staging(p)
+			s.Members = append(s.Members, s.Members[0])
+		}, 1, "staging " + p + " holds #103 2 times; a group holds each pull request once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -948,6 +977,9 @@ func TestBuildShadowReplayEditsAreJudged(t *testing.T) {
 		{"a base part with no group exit", newShadowWorldB, func(t *testing.T, r map[string]any) {
 			stackSet(r, nil, "base_runs", 0, "parts", 0, "exit")
 		}, 3, true, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's Bazel exit was not read, so the base's failure records are unknown"},
+		{"a train test with no attempts", newShadowWorldF4, func(t *testing.T, r map[string]any) {
+			delete(stackValue(r, "train", 0, "bep", "tests", shadowB).(map[string]any), "attempts")
+		}, 3, true, "UNKNOWN: train part " + shadowTrainRun + ": its recorded BEP holds no attempts of //b:b_test, so the check cannot tell whether //b:b_test has failure records"},
 		{"a second push with no query and no reports", newShadowWorld, func(t *testing.T, r map[string]any) {
 			second := push(t, r, shadowPlantedStaging, 2)
 			delete(second, "query")
@@ -1011,6 +1043,15 @@ func TestBuildShadowTrainNeedsTheBotsBase(t *testing.T) {
 			w.parts["mbm-0000-1-p1"] = part
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 			", so the train's new failures are unknown: part mbm-0000-1-p1 holds no whole test.xml output of //b:b_test"},
+		{"a-failed-run-of-main-with-no-jobs", func(w *shadowWorld) {
+			run := &w.staging(shadowLandStaging).MainRuns[0]
+			for _, job := range run.Build.Jobs {
+				delete(w.parts, job.Name)
+			}
+			run.Build.Jobs = []buildJob{}
+			run.Build.Result.Outcome = "failed"
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: it lists no part Job"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
