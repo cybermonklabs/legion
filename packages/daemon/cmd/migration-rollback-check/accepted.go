@@ -57,9 +57,11 @@ var acceptedMigrations = []acceptedMigration{{
 }, {
 	version:    20270101001601,
 	path:       daemon + "/internal/store/migrations/20270101001601_pull_request_link_versions.up.sql",
-	fileSHA256: "360aa4b3d0be1dfd7229722c3371a2d3341d46cce70105c17e494486e21f718c",
+	fileSHA256: "8d4d9506973c6442f14b73feeeeca65d718a5a7fb4426fb1e059b9af3b941cdc",
 	previous:   []string{"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6"},
 	findings: []string{
+		"CREATE TRIGGER pull_request_link_versions_tree_fence ON public.pull_request_link_versions",
+		"CREATE TRIGGER pull_request_link_versions_truncate_fence ON public.pull_request_link_versions",
 		"CREATE FUNCTION sha256:bba157ad4698058d44a7d923585aa48a4e5f11b644cc8b4117d277cd7e31a231",
 		"CREATE TRIGGER pull_request_link_version ON public.pull_request_links",
 		"INSERT sha256:b2bffe1f1acd5873507ae47284575a532d450b679a40a49592f9d12c14605791",
@@ -67,7 +69,9 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "Legion v46.0.0 and v47.0.0 both enforce uniqueness on the normalized repository and pull request number. " +
 		"The backfill reads those unique keys and writes only the new table. The after-write trigger also writes only that table. " +
 		"It advances the changed keys on insert, transfer, rename or removal, including removal through the existing issue foreign key. " +
-		"It keeps the original rows, constraints, write results, settings and catalog types.",
+		"A version can outlive its link and has no stable owning tree. The existing row fence requires the exclusive barrier, and the statement fence refuses TRUNCATE under a tree scope. " +
+		"Both releases take the exclusive barrier for link facts and repository renames. The released store retried inserts, transfers, unlinks, reinserts and cascading issue deletions under the exclusive barrier after the version table returned LGT01. " +
+		"The migration preserves the existing link rows, constraints, settings and catalog types. Its way back removes only the version machinery.",
 }}
 
 type recordMatch struct {
