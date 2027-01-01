@@ -46,7 +46,7 @@ func (s *Server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
 		return nil, err
 	}
-	documents, err := (&apidocuments.Server{Server: s.Server}).ApprovalRequestDocuments(ctx, q, artifact, input.IncludeVerification, core.ApiV2)
+	documents, err := (&apidocuments.Server{Server: s.Server}).ApprovalRequestDocuments(ctx, q, artifact, input.IncludeVerification)
 	if err != nil {
 		return nil, err
 	}
