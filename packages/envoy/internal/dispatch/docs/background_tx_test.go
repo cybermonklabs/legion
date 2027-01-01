@@ -274,7 +274,7 @@ type backgroundLockWait struct {
 
 func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan struct{}, whileBlocked func()) {
 	f.t.Helper()
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := store.BackendPID(holder)
 	observing := poolguard.ForConcurrentWorker(f.ctx)
 	defer func() {
 		releaseBackgroundPGLock(f.t, holder)

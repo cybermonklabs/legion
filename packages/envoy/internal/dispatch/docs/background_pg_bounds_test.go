@@ -96,7 +96,7 @@ func TestAwaitSettlementWaitsInBoundedTransactionsUntilItsContextEnds(t *testing
 	})
 
 	holder := holdBackgroundRoomLock(t, database, room)
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := store.BackendPID(holder)
 	first := len(sent.Statements())
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 	defer cancel()
@@ -245,7 +245,7 @@ func checkBackgroundPGBound(t *testing.T, database *store.Store, holder pgx.Tx, 
 	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
-	holderPID := holder.Conn().PgConn().PID()
+	holderPID := store.BackendPID(holder)
 	var activity backgroundPGActivity
 	var beforeRead []storetest.SentStatement
 	observed, cleared := false, false
