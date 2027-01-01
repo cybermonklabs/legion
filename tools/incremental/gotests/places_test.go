@@ -123,7 +123,7 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 		"statfs":    {`"syscall"`, `var is syscall.Statfs_t; t.Log(syscall.Statfs("d", &is))`, "", nil, text("d/a", ""), false},
 		"getxattr":  {`"syscall"`, `_, err := syscall.Getxattr("word.txt", "user.none", nil); t.Log(err)`, "", nil, word, false},
 		"rootmakes": {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); t.Log(root.Mkdir("none/d", 0o755))`, "", text("d/a", ""), text("d/none/a", ""), false},
-		"listens":   {`"net"`, `l, err := net.Listen("unix", "socket"); if err == nil { l.Close() }; t.Log(err)`, "", nil, listens("socket"), false},
+		"listens":   {`"net"`, `l, err := net.Listen("unix", "socket"); if err == nil { l.Close() }; t.Log(err)`, "", listens("socket"), gone("socket"), false},
 		"makes":     {`"os"`, `t.Log(os.Mkdir("none/d", 0o755))`, "", nil, text("none/a", ""), false},
 		"deletes":   {`"os"`, `t.Log(os.Remove("d"))`, "", text("d/a", ""), gone("d/a"), false},
 		"changes":   {`"os"`, `t.Log(os.Chmod("word.txt", 0o644))`, "", nil, word, false},
@@ -228,7 +228,9 @@ func TestSays(t *testing.T) { all, err := fs.Glob(data, "testdata/*.in"); t.Log(
 		name, _, _ := strings.Cut(strings.TrimPrefix(unit, "m/"), " ")
 		return cases[name].serves
 	})
-	want = append(want, "m/program TestOther", "m/programlooked TestOther")
+	for _, name := range []string{"program", "programhashed", "programlooked", "programnamed"} {
+		want = append(want, "m/"+name+" TestOther")
+	}
 	h.expectTests("all changes", want...)
 }
 
