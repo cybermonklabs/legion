@@ -63,6 +63,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-merge-not-on-main-stagings-unreadable", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-differs-stagings-unreadable", 1, []string{"FAIL: tree:", "#102", "no ERROR line"}},
 		{"tree-differs-next-day-unread", 1, []string{"FAIL: tree:", "#102", "no ERROR line"}},
+		{"tree-differs-staging-copies-differ", 1, []string{"FAIL: tree:", "#102", "no ERROR line", "\n", "UNKNOWN:", "differs between the list by start day and the list by end day"}},
 		{"tree-chain-unread-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
 		{"tree-directory-renamed", 3, []string{"UNKNOWN: tree:", "#303", "old/c.txt", "directory"}},
 		{"tree-empty-commit", 3, []string{"UNKNOWN: tree:", "names no merge commit"}},
@@ -110,6 +111,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"survivors-job-other-attempt", 3, []string{"UNKNOWN: planted:", "job 92031", "attempt 2"}},
 		{"second-run-split-unlisted", 3, []string{"UNKNOWN: second-run:", "did not split"}},
 		{"second-run-split-unlisted-no-rerun", 1, []string{"FAIL: second-run:", "no second run"}},
+		{"second-run-split-unlisted-started-after", 1, []string{"FAIL: second-run:", "started at 2027-01-02T10:49:10Z", "ended at 2027-01-02T10:48:30Z"}},
 		{"no-second-run", 1, []string{"FAIL: second-run:", "no second run"}},
 		{"second-run-other-commit", 1, []string{"FAIL: second-run:", "another staging commit"}},
 		{"second-run-started-after-split", 1, []string{"FAIL: second-run:", "started", "after the group split"}},
@@ -180,6 +182,14 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-call-straddles-merge", 3, []string{"UNKNOWN: restart:", "#103", "whether the call came after the merge"}},
 		{"restart-api-pods-rolled", 3, nil},
 		{"restart-merged-twice", 1, []string{"FAIL: restart:", "#101 merged twice"}},
+		{"restart-merged-twice-next-day-unread", 1, []string{"FAIL: restart:", "#101 merged twice"}},
+		{"restart-merged-twice-row-disputed", 3, []string{"UNKNOWN: restart:", "33 differs between two days"}},
+		{"restart-found-done", 3, []string{"UNKNOWN: restart:", "#102", "journal row 2", "found the merge done"}},
+		{"restart-call-posted-in-merge-second", 3, []string{"UNKNOWN: restart:", "journal row 31", "whole seconds"}},
+		{"restart-call-unanswered-before-merge", 3, []string{"UNKNOWN: restart:", "journal row 31", "cannot tell whether it sent a merge call after the merge"}},
+		{"restart-old-pods-no-stop", 3, []string{"UNKNOWN: restart:", "dispatch-0", "no line that it stopped"}},
+		{"restart-old-worker-shutdown-only", 3, []string{"UNKNOWN: restart:", "dispatch-2", "no start of it"}},
+		{"restart-api-pods-unlabeled", 3, []string{"UNKNOWN: restart:", "dispatch-api-1", "no start of it"}},
 		{"restart-merged-twice-intent-before-stop", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-merged-twice-old-pod-no-stop", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-merged-twice-pass-unlogged", 1, []string{"FAIL: restart:", "#101 merged twice"}},
@@ -203,7 +213,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"missing-405", 1, []string{"FAIL: merge-405:", "lacks a merge call that GitHub refused with 405"}},
 		{"missing-silent", 1, []string{"FAIL: silent:", "lacks a member that left"}},
 		{"missing-restart", 1, []string{"FAIL: restart:", "lacks a restart"}},
-		{"missing-restart-old-pod-crashed", 3, []string{"UNKNOWN: restart:", "dispatch-2", "before the landing began"}},
+		{"missing-restart-old-pod-crashed", 1, []string{"FAIL: restart:", "lacks a restart"}},
 		{"missing-restart-staging-unlisted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7d9e-bd7c-7cd4-8c4a-43c385f2cf8d"}},
 		{"missing-restart-staging-unlisted-failure-posted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7432-fd3c-76c3-898f-e936d684406a"}},
 		{"missing-restart-staging-unlisted-landed", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b786b-b2ff-70cc-88f6-bace2fe048a3"}},
@@ -679,6 +689,37 @@ func TestRehearsalLostReadsFindsAMissingRead(t *testing.T) {
 	}
 	if lost := lostReads(&r, kept); lost == "" {
 		t.Error("good without its log reads as on all its reads")
+	}
+}
+
+func TestRehearsalRecordedCasesStopWhereTheCollectorStops(t *testing.T) {
+	t.Parallel()
+	good := readRehearsalCase(t, "good")
+	delete(good.Reads, rehearsalLogKey)
+	if _, wanted := judgeRehearsal(&good); !slices.Contains(wanted, rehearsalLogKey) {
+		t.Errorf("good without its log read asks for %q, not for it", wanted)
+	}
+	files, err := filepath.Glob(filepath.Join("testdata", "rehearsal", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("testdata/rehearsal holds no case (%v), so this test enumerated nothing", err)
+	}
+	for _, file := range files {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, g := decodeStrict[rehearsalFile](file, b, true)
+		if len(g) > 0 {
+			t.Fatal(gapError(g))
+		}
+		_, wanted := judgeRehearsal(&record.rehearsalRecord)
+		want := ""
+		if len(wanted) > 0 {
+			want = fmt.Sprintf("the steps still ask for %d reads after %d rounds, the first %s", len(wanted), rehearsalRounds, wanted[0])
+		}
+		if record.ReadError != want {
+			t.Errorf("%s holds read_error %q, and its steps ask for %q, so the live read would stop with %q", filepath.Base(file), record.ReadError, wanted, want)
+		}
 	}
 }
 
