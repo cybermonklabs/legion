@@ -32,6 +32,7 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 			return unread
 		}
 		shown, err = w.issueShownAt(ctx, snapshot)
+		shown.ParentKnown = true
 	}
 	if err != nil {
 		return err
@@ -49,14 +50,19 @@ func (w *workflowRuntime) recordRootParent(ctx context.Context, listed intake.Di
 
 func (w *workflowRuntime) writeRootParent(ctx context.Context, recorded record.Issue, shown intake.DispatchIssue) error {
 	shown.Ancestry = nil
+	above, unread := ancestry{}, ""
 	if shown.QueuesUnderParent(&recorded) {
-		chain, err := w.chainOf(ctx, ancestry{}, shown.Key, shown.Parent)
+		chain, err := w.chainOf(ctx, above, shown.Key, shown.Parent)
 		if err != nil {
 			return err
 		}
 		shown.Ancestry = chain
 	}
-	return store.TransactScoped(ctx, w.pool, "record the new parent of a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, w.pool, "record the new parent of a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if unread, err = w.ancestorThatLeftUnread(ctx, tx, recorded, shown.Ancestry, above); err != nil || unread != "" {
+			return err
+		}
 		held, err := blockers.PutParent(ctx, tx, w.records, w.dispatchProject, shown)
 		if err != nil {
 			return err
@@ -69,4 +75,32 @@ func (w *workflowRuntime) writeRootParent(ctx context.Context, recorded record.I
 		}
 		return w.engine.ReparentRoot(ctx, tx, shown)
 	})
+	if err != nil || unread == "" {
+		return err
+	}
+	w.log.Info("workflow: a queued root joins no tree that has left the workflow, so its new parent is read again after that tree",
+		"issue", shown.Key, "parent", shown.Parent, "left", unread)
+	w.wakeIssueReconcile(unread)
+	w.wakeIssueReconcile(shown.Key)
+	return nil
+}
+
+func (w *workflowRuntime) ancestorThatLeftUnread(ctx context.Context, tx pgx.Tx, root record.Issue, chain []string, shown ancestry) (string, error) {
+	joins, err := w.engine.Ancestry(ctx, tx, root, chain)
+	if err != nil {
+		return "", err
+	}
+	for _, key := range joins {
+		recorded, err := w.records.Issue(ctx, tx, key)
+		if err != nil {
+			return "", err
+		}
+		if recorded == nil || recorded.StoppedBy != "" || record.OutOfWorkflow(recorded.Status) || !recorded.Behind(shown[key].LastSeq) {
+			continue
+		}
+		if record.OutOfWorkflow(shown[key].Status) || claim.IsTreeRoot(key, recorded.Tree) && !shown[key].HandedOver {
+			return key, nil
+		}
+	}
+	return "", nil
 }

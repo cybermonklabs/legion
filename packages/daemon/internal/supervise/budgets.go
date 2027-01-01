@@ -99,32 +99,21 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	if charging && Charges(o) && m.awaitingRecord.empty() {
+	if charging && Charges(o) && m.awaitingRecord.emptyButFailures() {
 		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
-	if !m.launchExhausted(ctx, m.spendRelaunchBudget(o)) {
+	if !m.spendRelaunchBudget(o) {
 		return false, nil
 	}
-	return true, m.fail(ctx, failureCause(o), "launch failures ran out")
+	return true, m.exhaust(ctx, failureCause(o), "launch failures ran out")
 }
 
-func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
-	if !spent {
-		return false
-	}
-	if !m.claim.treeRoot() || m.deps.HeldRefreshPending == nil {
-		return true
-	}
-	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
-	if err != nil {
-		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh", err)
-		return false
-	}
-	return !pending
+func (m *Machine) exhausts() bool {
+	return m.claim.Role != claim.RoleArchitect
 }
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
@@ -139,7 +128,7 @@ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 
 func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
 	if Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
+		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), "launch failures ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
@@ -154,6 +143,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
+	m.startFailed(o)
 	return m.launchBudgetSpent()
 }
 
@@ -346,7 +336,7 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 		return nil
 	}
 	m.takeReadmission(r)
-	if m.claim.State == StateFailed {
+	if IsGone(m.claim.State) {
 		m.log.Info("supervise: a re-admission queues the failed task claim again with its budgets whole",
 			"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
 		m.claim.State = StateQueued
@@ -363,24 +353,33 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 // that a launch an earlier attempt could not make, such as one of a role or a model the deployment lacked,
 // does not hold back the corrected attempt. The daemon calls it only for an attempt that has no launch yet,
 // so the attempt that failed, and an event that brings no new attempt, still start nothing.
-func (m *Machine) TakeNewTaskAttempt(ctx context.Context) error {
+//
+// takePosition is the outbox row id that the attempt's take reserved (store.TaskTakePosition), or 0 for none. The
+// claim's last start row moves up to it, as it does for a start that comes from an outbox row: a stop mark that was
+// written before the take is about an earlier attempt, so it no longer holds. A later launch of the same attempt moves
+// nothing, so a stop that is made after the take still holds.
+func (m *Machine) TakeNewTaskAttempt(ctx context.Context, takePosition int64) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "TakeNewTaskAttempt"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if m.claim.State != StateFailed || ClaimOver(&m.claim) {
+	gone := IsGone(m.claim.State)
+	if ClaimOver(&m.claim) || !gone && takePosition <= m.claim.LastStartRow {
 		return nil
 	}
-	m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
-		"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
-	m.clearLaunchFailures()
-	m.claim.State = StateQueued
-	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
-	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
-	m.claim.LeakCheckCause = ""
-	m.endLaunchFailureHold()
+	m.claim.LastStartRow = max(m.claim.LastStartRow, takePosition)
+	if gone {
+		m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
+			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+		m.clearLaunchFailures()
+		m.claim.State = StateQueued
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+		m.claim.LeakCheckCause = ""
+		m.endLaunchFailureHold()
+	}
 	return m.persist(ctx)
 }
 
@@ -544,8 +543,8 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
 	}
-	if m.claim.State == StateFailed {
-		m.log.Info("supervise: a retry queues the failed task worker again with its budgets whole, so that its task's next launch starts it",
+	if IsGone(m.claim.State) {
+		m.log.Info("supervise: a retry queues the failed or exhausted task worker again with its budgets whole, so that its task's next launch starts it",
 			"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
 		m.claim.State = StateQueued
 		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
@@ -604,7 +603,7 @@ func (m *Machine) launchBudgetSpent() bool {
 }
 
 func (m *Machine) launchBudgetSpentAt(failures int) bool {
-	return failures >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && failures >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
@@ -633,7 +632,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
-	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) turnOpen() bool {
@@ -658,7 +657,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		return err
 	}
 	retires := m.claim.Budgets.PromptRetires + 1
-	last := retires >= m.deps.Limits.PromptRetires
+	last := m.exhausts() && retires >= m.deps.Limits.PromptRetires
 	if task {
 		if err := m.endTaskProcessForRecovery(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
@@ -679,9 +678,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		if task {
-			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, "prompt retirements ran out")
 		}
-		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+		return m.exhaust(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {

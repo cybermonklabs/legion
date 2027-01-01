@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -129,7 +130,7 @@ func TestNoFrameOfANodeChangedShowsItsWritingSessionToAnotherSession(t *testing.
 			}
 			ids := writer.controls(write, requirement)
 
-			stored, err := rig.Served.ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+			stored, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
 				core.EventSelect+` where e.issue_key = $1 and (e.type = 'node.changed' or e.payload->>'id' = any($2)) order by e.id`,
 				other.Issue, ids)
 			if err != nil {

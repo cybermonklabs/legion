@@ -30,8 +30,12 @@ func sameEndWhereATaskBinds(t *testing.T, edit rootEdit, history rootHistory, or
 	if want == "" || history.closeUnreadWhereBound && order != "in order" {
 		return
 	}
-	if got := endOfHistory(t, edit, history, order); got.Ends != want || got.Failing != "" || got.Kept == free.Kept && got.Carried != free.Carried {
+	got := endOfHistory(t, edit, history, order)
+	if got.Ends != want || got.Failing != "" || got.Kept == free.Kept && got.Carried != free.Carried {
 		t.Errorf("with %s the root ends at\n%+v\nwant it %s, and as many kept failures carried as with no task,\n%+v", edit.name, got, want, free)
+	}
+	if waits := got.ClosedOnChecks && !edit.unbinds; got.Ends == "runs" && got.Start != firstRun && waits == (got.Start == "starts") {
+		t.Errorf("with %s the root ends at\n%+v\nwant its start to wait for the task only after a verified close", edit.name, got)
 	}
 }
 
@@ -61,12 +65,8 @@ func TestAListingOfAnEditKeepsTheVerifiedCloseOfARoot(t *testing.T) {
 			h.store(todoRoot)
 			h.list(false)
 			h.admit()
-			failures := 1
-			if edit.bound {
-				failures = 0
-			}
-			if got := h.end(); got.Ends != "runs" || got.Kept != failures || got.Carried != failures || got.Failing != "" {
-				t.Errorf("a person's todo then leaves %+v, want the root running with %d failed checks kept and carried into its next change", got, failures)
+			if got := h.end(); got.Ends != "runs" || got.Kept != 1 || got.Carried != 1 || got.Failing != "" {
+				t.Errorf("a person's todo then leaves %+v, want the root running with its failed check kept and carried into its next change", got)
 			}
 		})
 	}

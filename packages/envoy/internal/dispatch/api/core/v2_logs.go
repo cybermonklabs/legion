@@ -187,13 +187,11 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	if len(read.ExcludeTypes) > 0 {
-		conditions = append(conditions, "not (e.type = any("+argument(read.ExcludeTypes)+"))")
+		var kept string
+		kept, arguments = keptTypesSQL(ctx, read.ExcludeTypes, arguments)
+		conditions = append(conditions, kept)
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := ChildEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
 		` limit ` + argument(read.Page.Limit) + ` offset ` + argument(read.Page.Offset)
@@ -210,7 +208,7 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

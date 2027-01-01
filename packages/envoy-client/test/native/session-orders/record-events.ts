@@ -15,6 +15,7 @@ export const RECORD_EVENTS = [
   "mail is answered with a message that is given again",
   "mail is answered with a copy from below its number",
   "the session moves on its path",
+  "the old stay ends, and the session moves on its path",
 ] as const;
 
 /** @internal Plays one of these events, or gives nothing where the event is another one. */
@@ -53,16 +54,24 @@ export function playRecord(world: World, event: string): boolean | undefined {
         changesPage(world, (page) => ({ ...page, copies: [copy, ...page.copies] }))
       );
     }
-    case "the session moves on its path": {
-      const { cameBy, log } = world.own.plain;
-      if (cameBy.has(SESSION) || log.last === 0n) return false;
-      world.service.move(SESSION, log.last);
+    case "the session moves on its path":
+      return moves(world);
+    case "the old stay ends, and the session moves on its path":
+      if (world.own.plain.cameBy.has(SESSION)) return false;
+      world.service.endStay(SESSION);
       observesLists(world);
-      return true;
-    }
+      return moves(world);
     default:
       return undefined;
   }
+}
+
+function moves(world: World): boolean {
+  const { cameBy, log } = world.own.plain;
+  if (cameBy.has(SESSION) || log.last === 0n) return false;
+  world.service.move(SESSION, log.last);
+  observesLists(world);
+  return true;
 }
 
 function askedFrom(world: World): bigint | undefined {

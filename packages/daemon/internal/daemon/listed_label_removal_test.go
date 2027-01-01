@@ -162,64 +162,6 @@ func TestARemovedLabelEndsATreeBehindAnIssueLegionDoesNotRecord(t *testing.T) {
 	}
 }
 
-func TestARootThatWaitsForItsFirstSlotIsStoppedWhereItStandsWhenItsLabelGoes(t *testing.T) {
-	t.Parallel()
-	const waiting = "LEGION-571"
-	for read, listed := range map[string]bool{"delivered": false, "only in a listing": true} {
-		t.Run(read, func(t *testing.T) {
-			t.Parallel()
-			h := newHistoryRig(t, renameOfAFreeRoot)
-			recordOutboxWrites(t, h.pool)
-			putOutboxIssue(t, h.pool, record.NewStore(), record.Issue{Key: waiting, Tree: waiting, Project: "LEGION", Title: waiting, Repo: gcRepo,
-				DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Admitted, Status: "todo", DispatchStatus: "todo", Generation: 1, Rank: "Z", LastDispatchSeq: 1, HandedOver: true})
-			h.board.put(waiting, "todo", "", true)
-			run := h.runsATreeBeneath(waiting)
-			move := func(status string, labeled bool, changed string, change string) {
-				h.board.mu.Lock()
-				h.board.issues[waiting].status, h.board.issues[waiting].labeled = status, labeled
-				h.board.mu.Unlock()
-				payload := map[string]any{"key": waiting, "title": waiting, "rank": "Z", "resolved_repo": gcRepo, "status": status, "labels": []string{}, "changed": []string{changed}, "parent": nil}
-				if labeled {
-					payload["labels"] = []string{dispatch.LegionLabel}
-				}
-				if change != "" {
-					payload["legion_label_change"] = change
-				}
-				hint := h.board.store(waiting, "issue.updated", gcPerson, payload)
-				hint.Lifecycle = true
-				if !listed || changed == "status" {
-					h.deliver(hint)
-				}
-				h.list(false)
-				h.admit()
-				if len(h.broken) != 0 || len(h.failing) != 0 {
-					t.Fatalf("failed passes %q, failed events %q", h.broken, h.failing)
-				}
-			}
-			move("todo", false, "labels", "removed")
-			got := readIssue(t, h.pool, waiting)
-			if got.Phase != phase.Admitted || got.Status != "todo" || got.StoppedBy != waiting || got.HandedOver || got.Lingers() || got.Generation != 1 {
-				t.Errorf("the waiting root is %+v, want it in line, stopped and without its label", got)
-			}
-			if writes := outboxWrites(t, h.pool, waiting, record.OutboxKindSupervise); writes != 0 {
-				t.Errorf("the root that never ran has %d writes to its agents, want none", writes)
-			}
-			if beneath := run(); beneath.StoppedBy != waiting || beneath.Runs != 0 || !beneath.Ended {
-				t.Errorf("the tree beneath is %+v, want its run ended by %s", beneath, waiting)
-			}
-			move("todo", true, "labels", "added")
-			if got := readIssue(t, h.pool, waiting); got.StoppedBy != waiting {
-				t.Errorf("the label alone cleared the stop of the waiting root: %+v", got)
-			}
-			move("backlog", true, "status", "")
-			move("todo", true, "status", "")
-			if got := readIssue(t, h.pool, waiting); got.StoppedBy != "" || got.Status != "todo" || !got.HandedOver || !record.InWorkflow(*got) {
-				t.Errorf("after a person's todo the root is %+v, want it back in line", got)
-			}
-		})
-	}
-}
-
 func TestAListingThatShowsTheLabelGoneAndAParkReleasesOnce(t *testing.T) {
 	t.Parallel()
 	const member = "LEGION-560"

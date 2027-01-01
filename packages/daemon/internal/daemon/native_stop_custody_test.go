@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -20,11 +21,13 @@ import (
 )
 
 // nativeStopBoard is the Dispatch the native issue worker reads in these tests: the stored events by
-// id and the children of each issue, closed ones included, as ListChildren answers without a filter.
+// id, the children of each issue, closed ones included, as ListChildren answers without a filter, and
+// the current row of each issue it shows.
 type nativeStopBoard struct {
 	dispatch.Client
 	events   map[int64]json.RawMessage
 	children map[string][]dispatch.IssueSummary
+	rows     map[string]dispatch.Issue
 }
 
 func (b *nativeStopBoard) IssueEvent(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
@@ -40,6 +43,14 @@ func (b *nativeStopBoard) EventsPage(_ context.Context, issue string, after int6
 
 func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	return b.children[parent], nil
+}
+
+func (b *nativeStopBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	row, found := b.rows[key]
+	if !found {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Message: "the test board has no row of " + key}
+	}
+	return row, nil
 }
 
 // nativeStopQueue is the native issue worker with taskSynchronize's lifecycle handlers. A read it
@@ -120,8 +131,17 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				t.Fatalf("premise: the person stopped %s but its record names %q", key, got.StoppedBy)
 			}
 			approvals := approvalBoard(key, spec, tc.reviewed, person, tc.moved)
-			for i, raw := range approvals.events {
-				board.events[1003+int64(i)] = raw
+			// Dispatch's log of the root holds the approval and any later round trip too. The native
+			// worker reads the begun root's history through the daemon's todo that the person's approval
+			// asked for, as admission needs it, so the board serves those events as Dispatch would.
+			for _, raw := range approvals.events {
+				var event struct {
+					ID int64 `json:"id"`
+				}
+				if err := json.Unmarshal(raw, &event); err != nil {
+					t.Fatalf("decode an event of %s's approval board: %v", key, err)
+				}
+				board.events[event.ID] = raw
 			}
 			write := queuedHandover(t, pool, records, engine, key, spec, person)
 			if write.ApprovalSeq != 3 {

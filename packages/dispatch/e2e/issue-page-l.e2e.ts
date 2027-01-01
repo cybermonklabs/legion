@@ -75,6 +75,7 @@ import {
   composerTarget,
   endPlace,
   expectSentLanded,
+  holdPostAnswers,
   outlineEnd,
   panelEntry,
   placesHolding,
@@ -227,6 +228,7 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
 async function oneRowHolding(page: Page, words: string, what: string): Promise<string> {
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
+  await expect(composerField(page), `the box still holds ${what}`).toHaveValue("");
   const id = (await rows.getAttribute("data-node-id")) ?? "";
   expect(
     (await placesHolding(page, words)).filter((place) => place !== id),
@@ -577,6 +579,60 @@ test("what the reader sends from the box is drawn, in view and focused, wherever
       top.slice(-2),
       "a new comment and a new question do not land together at the outline's end"
     ).toEqual([comment, question]);
+  });
+});
+
+// SLOW(>=2s): a seeded thread and three questions, and three writes whose answers wait for their rows
+// If this test fails because it is brittle, delete it.
+test("a row drawn before its send is answered takes the focus as the answer comes, and the box keeps the words until then", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedReplyNesting, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const field = composerField(page);
+    const sendAnsweredLate = async (words: string, send: () => Promise<void>): Promise<void> => {
+      const release = await holdPostAnswers(page, `**/api/*/issues/${seeded.key}/*`);
+      await send();
+      const row = nodeRows(page).filter({ hasText: words });
+      await expect(row, `no live update drew "${words}" before its answer`).toHaveCount(1);
+      await expect(field, `the box let go of "${words}" before its answer`).toHaveValue(words);
+      const id = (await row.getAttribute("data-node-id")) ?? "";
+      release();
+      await expect(field, `the box still holds "${words}" after its answer`).toHaveValue("");
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: `the answer did not take the focus to the row that already held "${words}"`,
+          timeout: 5_000,
+        })
+        .toBe(id);
+    };
+
+    const comment = "A comment drawn before its answer.";
+    await sendAnsweredLate(comment, async () => {
+      await field.click();
+      await field.fill(comment);
+      await field.press("Enter");
+    });
+    const question = "Is a question drawn before its answer?";
+    await sendAnsweredLate(question, async () => {
+      await field.click();
+      await composerKind(page, "ask").click();
+      await field.fill(question);
+      await field.press("Enter");
+    });
+    await nodeRow(page, seeded.head)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    await expect(
+      nodeRow(page, seeded.first),
+      "the thread stays folded, so no reply under it is drawn before its answer"
+    ).not.toHaveCount(0);
+    const reply = "A reply drawn before its answer.";
+    await sendAnsweredLate(reply, () => sendWithKeys(page, seeded.head, reply));
   });
 });
 

@@ -51,7 +51,7 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 			}
 			for _, edit := range edits {
 				got := endOfHistory(t, edit, history, order)
-				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeldWithALink && order == "by a listing after each step" && got.Cursor < want.Cursor {
+				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < want.Cursor {
 					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
 				}
 				if got != want {
@@ -261,6 +261,31 @@ func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart4(
 func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart5(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "by a listing after each step", nil, 5)
+}
+
+func TestATodoOfARunningRootTakesTheUnreadVerifiedCloseBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, todo := range []struct {
+		name, ends string
+		step       rootStep
+		generation uint64
+	}{
+		{"a person's own reopens the root", "runs", todoRoot, 2},
+		{"one that a person asked the daemon for leaves it closed", "stopped", askedTodo, 1},
+	} {
+		for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
+			t.Run(todo.name+", "+edit.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				hints := h.storeAll([]rootStep{editRoot, verifiedClose, todo.step})
+				h.deliver(hints[2])
+				h.admit()
+				if got := h.end(); got.Ends != todo.ends || got.Generation != todo.generation || !got.ClosedOnChecks || got.Failing != "" {
+					t.Errorf("a todo whose event alone arrives leaves\n%+v\nwant the verified close before it taken, and the root %s in generation %d", got, todo.ends, todo.generation)
+				}
+			})
+		}
+	}
 }
 
 func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {

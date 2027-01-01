@@ -77,7 +77,7 @@ func TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen(t *testing.
 		{"the root moved forward after its readmission", recorded, forward, nil, true},
 		{"the root is in another project", recorded, elsewhere, nil, false},
 		{"a parent task binds the root", linked, bound, nil, false},
-		{"a parent task binds a root with no verified close", neverClosed, bound, nil, false},
+		{"a parent task binds a root with no verified close", neverClosed, bound, nil, true},
 		{"a root with no verified close has a plain parent link", neverClosed, open, nil, true},
 		{"the root joined its parent's tree", joined, open, nil, false},
 		{"the root is no longer handed over", recorded, unlabelled, nil, false},

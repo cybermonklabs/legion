@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -124,7 +125,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
-				w.oweListed(*recorded, fact, err)
+				if recorded.StoppedBy != "" && !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+					w.taskIssues.deferAdmissionRead(fact.Key)
+				} else {
+					w.oweListed(*recorded, fact, err)
+				}
 				continue
 			}
 			if settled {
@@ -133,12 +138,12 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 				events, err := w.listingHoldsTodo(ctx, *recorded, fact)
 				if err != nil {
-					w.log.Warn("could not read whether the stopped child's todo waits for its own event", "issue", fact.Key, "error", err)
-					w.taskIssues.deferRead(hint)
+					w.log.Warn("could not read whether the stopped child's todo waits for its own event; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+					w.taskIssues.deferAdmissionRead(fact.Key)
 					continue
 				}
 				if len(events) > 0 {
-					w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+					w.offerListedEvents(ctx, events, hint, func(rest []intake.IssueHint) { w.taskIssues.deferReplay(rest, hint) })
 					continue
 				}
 			}
@@ -294,18 +299,13 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				mirrored = listed
 			}
 		}
-		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
-		// right for admission. A refill also writes such issues, a closed one for example: each keeps
-		// the blockers its listing shows.
-		asked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
+		typedOnlyIfAsked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
 			_, read := keys[key]
 			return read && w.admission.UsesTypedAdmission(ctx, key)
 		})
-		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
+		if err := blockers.Reconcile(typedOnlyIfAsked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
-		// record.CatchesUp reads (workflow.derivedStanding).
 		reconcile := w.admission.Recover
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
@@ -322,7 +322,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 }
 
 func rootLostItsLabel(recorded *record.Issue, listed intake.DispatchIssue) bool {
-	return recorded != nil && recorded.HandedOver && !listed.HandedOver && claim.IsTreeRoot(recorded.Key, recorded.Tree)
+	return recorded != nil && (recorded.HandedOver || recorded.StoppedBy != "") && !listed.HandedOver && claim.IsTreeRoot(recorded.Key, recorded.Tree)
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no
@@ -345,8 +345,12 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	if !closed && !taskSnapshotStops(snapshot) {
 		return w.recordRootParent(ctx, fact)
 	}
-	if !closed || !snapshot.Labeled {
-		stopped, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
+	takes, err := w.taskIssues.takesStops(ctx, snapshot)
+	if err != nil {
+		return err
+	}
+	if takes {
+		stopped, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact, &missedStopScan{})
 		switch {
 		case closed && errors.Is(err, intake.ErrTaskLogUnusable):
 			w.log.Warn("workflow: a close that the listing shows is taken with no stop before it",
@@ -460,7 +464,9 @@ func (w *workflowRuntime) issueAfterEvent(ctx context.Context, snapshot dispatch
 		return intake.DispatchIssue{}, fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
 	}
 	if snapshot.Revision > issue.Seq {
-		return w.issueShownAt(ctx, snapshot)
+		shown, err := w.issueShownAt(ctx, snapshot)
+		shown.ParentKnown = issue.ParentKnown
+		return shown, err
 	}
 	return issue, nil
 }
@@ -719,4 +725,55 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	}
 	fact.LabelSetter = setter
 	return fact, fact.LabelSetByPerson(), nil
+}
+
+func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	if !r.MoveToActive {
+		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
+	}
+	if r.LocalRevision > r.Revision {
+		return moveToActive(ctx, client, r)
+	}
+	var revision int64
+	var cleanupErr error
+	err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+		Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+			Operation: "legion:admission:" + r.ID},
+		RetakesSameWrite: true,
+		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
+			if w.beforeAdmissionMove != nil {
+				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
+					return false, err
+				}
+			}
+			var err error
+			revision, err = moveToActive(ctx, client, r)
+			return revision == 0 && err == nil, err
+		},
+		DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
+	})
+	return revision, errors.Join(err, cleanupErr)
+}
+
+func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
+	if err != nil || revision != 0 {
+		return revision, err
+	}
+	return moveLandedUnderTheFormerKey(ctx, client, r)
+}
+
+func moveLandedUnderTheFormerKey(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	page, err := client.EventsPage(ctx, r.Issue, r.Revision)
+	if dispatch.Missing(err) || err == nil && len(page.Events) == 0 {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	firstEvent, err := intake.NewestStatusChangeUpTo(page.Events[:1], math.MaxInt64)
+	if err != nil || firstEvent == nil || !firstEvent.DaemonActor || firstEvent.Status != "in_progress" {
+		return 0, err
+	}
+	return firstEvent.Seq, nil
 }

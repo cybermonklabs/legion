@@ -112,6 +112,7 @@ type source struct {
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
 	caches          func() []sandbox.CacheStatus
+	keptVolumes     func() (sandbox.KeptVolumes, bool)
 	gatedSteps      []record.DesignStep
 	experiments     []config.Experiment
 	settings        api.Settings
@@ -143,6 +144,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		registrations:   s.registrationWatches,
 		repositories:    p.repositories,
 		caches:          s.cacheStatuses,
+		keptVolumes:     keptVolumesOf(s.runtime),
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
@@ -289,7 +291,19 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.ProjectRelease = &view
 	}
+	state.KeptVolumes = s.keptVolumesView()
 	return state, claims, nil
+}
+
+func (s *source) keptVolumesView() *api.KeptVolumesView {
+	if s.keptVolumes == nil {
+		return nil
+	}
+	kept, keeps := s.keptVolumes()
+	if !keeps {
+		return nil
+	}
+	return &api.KeptVolumesView{Claims: kept.Claims, Limit: kept.Limit, Refusals: kept.Refusals}
 }
 
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, error) {
@@ -429,6 +443,13 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 func repositoryCachesOf(rt runtime.Runtime) func() []sandbox.CacheStatus {
 	if keeper, ok := rt.(*sandbox.Runtime); ok {
 		return keeper.RepositoryCaches
+	}
+	return nil
+}
+
+func keptVolumesOf(rt runtime.Runtime) func() (sandbox.KeptVolumes, bool) {
+	if kept, ok := rt.(*sandbox.Runtime); ok {
+		return kept.KeptVolumes
 	}
 	return nil
 }

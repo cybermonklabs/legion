@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, nativeRetros ...claim.Token) error {
@@ -151,7 +150,7 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
-	reason := fmt.Sprintf("%s was cancelled by its managing parent", left.Key)
+	reason := fmt.Sprintf("%s was cancelled", left.Key)
 	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
 	for _, member := range append(cut, issue) {
 		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {
@@ -247,24 +246,11 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-			return err
-		}
-		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
-		if err != nil {
-			return err
-		}
-		return e.openChecksIfMerged(ctx, tx, issue, merges, false)
+		return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 	}
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
 	if err != nil {
 		return err
-	}
-	var merges []*record.PullRequest
-	if status == "done" {
-		if merges, _, err = e.mergesOfRun(ctx, tx, issue, "the leave"); err != nil {
-			return err
-		}
 	}
 	if issue.Phase != phase.Done {
 		if err := e.endTaskWithLeave(ctx, tx, &issue, status); err != nil {
@@ -285,29 +271,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	podFree := len(retro) == 0
 	var checking claim.Token
-	if len(merges) > 0 && e.checkRole() != "" {
-		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
-		}
-		if checking != "" {
-			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-			for _, pr := range merges {
-				merge := e.mergeOf(issue, *pr)
-				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-					return e.checkStands(issue, check, merge)
-				})
-			}
-		}
-	}
 	if !holding && status != "done" && e.checkRole() != "" {
 		merged := pr != nil && pr.State == record.PullRequestMerged
 		if !merged {
@@ -381,17 +344,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, openNames, members)}); err != nil {
 		return err
 	}
-	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-		return err
-	}
-	if len(merges) == 0 {
-		return nil
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-	if err != nil {
-		return err
-	}
-	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
+	return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 }
 
 // endTreeFlowRuns ends the runs of the root's tree, each but the run of a member fenced by the stop
@@ -728,35 +681,18 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 	return pr.ChangedAfter(other)
 }
 
-func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, wake bool) error {
-	for _, pr := range merges {
-		if err := e.openCheck(ctx, tx, issue, e.mergeOf(issue, *pr), wake); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+// closeCheckOfARunThatLeft closes as not run each open production check of a done issue, which
+// starts no look, and each open check of an earlier run of an issue that left otherwise.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	checks, err := e.earlierRunsOpenChecks(ctx, tx, issue)
-	if err != nil || len(checks) == 0 {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
 		return err
 	}
-	var opened []record.Merge
-	if status == record.DoneStatus {
-		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
-		if err != nil {
-			return err
-		}
-		for _, pr := range merges {
-			opened = append(opened, e.mergeOf(issue, *pr))
-		}
-	}
 	for _, check := range checks {
-		if slices.ContainsFunc(opened, func(merge record.Merge) bool { return !e.checksMerge(check, merge) }) {
+		if status != record.DoneStatus && !ranAgain(issue, check) {
 			continue
 		}
-		e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: production check of an issue that left closes as not run", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
 		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
 			return err
@@ -1466,14 +1402,16 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
 		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
-	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
+	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if len(open) > 0 {
-		earliest := slices.MinFunc(open, func(a, b record.ProductionCheck) int { return a.BoundAt.Compare(b.BoundAt) })
-		return intake.Result{}, wait.Until(earliest.BoundAt.Add(CheckLookBound),
-			fmt.Sprintf("tree %s lingers past its deadline; member %s's production check is open", issue.Key, earliest.Issue))
+	for i := range open {
+		e.logOnCommit(ctx, "workflow: the tree's close closes an open production check as not run; the check held nothing", "tree", issue.Key,
+			"issue", open[i].Issue, "mergeCommit", open[i].MergeSHA, "look", open[i].Looks)
+		if err := e.markCheckClosed(ctx, tx, &open[i], record.CheckNotRun, ""); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if fact.RetrosEnded != nil {
 		return e.closeAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
@@ -1536,25 +1474,6 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 
 func leftRunning(spared map[string]bool, member record.Issue) bool {
 	return spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member)
-}
-
-func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
-	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, tree)
-	if err != nil {
-		return nil, err
-	}
-	waits := open[:0]
-	for _, check := range open {
-		issue, err := e.store.Issue(ctx, tx, check.Issue)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && !check.CanRunIn(*issue) {
-			continue
-		}
-		waits = append(waits, check)
-	}
-	return waits, nil
 }
 
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {

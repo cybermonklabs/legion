@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -27,7 +28,7 @@ import (
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
 	url := workflowNATS(t)
-	clock := newWaveClock()
+	clock := &waveClock{now: time.Now().UTC().Add(-3 * time.Minute)}
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
@@ -64,25 +65,101 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	q.d.stop()
 
 	p.seedPhase("FP-11", phase.Implementing)
+	state, _ := settled(t, p.d, "FP-11 holds its slot before the link", func(state api.State) bool { return holdsSlot(state, "FP-11") })
+	committed := *state.Issues["FP-11"].Slot
+	slotWriter := func() string {
+		t.Helper()
+		var writer string
+		if err := p.st.Pool().QueryRow(t.Context(), `select xmin::text from slots where issue = $1`, "FP-11").Scan(&writer); err != nil {
+			t.Fatalf("read the grant transaction of FP-11: %v", err)
+		}
+		return writer
+	}
+	committedBy := slotWriter()
+	keepsSlot := func(when string) {
+		t.Helper()
+		state, body := settled(t, p.d, "FP-11 "+when, func(api.State) bool { return true })
+		slot := state.Issues["FP-11"].Slot
+		if !holdsSlot(state, "FP-11") || slot.Index != committed.Index || !slot.AdmittedAt.Equal(committed.AdmittedAt) {
+			t.Fatalf("FP-11 %s shows slot %+v, active = %v; want slot %d admitted at %s: a slot reserves capacity for its issue "+
+				"through its waits\nstate %s", when, slot, state.Admission.Active, committed.Index, committed.AdmittedAt.Format(time.RFC3339Nano), body)
+		}
+		if got := slotWriter(); got != committedBy {
+			t.Fatalf("FP-11's slot row was written again %s by transaction %s, want the original grant %s", when, got, committedBy)
+		}
+		if waits, listed := blockedOn(state, "FP-11"); listed {
+			t.Fatalf("FP-11 %s holds its slot and the state lists it blocked by %v\nstate %s", when, waits, body)
+		}
+	}
 	p.board.place("FP-99", "in_progress", "", false)
-	p.move(11, "in_progress", "FP-99")
-	p.waitState("FP-11 waits on FP-99 with no slot", func(state api.State) bool {
-		waits, listed := blockedOn(state, "FP-11")
-		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
+	linked := p.move(11, "in_progress", "FP-99")
+	p.waitAcknowledged("the event that links FP-11 to FP-99", linked)
+	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
+		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
 	})
-	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot released for a wait", initial...)
-	p.move(11, "in_progress")
-	p.waitSlot("FP-11")
-	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
-	p.wantDelivered("slot returned after a wait", initial...)
+	keepsSlot("while it waits on FP-99")
+	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot kept through a wait", initial...)
+	unlinked := p.move(11, "in_progress")
+	p.waitAcknowledged("the event that takes FP-11's link to FP-99 off", unlinked)
+	keepsSlot("once its link is gone")
+	p.wantInFlight("slot kept after a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot kept after a wait", initial...)
 
 	p.pull(11, 11, record.PullRequestOpen)
 	p.pull(12, 12, record.PullRequestOpen)
 
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
-	p.boot()
+	// While the daemon is down, Dispatch answers again that FP-11 waits on nothing, at a revision that only the
+	// rebooted daemon can read. The boot's admission pass reads FP-11, which holds a slot in implementing, only if
+	// Dispatch lists it (reconcileTaskAdmission), so the board lists its issues for the boot.
+	p.move(11, "in_progress")
+	fresh, _ := p.board.issueFacts("FP-11")
+	p.board.listing()
+	type bootRead struct {
+		kept   record.VisibleBlockers
+		writer string
+		err    error
+	}
+	read := make(chan bootRead, 1)
+	p.boot(func(o *overrides) {
+		// The boot's admission pass (admitAtBoot) ends before this hold, and no background read of Dispatch has
+		// started yet, so what the hold reads is that pass's answer alone.
+		o.holdCatchUp = func(ctx context.Context) {
+			var got bootRead
+			got.err = p.st.Pool().QueryRow(ctx, `select xmin::text from slots where issue = $1`, "FP-11").Scan(&got.writer)
+			if errors.Is(got.err, pgx.ErrNoRows) {
+				got.err = nil
+			}
+			if got.err == nil {
+				var kept map[string]record.VisibleBlockers
+				kept, got.err = store.ReadOnly(ctx, p.st.Pool(), "read the blockers the boot kept", func(ctx context.Context, tx pgx.Tx) (map[string]record.VisibleBlockers, error) {
+					return record.NewStore().VisibleBlockers(ctx, tx, p.cfg.Project)
+				})
+				got.kept = kept["FP-11"]
+			}
+			select {
+			case read <- got:
+			default:
+			}
+		}
+	})
+	atHold := testwait.Receive(t, "the rebooted daemon to reach its catch-up after its admission pass", read)
+	switch {
+	case atHold.err != nil:
+		t.Fatalf("read FP-11's slot and kept blockers at the end of the boot's admission pass: %v", atHold.err)
+	case atHold.kept.Revision < fresh.seq || len(atHold.kept.Keys) != 0:
+		t.Fatalf("at the end of the boot's admission pass FP-11's kept blockers are %+v; want revision %d or later with no "+
+			"blockers: the boot's admission pass reads Dispatch's answer that FP-11 waits on nothing", atHold.kept, fresh.seq)
+	case atHold.writer == "":
+		t.Fatalf("at the end of the boot's admission pass, which read that FP-11's link is gone, FP-11 holds no slot; want "+
+			"its original grant %s: a slot reserves capacity for its issue through its waits", committedBy)
+	case atHold.writer != committedBy:
+		t.Fatalf("at the end of the boot's admission pass, which read that FP-11's link is gone, FP-11's slot row is written by "+
+			"transaction %s, want the original grant %s", atHold.writer, committedBy)
+	}
+	keepsSlot("after the reboot's admission pass read that its link is gone")
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
 
@@ -213,7 +290,7 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	return r
 }
 
-func (r *flowLive) boot() {
+func (r *flowLive) boot(edits ...func(*overrides)) {
 	r.t.Helper()
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -221,10 +298,13 @@ func (r *flowLive) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
 	o.clock = r.clock
+	for _, edit := range edits {
+		edit(&o)
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-func (r *flowLive) move(n int, status string, blockers ...string) {
+func (r *flowLive) move(n int, status string, blockers ...string) uint64 {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	before, held := r.board.issueFacts(key)
@@ -272,7 +352,30 @@ func (r *flowLive) move(n int, status string, blockers ...string) {
 			"actor": actor, "notify": true, "created_at": at, "payload": payload,
 		}
 	})
-	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
+	subject := "notifications.dispatch.issue." + key + "." + kind
+	r.publishEnvelope(subject, "dispatch", eventID, string(stored))
+	stream, err := r.js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	message, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+	if err != nil {
+		r.t.Fatalf("read the envelope of %s on %s: %v", key, subject, err)
+	}
+	return message.Sequence
+}
+
+func (r *flowLive) waitAcknowledged(what string, seq uint64) {
+	r.t.Helper()
+	name := "legion-go-" + r.cfg.Project + "-dispatch"
+	testwait.Eventually(r.t, "the daemon's Dispatch consumer "+name+" to acknowledge "+what, func() bool {
+		consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			return false
+		}
+		info, err := consumer.Info(r.t.Context())
+		return err == nil && info.AckFloor.Stream >= seq
+	})
 }
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {

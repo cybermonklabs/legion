@@ -79,7 +79,7 @@ type rootHistory struct {
 	unlistedWithoutALink  bool
 	closeUnreadWhereBound bool
 	endsBound             string
-	placeHeldWithALink    bool
+	placeHeld             bool
 	readsAnotherEnd       map[string]rootEnd
 }
 
@@ -147,7 +147,7 @@ var rootHistories = []rootHistory{
 	{name: "close, a person's in_progress, edit", steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot}},
 	{name: "known close, a person's in_progress, edit, park, todo", known: 1, steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot, parkRoot, todoRoot}, ends: "runs"},
 	{name: "label removed, edit, label and todo", steps: []rootStep{{unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
-	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", placeHeldWithALink: true},
+	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", placeHeld: true},
 	{name: "park, todo, label removed, edit, label, park, todo",
 		steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
 	{name: "close, a session's in_progress, edit, todo", steps: []rootStep{verifiedClose, begunBySome, editRoot, todoRoot}, ends: "runs"},
@@ -184,12 +184,12 @@ var rootHistories = []rootHistory{
 	{name: "a stop from above, edit", steps: []rootStep{stopFromAbove, editRoot}, ends: "stopped", endsUndelivered: "runs"},
 	{name: "a stop from above, todo, edit", steps: []rootStep{stopFromAbove, todoRoot, editRoot}, ends: "runs"},
 	{name: "a stop from above, todo, park, edit", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot}, ends: "stopped"},
-	{name: "a stop from above, todo, label removed, edit, label", steps: []rootStep{stopFromAbove, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped", placeHeldWithALink: true},
+	{name: "a stop from above, todo, label removed, edit, label", steps: []rootStep{stopFromAbove, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped", placeHeld: true},
 	{name: "a stop from above, todo, park, edit, a session's todo", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot, sessionTodo}, ends: "stopped"},
 	{name: "park, todo, a stop from above, edit", steps: []rootStep{parkRoot, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
 	{name: "park, a stop from above, todo, edit", steps: []rootStep{parkRoot, stopFromAbove, todoRoot, editRoot}, ends: "runs"},
 	{name: "close, an asked todo, a person's close, a session's todo, edit", steps: []rootStep{verifiedClose, askedTodo, otherClose, sessionTodo, editRoot}, ends: "runs"},
-	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{verifiedClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1, readsAnotherEnd: map[string]rootEnd{"late, the newest first": {Ends: "runs"}}},
+	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{verifiedClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1},
 	{name: "a person's close, todo, a session's in_progress, edit", steps: []rootStep{otherClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
 	{name: "park, close, label removed, an asked todo, edit, label", steps: []rootStep{parkRoot, verifiedClose, unlabelled, askedTodo, editRoot, relabelled}, ends: "stopped", endsBound: "runs"},
 	{name: "a stop from above, an asked todo, a stop from above, a person's close, edit", steps: []rootStep{stopFromAbove, askedTodo, stopFromAbove, otherClose, editRoot}, ends: "stopped"},
@@ -431,7 +431,12 @@ func (h *historyRig) list(boot bool) {
 
 func (h *historyRig) restart() {
 	h.t.Helper()
-	queue, err := newTaskIssueQueue(h.w, h.served, h.wakeForAdmission)
+	h.restartOn(h.served)
+}
+
+func (h *historyRig) restartOn(client dispatch.TaskIssueClient) {
+	h.t.Helper()
+	queue, err := newTaskIssueQueue(h.w, client, h.wakeForAdmission)
 	if err != nil {
 		h.t.Fatal(err)
 	}

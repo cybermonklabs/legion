@@ -20,16 +20,18 @@ type AgentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
+// with why there is none. Its callers leave out the sessions that the caller of r may not see.
+func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return RouteRoster{}, false
 	}
 
-	roster, err := s.ReadRouteRoster(r.Context())
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return RouteRoster{}, false
 	}
 	if !roster.Answered && s.Lifetime.Err() != nil {
 		roster = s.ListRouteRoster(r.Context())
@@ -37,12 +39,12 @@ func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return nil, false
+			return RouteRoster{}, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return nil, false
+		return RouteRoster{}, false
 	}
-	return roster.Sessions, true
+	return roster, true
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -93,6 +95,13 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 		}
 	}
 	return result, nil
+}
+
+// SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents
+// (AgentRosterVisibility).
+func (s *Server) SeesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
+	return visibility.Seen[session], err
 }
 
 const ownedPodSessionsStatement = `select listed.id
