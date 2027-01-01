@@ -19,8 +19,6 @@ agent	GET /api/v1/asks/{id}/followers	followers[].session_id
 agent	GET /api/v1/block-links	to.changed_by[].id
 agent	GET /api/v1/comments/{id}	comment.author.id
 agent	GET /api/v1/comments/{id}	comment.deleted_by.id
-agent	GET /api/v1/comments/{id}	comment.deliveries[].error
-agent	GET /api/v1/comments/{id}	comment.deliveries[].resolve_error
 agent	GET /api/v1/comments/{id}	comment.deliveries[].target
 agent	GET /api/v1/comments/{id}	comment.mentions[].session_id
 agent	GET /api/v1/comments/{id}	comment.mentions[].target
@@ -70,14 +68,10 @@ agent	GET /api/v1/issues/{key}/asks	[].thread.replies[].author.id
 agent	GET /api/v1/issues/{key}/comments	[].author.act.session
 agent	GET /api/v1/issues/{key}/comments	[].author.id
 agent	GET /api/v1/issues/{key}/comments	[].deleted_by.id
-agent	GET /api/v1/issues/{key}/comments	[].deliveries[].error
-agent	GET /api/v1/issues/{key}/comments	[].deliveries[].resolve_error
 agent	GET /api/v1/issues/{key}/comments	[].deliveries[].target
 agent	GET /api/v1/issues/{key}/comments	[].mentions[].session_id
 agent	GET /api/v1/issues/{key}/comments	[].mentions[].target
 agent	GET /api/v1/issues/{key}/comments	[].resolved_by.id
-agent	GET /api/v1/issues/{key}/comments	threads[].comment.deliveries[].error
-agent	GET /api/v1/issues/{key}/comments	threads[].comment.deliveries[].resolve_error
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.deliveries[].target
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.mentions[].session_id
 agent	GET /api/v1/issues/{key}/comments	threads[].comment.mentions[].target
@@ -104,14 +98,12 @@ agent	GET /api/v1/issues/{key}/handoffs	[].author.id
 agent	GET /api/v1/issues/{key}/handoffs/{phase}/latest	author.id
 agent	GET /api/v1/issues/{key}/messages	[].message.author.id
 agent	GET /api/v1/issues/{key}/messages	[].message.deleted_by.id
-agent	GET /api/v1/issues/{key}/messages	[].message.deliveries[].error
 agent	GET /api/v1/issues/{key}/messages	[].message.deliveries[].session_id
 agent	GET /api/v1/issues/{key}/messages	[].message.target
 agent	GET /api/v1/issues/{key}/messages	[].replies[].author.id
 agent	GET /api/v1/issues/{key}/messages	[].replies[].target
 agent	GET /api/v1/issues/{key}/messages	threads[].message.author.id
 agent	GET /api/v1/issues/{key}/messages	threads[].message.deleted_by.id
-agent	GET /api/v1/issues/{key}/messages	threads[].message.deliveries[].error
 agent	GET /api/v1/issues/{key}/messages	threads[].message.deliveries[].session_id
 agent	GET /api/v1/issues/{key}/messages	threads[].message.target
 agent	GET /api/v1/issues/{key}/messages	threads[].replies[].author.id
@@ -125,7 +117,6 @@ agent	GET /api/v1/me/replies	rows[].reply.author.id
 agent	GET /api/v1/messages/{id}	(after the writes) message.target
 agent	GET /api/v1/messages/{id}	message.author.id
 agent	GET /api/v1/messages/{id}	message.deleted_by.id
-agent	GET /api/v1/messages/{id}	message.deliveries[].error
 agent	GET /api/v1/messages/{id}	message.target
 agent	GET /api/v1/messages/{id}/blocks	item.changed_by[].id
 agent	GET /api/v1/messages/{id}/blocks	item.deleted_by.id
@@ -168,8 +159,6 @@ agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
 agent	GET /api/v2/comments/{id}	blocks.item.deleted_by.id
 agent	GET /api/v2/comments/{id}	blocks.item.made_by[].id
 agent	GET /api/v2/comments/{id}	deleted_by.id
-agent	GET /api/v2/comments/{id}	deliveries[].error
-agent	GET /api/v2/comments/{id}	deliveries[].resolve_error
 agent	GET /api/v2/comments/{id}	deliveries[].target
 agent	GET /api/v2/comments/{id}	mentions[].session_id
 agent	GET /api/v2/comments/{id}	mentions[].target
@@ -218,8 +207,6 @@ agent	GET /api/v2/issues/{key}/asks	items[].thread.followers[].session_id
 agent	GET /api/v2/issues/{key}/asks	items[].thread.replies[].author.id
 agent	GET /api/v2/issues/{key}/comment-threads	items[].author.id
 agent	GET /api/v2/issues/{key}/comment-threads	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/comment-threads	items[].deliveries[].error
-agent	GET /api/v2/issues/{key}/comment-threads	items[].deliveries[].resolve_error
 agent	GET /api/v2/issues/{key}/comment-threads	items[].deliveries[].target
 agent	GET /api/v2/issues/{key}/comment-threads	items[].mentions[].session_id
 agent	GET /api/v2/issues/{key}/comment-threads	items[].mentions[].target
@@ -229,8 +216,6 @@ agent	GET /api/v2/issues/{key}/comment-threads	items[].resolved_by.id
 agent	GET /api/v2/issues/{key}/comments	items[].author.act.session
 agent	GET /api/v2/issues/{key}/comments	items[].author.id
 agent	GET /api/v2/issues/{key}/comments	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/comments	items[].deliveries[].error
-agent	GET /api/v2/issues/{key}/comments	items[].deliveries[].resolve_error
 agent	GET /api/v2/issues/{key}/comments	items[].deliveries[].target
 agent	GET /api/v2/issues/{key}/comments	items[].mentions[].session_id
 agent	GET /api/v2/issues/{key}/comments	items[].mentions[].target
@@ -254,14 +239,12 @@ agent	GET /api/v2/issues/{key}/events	items[].payload.version.authors[].id
 agent	GET /api/v2/issues/{key}/handoffs	items[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/message-threads	items[].deliveries[].error
 agent	GET /api/v2/issues/{key}/message-threads	items[].deliveries[].session_id
 agent	GET /api/v2/issues/{key}/message-threads	items[].replies[].author.id
 agent	GET /api/v2/issues/{key}/message-threads	items[].replies[].target
 agent	GET /api/v2/issues/{key}/message-threads	items[].target
 agent	GET /api/v2/issues/{key}/messages	items[].author.id
 agent	GET /api/v2/issues/{key}/messages	items[].deleted_by.id
-agent	GET /api/v2/issues/{key}/messages	items[].deliveries[].error
 agent	GET /api/v2/issues/{key}/messages	items[].deliveries[].session_id
 agent	GET /api/v2/issues/{key}/messages	items[].replies[].author.id
 agent	GET /api/v2/issues/{key}/messages	items[].replies[].target
@@ -291,7 +274,6 @@ agent	GET /api/v2/messages/{id}	blocks.item.changed_by[].id
 agent	GET /api/v2/messages/{id}	blocks.item.deleted_by.id
 agent	GET /api/v2/messages/{id}	blocks.item.made_by[].id
 agent	GET /api/v2/messages/{id}	deleted_by.id
-agent	GET /api/v2/messages/{id}	deliveries[].error
 agent	GET /api/v2/messages/{id}	target
 agent	GET /api/v2/messages/{id}/corrections	deleted_by.id
 agent	GET /api/v2/messages/{id}/corrections	items[].edited_by.id
