@@ -4,6 +4,7 @@ package gcp_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -125,23 +126,27 @@ func (a *jobsAPI) runJobs(r *http.Request, dir string) {
 	}
 }
 
-func serveEnvoyInfra(t *testing.T) (port int) {
-	t.Helper()
+func serveEnvoyInfra() (port int, end func() error, err error) {
 	envoyInfra, err := provider.New()
-	require.NoError(t, err)
+	if err != nil {
+		return 0, nil, err
+	}
 	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(nil)
-	require.NoError(t, err)
-	end := make(chan bool)
-	served, err := rpcutil.ServeWithOptions(rpcutil.ServeOptions{Cancel: end, Init: func(s *grpc.Server) error {
+	if err != nil {
+		return 0, nil, err
+	}
+	cancel := make(chan bool)
+	served, err := rpcutil.ServeWithOptions(rpcutil.ServeOptions{Cancel: cancel, Init: func(s *grpc.Server) error {
 		pulumirpc.RegisterResourceProviderServer(s, server)
 		return nil
 	}})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		close(end)
-		require.NoError(t, <-served.Done)
-	})
-	return served.Port
+	if err != nil {
+		return 0, nil, err
+	}
+	return served.Port, func() error {
+		close(cancel)
+		return <-served.Done
+	}, nil
 }
 
 type hubInputs gcp.ClusteredNatsHubArgs
@@ -206,6 +211,15 @@ func (h *newHub) program(ctx *pulumi.Context) error {
 	return err
 }
 
+func (h *newHub) up() error {
+	port, end, err := serveEnvoyInfra()
+	if err != nil {
+		return err
+	}
+	h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", port))
+	return errors.Join(h.hubStack.up(), end())
+}
+
 func (h *newHub) deploy() error {
 	h.t.Helper()
 	ended := make(chan error, 1)
@@ -248,8 +262,8 @@ func (h *newHub) servers() {
 //
 // The stack takes the hub's component from the plugin, as each real stack does. Pulumi then starts what depends
 // on the hub only once each object of it is there. With the component inside the program, it does not wait.
-// Each subtest has a provider of its own: Pulumi cancels the provider of an update that failed, which ends the
-// calls of every update that uses the same one.
+// Each update has a provider of its own: Pulumi cancels the provider when an update ends, and a provider that
+// was cancelled ends each later call at once.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	plugins := pulumiPlugins(t)
@@ -268,7 +282,6 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThroughByPulumi(t *testing
 			h.args.Kubeconfig, h.args.Namespace = pulumi.String(h.kubeconfig), accountgatetest.Namespace
 			h.args.Name, h.args.ServiceName = accountgatetest.StatefulSet, accountgatetest.Service
 			h.stack = newPulumiStack(t, plugins, "new-hub", h.program)
-			h.stack.Workspace().SetEnvVar("PULUMI_DEBUG_PROVIDERS", fmt.Sprintf("envoy-infra:%d", serveEnvoyInfra(t)))
 
 			var err error
 			writes := h.api.writesOf(func() { err = h.deploy() })
