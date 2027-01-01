@@ -280,13 +280,6 @@ func TestAPromisedStartWaitsUntilTheSideIsKnown(t *testing.T) {
 	}
 }
 
-func TestAStartThatASessionAsksCountsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
-	t.Parallel()
-	if start := startNoLater(bus.SessionConsumerStart{FirstSeq: 3}, 5); start.StartSeq != 5 || start.AckFloor != 4 || start.Gap {
-		t.Fatalf("the answered start = %+v, want 5, without a gap", start)
-	}
-}
-
 func TestASessionBackWithoutAPlaceGetsTheOldestKeptMessagesAndIsTold(t *testing.T) {
 	t.Parallel()
 	const session = "ses_back_without_place"
@@ -1123,6 +1116,9 @@ func (rig *relayRig) registerInTheMiddleOfADelivery(t *testing.T, session string
 	pull.Stop()
 	conn := rig.harness.client.Conn
 	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+info.Name, conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	return info

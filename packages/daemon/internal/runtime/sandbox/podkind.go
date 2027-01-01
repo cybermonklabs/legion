@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -473,7 +474,13 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	microVMFlags, tokenMounts := microVMLauncher(r, l)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
-	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
+		PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
+	}
+	return container
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
