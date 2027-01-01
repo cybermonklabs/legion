@@ -621,9 +621,9 @@ func TestARewriteWritesItsOutcomeOnlyOnceItsSideQuestionIsSettled(t *testing.T) 
 				t.Fatalf("the press while run %s waited for its side question answered %+v, want that run's state", first, second)
 			}
 			row, question := endedNamingQuestion(t, rig, id, c.ends), rig.SideQuestionOf(id)
-			if row.Run != first || core.DerefForTest(row.QuestionMessage) != question || !strings.HasPrefix(core.DerefForTest(row.Reason), c.reason) {
+			if row.Run != first || core.DerefForTest(row.QuestionComment) != question || !strings.HasPrefix(core.DerefForTest(row.Reason), c.reason) {
 				t.Fatalf("the ask's row is run %s naming the side question %q with reason %q, want the first run %s naming %s with a reason starting %q",
-					row.Run, core.DerefForTest(row.QuestionMessage), core.DerefForTest(row.Reason), first, question, c.reason)
+					row.Run, core.DerefForTest(row.QuestionComment), core.DerefForTest(row.Reason), first, question, c.reason)
 			}
 		})
 	}
@@ -639,8 +639,8 @@ func TestARewriteWritesItsOutcomeOnlyOnceItsSideQuestionIsSettled(t *testing.T) 
 		if asked := sideQuestionPosts(t, rig); asked != 1 {
 			t.Fatalf("the writer session was asked %d side questions of ask %s, want one", asked, id)
 		}
-		if question := rig.SideQuestionOf(id); core.DerefForTest(row.QuestionMessage) != question {
-			t.Fatalf("the ask's row names the side question %q, want %s", core.DerefForTest(row.QuestionMessage), question)
+		if question := rig.SideQuestionOf(id); core.DerefForTest(row.QuestionComment) != question {
+			t.Fatalf("the ask's row names the side question %q, want %s", core.DerefForTest(row.QuestionComment), question)
 		}
 	})
 	t.Run("no side question", func(t *testing.T) {
@@ -688,7 +688,7 @@ func endedNamingQuestion(t *testing.T, rig *testserver.RewriteRig, id, state str
 	t.Helper()
 	return testwait.Until(t, "the ask's last run to end "+state+" and name a side question", func() (apitest.RewriteRun, bool) {
 		row := rig.RunRow(id)
-		return row, row.State == state && row.QuestionMessage != nil
+		return row, row.State == state && row.QuestionComment != nil
 	})
 }
 
@@ -788,7 +788,7 @@ func TestAPressThatTakesOverALapsedRunJoinsTheQuestionItsStoreHeld(t *testing.T)
 	rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	question := core.DerefForTest(endedNamingQuestion(t, rig, id, model.RewriteRewritten).QuestionMessage)
+	question := core.DerefForTest(endedNamingQuestion(t, rig, id, model.RewriteRewritten).QuestionComment)
 	const lapsed = "66666666-6666-4666-8666-666666666666"
 	if _, err := rig.Database.Pool.Exec(ctx, `
 		update ask_rewrites set run = $2, state = 'rewriting', question_comment = null, reason = null, finished_at = null,
@@ -831,8 +831,8 @@ func TestAPressThatTakesOverALapsedRunJoinsTheQuestionItsStoreHeld(t *testing.T)
 	if asked := sideQuestionPosts(t, rig); asked != 1 {
 		t.Fatalf("the writer session was asked %d side questions of ask %s, want the one whose store the press waited for", asked, id)
 	}
-	if core.DerefForTest(row.QuestionMessage) != question {
-		t.Fatalf("run %s names the side question %q, want %s, which it joined", row.Run, core.DerefForTest(row.QuestionMessage), question)
+	if core.DerefForTest(row.QuestionComment) != question {
+		t.Fatalf("run %s names the side question %q, want %s, which it joined", row.Run, core.DerefForTest(row.QuestionComment), question)
 	}
 }
 

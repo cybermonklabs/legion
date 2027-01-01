@@ -1238,11 +1238,11 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
         const journal = new ConfirmedJournal();
         const { host, inbox, retry } = await bothQueued(label, { dispatch, journal });
         if (isRefused) dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" };
-        else holdRequest(dispatch, "/reply");
+        else holdRequest(dispatch, "/direct-replies");
         const answersAtReply: number[] = [];
         const answer = dispatch.answer.bind(dispatch);
         dispatch.answer = (url, init) => {
-          if (url.pathname.endsWith("/reply")) answersAtReply.push(host.stopAnswers().length);
+          if (url.pathname.endsWith("/direct-replies")) answersAtReply.push(host.stopAnswers().length);
           return answer(url, init);
         };
         journal.hold((row) => withdrawnIn([row]).length > 0);
