@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -159,7 +160,7 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 	`).Scan(&stored.CommentRows, &stored.MessageRows, &stored.BroadcastRows, &stored.ReviewRows); err != nil {
 		t.Fatalf("count the stored rows: %v", err)
 	}
-	stored.EditedBody = apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
+	stored.EditedBody = apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
 		http.MethodGet, "/api/v1/comments/"+f.edited, nil, "alice")).Comment.Body
 	return stored
 }
@@ -303,7 +304,7 @@ func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *te
 	body := "Lead text.\n\n" + apitest.TheDecisionBlock + "\n"
 	id := storeCommentWithADecisionBlock(t, database, issue.Key, body)
 
-	read := apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice"))
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+id, nil, "alice"))
 	if read.Comment.Body != body {
 		t.Fatalf("the stored comment reads back %q, want the %q it holds", read.Comment.Body, body)
 	}
@@ -368,7 +369,7 @@ func TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds(t *testing.T) {
 	want := "Which one?\n\n- REST: the platform's own\n- gRPC: streaming\n"
 	created := apitest.CreateThreadComment(t, f.handler, f.issue, map[string]any{"body": body}, "alice")
 
-	read := apitest.DecodeBody[core.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
+	read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,
 		http.MethodGet, "/api/v1/comments/"+created.ID, nil, "alice"))
 	if read.Comment.Body != want {
 		t.Fatalf("the stored comment reads back %q, want the %q its carriage returns are stored as", read.Comment.Body, want)

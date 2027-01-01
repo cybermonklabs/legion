@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,7 +15,7 @@ import (
 type ServerEventState struct {
 	HorizonOnce     sync.Once         `json:"-" dispatch:"private"`
 	EventHorizon    *events.Horizon   `json:"-" dispatch:"private"`
-	HorizonObserver sync.WaitGroup    `json:"-" dispatch:"private"`
+	HorizonObserver duty.Work         `json:"-" dispatch:"private"`
 	BootMark        chan struct{}     `json:"-" dispatch:"private"`
 	EventMarks      events.EventMarks `json:"-" dispatch:"private"`
 }
@@ -34,7 +34,7 @@ func NewEventStreamRelay(s *Server, lifetime context.Context) *events.EventStrea
 		Encode:       EncodeLiveEvent,
 		PageLimit:    MaxEventReplay,
 		Log:          s.Log,
-		ShuttingDown: Errorf(apicode.ShuttingDown, "the server is shutting down"),
+		ShuttingDown: ErrShuttingDown,
 	}
 	if s.Deps.Store != nil {
 		deps.Pool = s.Deps.Store.Pool

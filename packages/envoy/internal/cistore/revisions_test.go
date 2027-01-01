@@ -243,7 +243,7 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		}
 	}
 	runRevisions(t, revisions)
-	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
+	reader, err := OpenReader(t.Context(), client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(clocktest.WithNow(clock.Real(), fake.Now)))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
 	}

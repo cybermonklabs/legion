@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +37,7 @@ type MessageRelay struct {
 }
 
 func (m *MessageRelay) load(ctx context.Context) (bool, error) {
-	message, err := m.S.LoadMessage(ctx, m.S.Deps.Store.Pool, "", m.Intent.PostID)
+	message, err := conversationkit.Of(m.S).LoadMessage(ctx, m.S.Deps.Store.Pool, "", m.Intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -61,8 +63,8 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var deleted, connectedOnly, anyPrivate bool
 	var heldUntil *time.Time
-	attempt, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`,
+	attempt, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+conversationkit.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
@@ -115,7 +117,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 }
 
 func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
-	route := core.MessageTarget(m.Message.Target)
+	route := conversationkit.MessageTarget(m.Message.Target)
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
@@ -123,8 +125,8 @@ func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
 }
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
-	checked := strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix)
-	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(core.MessageTarget(m.Message.Target), checked)
+	checked := strings.HasPrefix(m.Intent.DedupeID, legionkit.TaskFixFindingIntentPrefix)
+	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(conversationkit.MessageTarget(m.Message.Target), checked)
 	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
 		m.read.SessionID = ""
 	}
@@ -163,12 +165,12 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
 		m.Message.Author.Kind == "user" && m.Message.Author.Act == nil &&
-		strings.HasPrefix(core.MessageTarget(m.Message.Target), "session:") &&
+		strings.HasPrefix(conversationkit.MessageTarget(m.Message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.Message.ID, Attempt: pending.attempt}
 	}
 	return resolvedDelivery{
-		project: pending.project, target: target, route: core.MessageTarget(m.Message.Target),
+		project: pending.project, target: target, route: conversationkit.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
@@ -181,7 +183,7 @@ var errStaleFixFinding = errors.New("the recorded session no longer holds the ac
 
 func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key := m.Intent.DedupeID
-	finding, isFinding := strings.CutPrefix(key, core.TaskFixFindingIntentPrefix)
+	finding, isFinding := strings.CutPrefix(key, legionkit.TaskFixFindingIntentPrefix)
 	if !isFinding {
 		return nil
 	}
@@ -198,7 +200,7 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 			return err
 		}
 		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
-			if fix.LatestLaunch().Session == session && core.TaskFixFindingIntentKey(fields[0], fields[1], fix) == key {
+			if fix.LatestLaunch().Session == session && legionkit.TaskFixFindingIntentKey(fields[0], fields[1], fix) == key {
 				assigned = true
 				break
 			}
@@ -288,7 +290,7 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
-	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
 		    session_id = case when $9::boolean then $10::text else d.session_id end
@@ -310,8 +312,8 @@ func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, 
 		return settledAttempt{}, false, err
 	}
 	var mine bool
-	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
+	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+conversationkit.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
