@@ -164,6 +164,9 @@ const validCalls = {
   dispatch_deploys: { repo: "acme/widgets", program: "renderer" },
   dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
   dispatch_merge_bot_staging: specFor("dispatch_merge_bot_staging").example,
+  dispatch_merge_bot_stop: specFor("dispatch_merge_bot_stop").example,
+  dispatch_merge_bot_resume: specFor("dispatch_merge_bot_resume").example,
+  dispatch_merge_bot_stops: specFor("dispatch_merge_bot_stops").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
   dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
@@ -677,6 +680,39 @@ describe("dispatchToolSpecs", () => {
         commit
       ).toEqual(["commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"]);
     }
+  });
+
+  test("dispatch_merge_bot_stop takes a GitHub repository and a reason of 1 to 500 characters, and dispatch_merge_bot_resume the repository alone", () => {
+    const stop = schemaFor("dispatch_merge_bot_stop");
+    const refusal = (args: Record<string, unknown>) =>
+      stop.safeParse(args).error?.issues.map((issue) => issue.message);
+    const repoRule = "repo must be owner/name, a GitHub repository's name";
+    const reasonRule = "reason must say why, in 1 to 500 characters";
+    for (const reason of ["main is red", "x".repeat(500), "🛑".repeat(500)]) {
+      expect(stop.safeParse({ repo: "Acme/Widgets.git", reason }).success, reason).toBe(true);
+    }
+    for (const reason of ["", " \t\n", "x".repeat(501), "🛑".repeat(501)]) {
+      expect(refusal({ repo: "acme/widgets", reason }), reason).toEqual([reasonRule]);
+    }
+    expect(refusal({ repo: "acme/widgets" })).toEqual([
+      "Invalid input: expected string, received undefined",
+    ]);
+    for (const repo of ["acme", "acme/widgets/x", "-acme/widgets", "acme/..", "acme/.git"]) {
+      expect(refusal({ repo, reason: "main is red" }), repo).toEqual([repoRule]);
+    }
+    expect(
+      refusal({ repo: "acme/widgets", reason: "main is red", day: "2026-12-07" })
+    ).toHaveLength(1);
+
+    const resume = schemaFor("dispatch_merge_bot_resume");
+    expect(resume.safeParse({ repo: "acme/widgets", json: true }).success).toBe(true);
+    expect(resume.safeParse({ repo: "acme" }).error?.issues.map((issue) => issue.message)).toEqual([
+      repoRule,
+    ]);
+    expect(resume.safeParse({ repo: "acme/widgets", reason: "x" }).success).toBe(false);
+    expect(schemaFor("dispatch_merge_bot_stops").safeParse({ repo: "acme/widgets" }).success).toBe(
+      false
+    );
   });
 
   test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {

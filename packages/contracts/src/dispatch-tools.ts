@@ -67,6 +67,9 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_deploys.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_merge_bot_shadow.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_merge_bot_staging.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_merge_bot_stop.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_merge_bot_resume.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_merge_bot_stops.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_results.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_artifact.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_artifact_delete.ts

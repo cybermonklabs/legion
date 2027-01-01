@@ -170,6 +170,7 @@ import {
   type WorkflowWaitAcknowledgement,
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -232,6 +233,27 @@ export interface UnsubscribeRequest {
 export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
+}
+
+export interface MergeBotStop {
+  readonly repo: string;
+  readonly stopped_by: string;
+  readonly reason: string;
+  readonly stopped_at: string;
+}
+
+export interface MergeBotStops {
+  readonly stops: readonly MergeBotStop[];
+}
+
+export interface MergeBotStopSet extends MergeBotStop {
+  readonly set: boolean;
+}
+
+export interface MergeBotStopCleared {
+  readonly repo: string;
+  readonly cleared: boolean;
+  readonly stop: MergeBotStop | null;
 }
 
 export type DispatchLimitSet = DispatchLimits & {
@@ -2418,6 +2440,26 @@ export class DispatchClient {
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "staging"], undefined, { repo, day });
+  }
+
+  async mergeBotStops(): Promise<MergeBotStops> {
+    return this.#json("GET", ["api", "internal", "merge-bot", "stops"]);
+  }
+
+  async mergeBotStop(repo: string, reason: string): Promise<WithWriteRecipients<MergeBotStopSet>> {
+    return this.#json("PUT", this.#mergeBotStopPath(repo), { reason });
+  }
+
+  async mergeBotResume(repo: string): Promise<WithWriteRecipients<MergeBotStopCleared>> {
+    return this.#json("DELETE", this.#mergeBotStopPath(repo));
+  }
+
+  #mergeBotStopPath(repo: string): readonly string[] {
+    const named = parseGitHubRepository(repo);
+    if (named === undefined) {
+      throw new Error(`repo ${JSON.stringify(repo)} is not owner/name, a GitHub repository's name`);
+    }
+    return ["api", "internal", "merge-bot", "stops", named.owner, named.name];
   }
 
   async retractResult(

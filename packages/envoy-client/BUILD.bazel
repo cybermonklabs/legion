@@ -242,6 +242,7 @@ _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/steps-command.test.ts",
     "src/__tests__/whoami_cut.test.ts",
     "src/dispatch-commands/merge-bot-staging.test.ts",
+    "src/dispatch-commands/merge-bot-stop.test.ts",
 ]
 
 [

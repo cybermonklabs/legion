@@ -18,6 +18,7 @@ import {
   uploadTypeFrom,
 } from "../dispatch-tools-constants";
 import { hasVisibleCharacter } from "../dispatch-verified-close";
+import { parseGitHubRepository } from "../github-repository-names";
 import { goBlankPattern, goTrimSpace } from "../go-blank";
 import { lazyList } from "../lazy-schema";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "../tool-schema";
@@ -1163,6 +1164,30 @@ function mergeBotDayProblem(value: unknown): string | undefined {
     : "day must be a UTC date, YYYY-MM-DD";
 }
 
+const MERGE_BOT_STOP_REASON_MAX = 500;
+
+const MERGE_BOT_REPO_RULE = "repo must be owner/name, a GitHub repository's name";
+
+const MERGE_BOT_STOP_REASON_RULE = `reason must say why, in 1 to ${MERGE_BOT_STOP_REASON_MAX} characters`;
+
+function mergeBotRepoProblem(value: unknown): string | undefined {
+  const { repo } = value as { readonly repo?: unknown };
+  return typeof repo === "string" && parseGitHubRepository(repo) !== undefined
+    ? undefined
+    : MERGE_BOT_REPO_RULE;
+}
+
+function mergeBotStopProblem(value: unknown): string | undefined {
+  const repo = mergeBotRepoProblem(value);
+  if (repo !== undefined) return repo;
+  const { reason } = value as { readonly reason?: unknown };
+  return typeof reason === "string" &&
+    goTrimSpace(reason) !== "" &&
+    [...reason].length <= MERGE_BOT_STOP_REASON_MAX
+    ? undefined
+    : MERGE_BOT_STOP_REASON_RULE;
+}
+
 function deployProblem(value: unknown): string | undefined {
   const input = value as {
     readonly program?: unknown;
@@ -1640,8 +1665,11 @@ export {
   imagesArgument,
   issueUpdateProblem,
   lazyToolSpecs,
+  MERGE_BOT_STOP_REASON_MAX,
   MESSAGE_ARGUMENT,
   mergeBotDayProblem,
+  mergeBotRepoProblem,
+  mergeBotStopProblem,
   messageValidation,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,

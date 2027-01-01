@@ -95,6 +95,13 @@ function projectDocumentBody(project = "DSP", name = "guide.md") {
   };
 }
 
+const mergeBotStop = {
+  repo: "acme/widgets",
+  stopped_by: "octo",
+  reason: "main is red",
+  stopped_at: AT,
+};
+
 function answerFor(
   method: string,
   pathname: string,
@@ -156,6 +163,14 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
+    case "GET /api/internal/merge-bot/stops":
+      return response({ stops: [] });
+    case "PUT /api/internal/merge-bot/stops/acme/widgets": {
+      const sent = JSON.parse(String(body)) as { reason: string };
+      return response({ ...mergeBotStop, reason: sent.reason, set: true });
+    }
+    case "DELETE /api/internal/merge-bot/stops/acme/widgets":
+      return response({ repo: mergeBotStop.repo, cleared: true, stop: mergeBotStop });
     case "GET /api/v2/merge-bot/shadow":
       return response({
         groups: [],
@@ -566,6 +581,8 @@ const writeCommands = [
   "dispatch_review",
   "dispatch_result",
   "dispatch_deploy",
+  "dispatch_merge_bot_stop",
+  "dispatch_merge_bot_resume",
   "dispatch_artifact",
   "dispatch_artifact_delete",
   "dispatch_artifact_restore",
@@ -1107,6 +1124,26 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_issues",
     call: "all beside limit and offset",
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
+  },
+  {
+    tool: "dispatch_merge_bot_stop",
+    call: "blank reason",
+    args: { repo: "acme/widgets", reason: "  " },
+  },
+  {
+    tool: "dispatch_merge_bot_stop",
+    call: "reason over 500 characters",
+    args: { repo: "acme/widgets", reason: "x".repeat(501) },
+  },
+  {
+    tool: "dispatch_merge_bot_stop",
+    call: "repo that is no GitHub repository's name",
+    args: { repo: "acme/widgets/extra", reason: "main is red" },
+  },
+  {
+    tool: "dispatch_merge_bot_resume",
+    call: "repo that is no GitHub repository's name",
+    args: { repo: "-acme/widgets" },
   },
 ];
 

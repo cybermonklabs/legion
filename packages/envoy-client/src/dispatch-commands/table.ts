@@ -54,8 +54,11 @@ import {
   relatedCommand,
   searchCommand,
 } from "./issues";
+import { mergeBotResumeCommand } from "./merge-bot-resume";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { mergeBotStopCommand } from "./merge-bot-stop";
+import { mergeBotStopsCommand } from "./merge-bot-stops";
 import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
@@ -171,6 +174,9 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
+  dispatch_merge_bot_stop: onSession(mergeBotStopCommand),
+  dispatch_merge_bot_resume: onSession(mergeBotResumeCommand),
+  dispatch_merge_bot_stops: onSession(mergeBotStopsCommand),
   dispatch_artifact: {
     ...acting(artifactCommand),
     dryRun: artifactDryRun,
