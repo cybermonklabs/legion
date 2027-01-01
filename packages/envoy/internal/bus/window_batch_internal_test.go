@@ -543,7 +543,7 @@ func TestAFastBatchTakesItsCommitsOrderAsItReadsTheCommit(t *testing.T) {
 	observing, release := make(chan struct{}), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
-	client.ObserveAcknowledgedSends(func(time.Duration) {
+	client.ObserveSends(func(AcknowledgedSend) {
 		if publisher.committed {
 			close(observing)
 			<-release
@@ -714,7 +714,7 @@ func TestAFastBatchBesideAnotherOpenOneDoesNotStall(t *testing.T) {
 	}
 	before := client.Conn.NumSubscriptions()
 	var answered atomic.Int32
-	client.ObserveAcknowledgedSends(func(time.Duration) {
+	client.ObserveSends(func(AcknowledgedSend) {
 		if answered.Add(1) == 2 {
 			proxy.FreezeServerReplies()
 		}
@@ -758,7 +758,7 @@ func TestAFastBatchWhoseServerFallsSilentAnswersNotAcknowledgedAfterItsWait(t *t
 	t.Cleanup(client.Close)
 	setStreamAllowsBatches(t, client.Conn, true)
 	var firstAnswered atomic.Bool
-	client.ObserveAcknowledgedSends(func(time.Duration) { firstAnswered.Store(true) })
+	client.ObserveSends(func(AcknowledgedSend) { firstAnswered.Store(true) })
 	var silenced atomic.Pointer[testnats.Withheld]
 	t.Cleanup(func() {
 		if held := silenced.Load(); held != nil {

@@ -1,9 +1,9 @@
 import { agentStreamFramesSubject } from "@legion/contracts";
+import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type { TokenPathRequest } from "@legion/envoy-client/host/session-transport";
 import type { NatsToken } from "@legion/envoy-client/nats-credential";
 import { pathToken } from "@legion/envoy-client/test/path-token";
 import { type RoleAnswer, StandInLibrary } from "@legion/envoy-client/test/stand-in-library";
-import type { NativeBuild } from "../src/session-way";
 import { natsState } from "./listener-stand-in";
 
 export class StandInEnvoy {
@@ -15,6 +15,8 @@ export class StandInEnvoy {
   #path: "native" | "legacy";
   #held: NatsToken | undefined;
   #tokens = 0;
+  #scope = "named";
+  #tradesAfter: Promise<void> | undefined;
 
   constructor(
     path: "native" | "legacy" = "native",
@@ -36,10 +38,8 @@ export class StandInEnvoy {
         const { session } = this;
         return {
           trade: async () => {
-            const held = this.#heldBy(session) ?? {
-              ...pathToken(this.#nextToken(), this.#path),
-              session,
-            };
+            if (this.#tradesAfter !== undefined) await this.#tradesAfter;
+            const held = this.#heldBy(session) ?? this.#newToken(session);
             this.#held = held;
             return held;
           },
@@ -55,6 +55,12 @@ export class StandInEnvoy {
 
   #heldBy(session: string): NatsToken | undefined {
     return this.#held?.session === session ? this.#held : undefined;
+  }
+
+  #newToken(session: string): NatsToken {
+    const { token, ...made } = pathToken(this.#nextToken(), this.#path);
+    const authority = token.authority && { ...token.authority, scope: this.#scope };
+    return { ...made, token: { ...token, authority }, session };
   }
 
   #nextToken(): string {
@@ -95,6 +101,13 @@ export class StandInEnvoy {
         agentStreamFramesSubject(options.session) === subject ? frames : []
       ),
     ];
+  }
+
+  async signInAgain(scope = "named", after?: Promise<void>): Promise<void> {
+    this.#scope = scope;
+    this.#tradesAfter = after;
+    this.#held = undefined;
+    await this.library.signIn();
   }
 
   async moveToRelay(): Promise<void> {
