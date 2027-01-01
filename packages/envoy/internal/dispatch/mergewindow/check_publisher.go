@@ -77,7 +77,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	if prefix == "" {
 		prefix = "dispatch: check publisher:"
 	}
-	j := publicationJournal{p.Tables, p.CheckName, prefix}
+	j := publicationJournal{tables: p.Tables, checkName: p.CheckName, logPrefix: prefix, createsTakeHalf: true, everyWriteHolds: true}
 	p.once.Do(func() { p.evaluator = &Evaluator{Pool: p.Pool, GitHub: p.GitHub, Log: p.Log, Clock: p.Clock} })
 	e := p.evaluator
 	m := &member{ctx: ctx, repo: repo, owner: owner, name: name, now: e.clock().Now(), log: e.log().With("repo", repo, "check_name", p.CheckName)}
@@ -143,7 +143,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
 	slices.SortStableFunc(pass.patches, func(a, b change) int {
-		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
+		return cmp.Or(writeOrder(a, b, j.createsTakeHalf), failureFirst(a, b))
 	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })

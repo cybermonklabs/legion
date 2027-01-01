@@ -1097,15 +1097,15 @@ func (c change) unreadRelabel() bool {
 		!strings.HasPrefix(c.row.title, queueCapPrefix) && !strings.HasPrefix(c.row.title, layerWaitPrefix)
 }
 
-func (c change) halfBound(named bool) bool {
+func (c change) halfBound(createsTakeHalf bool) bool {
 	if c.group || c.verdict.mergeGroup() {
 		return false
 	}
-	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (named && c.create)
+	return c.unreadRelabel() || (!c.create && !c.update && !c.stay) || (createsTakeHalf && c.create)
 }
 
-func writeOrder(a, b change, named bool) int {
-	aHalf, bHalf := a.halfBound(named), b.halfBound(named)
+func writeOrder(a, b change, createsTakeHalf bool) int {
+	aHalf, bHalf := a.halfBound(createsTakeHalf), b.halfBound(createsTakeHalf)
 	if order := falseFirst(aHalf, bHalf); order != 0 || !aHalf {
 		return order
 	}
@@ -1394,7 +1394,7 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
-		if order := writeOrder(a.c, b.c, a.p.journal.named()); order != 0 {
+		if order := writeOrder(a.c, b.c, a.p.journal.createsTakeHalf); order != 0 {
 			return order
 		}
 		if a.c.capWait != b.c.capWait {
@@ -1439,11 +1439,11 @@ func (e *Evaluator) post(p *publication, c change) {
 	group := c.group || c.verdict.mergeGroup()
 	log = log.With("head", c.verdict.Head, "create", c.create, "conclusion", c.verdict.Conclusion,
 		"title", c.verdict.Title, "group", group)
-	if group && !j.named() {
+	if group && j.window() {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.halfBound(j.named()) {
+	if c.halfBound(j.createsTakeHalf) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
@@ -1462,19 +1462,19 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	p.left--
-	holdsHead := j.named() || (c.create && c.verdict.Conclusion == "success")
+	holdsHead := j.everyWriteHolds || (c.create && c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)
 	}
-	invalidate := c.update || (c.create && !j.named())
+	invalidate := c.update || (c.create && j.createsUnconfirm)
 	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
 		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
 	}
-	if j.named() && c.verdict.Conclusion == "success" {
+	if c.current != nil && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
 			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)

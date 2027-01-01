@@ -16,9 +16,10 @@ import (
 type PublicationTables struct{ Verdicts, Attempts string }
 
 var (
-	WindowTables     = PublicationTables{"merge_window_verdicts", "merge_window_post_attempts"}
-	CheckRunTables   = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
-	windowJournal    = publicationJournal{WindowTables, checknames.MergeWindowCheck, "dispatch: merge window:"}
+	WindowTables   = PublicationTables{"merge_window_verdicts", "merge_window_post_attempts"}
+	CheckRunTables = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
+	windowJournal  = publicationJournal{tables: WindowTables, checkName: checknames.MergeWindowCheck, logPrefix: "dispatch: merge window:",
+		createsUnconfirm: true, wakes: MergeWindowChannel}
 	legacyJournalSQL = strings.NewReplacer("/*check*/", "", "/*a.check*/", "", "/*h.check*/", "")
 )
 
@@ -26,7 +27,14 @@ type publicationJournal struct {
 	tables    PublicationTables
 	checkName string
 	logPrefix string
+
+	createsTakeHalf  bool
+	everyWriteHolds  bool
+	createsUnconfirm bool
+	wakes            string
 }
+
+func (j publicationJournal) window() bool { return j.checkName == checknames.MergeWindowCheck }
 
 func (j publicationJournal) named() bool { return j.tables == CheckRunTables }
 

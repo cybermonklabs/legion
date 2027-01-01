@@ -320,8 +320,8 @@ func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) 
 	defer cancel()
 	statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
 		where id=$1 and unresolved/*check*/`
-	if !j.named() {
-		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
+	if j.wakes != "" {
+		statement += ` returning pg_notify('` + j.wakes + `', '')`
 	}
 	_, err := j.exec(ctx, e.Pool, statement, attempt, id)
 	if err != nil {
@@ -467,7 +467,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 				row.confirmed = false
 			} else if latest.title != row.title || latest.summary != row.summary {
 				row.summary = ""
-				if !j.named() && latest.legacyGiveWay() {
+				if j.window() && latest.legacyGiveWay() {
 					row.title = latest.title
 				}
 			}
