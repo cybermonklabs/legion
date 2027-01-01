@@ -704,6 +704,60 @@ func TestAStaleRegistrationOfAHandedBackStartRelaunchesItOntoTheCurrentPluginAtO
 	}
 }
 
+// A start row waits for a claim whose launch a daemon restart or a rebuild of its machine dropped (launchDropped)
+// only until the boot timer's first look at the claim's ended process, whatever that look finds: a row that waited on
+// would also hold back the later rows of its issue. When the process is gone, the look queues the claim, and the row
+// asks for its start (the daemon test TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce). Here
+// the look leaves the claim launching over its ended process (the runtime gives no answer, or an uncertain one), and
+// the row waits no longer. The control is the same machine before the look: the row waits, with no mark. The test
+// fails while the wait lasts as long as the claim keeps that state.
+func TestAStartRowWaitsForADroppedLaunchOnlyUntilTheBootTimersFirstLook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		look fake.ProbeResult
+	}{
+		{name: "the runtime gives no answer", look: fake.ProbeResult{Err: fmt.Errorf("the runtime is not reachable")}},
+		{name: "the runtime's answer is uncertain", look: fake.ProbeResult{Kind: runtime.Uncertain, Detail: "the pod does not answer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			process := &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "4242:77"}
+			c := queuedClaim()
+			c.State, c.Session, c.Generation, c.Locator = StateLaunching, "ses_kept", 2, process
+			c.ProcessEnded = EndedProcess{At: time.Now().UTC(), Generation: 2, Incarnation: process.Incarnation}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+			})
+			built := h.claim()
+			if built.State != StateLaunching || built.ProcessEndedAt().IsZero() || built.DeathCharged {
+				t.Fatalf("the premise: the built machine holds the claim %s, its process ended at %v, its death charged %t; want it launching "+
+					"over its ended process with no death charged", built.State, built.ProcessEndedAt(), built.DeathCharged)
+			}
+			if err := h.m.TaskStartWaitOf(7); err == nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("control: before the boot timer's first look, start row 7 waits %v for the claim whose launch the build dropped, and the "+
+					"row is marked %t; want a wait with no mark", err, h.m.WaitedForTaskStart(7))
+			}
+
+			h.rt.ScriptProbeOf(testToken, tc.look)
+			h.advance(testBoot)
+			looked, err := h.claim(), h.m.TaskStartWaitOf(7)
+			t.Logf("after the boot timer's first look: the claim %s over %+v, its process ended at %v; TaskStartWaitOf(7) = %v; %d probes",
+				looked.State, looked.Locator, looked.ProcessEndedAt(), err, len(h.calls("Probe")))
+			if len(h.calls("Probe")) != 1 || looked.State != StateLaunching || looked.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the boot timer made %d probes, and the claim is %s with its process ended at %v; want one look that "+
+					"leaves the claim launching over its ended process", len(h.calls("Probe")), looked.State, looked.ProcessEndedAt())
+			}
+			if err != nil || h.m.WaitedForTaskStart(7) {
+				t.Fatalf("after the boot timer's first look, start row 7 still waits (%v) for the claim, which stays launching over its ended "+
+					"process, and the row is marked %t; want the wait ended at that look, with no mark: a wait that lasts while the claim "+
+					"keeps that state has no bound", err, h.m.WaitedForTaskStart(7))
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
