@@ -17,6 +17,11 @@
 //! One that is the same again by then can have been away, with another one in its place. Its two times say that: to move a directory
 //! changes the time of the last change and leaves that of the last write. So each directory on the way, and each above it, is looked
 //! at when a unit first comes there and once more when the unit ends.
+//!
+//! An overlay does the same to a directory where the first write below it from below copies an entry of it into the layer on top: it puts
+//! back the time of the last write (`ovl_do_copy_up` in `fs/overlayfs/copy_up.c`, the same from Linux 6.6 to 7.0). A move also takes the
+//! name from the directory above for a while, which moves the time of a change there too. So where that one has an older time, the
+//! directory was not moved, and [`How::PutBack`] leaves it to [`crate::own::Owned`] to say whether the work itself wrote there.
 
 use crate::answer::{self, Directory};
 use crate::fast::{Map, Set};
@@ -66,6 +71,9 @@ pub enum How {
     Younger,
     /// It is the same one, and was away meanwhile or got other rights or another time.
     Back,
+    /// The same as [`How::Back`] on an overlay, where nothing was moved away from the directory above it since the look before, at
+    /// this tick of the clock of the files ([`mem::file_tick`]). A first write below it from below gives it that too.
+    PutBack((i64, i64)),
 }
 
 impl Place {
@@ -82,8 +90,9 @@ pub struct Names {
     now: Now,
     /// Those that are at their own text.
     plain: Map<Vec<u8>, Kept>,
-    /// Each directory at its own text as it was at the last look, and how many units had begun or ended then.
-    seen: Map<Vec<u8>, (Directory, usize)>,
+    /// Each directory at its own text as it was at the last look, how many units had begun or ended then, and the tick of the clock of
+    /// the files right before that look.
+    seen: Map<Vec<u8>, (Directory, usize, (i64, i64))>,
     /// Those to which the work gave other rights or another time, so that their times say nothing.
     stamped: Set<Vec<u8>>,
     /// How many units had begun or ended when the unit began that asks now.
@@ -252,7 +261,7 @@ impl Names {
         if found.as_ref().is_some_and(|(_, is_plain)| *is_plain) {
             // Where one was looked at since the unit began, all above it were.
             for up in ups(dir).skip(1) {
-                if self.seen.get(up).is_some_and(|(_, at)| *at >= self.since) {
+                if self.seen.get(up).is_some_and(|(_, at, _)| *at >= self.since) {
                     break;
                 }
                 self.look_at(up);
@@ -280,6 +289,8 @@ impl Names {
     }
 
     fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
+        // Whatever changes after it gets this time or a later one.
+        let tick = mem::file_tick();
         let there = answer::directory(dir);
         #[cfg(test)]
         let there = tests::NEXT_LOOK.take().or(there);
@@ -293,12 +304,13 @@ impl Names {
         }
         // The kernel changes what is below `/proc` itself.
         if let Some(now) = now.filter(|_| !answer::is_made_up(dir)) {
-            if let Some((was, seen)) = self.seen.insert(dir.to_vec(), (now, self.now.0))
+            if let Some((was, seen, looked)) = self.seen.insert(dir.to_vec(), (now, self.now.0, tick))
                 && now.was_away_since(&was)
                 && !self.stamped.contains(dir)
                 && !is_in_between(dir, &now)
             {
-                self.swapped.push(Swapped { dir: dir.to_vec(), seen, how: How::Back });
+                let how = if is_put_back(dir, &now, &was, looked) { How::PutBack(looked) } else { How::Back };
+                self.swapped.push(Swapped { dir: dir.to_vec(), seen, how });
             }
             if !ups(dir).any(|up| self.turned.contains_key(up)) {
                 self.plain.insert(dir.to_vec(), Kept { number: now.number, born: now.born, at: self.now });
@@ -343,6 +355,21 @@ fn is_in_between(dir: &[u8], found: &Directory) -> bool {
     is_its(answer::directory(dir))
 }
 
+/// Whether what a look found of a directory since it `was` so, at the tick `looked`, can be an overlay's first write below it from
+/// below, and no move. The overlay makes the entry in the layer on top, and puts back the time of the last write of the directory
+/// (`ovl_set_timestamps` with `ATTR_CTIME`), so only its time of a change moves. A move of the directory gives it that too, and takes its
+/// name from the one above for a while, which gives that one a later time of a change.
+fn is_put_back(dir: &[u8], now: &Directory, was: &Directory, looked: (i64, i64)) -> bool {
+    let is_layered = mem::is_layered(dir);
+    #[cfg(test)]
+    let is_layered = is_layered || tests::LAYERED.get();
+    let up = split(dir).0;
+    dir != b"/"
+        && now.has_the_names_of(was)
+        && is_layered
+        && answer::directory(up).is_some_and(|up| !up.can_have_changed_since(looked))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +384,8 @@ mod tests {
         pub static NEXT_LOOK: std::cell::Cell<Option<answer::Directory>> = const { std::cell::Cell::new(None) };
         /// What happens right before this thread waits for the lock of a directory.
         pub static BEFORE_THE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        /// Whether this thread takes each file system for an overlay.
+        pub static LAYERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     fn ready(name: &str) -> PathBuf {
@@ -547,6 +576,49 @@ mod tests {
         mode();
         names.look_again(bytes(&sub));
         assert_eq!(names.swapped, [], "the work gave it other rights itself");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// An overlay puts back the time of the last write of a directory where the first write below it from below copies an entry of it
+    /// into the layer on top (`ovl_do_copy_up` in `fs/overlayfs/copy_up.c`). So only its time of a change moves, as with a move. Here
+    /// the test does that itself, and the recorder takes the file system for an overlay. Where a name went from the directory above
+    /// and came back meanwhile, the directory was moved too.
+    #[test]
+    fn a_directory_whose_time_an_overlay_put_back_was_not_moved_where_the_one_above_kept_its_names() {
+        use std::fs::{File, create_dir, rename};
+        let at = ready("put-back");
+        let (sub, old) = (at.join("real/sub"), at.join("old"));
+        let put_back = || {
+            let written = std::fs::metadata(&sub).and_then(|there| there.modified()).expect("its time");
+            create_dir(sub.join(format!("up{}", mem::file_tick().1))).expect("the entry on top");
+            File::open(&sub).and_then(|dir| dir.set_modified(written)).expect("its time back");
+        };
+        let away = || rename(&sub, &old).and_then(|()| rename(&old, &sub)).expect("it moves and comes back");
+        let mut names = Names::default();
+        let mut now = 0;
+        let mut looks = |does: &dyn Fn(), is_layered: bool| {
+            let look = |names: &mut Names| {
+                [&sub, &at.join("real"), &at].into_iter().for_each(|dir| names.look_again(bytes(dir)))
+            };
+            now += 1;
+            names.since = now;
+            names.at(now).place(bytes(&sub.join("x")), true);
+            look(&mut names);
+            names.swapped.clear();
+            std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+            does();
+            LAYERED.set(is_layered);
+            look(names.at(now));
+            LAYERED.set(false);
+            let how = |how| if matches!(how, How::PutBack(_)) { "put back" } else { "back" };
+            std::mem::take(&mut names.swapped).into_iter().map(|one| (one.dir, how(one.how))).collect::<Vec<_>>()
+        };
+        let said = |how| vec![(bytes(&sub).to_vec(), how)];
+        assert_eq!(looks(&put_back, true), said("put back"));
+        assert_eq!(looks(&put_back, false), said("back"), "on another file system");
+        assert_eq!(looks(&|| (put_back(), away()).1, true), said("back"), "put back, and then it was away");
+        assert_eq!(looks(&|| (away(), put_back()).1, true), said("back"), "it was away, and then put back");
+        assert_eq!(looks(&away, true), said("back"), "only away");
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
