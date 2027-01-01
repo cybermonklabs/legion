@@ -84,7 +84,8 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
+	// ReasonReviewHashFill applies to content hashes pinned by the fill at boot.
+	ReasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
 	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
@@ -236,8 +237,8 @@ func RouteReachFields(prefix string) []AbsentField {
 func DocumentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
-		{Pointer: prefix + "/approval/content_sha256", Reason: reasonReviewHashFill},
-		{Pointer: prefix + "/approval/content_sha256_source", Reason: reasonReviewHashFill},
+		{Pointer: prefix + "/approval/content_sha256", Reason: ReasonReviewHashFill},
+		{Pointer: prefix + "/approval/content_sha256_source", Reason: ReasonReviewHashFill},
 	}
 }
 

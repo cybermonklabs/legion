@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { acquireExclusiveFlock } from "./file-flock.ts";
+import { acquireExclusiveFlock, tryAcquireExclusiveFlock } from "./file-flock.ts";
 import { asObject } from "./json.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 
@@ -40,8 +40,11 @@ export async function withRunReport<T>(
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    if (!(await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000)))
-      throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    const acquired =
+      lockWaitSeconds === 0
+        ? tryAcquireExclusiveFlock(file.fd)
+        : await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000);
+    if (!acquired) throw new Error(`Cannot lock owner proxy report file: ${path}`);
     return await use(file);
   } finally {
     await file.close();
@@ -139,9 +142,9 @@ export async function readRunReportRows(file: FileHandle): Promise<Record<string
 
 export async function appendRunReport(
   record: Record<string, unknown>,
-  { durable = false }: { durable?: boolean } = {}
+  { durable = false, lockWaitSeconds }: { durable?: boolean; lockWaitSeconds?: number } = {}
 ): Promise<void> {
-  await withRunReport(true, async (file) => {
+  const append = async (file: FileHandle) => {
     const { type, delivery_scope: scope, delivery_key: key } = record;
     if (type === "report" && typeof scope === "string" && typeof key === "string") {
       const rows = await readRunReportRows(file);
@@ -161,7 +164,8 @@ export async function appendRunReport(
     }
     await file.writeFile(`${JSON.stringify(record)}\n`);
     if (durable) await file.sync();
-  });
+  };
+  await withRunReport(true, append, undefined, lockWaitSeconds);
 }
 
 function runFailureType(record: Record<string, unknown>): unknown {
@@ -177,9 +181,10 @@ function runFailureType(record: Record<string, unknown>): unknown {
 }
 
 export function appendRunReportOnce(
-  record: { type: string; failure_key: string } & Record<string, unknown>
+  record: { type: string; failure_key: string } & Record<string, unknown>,
+  lockWaitSeconds?: number
 ): Promise<void> {
-  return withRunReport(true, async (file) => {
+  const append = async (file: FileHandle) => {
     const type = runFailureType(record);
     const rows = await readRunReportRows(file);
     if (
@@ -189,5 +194,6 @@ export function appendRunReportOnce(
     }
     await file.writeFile(`${JSON.stringify(record)}\n`);
     await file.sync();
-  });
+  };
+  return withRunReport(true, append, undefined, lockWaitSeconds);
 }

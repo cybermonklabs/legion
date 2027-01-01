@@ -20,6 +20,7 @@ filegroup(
     name = "owner_proxy_files",
     srcs = glob(["owner-proxy/**"]),
     visibility = [
+        "//scripts/approval-eval:__pkg__",
         "//scripts/owner-proxy:__pkg__",
         "//scripts/owner-proxy-audit:__pkg__",
     ],
@@ -32,7 +33,10 @@ filegroup(
         "dispatch-decision-support/SKILL.md",
         "using-dispatch/SKILL.md",
     ],
-    visibility = ["//scripts/owner-proxy:__pkg__"],
+    visibility = [
+        "//scripts/approval-eval:__pkg__",
+        "//scripts/owner-proxy:__pkg__",
+    ],
 )
 
 filegroup(

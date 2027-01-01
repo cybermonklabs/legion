@@ -77,17 +77,18 @@ type whoamiUser struct {
 }
 
 type whoamiAgent struct {
-	Cut            *string  `json:"cut"`
-	Kind           string   `json:"kind" enum:"agent"`
-	Owner          *string  `json:"owner"`
-	Project        *string  `json:"project"`
-	Scopes         []string `json:"scopes"`
-	Service        *string  `json:"service"`
-	Session        *string  `json:"session"`
-	MemberKind     *string  `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
-	ProjectScope   string   `json:"project_scope,omitempty"`
-	SignInRequired bool     `json:"sign_in_required"`
-	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
+	Cut             *string   `json:"cut"`
+	Kind            string    `json:"kind" enum:"agent"`
+	Owner           *string   `json:"owner"`
+	Project         *string   `json:"project"`
+	Scopes          []string  `json:"scopes"`
+	Service         *string   `json:"service"`
+	Session         *string   `json:"session"`
+	MemberKind      *string   `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
+	ProjectScope    string    `json:"project_scope,omitempty"`
+	SignInRequired  bool      `json:"sign_in_required"`
+	VisibleProjects *[]string `json:"visible_projects,omitempty" description:"Project keys the authenticated credential can currently read. An empty list means it sees no projects. Absent if the server could not resolve its view."`
+	Origins         []string  `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
 func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
@@ -128,18 +129,23 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	var visibleProjects *[]string
+	if resolved {
+		visibleProjects = &viewer.Sees
+	}
 	core.WriteJSON(w, http.StatusOK, whoamiAgent{
-		Cut:            cut,
-		Kind:           "agent",
-		Owner:          owner,
-		Project:        actor.Project,
-		Scopes:         scopes,
-		Service:        actor.Service,
-		Session:        session,
-		MemberKind:     memberKind,
-		ProjectScope:   projectScope,
-		SignInRequired: signInRequired,
-		Origins:        origins,
+		Cut:             cut,
+		Kind:            "agent",
+		Owner:           owner,
+		Project:         actor.Project,
+		Scopes:          scopes,
+		Service:         actor.Service,
+		Session:         session,
+		MemberKind:      memberKind,
+		ProjectScope:    projectScope,
+		SignInRequired:  signInRequired,
+		VisibleProjects: visibleProjects,
+		Origins:         origins,
 	})
 }
 

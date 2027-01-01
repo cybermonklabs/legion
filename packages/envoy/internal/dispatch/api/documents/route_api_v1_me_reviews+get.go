@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -15,6 +16,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listMyReviews(arg0, arg1)
 	},
-	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads reviews written by the cut. It reads document metadata, issue ancestry and assignments at the cut before filtering, counting and paging. If the records do not determine the reviews in that window or their assignment, it returns 400 AS_OF_NOT_SERVED."},
 	Shape: core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/rows/*/content_sha256", Reason: asof.ReasonReviewHashFill},
+		{Pointer: "/rows/*/content_sha256_source", Reason: asof.ReasonReviewHashFill},
+	},
 })

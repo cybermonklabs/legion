@@ -1,0 +1,272 @@
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_CONTROL_TESTS = {
+    "bun_test_c6_answer_stages": "__tests__/c6-answer-stages.test.ts",
+    "bun_test_c6_staged": "__tests__/c6-staged.test.ts",
+    "bun_test_c7_production": "__tests__/c7-production.test.ts",
+    "bun_test_c7_source": "__tests__/c7-source.test.ts",
+    "bun_test_judge_replay": "__tests__/judge-replay.test.ts",
+    "bun_test_owner_proxy_contract": "__tests__/owner-proxy-contract.test.ts",
+    "bun_test_owner_safety_fixtures": "__tests__/owner-safety-fixtures.test.ts",
+    "bun_test_policy_round": "__tests__/policy-round.test.ts",
+    "bun_test_replay_read": "__tests__/replay-read.test.ts",
+    "bun_test_round_report": "__tests__/round-report.test.ts",
+    "bun_test_sampling_audit": "__tests__/sampling-audit.test.ts",
+    "bun_test_shadow_receipt": "__tests__/shadow-receipt.test.ts",
+    "bun_test_shadow_sample": "__tests__/shadow-sample.test.ts",
+}
+
+_C8_PACKETS_TEST = "__tests__/c8-packets.test.ts"
+
+_PRODUCTION_ATTEMPT_TEST = "__tests__/production-attempt.test.ts"
+
+_DATA = glob(["*.ts"]) + [
+    "__tests__/c6-staged-fixture.ts",
+    "fixtures/c7-production-roster.json",
+    "fixtures/owner-proxy-safety.json",
+    "fixtures/refusal-fixtures.json",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+    "//skills:all_files",
+]
+
+_REPLAY_DISPATCH = "//tools/replay-dispatch"
+
+_REPLAY_DISPATCH_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_REPLAY_DISPATCH": "$(rlocationpath %s)" % _REPLAY_DISPATCH,
+}
+
+_PRODUCTION_DATA = _DATA + [
+    _REPLAY_DISPATCH,
+    "__tests__/dated-dispatch-fixture.ts",
+    "__tests__/replay-judge-fixture.ts",
+    "__tests__/replay-judge-worker.ts",
+]
+
+_ARCHIVED_C8_TEST = "__tests__/c8-answer-scoring.test.ts"
+
+_ARCHIVED_C8_SKILL = ":archived_c8_skill"
+
+_RUNTIME_TESTS = {
+    "bun_test_c6_multi_ask": "__tests__/c6-multi-ask.test.ts",
+    "bun_test_c6_text_labels": "__tests__/c6-text-labels.test.ts",
+    "bun_test_c8_answer_scoring": _ARCHIVED_C8_TEST,
+    "bun_test_models_retry": "__tests__/models-retry.test.ts",
+    "bun_test_owner_null_redirection": "__tests__/owner-null-redirection.test.ts",
+    "bun_test_owner_runtime": "__tests__/owner-runtime.test.ts",
+    "bun_test_owner_runtime_boundaries": "__tests__/owner-runtime-boundaries.test.ts",
+    "bun_test_owner_served_model": "__tests__/owner-served-model.test.ts",
+}
+
+_RUNTIME_DATA = glob(["*.ts"]) + [
+    "__tests__/c8-archived-fixture.ts",
+    "__tests__/historical-skill-fixture.ts",
+    "__tests__/runtime-tools.ts",
+    "//packages/envoy-client:srcs",
+    "//packages/test-fixtures:srcs",
+    "//skills:owner_proxy_files",
+]
+
+_EVALUATOR_TESTS = {
+    "bun_test_evaluator": [
+        "__tests__/agent-process.test.ts",
+        "__tests__/analyze.test.ts",
+        "__tests__/approval-target-version.test.ts",
+        "__tests__/c8-code.test.ts",
+        "__tests__/c8-final-review.test.ts",
+        "__tests__/consensus.test.ts",
+        "__tests__/corpus-io.test.ts",
+        "__tests__/dispatch-read.test.ts",
+        "__tests__/draw-io.test.ts",
+        "__tests__/draw-target-version.test.ts",
+        "__tests__/draw.test.ts",
+        "__tests__/github-review-documents.test.ts",
+        "__tests__/github-write-data.test.ts",
+        "__tests__/historical-retrieval.test.ts",
+        "__tests__/models.test.ts",
+        "__tests__/never-decide.test.ts",
+        "__tests__/owner-attribution.test.ts",
+        "__tests__/owner-case-projection.test.ts",
+        "__tests__/owner-eval.test.ts",
+        "__tests__/owner-packets.test.ts",
+        "__tests__/owner-vote-and-dating.test.ts",
+        "__tests__/pool-runs.test.ts",
+        "__tests__/proxy-response.test.ts",
+        "__tests__/refusals.test.ts",
+        "__tests__/render.test.ts",
+        "__tests__/reserve-ask.test.ts",
+        "__tests__/reserve.test.ts",
+        "__tests__/round-io.test.ts",
+        "__tests__/run-round.test.ts",
+        "__tests__/semantic-score.test.ts",
+        "__tests__/split.test.ts",
+        "__tests__/stats.test.ts",
+        "__tests__/strata.test.ts",
+        "__tests__/trees.test.ts",
+    ],
+    "bun_test_owner_instruments": ["__tests__/owner-instruments.test.ts"],
+    "bun_test_owner_rate_limit": ["__tests__/owner-rate-limit.test.ts"],
+    "bun_test_owner_runtime_tools": ["__tests__/owner-runtime-tools.test.ts"],
+    "bun_test_review_documents": ["__tests__/review-documents.test.ts"],
+}
+
+_EVALUATOR_TEST_DATA = {
+    "bun_test_evaluator": ["fixtures/semantic-controls.json"],
+    "bun_test_owner_rate_limit": ["__tests__/runtime-tools.ts"],
+}
+
+_C6_PROOF_TESTS = {
+    "c6_staged_proof_guide_test": "__tests__/c6-staged-proof-guide.ts",
+    "c6_staged_proof_leak_test": "__tests__/c6-staged-proof-leak.ts",
+    "c6_staged_proof_coverage_test": "__tests__/c6-staged-proof-coverage.ts",
+    "c6_staged_proof_retry_test": "__tests__/c6-staged-proof-retry.ts",
+    "c6_staged_proof_transient_test": "__tests__/c6-staged-proof-transient.ts",
+    "c6_staged_proof_crash_test": "__tests__/c6-staged-proof-crash.ts",
+    "c6_staged_proof_expiry_test": "__tests__/c6-staged-proof-expiry.ts",
+    "c6_staged_proof_integrity_test": "__tests__/c6-staged-proof-integrity.ts",
+    "c6_staged_proof_new_fact_test": "__tests__/c6-staged-proof-new-fact.ts",
+}
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test],
+        bun_args = ["scripts/approval-eval/" + test],
+        data = _DATA,
+        directory = "",
+        overlay = API_GENERATED,
+        script = None,
+        tools = ["git"],
+    )
+    for name, test in _CONTROL_TESTS.items()
+]
+
+test_suite(
+    name = "measurement_controls_test",
+    tests = [":" + name for name in _CONTROL_TESTS],
+)
+
+bun_test(
+    name = "bun_test_c8_packets",
+    size = "small",
+    srcs = [_C8_PACKETS_TEST],
+    bun_args = ["scripts/approval-eval/" + _C8_PACKETS_TEST],
+    data = _PRODUCTION_DATA,
+    deadline = 60,
+    directory = "",
+    env = _REPLAY_DISPATCH_ENV,
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["git"],
+)
+
+bun_test(
+    name = "bun_test_production_attempt",
+    size = "small",
+    srcs = [_PRODUCTION_ATTEMPT_TEST],
+    bun_args = ["scripts/approval-eval/" + _PRODUCTION_ATTEMPT_TEST],
+    data = [file for file in _PRODUCTION_DATA if file != "//skills:all_files"] + [
+        "//skills:owner_proxy_files",
+        "//skills:owner_proxy_reader_skills",
+    ],
+    deadline = 60,
+    directory = "",
+    env = _REPLAY_DISPATCH_ENV,
+    overlay = API_GENERATED,
+    script = None,
+    tools = ["git"],
+)
+
+test_suite(
+    name = "bun_test_staged_controls",
+    tests = [
+        ":bun_test_c8_packets",
+        ":bun_test_production_attempt",
+    ],
+)
+
+genrule(
+    name = "archived_c8_skill",
+    testonly = True,
+    srcs = ["__tests__/historical-skill-fixture.ts"],
+    outs = ["archived-c8-skill.json"],
+    cmd = """
+        PATH="$$PWD/$$(dirname '$(execpath //bazel/tools:jj)'):$$PATH" \
+            '$(execpath @bun//:bun)' '$(location __tests__/historical-skill-fixture.ts)' '$@'
+    """,
+    tools = [
+        "//bazel/tools:jj",
+        "@bun",
+    ],
+)
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test],
+        bun_args = ["scripts/approval-eval/" + test],
+        data = _RUNTIME_DATA + ([_ARCHIVED_C8_SKILL] if test == _ARCHIVED_C8_TEST else []),
+        directory = "",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ARCHIVED_SKILL": "$(rlocationpath %s)" % _ARCHIVED_C8_SKILL,
+        } if test == _ARCHIVED_C8_TEST else {},
+        overlay = API_GENERATED,
+        script = None,
+        tools = [
+            "git",
+            "jj",
+        ] if name == "bun_test_owner_runtime" else ["git"],
+    )
+    for name, test in _RUNTIME_TESTS.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = tests,
+        bun_args = ["scripts/approval-eval/" + test for test in tests],
+        data = _DATA + _EVALUATOR_TEST_DATA.get(name, []),
+        deadline = 60,
+        directory = "",
+        overlay = API_GENERATED,
+        script = None,
+        tools = [
+            "git",
+            "jq",
+        ] if name == "bun_test_evaluator" else ["git"],
+    )
+    for name, tests in _EVALUATOR_TESTS.items()
+]
+
+[
+    bun_script_test(
+        name = name,
+        size = "small",
+        command = [
+            "bun",
+            "scripts/approval-eval/" + test,
+        ],
+        data = _DATA + [
+            _REPLAY_DISPATCH,
+            "__tests__/c6-staged-proof-fixture.ts",
+            test,
+        ],
+        deadline = 60,
+        directory = "",
+        env = _REPLAY_DISPATCH_ENV,
+        overlay = API_GENERATED,
+        tools = ["git"],
+    )
+    for name, test in _C6_PROOF_TESTS.items()
+]
+
+test_suite(
+    name = "c6_staged_proof_test",
+    tests = [":" + name for name in _C6_PROOF_TESTS],
+)
+
+all_files()

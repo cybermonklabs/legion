@@ -153,6 +153,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		"name": "handbook.md", "content": "# Handbook\n\nThe " + apitest.AsOfSearchWord + " handbook.\n",
 	}, "alice")).Artifact
 	w.handbook, w.handbookSlug = handbook.ID, handbook.Slug
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/reviews",
+		map[string]any{"state": "changes_requested", "reason": "Review the chapter before the cut."}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments",
 		map[string]any{"body": "The handbook's first remark."}, "alice")
 	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
@@ -256,6 +258,8 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 		"summary": "The handbook after the cut",
 	}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments", map[string]any{"body": "A remark after the cut."}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/reviews",
+		map[string]any{"state": "changes_requested", "reason": "Review the next chapter after the cut."}, "alice")
 	if again := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as sent again after the cut."), "alice"); again.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's brief again: status=%d body=%s", again.Code, again.Body.String())
@@ -412,6 +416,8 @@ var AsOfEqualityRows = []AsOfRow{
 		return "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
 	}), Window: apitest.AnswersCursorWindow},
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
+	{Route: "GET /api/v1/me/answers", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/me/answers?project=" + apitest.AsOfProject })},
+	{Route: "GET /api/v1/me/reviews", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/me/reviews?project=" + apitest.AsOfProject })},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		return []apitest.AsOfRead{

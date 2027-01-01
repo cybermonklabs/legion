@@ -351,6 +351,20 @@
     "/checks/*/sha256",
     "/checks/*/version"
   ],
+  "GET /api/v1/me/answers": [
+    "/rows/*/question",
+    "/rows/*/question_tree",
+    "/rows/*/reply/body",
+    "/rows/*/reply/body_tree",
+    "/rows/*/reply/deleted_at",
+    "/rows/*/reply/deleted_by",
+    "/rows/*/through_token/scopes",
+    "/rows/*/waiting_on_person"
+  ],
+  "GET /api/v1/me/reviews": [
+    "/rows/*/content_sha256",
+    "/rows/*/content_sha256_source"
+  ],
   "GET /api/v1/messages/{id}": [
     "/message/body",
     "/message/deliveries/*/created_at",

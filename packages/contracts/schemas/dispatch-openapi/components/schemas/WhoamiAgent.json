@@ -65,6 +65,13 @@
     },
     "sign_in_required": {
       "type": "boolean"
+    },
+    "visible_projects": {
+      "description": "Project keys the authenticated credential can currently read. An empty list means it sees no projects. Absent if the server could not resolve its view.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

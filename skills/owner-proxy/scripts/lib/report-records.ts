@@ -14,7 +14,8 @@ export function writeFailureCheckpoint(
   failure: ProxyFailure,
   destination: string | undefined,
   delivery: Pick<ReportDelivery, "key" | "body"> | undefined,
-  queuedAt?: string
+  queuedAt?: string,
+  lockWaitSeconds?: number
 ): Promise<void> {
   return appendRunReport(
     {
@@ -29,7 +30,7 @@ export function writeFailureCheckpoint(
         ...(queuedAt && { delivery_queued_at: queuedAt }),
       }),
     },
-    { durable: delivery !== undefined }
+    { durable: delivery !== undefined, lockWaitSeconds }
   );
 }
 

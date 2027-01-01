@@ -50,7 +50,8 @@ export function reserveWakeReportSlot(config: ReportConfig): boolean {
 async function saveWakeFailure(
   config: ReportConfig,
   failure: ProxyFailure,
-  queue: ReportQueue | undefined
+  queue: ReportQueue | undefined,
+  lockWaitSeconds?: number
 ): Promise<boolean> {
   const destination = config.report_to;
   if (!destination) return false;
@@ -67,7 +68,7 @@ async function saveWakeFailure(
   if (!delivery) return false;
   if (queue?.reports.has(delivery.key)) return true;
   const queuedAt = queue?.at ?? failure.at;
-  await writeFailureCheckpoint(config, failure, destination, delivery, queuedAt);
+  await writeFailureCheckpoint(config, failure, destination, delivery, queuedAt, lockWaitSeconds);
   queue?.reports.set(delivery.key, {
     retryOf: delivery.key,
     queuedAt,
@@ -77,8 +78,12 @@ async function saveWakeFailure(
   return true;
 }
 
-export function queueFailureForWake(config: ReportConfig, failure: ProxyFailure): Promise<boolean> {
-  return saveWakeFailure(config, failure, wakeReportQueue());
+export function queueFailureForWake(
+  config: ReportConfig,
+  failure: ProxyFailure,
+  lockWaitSeconds?: number
+): Promise<boolean> {
+  return saveWakeFailure(config, failure, wakeReportQueue(), lockWaitSeconds);
 }
 
 export function stageWakeFailure(config: ReportConfig, failure: ProxyFailure): Promise<boolean> {

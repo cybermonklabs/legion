@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -149,13 +150,17 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
+	cut, atCut := asof.CutFrom(r.Context())
 	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
+	if err == nil && atCut {
+		err = h.Asks.Reads.LeaveOutSaidAtCut(r.Context(), said, texttrees.Wanted(r), cut)
+	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	answers := h.myAnswers(r, said, total, page)
-	if len(answers.Rows) == 0 {
+	if !atCut && len(answers.Rows) == 0 {
 		answers.Total = 0
 	}
 	h.Kit.Answer(w, http.StatusOK, answers)
