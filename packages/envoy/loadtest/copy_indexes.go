@@ -45,6 +45,9 @@ func copyPartitionIndexSet(opts copyOptions) copyIndexSet {
 	return set
 }
 
+// catalogSQL reads the indexes of the set with their definitions. A definition leaves out a keyword index's
+// option compaction: a server's worker sets it once the index stands, and an index that is built with it
+// stays in many pieces.
 func (s copyIndexSet) catalogSQL() string {
 	table := "public." + quoteIdent(s.table)
 	tables := "'" + table + "'::regclass"
@@ -52,7 +55,8 @@ func (s copyIndexSet) catalogSQL() string {
 		tables = "select inhrelid from pg_inherits where inhparent = to_regclass('" + table + "')"
 	}
 	return fmt.Sprintf(`select i.relname::text as name,
-			coalesce('alter table %[1]s add constraint ' || quote_ident(k.conname) || ' ' || pg_get_constraintdef(k.oid), pg_get_indexdef(i.oid)) as definition,
+			coalesce('alter table %[1]s add constraint ' || quote_ident(k.conname) || ' ' || pg_get_constraintdef(k.oid),
+				regexp_replace(pg_get_indexdef(i.oid), ', compaction=[a-z]+|compaction=[a-z]+, ', '')) as definition,
 			coalesce('alter table %[1]s drop constraint ' || quote_ident(k.conname), 'drop index public.' || quote_ident(i.relname)) as removal,
 			pg_relation_size(i.oid) as bytes, x.indisvalid and x.indisready and x.indislive as valid
 		from pg_index x
