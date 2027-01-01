@@ -107,6 +107,7 @@ func nativeHoles() []nativeHole {
 	catchupAnswer := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
 	auditRead := natslayout.Occupant{Kind: natsgrant.KindAuditRead, User: natscred.ServiceUser}
 	session := natslayout.Occupant{Kind: natslayout.KindSession}
+	unknown := natslayout.Occupant{Kind: "example-kind", User: "example-user"}
 	service := func(to, from, subject, alias string) func(*testing.T, *Input) {
 		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject, alias) }
 	}
@@ -216,6 +217,14 @@ func nativeHoles() []nativeHole {
 		{"another-login-hears-one-accounts-reports", auditReports, also(releasedOperator, nil, one("envoy.audit.store")), RuleAuditReports, "envoy.audit.*"},
 		{"a-login-sends-a-report", auditReports, also(auditRead, one("envoy.audit.store"), nil), RuleAuditReports, "envoy.audit.*"},
 
+		{"a-login-that-nobody-reviewed", reviewedLogin, func(_ *testing.T, in *Input) {
+			in.Grants[unknown] = natsgrant.Permissions{Subscribe: one("ordinary.x")}
+			place(&in.Layout, unknown, clients)
+		}, RuleReviewedLogin, "example-kind/example-user"},
+		{"a-login-in-another-account", reviewedLogin, places(natslayout.Occupant{Kind: natslayout.KindBackup, User: "backup-store"}, sessions), RuleReviewedLogin, "backup/backup-store"},
+		{"a-login-without-a-place", userInGlobal, func(_ *testing.T, in *Input) {
+			in.Grants[unknown] = natsgrant.Permissions{Subscribe: one("ordinary.x")}
+		}, RuleUserInGlobal, "example-kind/example-user"},
 		{"a-service-that-nobody-reviewed", reviewedCrossing, service(readService, store, "$JS.API.STREAM.INFO.KV_envoy_role_outcomes", ""), RuleReviewedCrossing, "$JS.API.STREAM.INFO.KV_envoy_role_outcomes"},
 		{"a-stream-that-nobody-reviewed", reviewedCrossing, stream(clients, role, "ordinary.x", natslayout.SameName()), RuleReviewedCrossing, "ordinary.x"},
 		{"a-mapping-that-nobody-reviewed", reviewedCrossing, func(t *testing.T, in *Input) {

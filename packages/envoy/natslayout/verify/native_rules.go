@@ -13,6 +13,7 @@ import (
 
 // The rules that judge natslayout.StepNative alone.
 const (
+	RuleReviewedLogin        Rule = "reviewed-login"
 	RuleReviewedCrossing     Rule = "reviewed-crossing"
 	RuleRightWithoutCrossing Rule = "right-without-crossing"
 	RuleCrossingWithoutRight Rule = "crossing-without-right"
@@ -42,6 +43,23 @@ func hears(grant natsgrant.Permissions, pattern string) bool {
 		meet, ok := natsgrant.SubjectsMeet(subject, pattern)
 		return ok && !slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return subjectUnder(meet, deny) })
 	})
+}
+
+func reviewedLogin(j *judge) {
+	if !j.onNewServers() {
+		return
+	}
+	for _, p := range j.l.Placements {
+		i := slices.IndexFunc(j.rows.placements, func(w reviewed.Placement) bool {
+			return w.Occupant == reviewed.Occupant{Kind: p.Kind, User: p.User}
+		})
+		switch {
+		case i < 0:
+			j.refuse(RuleReviewedLogin, p.Account, occupantName(p.Occupant), "no row of reviewed places it, and the layout has it in %s", p.Account)
+		case j.rows.placements[i].Account != p.Account:
+			j.refuse(RuleReviewedLogin, p.Account, occupantName(p.Occupant), "reviewed places it in %s, and the layout has it in %s", j.rows.placements[i].Account, p.Account)
+		}
+	}
 }
 
 func reviewedCrossing(j *judge) {

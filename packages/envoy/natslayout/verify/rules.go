@@ -22,6 +22,7 @@ var rules = []func(*judge){
 	staticUserAccount,
 	systemAccount,
 	placementAccount,
+	reviewedLogin,
 	storeOccupant,
 	storePlaced,
 	exportDestination,
@@ -325,6 +326,9 @@ func classification(j *judge) {
 				j.refuse(RuleClassification, o.account, f.Pattern, "%s writes it from %s, outside its writers' accounts %v", occupantName(o.Occupant), o.account, j.writerAccounts(f))
 			}
 		}
+	}
+	if j.onNewServers() {
+		return
 	}
 	for _, o := range j.occupants() {
 		if o.account != natslayout.ClientsAccount {
