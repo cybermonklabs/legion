@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 from dispatch_read import NoRedirect, SEARCH_USER_AGENT
-from quality_dispatch import write_artifact
+from quality_dispatch import write_artifact, write_whole
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
 from quality_output import (OutputRefused, PublicOutput, choice, fields, message, model as public_model, phrase,
@@ -406,16 +406,7 @@ def _gateway_settings(gateway_url, token_file):
 
 
 def _write_judgments(path, judgments):
-    """Write the file whole or not at all: a write cut off part way leaves the previous file as it was."""
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            for row in judgments.values():
-                stream.write(json.dumps(row) + "\n")
-            stream.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    write_whole(path, lambda stream: stream.writelines(json.dumps(row) + "\n" for row in judgments.values()))
 
 
 class IssueJudgments:

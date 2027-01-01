@@ -190,7 +190,7 @@ func (r *Reads) Send(ctx context.Context, b *pgx.Batch) error {
 	if b.Len() == 0 {
 		return nil
 	}
-	return r.sends(ctx, b).Close()
+	return r.sends(ctx, b)
 }
 
 // AnswerStands says that the ask holds the answer that it was given at a time.
