@@ -25,12 +25,12 @@ import (
 // once decoded, for the corpus's owner, who may read its private project, and for its outsider, who
 // may not. The reads: a project's waiting count, the private project's among them, which the sight gate
 // answers the outsider as a project that does not exist (sightPath), though an ask handed to him
-// waits on him there; the references read, with since= and without; the event log, at the present
-// and at a cut; and the issue read of a public issue with explicit components, of one that inherits
-// them, of one whose components touch none at the present, whose reason is the text the read
-// answers a tree of (the row is written with no event, so a read at a cut sees no such
-// attachment), and of an issue of the private project, each at the present, at a cut after the
-// seed and at v1CompareCut, without and with `Dispatch-Trees: 1`.
+// while the project's access list named him waits on him there; the references read, with since=
+// and without; the event log, at the present and at a cut; and the issue read of a public issue
+// with explicit components, of one that inherits them, of one whose components touch none at the
+// present, whose reason is the text the read answers a tree of (the row is written with no event,
+// so a read at a cut sees no such attachment), and of an issue of the private project, each at the
+// present, at a cut after the seed and at v1CompareCut, without and with `Dispatch-Trees: 1`.
 // And the writers every route passes through, on GET /api/v1/inbox, a buffered read that tags its
 // answer at /api/v1: in identity and in gzip, with If-None-Match naming the tag the head answered
 // first, and at a cut, each with the successor Link and Deprecation. It fails naming the first
@@ -122,9 +122,9 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	}
 
 	pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, startV1Roster(t, nil), corpus.Owner)
-	ask := func(issue, question string) string {
+	ask := func(issue string, question map[string]string) string {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"question": question})
+		body, err := json.Marshal(question)
 		if err != nil {
 			t.Fatalf("encode an ask: %v", err)
 		}
@@ -138,23 +138,37 @@ func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 		return asked.ID
 	}
 	for index, issue := range publicOpen[1:] {
-		ask(issue, fmt.Sprintf("Question %d of the comparison: which of the two release trains carries this change, and who signs off "+
-			"the notes that go out with it once the train has left the station?", index))
+		ask(issue, map[string]string{"question": fmt.Sprintf("Question %d of the comparison: which of the two release trains carries this change, and who signs off "+
+			"the notes that go out with it once the train has left the station?", index)})
 	}
-	hidden := ask(privateOpen, "Which of the private project's keys rotates first, and is the vault's audit due before it?")
-	handed := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+hidden+"/asked-of", `{"asked_of":"`+corpus.Outsider+`"}`, asUser(corpus.Owner))
-	var handedTo struct {
-		WaitingOnPerson string `json:"waiting_on_person"`
+	hidden := ask(privateOpen, map[string]string{
+		"question": "Which of the private project's keys rotates first, and is the vault's audit due before it?", "asked_of": corpus.Owner,
+	})
+	listed := "/api/v2/projects/" + corpus.PrivateProject + "/access/persons/" + url.PathEscape(corpus.Outsider)
+	for _, write := range []struct{ what, method, path, body string }{
+		{"put " + corpus.Outsider + " on " + corpus.PrivateProject + "'s access list", http.MethodPut, listed, ""},
+		{"hand " + privateOpen + "'s ask to " + corpus.Outsider, http.MethodPut, "/api/v1/asks/" + hidden + "/asked-of", `{"asked_of":"` + corpus.Outsider + `"}`},
+		{"take " + corpus.Outsider + " off " + corpus.PrivateProject + "'s access list", http.MethodDelete, listed, ""},
+	} {
+		if answer := pair.head.send(t, write.method, write.path, write.body, asUser(corpus.Owner)); answer.status != http.StatusOK {
+			t.Fatalf("%s: %s", write.what, answer)
+		}
 	}
-	if err := json.Unmarshal(handed.body, &handedTo); handed.status != http.StatusOK || err != nil {
-		t.Fatalf("hand %s's ask to %s: %s", privateOpen, corpus.Outsider, handed)
+	waiting := pair.head.send(t, http.MethodGet, "/api/v1/asks/"+hidden, "", asUser(corpus.Owner))
+	var handed struct {
+		Ask struct {
+			WaitingOnPerson string `json:"waiting_on_person"`
+		} `json:"ask"`
 	}
-	if handedTo.WaitingOnPerson != corpus.Outsider {
-		t.Fatalf("UNKNOWN: the hand-on of %s's ask answered waiting_on_person=%q, want %s: no count of his would hold the ask whatever the access rule",
-			privateOpen, handedTo.WaitingOnPerson, corpus.Outsider)
+	if err := json.Unmarshal(waiting.body, &handed); waiting.status != http.StatusOK || err != nil {
+		t.Fatalf("read %s's ask: %s", privateOpen, waiting)
+	}
+	if handed.Ask.WaitingOnPerson != corpus.Outsider {
+		t.Fatalf("UNKNOWN: %s's ask answers waiting_on_person=%q, want %s: no count of his would hold the ask whatever the access rule",
+			privateOpen, handed.Ask.WaitingOnPerson, corpus.Outsider)
 	}
 	cut := time.Now().UTC().Format(time.RFC3339Nano)
-	ask(publicOpen[0], "Asked after the cut: does the as_of read leave this question out of the inbox it answers?")
+	ask(publicOpen[0], map[string]string{"question": "Asked after the cut: does the as_of read leave this question out of the inbox it answers?"})
 
 	if answer := pair.head.send(t, http.MethodGet, "/api/v2/projects/"+corpus.PrivateProject+"/issues", "", asUser(corpus.Outsider)); answer.status != http.StatusNotFound {
 		t.Fatalf("UNKNOWN: %s's read of %s's issues answered %s, want 404: the project is not hidden from him", corpus.Outsider, corpus.PrivateProject, answer)
