@@ -125,3 +125,4 @@
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101064500_agreements.up.sql
 20270101064501_agreements_documents.up.sql
+20270101064502_agreements_decisions.up.sql

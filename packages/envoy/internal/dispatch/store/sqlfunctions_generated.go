@@ -4,6 +4,7 @@ package store
 
 var writingSQLFunctions = map[string]struct{}{
 	"agent_sessions_row_security_propagate":                {},
+	"agreements_state_old_decision":                        {},
 	"append_controller_feed":                               {},
 	"artifact_deletions_question_revisions":                {},
 	"artifact_reviews_event_seq":                           {},
@@ -82,6 +83,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"comments_watermark":                                   {},
 	"components_row_security_propagate":                    {},
 	"dashboard_builds_last_live":                           {},
+	"decision_keeps_make_agreement":                        {},
 	"definitions_row_security_propagate":                   {},
 	"delivery_change_log":                                  {},
 	"delivery_change_log_pending":                          {},
