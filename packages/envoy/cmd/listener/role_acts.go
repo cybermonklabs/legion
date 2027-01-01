@@ -143,7 +143,12 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		return false
 	}
 	landed.former, landed.epoch = granted.former, granted.epoch
-	landed.item, err = d.registry.FollowRole(ctx, claim.session, landed.registration.MachineID, claim.role, granted.former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"))
+	sent := sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")
+	landed.item, err = d.registry.FollowRole(ctx, claim.session, landed.registration.MachineID, claim.role, granted.former, sent)
+	recordFollowedTopics(ctx, d, claim.session, sent, false, logger)
+	if granted.former != "" && granted.former != claim.session {
+		narrowFormerHolder(ctx, d, logger, claim.role, claim.session, granted.former)
+	}
 	if err != nil {
 		writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed at the role service, but the role's topic was not written on the claimant's interest record; its answer names no session",
 			claim.role, claim.session, "write the topic of role "+claim.role+" on the claimant's interest record", err), http.StatusServiceUnavailable)

@@ -148,7 +148,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 					return err
 				}
 				failedApply.Store(txid)
-				_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+				_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = 'serialization_failure'; end $$`)
 				return err
 			}},
 	} {
@@ -421,7 +421,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		mu.Lock()
 		offsets = append(offsets, r.tuning.offset.Load())
 		mu.Unlock()
-		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()

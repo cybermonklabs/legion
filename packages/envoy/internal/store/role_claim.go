@@ -263,7 +263,7 @@ func (r *Registry) unfollowReplaced(ctx context.Context, role, replaced, holder 
 	if replaced == "" || replaced == holder {
 		return
 	}
-	err := r.removeInterestTopics(ctx, replaced, []string{contracts.RoleTopicPrefix + role}, sent)
+	_, err := r.removeInterestTopics(ctx, replaced, []string{contracts.RoleTopicPrefix + role}, sent)
 	switch {
 	case err == nil, errors.Is(err, nats.ErrKeyNotFound):
 	case errors.Is(err, bus.ErrRefused):
@@ -408,7 +408,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, cleanupEnd time.T
 	reserve := bus.NoStreamMargin + min(claimCleanupWindow, usable/3)
 	reread, cancelReread := clk.WithDeadline(cleanup, cleanupEnd.Add(-reserve))
 	defer cancelReread()
-	removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
+	_, removeErr := r.removeInterestTopics(reread, req.SessionID, []string{roleTopic}, req.Sent)
 	r.restoreClaimTopic(cleanup, reread, req, roleTopic, removeErr != nil && !errors.Is(removeErr, nats.ErrKeyNotFound))
 	if removeErr == nil || errors.Is(removeErr, nats.ErrKeyNotFound) {
 		return nil
