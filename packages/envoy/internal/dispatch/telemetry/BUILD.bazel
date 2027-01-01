@@ -413,6 +413,16 @@ CONTAINER_PARTS = {
     "telemetry_containers_repository_ci_critical_paths_test": [
         "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
     ],
+    "telemetry_containers_delivery_ledger_test": [
+        "TestTheLedgerKeepsEveryDeliveryOfAJobAndARun",
+        "TestARecordIsCompleteOnlyWhenEveryCheckPasses",
+        "TestReconciledThroughStopsAtTheFirstHole",
+        "TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt",
+        "TestAnAttemptsJobSetIsCoveredOnlyByItsOwnCompleteRecord",
+        "TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope",
+        "TestEachReaderViewHoldsItsOwnScopeAlone",
+        "TestTheDeliveryLedgerSendsNoRequest",
+    ],
     "telemetry_containers_50_test": [
         "TestRepositoryCIReads",
     ],
@@ -678,6 +688,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_delivery_ledger_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_body_copy_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
@@ -778,6 +789,7 @@ go_test(
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "client_test.go",
+        "delivery_ledger_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
