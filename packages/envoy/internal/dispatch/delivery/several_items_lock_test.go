@@ -367,6 +367,52 @@ func TestAHeadThatNamesNothingLocksTheKeyThatItShowsAgain(t *testing.T) {
 	}
 }
 
+// Two pull requests with one head commit share its runs. So a pass that held a run while it waits for a new issue could hold
+// up a write of the other one, which can hold the address of the issue's link.
+func TestAPassWaitsForAKeyBeforeItLocksARun(t *testing.T) {
+	t.Parallel()
+	const number, unmade = 724, "GDGT-900"
+	rig := newItemProtectionRig(t)
+	if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
+		Repo: gadgetsRepo, Number: number, Title: "Work", URL: firstSourceURL(number), Author: "octocat",
+		IssueKey: &rig.away, MergedAt: &firstSourceMerged, Attribution: ownHead(gadgetsRepo, AttributionInputs{}),
+	}); err != nil {
+		t.Fatalf("store the delivery: %v", err)
+	}
+	rig.recordRun(t, number)
+	seedHeadRowIDs(t, rig.ctx, rig.pool, gadgetsRepo, number, rig.away)
+	rig.link(t, rig.own, firstSourceURL(number))
+	claimMarkExec(t, rig.pool, `update delivery_pull_requests set attribution_commit_keys = array[$3::text] where repo = $1 and number = $2`, gadgetsRepo, number, unmade)
+
+	created := openGadgetsIssue(t, rig.pool, unmade, 900)
+	pool, pid := oneConnectionPool(t, rig.pool)
+	passed := make(chan error, 1)
+	go func() {
+		moved, err := NewAttributor().AttributePullRequests(rig.ctx, pool, nil, AttributionResolveBatch)
+		if err == nil && moved == 0 {
+			err = errors.New("the pass moved no row")
+		}
+		passed <- err
+	}()
+	if err, ended := storetest.WaitForQueuedBehind(t, created, pid, passed); ended {
+		t.Fatalf("the pass ends with %v, want it to wait for the new issue", err)
+	}
+	var free int
+	if err := created.QueryRow(rig.ctx, `select count(*) from (select from delivery_runs where repo = $1 and run_id = $2 for no key update skip locked) run`, gadgetsRepo, number).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if free != 1 {
+		t.Error("the pass waits for the new issue and holds the run of its pull request")
+	}
+	if err := created.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass", passed); err != nil {
+		t.Errorf("the pass: %v", err)
+	}
+	requireItemClaim(t, rig.pool, number, unmade)
+}
+
 func openGadgetsIssue(t *testing.T, pool *store.Pool, key string, number int) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

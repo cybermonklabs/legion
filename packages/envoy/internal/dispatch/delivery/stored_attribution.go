@@ -467,10 +467,10 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(pulls) == 0 {
 		return nil
 	}
-	if err := lockPullRequestRows(ctx, tx, pulls...); err != nil {
+	if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
 		return err
 	}
-	if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
+	if err := lockPullRequestRows(ctx, tx, pulls...); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `
