@@ -5180,6 +5180,7 @@ function installDelivery(
         await begin(text);
         if (kind === "shell") claim?.releaseReservation();
         await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
+        if (kind === "shell") await owner.records.reach("before-spawn", identity);
         checkCommandTime(owner, input);
       },
     };
@@ -5674,6 +5675,9 @@ function installDelivery(
             await arming;
             if (inputWithdrawn({ input: held })) return;
           }
+          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
+            if (relayOpen(owner)) throw error;
+          });
           const note = () => owner.records.save("hand-over", { identity });
           const noted = held === undefined ? note() : heldByRecords(owner, held, note);
           await noted.catch((error: unknown) => {
@@ -5702,6 +5706,9 @@ function installDelivery(
           });
           const delivery = pictures === undefined ? undefined : await pictures;
           await untilAnswering();
+          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
+            if (relayOpen(owner)) throw error;
+          });
           if (inputWithdrawn({ input })) return;
           const returnSend = owner.waitingHandoffs.get(claim);
           owner.waitingHandoffs.delete(claim);
