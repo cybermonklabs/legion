@@ -22,8 +22,6 @@ func Charges(o runtime.Outcome) bool {
 		return false
 	case runtime.OutcomeProcessDied:
 		return true
-	case runtime.OutcomePodFailed:
-		return false
 	case runtime.OutcomeLaunchFailed:
 		return true
 	case runtime.OutcomeNeverRegistered:

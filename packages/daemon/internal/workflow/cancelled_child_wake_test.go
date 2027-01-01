@@ -1,18 +1,14 @@
 package workflow
 
 import (
-	"context"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const cwOtherChild = "LEGION-210"
@@ -132,44 +128,4 @@ func TestACancelledChildEndsItsParentsWaitOnce(t *testing.T) {
 			t.Fatalf("the parent = phase %s holding %+v, want it still awaiting its open child", back.Phase, back.ChildrenWait)
 		}
 	})
-}
-
-func TestAChildThatItsParentClosesIsNoLongerStoppedForItsPod(t *testing.T) {
-	t.Parallel()
-	cancelled, folded := cancelledChildClose(2), cancelledChildClose(2)
-	folded.CancelledCloseSeq, folded.FoldedCloseSeq = 0, 2
-	for name, closed := range map[string]intake.DispatchIssue{"cancelled": cancelled, "folded": folded} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			waitingParent(t, pool)
-			seedMirrorChild(t, pool, cwChild, record.DoneStatus, cwParent)
-			cwSeedLocalChild(t, pool, cwChild, phase.Implementing)
-			stopped := func() (stopped bool) {
-				t.Helper()
-				if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-					stopped, err = record.PodTriesStopped(ctx, tx, cwChild)
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
-				return stopped
-			}
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				return record.StopPodTries(ctx, tx, cwChild, time.Now())
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if !stopped() {
-				t.Fatal("the seeded stop of the child does not stand")
-			}
-
-			applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("close", closed)
-
-			if child := storedIssue(t, pool, cwChild); record.InWorkflow(child) || stopped() {
-				t.Errorf("the closed child stands %s/%s and its pod is still stopped: %t; want it out of the workflow and a start allowed",
-					child.Phase, child.Status, stopped())
-			}
-		})
-	}
 }

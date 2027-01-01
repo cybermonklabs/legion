@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Legion reconciles open Dispatch status changes for running roots with a plain parent link.
-  Gaps in the event history leave the recorded status and revision intact, and newer workflow
-  snapshots queue a reload at their revision.
-time: 2027-01-01T19:26:02Z
-custom:
-    Issue: INFRA-9179

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,11 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-const (
-	personWaitPrefix = "person/"
-	// personWaitWritten marks each word of an ended wait that the daemon queued, so that it queues it once.
-	personWaitWritten = "person-wait-reconciliation"
-)
+const personWaitPrefix = "person/"
 
 type personWait struct {
 	dispatch.WorkflowWait
@@ -89,34 +84,19 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 		if err != nil || issue == nil || issue.StoppedBy != "" || !record.InWorkflow(*issue) {
 			return err
 		}
-		// The read after the lift of a person's stop queues the word of a wait that ended under it (readIssueAgain).
-		project, err := claim.ProjectToken(snapshot.Project)
-		if err != nil {
-			return err
-		}
-		architect, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
-		if err != nil {
-			return err
-		}
-		stopped, err := store.ClaimStopHolds(ctx, tx, architect)
-		if err != nil {
-			return err
-		}
 		var admitted bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue=$1)`, issue.Tree).Scan(&admitted); err != nil || !admitted {
 			return err
 		}
 		for _, p := range waits {
 			var payload record.OutboxPayload
-			at, source, identity := now, personWaitWritten, p.deliveryID()
+			at, source, identity := now, "person-wait-reconciliation", p.deliveryID()
 			if p.source == 0 {
 				if p.Deadline == nil {
 					continue
 				}
 				at, source, identity = *p.Deadline, "person-wait-deadline", p.ID
 				payload = record.WaitDue{ID: p.ID, DeclarationEvent: p.Declared.EventID}
-			} else if stopped {
-				continue
 			} else {
 				text := fmt.Sprintf("Your wait %s on %s revision %d ended by %s. Read the ask. "+
 					"Call legion acknowledge_wait with wait_id=%s and %s_event_id=%d. Continue the work.",
@@ -141,19 +121,6 @@ func (w *workflowRuntime) reconcilePersonWaits(ctx context.Context, snapshot dis
 		}
 		return nil
 	})
-}
-
-// readIssueAgain asks for a read of the issue after the stop of its architect was lifted: that read queues the word of a
-// wait that ended under the stop.
-func (w *workflowRuntime) readIssueAgain(issue string) {
-	if w.taskIssues != nil {
-		w.taskIssues.wakeLifecycleIssue(context.Background(), issue)
-	}
-}
-
-// carriesPersonWait says whether start is the word of a wait on a person that ended. Such a start lifts no stop.
-func carriesPersonWait(start record.SuperviseRequest) bool {
-	return start.Role == claim.RoleArchitect && strings.HasPrefix(start.WaitID, personWaitPrefix)
 }
 
 func currentPersonWaits(ctx context.Context, client any, issue string, now time.Time) ([]personWait, error) {

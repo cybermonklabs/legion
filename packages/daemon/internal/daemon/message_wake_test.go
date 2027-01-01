@@ -142,7 +142,7 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	session, role, topic := "", string(c.Token), ""
 	switch kind {
-	case intake.ListenerWakeAgent, intake.ListenerWakeReady:
+	case intake.ListenerWakeAgent:
 		session, role = c.Session, ""
 	case intake.ListenerWakeFollowed:
 		session, role, topic = c.Session, "", "notifications.team.x"
@@ -232,15 +232,6 @@ func TestAFollowedTopicReportMarksAWaitingWake(t *testing.T) {
 	waiting := r.start(pods.WakeChecks)
 	r.report(waiting, intake.ListenerWakeFollowed)
 	wantWakeOrder(t, r.run(4), append([]claim.Token{waiting.Token}, other...))
-}
-
-func TestAReportThatMessagesReachASessionAgainMarksNoWake(t *testing.T) {
-	t.Parallel()
-	r := newPriorityWakeRig(t)
-	other := r.wave(3, pods.WakeChecks)
-	waiting := r.start(pods.WakeChecks)
-	r.report(waiting, intake.ListenerWakeReady)
-	wantWakeOrder(t, r.run(4), append(other, waiting.Token))
 }
 
 func TestMessageWakesKeepTheirOrderTheShareAndTheRate(t *testing.T) {

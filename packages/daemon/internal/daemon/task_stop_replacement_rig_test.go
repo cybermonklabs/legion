@@ -59,17 +59,13 @@ func stopReplacementSnapshot(team string, replaced bool) dispatch.WorkflowSnapsh
 	return s
 }
 
-// stopReplacementReleases decides the snapshot as applyTaskSnapshot does (readTaskIssueFacts, taskGraphInputs, then
-// taskgraph.Decide).
+// stopReplacementReleases decides the snapshot as applyTaskSnapshot does (task_reconcile.go:1465-1495).
 func stopReplacementReleases(t *testing.T, w *workflowRuntime, snapshot dispatch.WorkflowSnapshot) bool {
 	t.Helper()
-	team, err := w.bootStore.TaskTeamRun(t.Context(), snapshot.Issue)
-	if err != nil {
-		t.Fatalf("read the issue's team: %v", err)
-	}
-	local, err := w.readTaskIssueFacts(t.Context(), snapshot, team)
-	if err != nil {
-		t.Fatalf("read the issue's local task facts: %v", err)
+	local, err := w.readLocalTaskIssueFacts(t.Context(), snapshot.Issue)
+	team, teamErr := w.bootStore.TaskTeamRun(t.Context(), snapshot.Issue)
+	if err != nil || teamErr != nil {
+		t.Fatalf("read the issue's local task facts: %v, %v", err, teamErr)
 	}
 	facts, _, _ := taskGraphInputs(snapshot, local, team, time.Now())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(a taskgraph.Action) bool { return a.Kind == taskgraph.Release && a.Task == "build" })

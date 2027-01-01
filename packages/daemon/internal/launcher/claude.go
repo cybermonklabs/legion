@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -268,18 +269,17 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 		k.placeholder = true
 		return k, err
 	}
-	k.nameTranscript(claudelaunch.TranscriptPath(k.configDir, claudelaunch.Resolved(order.Directory), k.session))
+	directory := order.Directory
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		directory = resolved
+	}
+	k.nameTranscript(filepath.Join(k.configDir, "projects", projectOf(directory), k.session+".jsonl"))
 	k.ordered = true
 	return k, nil
 }
 
-func claudeResumeInWorkspace(command shimwire.LauncherStart, env []string) string {
-	session, configDir, dir := shimwire.EnvValue(env, claudelaunch.SessionVariable), shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR"), shimwire.EnvValue(env, "LEGION_WORKSPACE")
-	if command.Agent != nil || command.ResumeFile == "" || session == "" || configDir == "" || dir == "" ||
-		command.ResumeFile != claudelaunch.TranscriptPath(configDir, dir, session) {
-		return command.ResumeFile
-	}
-	return claudelaunch.TranscriptPath(configDir, claudelaunch.Resolved(dir), session)
+func projectOf(directory string) string {
+	return regexp.MustCompile("[^a-zA-Z0-9]").ReplaceAllString(directory, "-")
 }
 
 func (k *claudeKeeper) keep(session string) {
@@ -549,25 +549,6 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		return nil
 	}
 	return writeMarker(k.transcript.path)
-}
-
-func (k *claudeKeeper) checkResumed() error {
-	if k == nil || !k.resumes {
-		return nil
-	}
-	file, err := rolefile.OpenFile(k.transcript.path, unix.O_RDONLY, 0)
-	if err != nil {
-		return fmt.Errorf("resume Claude Code session %s: %w", k.session, err)
-	}
-	defer file.Close()
-	holds, err := claudelaunch.HoldsConversation(file)
-	if err != nil {
-		return fmt.Errorf("resume Claude Code session %s: read %s: %w", k.session, k.transcript.path, err)
-	}
-	if !holds {
-		return fmt.Errorf("resume Claude Code session %s: %s holds no line that Claude Code resumes: %w", k.session, k.transcript.path, shimwire.SessionGone)
-	}
-	return nil
 }
 
 func (k *claudeKeeper) connect(ctx context.Context) error {

@@ -60,8 +60,6 @@ const LauncherExitConversationUnknown = -4
 //
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
-//
-// CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -78,15 +76,6 @@ type LauncherAgentOrder struct {
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
 	Beside         [][]string           `json:"beside,omitempty"`
-	CallLimits     LauncherCallLimits   `json:"callLimits,omitzero"`
-}
-
-// LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
-// of the model may take. A kind of call without a limit is never cancelled.
-type LauncherCallLimits struct {
-	ToolSeconds  int `json:"toolSeconds,omitempty"`
-	WaitSeconds  int `json:"waitSeconds,omitempty"`
-	ModelSeconds int `json:"modelSeconds,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -113,16 +102,6 @@ type LauncherAgent struct {
 	Compacting   bool   `json:"compacting,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
-}
-
-// LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
-const LauncherModelCall = "model"
-
-// LauncherOverdueCall has no title of the call, which can be a whole command line.
-type LauncherOverdueCall struct {
-	Name         string    `json:"name"`
-	Since        time.Time `json:"since"`
-	LimitSeconds int       `json:"limitSeconds"`
 }
 
 // LauncherUnsaved is the `unsaved` member of a LauncherAgent.
@@ -166,8 +145,7 @@ type LauncherTurnEnded struct {
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
 // error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
-// conversation, in which the agent did no work. Overdue is the call for which the launcher cancelled the turn.
-// It starts a new turn that names the call.
+// conversation, in which the agent did no work.
 type LauncherTurnEnd struct {
 	Turn     string                 `json:"turn"`
 	Number   uint64                 `json:"number"`
@@ -182,8 +160,7 @@ type LauncherTurnEnd struct {
 	NextTry  time.Time              `json:"nextTry,omitzero"`
 	LastTry  bool                   `json:"lastTry,omitempty"`
 
-	Compaction bool                 `json:"compaction,omitempty"`
-	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
+	Compaction bool `json:"compaction,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -299,14 +276,13 @@ type LauncherAdmissionAnswer struct {
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
 // can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
-// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job, or
-// what the agent has to read about a cancelled call, waits to go into the conversation; the jobs that a
-// person's stop ended do not count, a result that waits after a person's stop counts for now, and a result
-// that only the program has stops counting once the model has read what the runner told of its job, as
-// agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
+// the conversation; the jobs that a person's stop ended do not count, a result that waits after a person's
+// stop counts for now, and a result that only the program has stops counting once the model has read what the
+// runner told of its job, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
-// goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
-// a turn of the program's own.
+// goes in as its result, the death of the program, a new try, interrupted work, a compaction, or a turn of the
+// program's own.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
 	TurnOpen        bool `json:"turnOpen"`
@@ -427,8 +403,6 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
-	case min(order.CallLimits.ToolSeconds, order.CallLimits.WaitSeconds, order.CallLimits.ModelSeconds) < 0:
-		return malformed(fmt.Sprintf("callLimits is %+v", order.CallLimits))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
 	}

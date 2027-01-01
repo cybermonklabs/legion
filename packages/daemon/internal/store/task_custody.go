@@ -441,13 +441,9 @@ func readTaskLaunch(row pgx.Row) (SavedTaskLaunch, error) {
 }
 
 func (s *Store) LatestTaskLaunch(ctx context.Context, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
-	return LatestTaskLaunch(ctx, s.pool, issue, task, attempt)
-}
-
-// LatestTaskLaunch reads the launch an outbox row can address for the named attempt.
-func LatestTaskLaunch(ctx context.Context, pool *Pool, issue, task, attempt string) (SavedTaskLaunch, bool, error) {
-	launch, err := ReadOnly(ctx, pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
-		return readLatestTaskLaunch(ctx, tx, issue, task, attempt)
+	launch, err := ReadOnly(ctx, s.pool, "read the latest task launch", func(ctx context.Context, tx pgx.Tx) (SavedTaskLaunch, error) {
+		return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
+			order by l.launch desc limit 1`, issue, task, attempt))
 	})
 	return launch, launch.BindingID != "", err
 }
@@ -468,45 +464,6 @@ func (s *Store) FirstSandboxTaskWorktree(ctx context.Context, launch claim.TaskL
 		}
 		return &name, err
 	})
-}
-
-func readLatestTaskLaunch(ctx context.Context, tx pgx.Tx, issue, task, attempt string) (SavedTaskLaunch, error) {
-	return readTaskLaunch(tx.QueryRow(ctx, taskLaunchRows+`where l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid
-		order by l.launch desc limit 1`, issue, task, attempt))
-}
-
-// TaskLaunchCanReleaseNotice locks the addressed launch until the outbox settles its notice.
-// The notice can move when the process ended or the launch retired and another launch took its process.
-func TaskLaunchCanReleaseNotice(ctx context.Context, tx pgx.Tx, sent SavedTaskLaunch) (bool, error) {
-	var released bool
-	err := tx.QueryRow(ctx, `select sent.execution_ended_at is not null or
-		(sent.ended_at is not null and sent.process_generation > 0 and exists (
-			select 1 from task_agent_launches successor
-			where successor.claim_token = sent.claim_token
-			  and successor.process_generation = sent.process_generation
-			  and successor.process_locator = sent.process_locator
-			  and successor.session <> sent.session
-			  and (successor.ended_at is null or
-				(successor.issue = sent.issue and successor.attempt = sent.attempt and successor.launch > sent.launch))
-		))
-		from task_agent_launches sent
-		where sent.issue = $1 and sent.task_key = $2 and sent.attempt = $3::uuid and sent.launch = $4
-		  and sent.binding_id = $5::uuid and sent.session = $6 for update of sent`,
-		sent.Issue, sent.Task, sent.Attempt, sent.Launch, sent.BindingID, sent.Session).Scan(&released)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return released, err
-}
-
-// ReportedTaskNoticeEnded checks the launches of the exact role and session the notice targeted.
-func ReportedTaskNoticeEnded(ctx context.Context, tx pgx.Tx, issue string, role claim.Token, session string, reported []string, requireExecutionEnd bool) (bool, error) {
-	var ended bool
-	err := tx.QueryRow(ctx, `select coalesce(bool_or(attempt::text = any($4::text[]))
-		and bool_and(execution_ended_at is not null or (not $5 and ended_at is not null)), false)
-		from task_agent_launches where issue = $1 and claim_token = $2 and session = $3`,
-		issue, role, session, reported, requireExecutionEnd).Scan(&ended)
-	return ended, err
 }
 
 func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTaskLaunch, error) {

@@ -147,16 +147,6 @@ const (
 )
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
-	var named struct {
-		Kind string `json:"kind"`
-	}
-	if json.Unmarshal([]byte(payload), &named) == nil && named.Kind == ListenerWakeReady {
-		ready, err := listenerwire.DecodeDeliveryReady(payload)
-		if err != nil {
-			return nil, fmt.Errorf("decode the listener's wake report: %w", err)
-		}
-		return ListenerWake{Kind: ListenerWakeReady, Session: ready.Session, At: wakeReportTime(ready.At), Report: eventID}, nil
-	}
 	var report struct {
 		Kind    string          `json:"kind"`
 		Role    string          `json:"role"`
@@ -185,15 +175,11 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if report.At <= 0 {
 		return nil, nil
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept, Report: eventID}, nil
-}
-
-func wakeReportTime(millis int64) time.Time {
-	at := time.UnixMilli(millis).UTC()
+	at := time.UnixMilli(report.At).UTC()
 	if now := time.Now().UTC(); at.After(now) {
-		return now
+		at = now
 	}
-	return at
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
 const maxWakeReportTopicBytes = 255

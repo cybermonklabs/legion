@@ -70,23 +70,17 @@ func (r *fleetRig) awaitRoundEnded(issue string) {
 	})
 }
 
-// sweepUntilRounds sweeps until want are the issues in a round. It sweeps only when each claim has
-// decided what the sweep before posted: a sweep replaces the pod of an open round that nothing holds,
-// which ends the round.
 func (r *fleetRig) sweepUntilRounds(what string, want ...string) {
 	r.t.Helper()
 	slices.Sort(want)
+	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("the issues in a round to be %v after %s", want, what), func() bool {
 		if slices.Equal(r.openRounds(), want) {
 			return true
 		}
-		for _, token := range r.tokens {
-			decided := make(chan struct{})
-			r.sup.drained(token, decided)
-			testwait.Receive(r.t, string(token)+" to decide what was posted to it", decided)
-		}
-		if slices.Equal(r.openRounds(), want) {
-			return true
+		if landing {
+			landing = false
+			return false
 		}
 		r.tick()
 		return slices.Equal(r.openRounds(), want)

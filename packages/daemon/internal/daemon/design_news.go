@@ -640,19 +640,17 @@ func (w *workflowRuntime) queueNewsAgain(ctx context.Context, tx pgx.Tx, tree st
 }
 
 // queueStoppedStep queues again the step of a root's architect that a stop cancelled, in the write that lifts the stop
-// (store.QueueStoppedSteps). Once that write is stored, the issue's workflow is read again: a wait of the architect that
-// ended under the stop has its word queued by that read (reconcilePersonWaits).
+// (store.QueueStoppedSteps).
 func (w *workflowRuntime) queueStoppedStep(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) error {
 	sent, err := w.engine.ArchitectStoppedEntry(ctx, tx, issue, token)
 	if err != nil {
 		return err
 	}
-	pg.OnCommit(ctx, func() {
-		w.readIssueAgain(issue)
-		if sent {
+	if sent {
+		pg.OnCommit(ctx, func() {
 			w.log.Info("workflow: the step that a stop cancelled before the architect was given it is queued again, as its stop is lifted",
 				"issue", issue, "claim", token)
-		}
-	})
+		})
+	}
 	return nil
 }

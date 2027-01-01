@@ -96,7 +96,7 @@ func TestDirectUpgradePreservesThePendingQuietTreeNotice(t *testing.T) {
 	}
 	notice := func() []string {
 		t.Helper()
-		return rowsAsText(t, store, `select ('{"first_reading":null,"task_check_failure":null}'::jsonb || to_jsonb(outbox))::text from outbox
+		return rowsAsText(t, store, `select ('{"first_reading":null}'::jsonb || to_jsonb(outbox))::text from outbox
 			where project = 'LEGION' and issue = 'LEGION-208' and kind = 'controller_notice' and payload->>'kind' = 'tree-stalled' order by id`)
 	}
 	marker := func() []string {

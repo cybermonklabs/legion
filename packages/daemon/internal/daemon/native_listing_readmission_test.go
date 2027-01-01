@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -224,141 +222,4 @@ func TestANativeListingThatProvesNoMoveBackToTodoWritesNothingAndListsTheIssueAg
 			r.requireReadmitted(r.issue())
 		})
 	}
-}
-
-func TestAPersonCanParkARootThatAListingReadmittedAcrossAHistoryGap(t *testing.T) {
-	t.Parallel()
-	move := func(seq int64, status, changed string) json.RawMessage {
-		return nativeStatusMove(writeChild, seq, listedProofPerson, status,
-			map[string]any{"rank": "B", "changed": []string{changed}})
-	}
-	for _, tc := range []struct {
-		name   string
-		gap    bool
-		listed int64
-	}{
-		{name: "complete history, listing at 5", listed: 5},
-		{name: "missing revision, listing at 5", gap: true, listed: 5},
-		{name: "complete history, listing at 7", listed: 7},
-		{name: "missing revision, listing at 7", gap: true, listed: 7},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			events := []json.RawMessage{move(3, record.DoneStatus, "status"), move(4, "in_progress", "status"), move(5, "todo", "status")}
-			if !tc.gap {
-				events = append(events, move(6, "todo", "title"))
-			}
-			events = append(events, move(7, "todo", "title"), move(8, "backlog", "status"), move(9, "todo", "status"))
-			root := closedWriteChild()
-			root.Tree, root.Parent, root.DispatchStatus, root.LastDispatchSeq = writeChild, nil, record.DoneStatus, 3
-			root.ReadmittedSeq, root.ReadmittedGeneration, root.HandedOver = 2, root.Generation, true
-			r := newListedProofRig(t, events, root)
-			r.w.dispatch = rootParkListingBoard{listedProofLog: r.w.dispatch.(listedProofLog), snaps: r.snaps}
-			r.snaps.snapshot.Parent = nil
-			idle := func() {
-				t.Helper()
-				testwait.Eventually(t, "the issue worker to finish", func() bool {
-					r.queue.mu.Lock()
-					defer r.queue.mu.Unlock()
-					return len(r.queue.issues) == 0
-				})
-			}
-			show := func(status string, seq int64, lifecycle report.TaskLifecycle) dispatch.IssueSummary {
-				r.snaps.mu.Lock()
-				r.snaps.snapshot.Status, r.snaps.snapshot.Revision, r.snaps.snapshot.Lifecycle = status, seq, &lifecycle
-				r.snaps.mu.Unlock()
-				return dispatch.IssueSummary{Key: writeChild, Title: writeChild, Status: status, Rank: "B",
-					HandedOver: true, LastSeq: seq, ResolvedRepo: "acme/widgets"}
-			}
-			list := func(summary dispatch.IssueSummary, pass int) {
-				t.Helper()
-				if err := r.w.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{summary}, false); err != nil {
-					t.Fatalf("list %s at %d: %v", summary.Status, summary.LastSeq, err)
-				}
-				idle()
-				if _, err := r.w.applyOwedAdmissionPass(ctx, fmt.Sprintf("root-park-%d-%d", summary.LastSeq, pass),
-					intake.OwedPass{Since: time.Now()}); err != nil {
-					t.Fatalf("apply the listing at %d: %v", summary.LastSeq, err)
-				}
-				r.queue.retry(ctx)
-				idle()
-			}
-			deliver := func(seq int64) error {
-				t.Helper()
-				done := make(chan error, 1)
-				if !r.queue.offer(ctx, nativeLifecycleHint(writeChild, seq), func(err error) { done <- err }) {
-					t.Fatalf("the worker refused the event at %d", seq)
-				}
-				err := testwait.Receive(t, "the worker to answer the event", done)
-				idle()
-				return err
-			}
-			listed := show("todo", tc.listed, report.TaskLifecycle{CloseSeq: 3})
-			for pass := range 3 {
-				list(listed, pass)
-			}
-			before := r.child()
-			t.Logf("after listing at %d: status %q, generation %d, readmitted %d, cursor %d",
-				tc.listed, before.Status, before.Generation, before.ReadmittedSeq, before.LastDispatchSeq)
-			if before.Status != "todo" || before.StoppedBy != "" || before.Generation != 3 || before.ReadmittedSeq != 5 {
-				t.Fatalf("the listing must readmit the root on Todo 5: %+v", before)
-			}
-
-			actor := report.TaskLifecycleActor{Kind: listedProofPerson.Kind, ID: listedProofPerson.ID}
-			park := &report.TaskLifecycleEvent{ID: 1008, Seq: 8, Status: "backlog", Labeled: true,
-				Cause: "backlog", By: writeChild, BySeq: 8, Actor: actor}
-			parked := show("backlog", 8, report.TaskLifecycle{CloseSeq: 3, Last: park, Holding: park, HoldSeq: 8})
-			checkPark := func(stage string, got record.Issue) {
-				t.Helper()
-				if got.Status != "backlog" || got.StoppedBy != writeChild || got.StopSeq != 8 ||
-					got.Generation != 3 || got.ReadmittedSeq != 5 || got.LastDispatchSeq != 8 || !r.taken(8) {
-					t.Errorf("%s must hold the run that Todo 5 opened: %+v", stage, got)
-				}
-			}
-			for pass := range 3 {
-				err := deliver(8)
-				got := r.child()
-				t.Logf("park delivery %d: status %q, hold %q at %d, generation %d, cursor %d, worker error %v",
-					pass+1, got.Status, got.StoppedBy, got.StopSeq, got.Generation, got.LastDispatchSeq, err)
-				if err != nil {
-					t.Errorf("deliver the park at 8: %v", err)
-				}
-				checkPark("the delivered park", got)
-				list(parked, pass)
-				checkPark("the subsequent listing", r.child())
-			}
-			if t.Failed() {
-				return
-			}
-			resumed := &report.TaskLifecycleEvent{ID: 1009, Seq: 9, Status: "todo", Labeled: true,
-				By: writeChild, BySeq: 8, ClearsSeq: 8, Actor: actor}
-			show("todo", 9, report.TaskLifecycle{CloseSeq: 3, Last: park, Resumed: resumed})
-			if err := deliver(9); err != nil {
-				t.Fatalf("deliver the person's Todo at 9: %v", err)
-			}
-			got := r.child()
-			t.Logf("after Todo 9: status %q, hold %q at %d, generation %d, readmitted %d, cursor %d",
-				got.Status, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, got.LastDispatchSeq)
-			if got.Status != "todo" || got.StoppedBy != "" || got.StopSeq != 0 || got.Generation != 4 ||
-				got.ReadmittedSeq != 9 || got.LastDispatchSeq != 9 || !r.taken(9) {
-				t.Fatalf("the person's Todo at 9 did not clear the park: %+v", got)
-			}
-		})
-	}
-}
-
-type rootParkListingBoard struct {
-	listedProofLog
-	snaps *listedProofSnapshots
-}
-
-func (b rootParkListingBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
-	if key != writeChild {
-		return b.listedProofLog.IssueRow(ctx, key)
-	}
-	b.snaps.mu.Lock()
-	defer b.snaps.mu.Unlock()
-	return dispatch.Issue{Key: key, Project: "CAPTURE", Title: key, Status: b.snaps.snapshot.Status, Rank: "B",
-		Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: b.snaps.snapshot.Revision, ResolvedRepo: "acme/widgets"}, nil
 }

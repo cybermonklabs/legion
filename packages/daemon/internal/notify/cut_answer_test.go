@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,17 +59,6 @@ func TestAnAnswerCutOffMidBodyIsNoAnswer(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "could not be read to its end") {
 			t.Fatalf("Publish answered by a cut 404 = %v; want it to say the answer could not be read", err)
-		}
-	})
-	t.Run("ConnectedOnlySend", func(t *testing.T) {
-		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusConflict} {
-			t.Run(http.StatusText(status), func(t *testing.T) {
-				err := New(cutAnswer(t, status, `{"recipient":"ses_s","error":"session stopped"}`), "").
-					Send(ctx, Message{Target: "ses_s", Text: "a notice", IdempotencyKey: "key-1", ConnectedOnly: true})
-				if !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrRefused) {
-					t.Fatalf("connected-only send answered by a cut %d = %v, want an incomplete answer", status, err)
-				}
-			})
 		}
 	})
 	t.Run("DeleteSession", func(t *testing.T) {

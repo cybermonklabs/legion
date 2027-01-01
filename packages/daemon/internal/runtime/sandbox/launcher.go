@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -517,10 +516,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		}
 		return command
 	}
-	switch {
-	case l.runsClaude() && l.spec.ResumeSessionFile == "" && l.spec.ResumeSession != "":
-		command.ResumeFile = l.claudeTranscript()
-	case !l.runsCodex():
+	if !l.runsCodex() {
 		command.ResumeFile = l.spec.ResumeSessionFile
 		if !l.spec.ResumeByAgent {
 			command.ResumeSession = l.spec.ResumeSession
@@ -533,16 +529,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		}
 	}
 	return command
-}
-
-func (l launch) claudeTranscript() string {
-	dir := l.workspace
-	if task := l.spec.TaskWorktree; task != nil {
-		if taskDir, err := workspace.TaskDir(l.workspace, task.Name); err == nil {
-			dir = taskDir
-		}
-	}
-	return claudelaunch.TranscriptPath(rolestart.ClaudeConfigDir(l.slot()), dir, l.spec.ResumeSession)
 }
 
 func (l launch) checkStartFrame(command shimwire.LauncherStart) error {

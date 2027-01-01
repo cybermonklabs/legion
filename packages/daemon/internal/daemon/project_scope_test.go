@@ -731,15 +731,15 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			t.Errorf("the daemon requested another take of an existing production attempt: %s", req.URL.Path)
 			w.WriteHeader(http.StatusConflict)
 			return true
-		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+own+"/runs/"+checking+"/launches/"):
-			t.Errorf("the daemon sent a launch PUT for %s's unlaunched production attempt %s: %s", own, checking, req.URL.Path)
+		case req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+own+"/runs/"+checking+"/launches/1":
+			t.Errorf("the daemon bound a first launch of %s's production attempt %s, which has no recorded launch", own, checking)
 			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
 			return true
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
-			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
 			mu.Lock()
 			closes++
 			mu.Unlock()
+			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
 			return true
 		}
 		return false
@@ -762,23 +762,6 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		mu.Lock()
 		defer mu.Unlock()
 		return closes, closes > 0
-	})
-	project, err := claim.ProjectToken(r.cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect, err := claim.NewToken(project, own, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testwait.Until(t, "the daemon to publish the pending-close refusal to its own architect", func() (map[string]any, bool) {
-		lines := r.lines("outbox notice published", map[string]any{
-			"issue": own, "kind": "close-refused", "architect": string(architect),
-		})
-		if len(lines) == 0 {
-			return nil, false
-		}
-		return lines[0], true
 	})
 	if launch, found, err := r.st.LatestTaskLaunch(ctx, own, production, checking); err != nil || found {
 		t.Errorf("the launch of %s's production attempt %s after the boot = %+v (found %t, error %v), want none: the attempt has no recorded launch",

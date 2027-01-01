@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -123,18 +122,20 @@ func TestARetainedEventWhoseIssueKeepsFailingComesBackLaterEachTimeAndSettlesOnc
 	warnedOnceAtFirstFailure(t, logs, "could not reconcile the issue affected by a retained event")
 }
 
-// TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce checks that a missing event is the
-// only failure before the intake acknowledges the notification. An old unconfirmed event is checked
-// by ID. Young notifications, stored events, failed reads and independent failures are retried.
+// TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce: the issue worker could not settle a
+// notification. Where it answers that Dispatch does not store the event, or the workflow read stays
+// behind the notification and Dispatch, asked by the event's id once the notification is old, stores
+// no such event, the intake writes one warning and acknowledges the notification. A notification
+// still young, a stored event, a failed read, and any other answer give the notification back.
 func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) {
 	t.Parallel()
-	pair := readBackPair(t, "issue-updated")
+	example := dependencyWakeExample(t)
+	var envelope envoyEnvelope
+	if err := json.Unmarshal(example, &envelope); err != nil {
+		t.Fatal(err)
+	}
 	errBehind := errors.New("workflow is behind the notification")
 	errUnavailable := errors.New("Dispatch answered 503 to the read of the event")
-	errClose := errors.New("could not read the committed close")
-	notStored := func(hint IssueHint) *DispatchEventNotStoredError {
-		return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
-	}
 	unconfirmed := func(hint IssueHint) error {
 		return &DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: errBehind}
 	}
@@ -151,20 +152,8 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 		reads   int
 	}{
 		{name: "the worker answers that Dispatch does not store the event", dropped: true, answer: func(hint IssueHint) error {
-			return notStored(hint)
+			return errors.Join(errBehind, &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision})
 		}},
-		{name: "the missing event is the only wrapped failure", dropped: true, answer: func(hint IssueHint) error {
-			return fmt.Errorf("reconcile the issue: %w", errors.Join(notStored(hint), nil))
-		}},
-		{name: "the event is missing and reading the close fails", answer: func(hint IssueHint) error {
-			return errors.Join(notStored(hint), errClose)
-		}},
-		{name: "reading the close fails and the event is missing", answer: func(hint IssueHint) error {
-			return errors.Join(errClose, notStored(hint))
-		}},
-		{name: "an old unconfirmed notification with an independent failure", age: time.Minute,
-			answer: func(hint IssueHint) error { return errors.Join(unconfirmed(hint), errClose) },
-			read:   func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
 		{name: "an old unconfirmed notification whose event Dispatch does not store", answer: unconfirmed, age: time.Minute, dropped: true, reads: 1,
 			read: func(IssueHint) (json.RawMessage, bool, error) { return nil, false, nil }},
 		{name: "an old unconfirmed notification whose event Dispatch stores", answer: unconfirmed, age: time.Minute, reads: 1, read: stores},
@@ -175,21 +164,11 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 		{name: "the worker answers about another notification's event", age: time.Minute, answer: func(hint IssueHint) error {
 			return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event + 1, Revision: hint.Revision + 1}
 		}},
-		{name: "the worker answers about a different issue", answer: func(hint IssueHint) error {
-			return &DispatchEventNotStoredError{Issue: "ACME-2", Event: hint.Event, Revision: hint.Revision}
-		}},
-		{name: "the worker answers about a different event ID", answer: func(hint IssueHint) error {
-			return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event + 1, Revision: hint.Revision}
-		}},
-		{name: "the worker answers about a different revision", answer: func(hint IssueHint) error {
-			return &DispatchEventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision + 1}
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			logs := &lockedBuffer{}
 			spec := returnSpec(t, logs)
-			spec.Project = "ACME"
 			var offered []IssueHint
 			spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
 				offered = append(offered, hint)
@@ -206,13 +185,10 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 				return tc.read(offered[0])
 			}
 			run := consumerRun{spec: spec, pool: testpg.ForProject(migratedPool(t)), names: &issueNames{}, remade: &remadeFailures{}, warned: &issueWarnings{}}
-			delivery := newDelivery(t, dispatchConsumerName(spec.Project), pair.subject, pair.envelope, 1, spec.Clock.Now().Add(-tc.age))
+			delivery := newDelivery(t, dispatchConsumerName(spec.Project), envelope.Topic, example, 1, spec.Clock.Now().Add(-tc.age))
 			consumers := Consumers{spec: spec}
 			if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, run) || len(offered) != 1 {
 				t.Fatalf("the issue receiver passed over the notification; offered %v", offered)
-			}
-			if hint := offered[0]; hint.Issue != pair.key || hint.Event != pair.id || hint.Revision != pair.seq {
-				t.Fatalf("the issue worker received %+v; want %s event %d at revision %d", hint, pair.key, pair.id, pair.seq)
 			}
 			if reads != tc.reads {
 				t.Fatalf("the intake read the notification's event %d times; want %d", reads, tc.reads)
@@ -230,8 +206,8 @@ func TestANotificationWhoseEventDispatchDoesNotStoreIsDroppedOnce(t *testing.T) 
 				t.Fatalf("a notification whose event Dispatch does not store: %d acks, %d terms, returns %v; want it acknowledged once", acks, terms, naks)
 			}
 			if len(dropLines) != 1 || !strings.Contains(dropLines[0], "event_id="+DispatchEventID(offered[0].Event)) ||
-				!strings.Contains(dropLines[0], "subject="+pair.subject) {
-				t.Fatalf("the drop lines = %q; want one naming event_id %s and subject %s", dropLines, DispatchEventID(offered[0].Event), pair.subject)
+				!strings.Contains(dropLines[0], "subject="+envelope.Topic) {
+				t.Fatalf("the drop lines = %q; want one naming event_id %s and subject %s", dropLines, DispatchEventID(offered[0].Event), envelope.Topic)
 			}
 		})
 	}

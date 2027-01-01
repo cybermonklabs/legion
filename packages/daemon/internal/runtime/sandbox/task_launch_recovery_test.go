@@ -312,7 +312,3 @@ func (orderedTaskAgentRuns) Ordered(context.Context, claim.Token, string, uint64
 }
 
 func (orderedTaskAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
-
-func (orderedTaskAgentRuns) CallLimits() shimwire.LauncherCallLimits {
-	return shimwire.LauncherCallLimits{}
-}

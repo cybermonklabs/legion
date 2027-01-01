@@ -180,7 +180,7 @@ func TestTheSharedChecksReadAndAGuardsReadThroughLegionGhHandTheRealGhOneEnviron
 			dir := t.TempDir()
 			env := map[string]string{
 				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": ghconfig.Dir(root, "cybermonklabs"), "LEGION_GH_OWNERS_DIR": root,
-				"PATH": wrappers + ":" + os.Getenv("PATH"), "XDG_STATE_HOME": t.TempDir(), testRoleStateEnv: t.TempDir(), testPrivateCopyEnv: t.TempDir(),
+				"PATH": wrappers + ":" + os.Getenv("PATH"), "XDG_STATE_HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
 				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 			}
 			readBy := func(env map[string]string, want string, args ...string) []string {

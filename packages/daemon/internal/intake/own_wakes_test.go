@@ -135,8 +135,8 @@ func TestEachDaemonReadsItsProjectsOwnWakesUnderFixedNames(t *testing.T) {
 					t.Errorf("%s reads %q by the deliver policy %v, want %q from its beginning", reader.name, config.FilterSubject, config.DeliverPolicy, reader.subject)
 				}
 			}
-			if applied := writeHandlers(t, pool); len(applied) != 6 {
-				t.Errorf("the daemon applied %q, want both wakes and the delivery_ready report of each of its two subjects", applied)
+			if applied := writeHandlers(t, pool); len(applied) != 4 {
+				t.Errorf("the daemon applied %q, want both wakes of each of its two subjects and no delivery_ready report", applied)
 			}
 			if refused := daemonGrantRefusals(logs, hub, spec.Project); refused != "" {
 				t.Errorf("the hub refused the daemon:\n%s", refused)

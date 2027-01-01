@@ -11,39 +11,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func (r *Runtime) podFailed(ctx context.Context, s *sandbox, of claim.Token, waitedIn string, cause error) error {
-	if r.tellFailure(ctx, s, runtime.PodFailure{Claim: of, WaitedIn: waitedIn}, cause) {
-		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
-	}
-	return cause
-}
-
-func (r *Runtime) tellFailure(ctx context.Context, s *sandbox, f runtime.PodFailure, cause error) bool {
-	if errors.Is(cause, context.Canceled) || !r.countsPod(s) || r.callersInStep() != nil {
-		return false
+// podFailed tells the daemon of a failed start of an issue's pod. The start has failed also when the daemon
+// cannot record it. While the daemon does not see the pods, it cannot say that one failed.
+func (r *Runtime) podFailed(ctx context.Context, s *sandbox, pod *corev1.Pod, of claim.Token, cause error) {
+	if errors.Is(cause, context.Canceled) || r.callersInStep() != nil {
+		return
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
-	if err := r.recordPodFailure(ctx, s, r.storedPod(s.Name), f, cause); err != nil {
-		r.log.Warn("sandbox runtime: a failure of an issue's pod is not recorded", "sandbox", s.Name, "claim", f.Claim, "error", err)
-		return false
+	if err := r.recordPodFailure(ctx, s, pod, of, false, cause); err != nil {
+		r.log.Warn("sandbox runtime: a failed start of an issue's pod is not recorded", "sandbox", s.Name, "claim", of, "error", err)
 	}
-	return true
 }
 
-func (r *Runtime) countsPod(s *sandbox) bool {
-	return r.tellPodFailed != nil && s.Labels[labelIssue] != ""
-}
-
-func (r *Runtime) recordPodFailure(ctx context.Context, s *sandbox, pod *corev1.Pod, f runtime.PodFailure, cause error) error {
-	if !r.countsPod(s) {
+func (r *Runtime) recordPodFailure(ctx context.Context, s *sandbox, pod *corev1.Pod, of claim.Token, frozen bool, cause error) error {
+	issue := s.Labels[labelIssue]
+	if r.tellPodFailed == nil || issue == "" {
 		return nil
 	}
-	f.Issue, f.Pod, f.At, f.Cause = s.Labels[labelIssue], r.namespace+"/"+s.Name, r.now(), cause.Error()
+	failure := runtime.PodFailure{Issue: issue, Claim: of, Pod: r.namespace + "/" + s.Name, Frozen: frozen, At: r.now(), Cause: cause.Error()}
 	if ownedBy(pod, s.UID) {
-		f.PodUID, f.Node, f.Created = string(pod.UID), pod.Spec.NodeName, pod.CreationTimestamp.Time
+		failure.PodUID, failure.Node = string(pod.UID), pod.Spec.NodeName
 	}
-	return r.tellPodFailed(ctx, f)
+	return r.tellPodFailed(ctx, failure)
 }
 
 // podServes says that an issue pod runs and its launcher answers. A start that fails in such a pod is its

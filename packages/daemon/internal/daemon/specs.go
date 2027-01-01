@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,9 +64,6 @@ type specs struct {
 	backendFor              func(claim.Role) runtime.Backend
 	agentRole               func(claim.Role) bool
 	agentRun                func(claim.Token, uint64) bool
-	runtime                 runtime.Runtime
-	way                     agentWay
-	oldPods                 *sync.Map
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -106,7 +102,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		}
 	}
 	s.copies.refresh(ctx)
-	s.way = s.wayOfStart(ctx, c)
 	var spec runtime.SpawnSpec
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
@@ -157,24 +152,8 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 	return role, nil
 }
 
-func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
-	var way agentWay
-	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
-		way = *task.Way
-	} else if c.Role != claim.RoleController {
-		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.Role)
-	}
-	if way.oldPod != "" && s.oldPods != nil {
-		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
-			s.log.Info("taskway: the launcher of this pod is too old to run the role's program; this start goes the old way, and the role moves with its next start in a new pod",
-				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", shimwire.AgentProgramClaudeCode)
-		}
-	}
-	return way
-}
-
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := s.way.program != "" && backend == runtime.BackendClaude
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -665,6 +644,9 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += fmt.Sprintf(" The pod's launcher, which is older than this release, could not look the session %q this claim recorded up by its id, "+
 			"and Oh My Pi did not resume it by that id, so this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossClaudeNoFile:
+		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
+			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossProfileChanged:
 		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
 			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+

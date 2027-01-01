@@ -159,9 +159,6 @@ func (r *runner) compaction(t *turn) Compaction {
 		reason = "the compaction was cancelled"
 	case launcherwire.EndReasonInterrupted:
 		reason = "the agent program ended during the compaction"
-		if t.overdue != nil {
-			reason = "the compaction did not end within " + t.overdue.Limit.String()
-		}
 	case launcherwire.EndReasonFailed:
 		reason = strings.TrimSpace(t.ending.Error.Code + " " + t.ending.Error.Message)
 	default:

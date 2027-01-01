@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
 	"time"
 
@@ -38,8 +37,6 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
-	overdue      *journal.Overdue
-	replied      bool
 	busy         bool
 	shown        bool
 	resulted     bool
@@ -62,9 +59,6 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if !r.admits() {
 		return ErrAdmissionClosed
 	}
-	if i := slices.IndexFunc(r.items, r.unsaid); i >= 0 && message == "" && kind != journal.KindCompact {
-		message, blocks = r.items[i].id, slices.Concat(r.items[i].blocks, blocks)
-	}
 	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
@@ -85,7 +79,6 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t, unheard)
-		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -451,7 +444,7 @@ func (h handler) Update(update acpclient.Update) {
 	h.mu.Lock()
 	if h.own(update) {
 		h.worksWith(update)
-		h.readCall(update)
+		h.calls.read(update, h.session == nil)
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)
 		}

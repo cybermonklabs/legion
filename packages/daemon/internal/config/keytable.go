@@ -464,21 +464,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
-			Name: "tool_call_limit_seconds", RequiredBy: "no",
-			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
-			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
-		},
-		{
-			Name: "wait_call_limit_seconds", RequiredBy: "no",
-			Description: "The same limit for a tool call that waits for a subagent or a background job.",
-			Positive:    &positiveKey{Value: 14400, Duration: func(c *Config) *time.Duration { return &c.WaitCallLimit }},
-		},
-		{
-			Name: "model_call_limit_seconds", RequiredBy: "no",
-			Description: "The same limit for a call of the model: how long a turn may go on with no open tool call and nothing new from the model.",
-			Positive:    &positiveKey{Value: 7200, Duration: func(c *Config) *time.Duration { return &c.ModelCallLimit }},
-		},
-		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long the stop of a tree's root process waits for that process to be gone before the stop reports what it found.",
 			Positive:    &positiveKey{Value: 60, Duration: func(c *Config) *time.Duration { return &c.TreeStopTimeout }},

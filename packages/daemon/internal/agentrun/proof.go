@@ -27,9 +27,7 @@ func (r *runner) find(id string, t *turn) (shown, read bool) {
 
 func (r *runner) findEarlier() {
 	for _, id := range r.journal.Unfound() {
-		if !r.saved[id] || r.journal.Message(id).State != journal.MessageStarted {
-			r.find(id, nil)
-		}
+		r.find(id, nil)
 	}
 }
 
@@ -72,7 +70,7 @@ func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 func (r *runner) prove(id string, t *turn, line written) bool {
 	before := r.journal.Message(id)
 	first := before.State != journal.MessageStarted
-	if first || t != nil && !t.shown || !r.saved[id] {
+	if first || t != nil && !t.shown {
 		line.Delivery, line.Actor, line.At = id, r.writer(id), cmp.Or(before.Went, line.At)
 		if err := r.claim(line); err != nil {
 			r.log.Error("the place of a message in the conversation is not saved", "message", id, "error", err)

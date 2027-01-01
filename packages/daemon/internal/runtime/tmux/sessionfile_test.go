@@ -16,19 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const claudeMessage = `{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n"
-
 func writeSession(t *testing.T, path string, at time.Time) {
-	t.Helper()
-	writeTranscript(t, path, "{}\n", at)
-}
-
-func writeTranscript(t *testing.T, path, lines string, at time.Time) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, at, at); err != nil {

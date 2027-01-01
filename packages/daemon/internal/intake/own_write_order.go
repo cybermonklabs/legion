@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-type snapshotPersonTodo struct {
-	issue string
-	seq   int64
-}
-
-// WithSnapshotPersonTodo identifies the person's Todo proved by the current root workflow.
-func WithSnapshotPersonTodo(ctx context.Context, issue string, seq int64) context.Context {
-	return context.WithValue(ctx, snapshotPersonTodo{issue, seq}, true)
-}
-
 type OwnWritePending struct {
 	Row      record.OwnWriteAsker
 	InFlight bool
@@ -93,8 +83,6 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key
 		applied = max(applied, recorded.LastDispatchSeq)
 	}
 	newest := rows[len(rows)-1]
-	supersedesApproval := ctx.Value(snapshotPersonTodo{key, seq}) == true && event != nil &&
-		event.Status == "todo" && event.StatusChanged && event.PersonActor != "" && !event.DaemonActor
 	for _, row := range rows {
 		switch {
 		case row.Requester == "":
@@ -103,9 +91,6 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key
 			continue
 		case row.LandedSeq > 0:
 			if row.LandedSeq >= seq || row.LandedSeq <= applied {
-				continue
-			}
-			if supersedesApproval && row.Status == "todo" && row.Requester == record.RequesterPerson && row.Person != "" {
 				continue
 			}
 		case row.ReadingSeq < applied || seq == row.ReadingSeq+1:

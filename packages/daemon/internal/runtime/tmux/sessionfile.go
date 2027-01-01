@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -174,13 +173,6 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 	return paneuser.CutText(claim.NamedDirs(named))
 }
 
-func norIn(searched []paneuser.SearchedDir) string {
-	if len(searched) == 0 {
-		return ""
-	}
-	return ", and no other folder " + searchedIn(searched) + " holds that session"
-}
-
 type resumeDirs struct {
 	searched []paneuser.SearchedDir
 	pane     string
@@ -232,9 +224,6 @@ func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, la
 	if err != nil {
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	if runtime.Of(spec.Backend) == runtime.BackendClaude {
-		return r.resumeClaudeByID(ctx, spec, dirs, workDir)
-	}
 	return r.resumeByID(ctx, spec, dirs)
 }
 
@@ -246,8 +235,7 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)
 		return found, nil
 	}
-	claude := backend == runtime.BackendClaude
-	if r.pane == nil && !claude {
+	if r.pane == nil {
 		if _, err := os.Stat(recorded); err == nil {
 			return resumed(recorded)
 		}
@@ -266,17 +254,14 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 			return resumed(carried)
 		}
 	}
-	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older, WithConversation: claude})
+	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: recorded, Dirs: dirs.searched, DirsOnly: older})
 	r.warnSkipped(spec, skipped)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	case found == "":
-		what := harness + " session"
-		if claude {
-			what += " with a conversation"
-		}
-		return "", fmt.Errorf("resume %s: %w: no %s at %s%s", spec.Claim, runtime.ErrSessionFileMissing, what, recorded, norIn(searched))
+		return "", fmt.Errorf("resume %s: %w: no %s session at %s, and no other folder %s holds that session",
+			spec.Claim, runtime.ErrSessionFileMissing, harness, recorded, searchedIn(searched))
 	case found != recorded && !r.warnOlder(spec, dirs, found):
 		r.log.Warn("tmux runtime: the recorded session is in another folder; resuming it there",
 			append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("recorded", recorded, "session", found)...)...)
@@ -313,25 +298,6 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 	return found, nil
 }
 
-func (r *Runtime) resumeClaudeByID(ctx context.Context, spec runtime.SpawnSpec, dirs resumeDirs, workDir string) (string, error) {
-	id := spec.ResumeSession
-	fixed := claudelaunch.TranscriptPath(ClaudeConfigDir(r.stateDir, spec.Claim), claudelaunch.Resolved(workDir), id)
-	found, searched, skipped, err := r.searchForSession(ctx, paneuser.FindSessionRequest{Recorded: fixed, Dirs: dirs.searched, WithConversation: true})
-	r.warnSkipped(spec, skipped)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
-	case found == "" && len(skipped) > 0:
-		return "", fmt.Errorf("resume %s: no Claude Code session %s at %s, and the search %s could not read %d of its entries, so it cannot tell that the session is gone",
-			spec.Claim, id, fixed, searchedIn(searched), len(skipped))
-	case found == "":
-		return "", fmt.Errorf("resume %s: %w: no Claude Code session %s with a conversation at %s%s", spec.Claim, runtime.ErrSessionFileMissing, id, fixed, norIn(searched))
-	}
-	r.log.Info("tmux runtime: resuming a Claude Code session the claim recorded no file of, from its transcript",
-		append([]any{"claim", spec.Claim, "backend", runtime.BackendClaude}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
-	return found, nil
-}
-
 func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
 	if len(skipped) == 0 {
 		return
@@ -351,32 +317,10 @@ func (r *Runtime) warnOlder(spec runtime.SpawnSpec, dirs resumeDirs, found strin
 
 func findSession(wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if wanted.Recorded != "" {
-		found, searched, skipped, err = sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
-	} else {
-		found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
-		searched = wanted.Dirs
+		return sessionFileOf(wanted.Recorded, wanted.DirsOnly, wanted.Dirs)
 	}
-	if err != nil || found == "" || !wanted.WithConversation {
-		return found, searched, skipped, err
-	}
-	holds, err := holdsConversation(found)
-	if err != nil || !holds {
-		return "", searched, skipped, err
-	}
-	return found, searched, skipped, nil
-}
-
-func holdsConversation(transcript string) (bool, error) {
-	file, err := os.Open(transcript)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = file.Close() }()
-	holds, err := claudelaunch.HoldsConversation(file)
-	if err != nil {
-		return false, fmt.Errorf("read the transcript %s: %w", transcript, err)
-	}
-	return holds, nil
+	found, skipped, err = sessionFileByID(wanted.Dirs, wanted.ID)
+	return found, wanted.Dirs, skipped, err
 }
 
 func FindSession(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {

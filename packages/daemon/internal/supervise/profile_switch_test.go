@@ -16,7 +16,6 @@ const proofTask = "Role profile proof: end your turn."
 type profileSpecs struct {
 	*testSpecs
 	backend runtime.Backend
-	program string
 	lock    sync.Mutex
 	profile string
 }
@@ -28,7 +27,7 @@ func (s *profileSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpe
 	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	spec.Backend, spec.AgentProgram = s.backend, s.program
+	spec.Backend = s.backend
 	spec.Env[runtime.RoleProfileVariable] = s.profile
 	return spec, nil
 }

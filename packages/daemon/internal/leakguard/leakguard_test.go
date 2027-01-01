@@ -217,7 +217,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 		if checker != "" {
 			env = append(env, CheckerVar+"="+checker)
 		}
-		return New(Options{Check: check, Visibility: answers(Public, nil), Env: env, PrivateCopyBase: t.TempDir()}), record
+		return New(Options{Check: check, Visibility: answers(Public, nil), Env: env}), record
 	}
 	ran := func(t *testing.T, record string) bool {
 		t.Helper()

@@ -84,9 +84,6 @@ type Config struct {
 	WorkerBootRegistrationDeadlineIntervals int
 	WorkerRPCTimeout                        time.Duration
 	WorkerStopTimeout                       time.Duration
-	ToolCallLimit                           time.Duration
-	WaitCallLimit                           time.Duration
-	ModelCallLimit                          time.Duration
 	TreeStopTimeout                         time.Duration
 	SlowCommandTimeout                      time.Duration
 	ProbeInterval                           time.Duration

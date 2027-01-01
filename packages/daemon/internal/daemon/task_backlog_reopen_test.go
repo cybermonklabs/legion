@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -133,27 +131,16 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 	}
 }
 
-type unavailableStopHistory struct{ *dispatch.HTTPClient }
-
-func (unavailableStopHistory) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
-	return dispatch.EventPage{}, errors.New("event pages are unavailable")
-}
-
 func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T) {
 	t.Parallel()
 	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
-	r.w.dispatch = unavailableStopHistory{r.client}
 	r.patch(map[string]string{"repo": "acme/widgets"})
 	st, sup := r.w.bootStore, r.w.outbox.supervisor
 	sup.deps.TaskClaim = st.HasTaskClaim
 	var logs syncBuffer
 	r.w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: r.w.dispatchProject, Repositories: testRepositories}, r.w.log, workflowtest.Core)
-	r.w.admission = admit.New(r.w.records, r.w.engine, 1, r.w.dispatchProject, r.w.log)
-	r.w.admission.UseTaskAdmission(r.client.WorkflowSnapshot, r.w.wakeIssueReconcile)
-	r.w.admission.UseTaskWorkReadiness(r.w.taskWorkNeedsSlot)
-	r.w.handlers = admit.Handlers(r.w.records, r.w.dispatchProject, r.w.engine, r.w.admission)
-	r.queue.lifecycleHandlers = r.w.handlers
+	r.queue.lifecycleHandlers = []intake.Handler{r.w.engine}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Log(logs.String())
@@ -190,19 +177,8 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatal(err)
 	}
 
-	originalIsStale := func(status string) {
-		t.Helper()
-		if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
-			t.Fatalf("Dispatch authorizes the original launch at %s: eligible %t, error %v", status, allowed, err)
-		}
-	}
 	stop := r.move("backlog")
-	originalIsStale("backlog")
 	todo := r.move("todo")
-	if _, selected := r.read(); selected.Attempt != old.Attempt {
-		t.Fatalf("the original attempt changed before the roster read: %s, want %s", selected.Attempt, old.Attempt)
-	}
-	originalIsStale("todo")
 	events := []string{intake.DispatchEventID(stop.Event), intake.DispatchEventID(todo.Event)}
 	applied, err := intake.Applied(r.ctx, st.Pool(), "dispatch", events)
 	if err != nil || stop.Revision <= before.Revision || todo.Revision <= stop.Revision ||
@@ -237,10 +213,6 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("the roster applied %v, held by %q, error %v, want both the Stop and Todo applied with no hold left",
 			applied, r.stoppedBy(), err)
 	}
-	readmitted := readIssue(t, r.w.pool, r.issue)
-	if readmitted.Generation != 2 || readmitted.ReadmittedSeq != todo.Revision {
-		t.Fatalf("the roster did not readmit generation 2 on Todo %d: %+v", todo.Revision, readmitted)
-	}
 	ended, err := st.ReadTaskLaunch(r.ctx, old.TaskLaunch, old.TeamRun)
 	if err != nil || ended.EndedAt == nil {
 		t.Fatalf("the roster left the original launch unended: %+v, error %v", ended, err)
@@ -271,17 +243,7 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("the roster started %d workers before the resumed issue became active, want the original start only", count)
 	}
 
-	r.receive(r.move("in_progress"))
-	if err := r.w.readRankOrder(r.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "roster-replacement-slot", intake.OwedPass{Since: time.Now()}); err != nil {
-		t.Fatalf("run the readmitted root's admission pass: %v", err)
-	}
-	local, err := r.w.readLocalTaskIssueFacts(r.ctx, r.issue)
-	if err != nil || !local.admitted {
-		t.Fatalf("the readmitted root has no slot after becoming active: %+v, error %v", local, err)
-	}
+	r.move("in_progress")
 	for range 3 {
 		readRoster()
 	}
@@ -320,32 +282,6 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	replacementSession := replacementMachine.Claim().Session
 	if allowed, err := r.client.TaskLaunchEligible(r.ctx, replacement.TaskLaunch, replacementSession, replacement.TaskLaunchProof); err != nil || !allowed {
 		t.Fatalf("Dispatch did not authorize the replacement launch: eligible %t, error %v", allowed, err)
-	}
-	endRequests := func() (ids []int64) {
-		t.Helper()
-		if err := st.Pool().QueryRow(r.ctx, `select coalesce(array_agg(id order by id), '{}') from outbox
-			where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, r.issue).Scan(&ids); err != nil {
-			t.Fatal(err)
-		}
-		return ids
-	}
-	beforeNotices := endRequests()
-	stops := len(r.rt.CallsOf("Stop"))
-	r.receive(stop)
-	r.receive(todo)
-	if len(starts()) != 2 || len(r.rt.CallsOf("Stop")) != stops || r.stoppedBy() != "" {
-		t.Fatal("the late stop or Todo changed the replacement's state")
-	}
-	observed, err = r.rt.Probe(r.ctx, *replacement.ProcessLocator)
-	if err != nil || observed.Kind == runtime.Gone {
-		t.Fatalf("the replacement process after late notices = %+v, error %v", observed, err)
-	}
-	kept, err := st.ReadTaskLaunch(r.ctx, replacement.TaskLaunch, replacement.TeamRun)
-	if err != nil || kept.EndedAt != nil {
-		t.Fatalf("the replacement launch after late notices = %+v, error %v", kept, err)
-	}
-	if afterNotices := endRequests(); !slices.Equal(beforeNotices, afterNotices) {
-		t.Fatalf("late notices changed the pending end-session requests from %v to %v", beforeNotices, afterNotices)
 	}
 }
 

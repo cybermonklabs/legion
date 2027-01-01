@@ -39,7 +39,6 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 		runtime.OutcomeNoTurnRun:                  false,
 		runtime.OutcomeProviderError:              false,
 		runtime.OutcomeProcessDied:                true,
-		runtime.OutcomePodFailed:                  false,
 		runtime.OutcomeLaunchFailed:               true,
 		runtime.OutcomeNeverRegistered:            true,
 		runtime.OutcomeStalePlugin:                true,

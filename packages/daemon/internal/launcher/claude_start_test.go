@@ -318,7 +318,7 @@ func TestClaudeKeeperStartTakesARowWhoseStoredLengthIsWrong(t *testing.T) {
 func TestAClaudeResumeWhoseRowIsEmptyGoesOnFromTheLocalFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	const conversation = "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
+	const conversation = "{\"n\":1}\n{\"n\":2}\n"
 	write(t, c.transcript, conversation, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, seeing(c.transcript, told), true)
@@ -364,7 +364,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
 	saved := time.Now().Add(-2 * time.Hour)
-	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", saved)
+	c.seed(c.transcript, "{\"n\":1}\n", saved)
 	dir := newWorkspace(t)
 	if err := workspace.RecordCreated(dir, saved.Add(time.Hour)); err != nil {
 		t.Fatal(err)
@@ -376,7 +376,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 		if got := c.start(command); got.OK {
 			t.Fatalf("start of generation %d = %#v, want it to fail at its missing program", generation+1, got)
 		}
-		if got := semanticTranscript(local(t, c.transcript)); got != "{\"type\":\"user\",\"n\":1}" {
+		if got := semanticTranscript(local(t, c.transcript)); got != "{\"n\":1}" {
 			t.Fatalf("the start of generation %d failed with the file %q, want it to have put the conversation back first", generation+1, got)
 		}
 	}
@@ -396,7 +396,7 @@ func TestAClaudeResumeIsToldOfANewWorkspaceUntilTheConversationIsWrittenAgain(t 
 	if got := told(4); got != "true" {
 		t.Errorf("after a generation that renewed the file's time and wrote no line the agent was told %q, want true", got)
 	}
-	appendTo(t, c.transcript, "{\"type\":\"user\",\"n\":2}\n")
+	appendTo(t, c.transcript, "{\"n\":2}\n")
 	c.stopSaving(4)
 	if got := told(5); got != "false" {
 		t.Errorf("after a line that was written in the new workspace the agent was told %q, want false", got)

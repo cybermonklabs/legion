@@ -158,14 +158,14 @@ func appendTo(t *testing.T, path, text string) {
 func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
+	saved := "{\"n\":1}\n{\"n\":2}\n"
 	c.seed(c.transcript, saved, time.Now())
 	for generation, tc := range []struct {
 		name, local, want string
 	}{
 		{"a lost disk", "", saved},
-		{"a file holding part of the row", "{\"type\":\"user\",\"n\":1}\n", saved},
-		{"a file longer than the row", saved + "{\"type\":\"user\",\"n\":3}\n", saved + "{\"type\":\"user\",\"n\":3}\n"},
+		{"a file holding part of the row", "{\"n\":1}\n", saved},
+		{"a file longer than the row", saved + "{\"n\":3}\n", saved + "{\"n\":3}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.RemoveAll(filepath.Join(c.configDir, "projects"))
@@ -181,101 +181,6 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 			if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("after the stop's last save the table holds %q, want %q", got, tc.want)
 			}
-		})
-	}
-}
-
-func TestAClaudeResumeNamedByTheLinkOfItsWorkspaceRestoresTheTranscriptOfTheRealDirectory(t *testing.T) {
-	t.Parallel()
-	real := realTempDir(t)
-	link := filepath.Join(t.TempDir(), "workspace")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
-	for generation, tc := range []struct {
-		name  string
-		saved bool
-	}{
-		{"a saved conversation", true},
-		{"a conversation no store holds", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c := newClaudeRig(t, Config{})
-			transcript := claudelaunch.TranscriptPath(c.configDir, real, claudeSession)
-			if tc.saved {
-				c.seed(transcript, saved, time.Now())
-			}
-			told := filepath.Join(t.TempDir(), "seen")
-			command := c.command(uint64(generation+1), seeing(transcript, told), false, "LEGION_WORKSPACE="+link)
-			command.ResumeFile = claudelaunch.TranscriptPath(c.configDir, link, claudeSession)
-			got := c.start(command)
-			if !tc.saved {
-				if got.OK || got.Session != shimwire.SessionGone {
-					t.Fatalf("the start that resumes %s, which no store holds = %#v, want its refusal as %q", command.ResumeFile, got, shimwire.SessionGone)
-				}
-				return
-			}
-			if !got.OK {
-				t.Fatalf("the start that resumes %s through the link %s of its workspace = %#v", command.ResumeFile, link, got)
-			}
-			if found := seen(t, told); semanticTranscript(found) != semanticTranscript(saved) {
-				t.Errorf("the child found %q at %s, where Claude Code reads the conversation of %s; want %q", found, transcript, real, saved)
-			}
-			c.stopSaving(uint64(generation + 1))
-			if row, _ := c.row(transcript); semanticTranscript(row) != semanticTranscript(saved) {
-				t.Errorf("after the stop's last save the table holds %q at %s, want %q", row, transcript, saved)
-			}
-		})
-	}
-}
-
-func TestAClaudeResumeWithoutALineThatClaudeCodeResumesIsGone(t *testing.T) {
-	t.Parallel()
-	const queued, user = "{\"type\":\"queue-operation\",\"n\":1}\n", "{\"type\":\"user\",\"n\":2}\n"
-	for name, tc := range map[string]struct {
-		saved, local string
-		gone         bool
-	}{
-		"a row with a message":                         {saved: queued + user},
-		"a row without one":                            {saved: queued, gone: true},
-		"a row without one, and a file without one":    {saved: queued, local: queued, gone: true},
-		"a row without one, and a file with a message": {saved: queued, local: queued + user},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			c := newClaudeRig(t, Config{})
-			c.seed(c.transcript, tc.saved, time.Now())
-			if tc.local != "" {
-				write(t, c.transcript, tc.local, time.Now())
-			}
-			ran := filepath.Join(t.TempDir(), "ran")
-			got := c.start(c.command(1, seeing(c.transcript, ran), true))
-			if !tc.gone {
-				if !got.OK {
-					t.Fatalf("the start that resumes the conversation = %#v", got)
-				}
-				if found := seen(t, ran); semanticTranscript(found) != semanticTranscript(queued+user) {
-					t.Errorf("the child found the transcript %q at its start, want %q", found, queued+user)
-				}
-				c.stopSaving(1)
-				return
-			}
-			if got.OK || got.Session != shimwire.SessionGone || !strings.Contains(got.Error, c.transcript) {
-				t.Errorf("the start = %#v, want its refusal as %q, with %s named", got, shimwire.SessionGone, c.transcript)
-			}
-			if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the refused start ran its child: %v", err)
-			}
-			if row, _ := c.row(c.transcript); semanticTranscript(row) != semanticTranscript(tc.saved) {
-				t.Errorf("the refused start left the row %q, want %q", row, tc.saved)
-			}
-			next := c.command(2, seeing(c.transcript, ran), false)
-			if got := c.start(next); !got.OK {
-				t.Fatalf("the next start, of a new conversation = %#v", got)
-			}
-			c.stopSaving(2)
 		})
 	}
 }
@@ -326,7 +231,7 @@ func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
 	record := `{"state":"open","count":2,"reported":false}`
 	c.seed(c.record, record, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
@@ -346,7 +251,7 @@ func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *t
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
 	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".ndjson")
-	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
 	c.seed(records, "{\"r\":1}\n", time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, `printf '%s\n' "$LEGION_CLAUDE_SAVE_SOCKET" > `+told+`.socket; `+seeing(records, told), true)
@@ -1087,7 +992,7 @@ func TestAnOrderedConversationIsRestoredBeforeAnythingOfTheRunStartsAndNeverShor
 	if err != nil {
 		t.Fatal(err)
 	}
-	transcript := claudelaunch.TranscriptPath(filepath.Join(r.state, agentConfigDir), real, claudeSession)
+	transcript := filepath.Join(r.state, agentConfigDir, "projects", projectOf(real), claudeSession+".jsonl")
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
@@ -1723,6 +1628,13 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	}
 }
 
+func TestClaudeCodesDirectoryOfAWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	if got, want := projectOf("/legion/workspaces/acme_co/widget.js/ACME-208"), "-legion-workspaces-acme-co-widget-js-ACME-208"; got != want {
+		t.Errorf("the conversations of the working directory lie in %q, want %q", got, want)
+	}
+}
+
 func semanticTranscript(body string) string {
 	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
 }
@@ -1744,10 +1656,11 @@ func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
 		slot:     filepath.Join(realTempDir(t), "scratch", "state", "slot"),
 		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
 	s.configDir = filepath.Join(s.slot, agentConfigDir)
-	s.transcript = filepath.Join(s.configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl")
+	project := "-legion-workspaces-legion-208"
 	if ordered {
-		s.transcript = claudelaunch.TranscriptPath(s.configDir, directory, claudeSession)
+		project = projectOf(directory)
 	}
+	s.transcript = filepath.Join(s.configDir, "projects", project, claudeSession+".jsonl")
 	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
 	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
 	write(t, s.roleText, "the role", time.Now())
@@ -1789,7 +1702,7 @@ func TestAClaudeStartFollowsNoSymlinkOnTheWayToItsConversation(t *testing.T) {
 			t.Run(way+", a symlink at "+position, func(t *testing.T) {
 				t.Parallel()
 				s := newClaudeStarts(t, ordered)
-				s.seed(s.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
+				s.seed(s.transcript, "{\"n\":1}\n", time.Now())
 				if refused := s.start(1); refused != "" {
 					t.Fatalf("the first start, in directories of its own, was refused: %s", refused)
 				}
