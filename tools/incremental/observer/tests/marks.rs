@@ -905,18 +905,40 @@ fn has_its_own_mounts(name: &str) -> bool {
     false
 }
 
-/// An overlay at `on/all` in the scratch directory, with the layer below made by these lines in it. Nothing where the kernel refuses one.
-fn overlay(scratch: &Scratch, below: &str) -> Option<PathBuf> {
-    let mount = format!(
-        "mkdir on; mount -t tmpfs none on; cd on; mkdir -p low up work all; cd low; {below}; cd ..
-        mount -t overlay none -o lowerdir=low,upperdir=up,workdir=work,userxattr all"
-    );
-    let mounts = std::process::Command::new("sh").args(["-ec", &mount]).current_dir(&scratch.at).output().unwrap();
-    if !mounts.status.success() {
-        println!("UNKNOWN: {}", String::from_utf8_lossy(&mounts.stderr).trim());
-        return None;
+/// An overlay at `on/all` in the scratch directory, on a file system in memory. The files `below` are in the layer below, and those
+/// `above` are made through the overlay, so only in the layer on top, each with the directories that it is in and its name as its
+/// bytes. What changes after it gets a time of a later tick. Nothing where the kernel refuses one.
+fn overlay(scratch: &Scratch, below: &[&str], above: &[&str]) -> Option<PathBuf> {
+    let on = scratch.at.join("on");
+    let mount = |kind: &std::ffi::CStr, at: &std::path::Path, options: &str| {
+        let text = |it: &str| std::ffi::CString::new(it).unwrap();
+        let (at, options) = (text(at.to_str().unwrap()), text(options));
+        let done = unsafe { libc::mount(c"none".as_ptr(), at.as_ptr(), kind.as_ptr(), 0, options.as_ptr().cast()) };
+        (done == 0).then_some(()).ok_or_else(|| println!("UNKNOWN: {kind:?}: {}", std::io::Error::last_os_error()))
+    };
+    let files = |at: &std::path::Path, all: &[&str]| {
+        for name in all {
+            std::fs::create_dir_all(at.join(name).parent().unwrap()).unwrap();
+            std::fs::write(at.join(name), name).unwrap();
+        }
+    };
+    std::fs::create_dir(&on).unwrap();
+    mount(c"tmpfs", &on, "").ok()?;
+    ["low", "up", "work", "all"].iter().for_each(|dir| std::fs::create_dir(on.join(dir)).unwrap());
+    files(&on.join("low"), below);
+    let layers = format!("lowerdir={0}/low,upperdir={0}/up,workdir={0}/work,userxattr", on.display());
+    mount(c"overlay", &on.join("all"), &layers).ok()?;
+    files(&on.join("all"), above);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    Some(on.join("all"))
+}
+
+/// Takes away what [`overlay`] mounted.
+fn unmount(scratch: &Scratch) {
+    for at in ["on/all", "on"] {
+        let at = std::ffi::CString::new(scratch.at.join(at).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0, "{}", std::io::Error::last_os_error());
     }
-    Some(scratch.at.join("on/all"))
 }
 
 /// On an overlay the first write into a directory from below gives it a new time of birth. It is the same one, and has its name. And the
@@ -929,7 +951,7 @@ fn a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved() {
     for way in [Way::Notify, Way::Trace] {
         let (scratch, mut settings) = ready("stands-overlay");
         settings.way = way;
-        let Some(all) = overlay(&scratch, "mkdir w; echo b > w/b") else { return };
+        let Some(all) = overlay(&scratch, &["w/b"], &[]) else { return };
         let dir = all.join("w");
         let born = || std::fs::metadata(&dir).unwrap().created().unwrap();
         let was = born();
@@ -940,57 +962,74 @@ fn a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved() {
         assert_ne!(born(), was, "it is as old as before, so this shows nothing");
         assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new(), "{way:?}");
         worker.end();
-        sh(&scratch.at, "umount on/all; umount on");
+        unmount(&scratch);
     }
 }
 
-/// What a stranger does on an overlay while the unit reads there is a gap: a move of a directory away and back, and the first write into
-/// one from below, which the recorder cannot tell from other rights.
+/// What a stranger does on an overlay while the unit reads there is a gap: the first write into a directory from below, which the recorder
+/// cannot tell from other rights, and a move of a directory away and back.
 #[test]
 fn a_directory_of_an_overlay_that_a_stranger_moved_or_wrote_in_from_below_is_a_gap() {
+    use std::fs::{rename, write};
     use std::os::unix::fs::MetadataExt;
     if !has_its_own_mounts("a_directory_of_an_overlay_that_a_stranger_moved_or_wrote_in_from_below_is_a_gap") {
         return;
     }
+    type Does = fn(&std::path::Path);
+    let writes: Does = |all| write(all.join("v/y"), "y").unwrap();
+    let moves: Does =
+        |all| rename(all.join("m"), all.join("n")).and_then(|()| rename(all.join("n"), all.join("m"))).unwrap();
     // What the stranger does, to which directory, and the gap. What is below the directory in which the worker is comes from the list
     // of all units.
     let cases = [
-        ("moves", "mv m n; mv n m", "m", "on/all/m/f: what belongs to no unit changed it while this one ran"),
         (
             "writes from below",
-            "echo y > v/y",
+            writes,
             ".",
             "on/all: somebody else moved this directory or gave it other rights, or did so for a while, while the work used it",
         ),
+        ("moves", moves, "m", "on/all/m/f: what belongs to no unit changed it while this one ran"),
     ];
+    let mut ways = Vec::new();
     for way in [Way::Notify, Way::Trace] {
-        for (what, does, dir, gap) in cases {
-            let (scratch, mut settings) = ready("stands-overlay-stranger");
-            settings.way = way;
-            let Some(all) = overlay(&scratch, "mkdir w v; echo b > w/b") else { return };
-            // Above, and so only in the layer on top.
-            sh(&all, "mkdir m; echo f > m/f");
-            let times = || {
-                let it = std::fs::metadata(all.join(dir)).unwrap();
-                (it.ino(), (it.mtime(), it.mtime_nsec()), (it.ctime(), it.ctime_nsec()))
-            };
-            let mut worker = start(&settings, &all);
-            for order in ["begin one", "read m/f", "read w/b"] {
-                assert_eq!(worker.ask(order), "ok", "{order}");
-            }
-            let was = times();
-            sh(&all, does);
-            let (number, written, changed) = times();
-            assert!((number, written) == (was.0, was.1) && changed != was.2, "{what}: {was:?}, so this shows nothing");
-            for order in ["read m/f", "read w/b", "end one"] {
-                assert_eq!(worker.ask(order), "ok", "{order}");
-            }
-            let gaps = worker.watched.seen("one", &[], &[]).gaps;
-            assert!(gaps.contains(&format!("moved: {gap}")), "{way:?}, {what}: {gaps:?}");
-            worker.end();
-            sh(&scratch.at, "umount on/all; umount on");
-        }
+        let (scratch, mut settings) = ready(&format!("stands-overlay-stranger-{way:?}"));
+        settings.way = way;
+        // `m` is only in the layer on top.
+        let Some(all) = overlay(&scratch, &["w/b", "v/u"], &["m/f"]) else { return };
+        ways.push((scratch, settings, all));
     }
+    // Both ways at once: most of the time each one waits for a program to start.
+    std::thread::scope(|scope| {
+        for (_, settings, all) in &ways {
+            scope.spawn(move || {
+                let mut worker = start(settings, all);
+                for (unit, (what, does, dir, gap)) in ["one", "two"].into_iter().zip(cases) {
+                    let times = || {
+                        let it = std::fs::metadata(all.join(dir)).unwrap();
+                        (it.ino(), (it.mtime(), it.mtime_nsec()), (it.ctime(), it.ctime_nsec()))
+                    };
+                    for order in [&format!("begin {unit}")[..], "read m/f", "read w/b"] {
+                        assert_eq!(worker.ask(order), "ok", "{order}");
+                    }
+                    let was = times();
+                    does(all);
+                    let (number, written, changed) = times();
+                    let way = settings.way;
+                    assert!(
+                        (number, written) == (was.0, was.1) && changed != was.2,
+                        "{way:?}, {what}: this shows nothing"
+                    );
+                    for order in ["read m/f", "read w/b", &format!("end {unit}")] {
+                        assert_eq!(worker.ask(order), "ok", "{order}");
+                    }
+                    let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+                    assert!(gaps.contains(&format!("moved: {gap}")), "{way:?}, {what}: {gaps:?}");
+                }
+                worker.end();
+            });
+        }
+    });
+    ways.iter().for_each(|(scratch, ..)| unmount(scratch));
 }
 
 /// What a unit does itself to a directory that it made is no gap.
