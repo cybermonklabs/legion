@@ -13,11 +13,11 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { KEYED_SEND_LATE_TEXT, SEND_KIND_WORDS } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
-import { SendMovedError, sendMethod } from "./send-request";
+import { doubtedSendNote, SendMovedError } from "./send-request";
 import type { SessionSends } from "./useSessionSends";
 
 export function PendingSendTurn({
@@ -70,11 +70,7 @@ export function PendingSendStatus({
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
             {held.refusal instanceof SendMovedError
               ? held.refusal.message
-              : (stoppedNote(
-                  { error: held.refusal, method: sendMethod(held.request) },
-                  SEND_KIND_WORDS.message.what,
-                  SEND_KIND_WORDS.message.made
-                ) ??
+              : (doubtedSendNote(held.refusal, held.request) ??
                 `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
           </p>
           {retryCanHelp(held.refusal) ? (

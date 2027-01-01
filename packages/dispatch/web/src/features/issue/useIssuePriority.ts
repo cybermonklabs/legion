@@ -6,7 +6,6 @@ import { type IssueFieldWrite, useIssueFieldWrite } from "./useIssueFieldWrite";
 export interface IssuePriorityWrite
   extends Omit<IssueFieldWrite<IssuePriority | null>, "code" | "shown" | "stopped"> {
   readonly shown: PriorityView;
-  readonly stopped: string | undefined;
 }
 
 export function useIssuePriority(issueKey: string, host: PriorityView): IssuePriorityWrite {
@@ -27,7 +26,6 @@ export function useIssuePriority(issueKey: string, host: PriorityView): IssuePri
     pending: write.pending,
     retry: write.retry,
     shown,
-    stopped: write.stopped === undefined && write.retry !== undefined ? undefined : write.error,
     submit: write.submit,
   };
 }

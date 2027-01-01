@@ -86,7 +86,7 @@ export function DueDateControl({
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed && stopped === undefined ? message : null);
+  useDetailsRefusal(write.failed ? message : null, stopped);
   const box = useRef<HTMLInputElement>(null);
   const commit = () => {
     if (draft === null) return;

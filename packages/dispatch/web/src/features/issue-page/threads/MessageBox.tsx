@@ -1,7 +1,7 @@
 import type { CreateMessageInput } from "@legion/contracts";
 import { Button, GrowingTextarea, PaletteScope } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
-import type { MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
@@ -35,7 +35,7 @@ import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { retryCanHelp, stoppedNote } from "../../writes/keyed-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { SEND_KIND_WORDS } from "../../writes/write-words";
+import { REPLY_SEND_WORDS, SEND_KIND_WORDS } from "../../writes/write-words";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -43,8 +43,6 @@ export interface MessageAddress {
   readonly inReplyTo?: string;
   readonly thread?: { readonly target: string; readonly delivery: DeliveryCapability };
 }
-
-const REPLY_SENT_WORDS = { made: "posted", what: "your reply" } as const;
 
 interface MessagePress {
   readonly body: string;
@@ -121,7 +119,7 @@ export function MessageBox({
     write: (press, bounds) => api.createMessage(issueKey, press.input, bounds),
   });
   const { made, what } =
-    write.variables?.input.in_reply_to === undefined ? SEND_KIND_WORDS.message : REPLY_SENT_WORDS;
+    write.variables?.input.in_reply_to === undefined ? SEND_KIND_WORDS.message : REPLY_SEND_WORDS;
   const doubted = stoppedNote(write, what, made);
   useEffect(() => {
     if (autoFocus) field.current?.focus();
@@ -134,7 +132,9 @@ export function MessageBox({
   const empty = ownWords(body).trim() === "";
   const send = () => {
     if (empty || sendHeld() || address === undefined) return;
-    write.mutate({ body, input: messageInput(words, address) });
+    const press = { body, input: messageInput(words, address) };
+    if (write.isError && hashKey([press]) === hashKey([write.variables])) write.retry();
+    else write.mutate(press);
   };
   return (
     <form

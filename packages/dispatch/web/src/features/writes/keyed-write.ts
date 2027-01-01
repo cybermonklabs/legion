@@ -199,6 +199,10 @@ export function retryCanHelp(refusal: unknown): boolean {
   );
 }
 
+export function unseenOf(ending: Error): Unseen | undefined {
+  return unseenBefore.get(ending);
+}
+
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
   return endedWithoutVerdict(ending) && !(ending instanceof SendInterruptedError)
     ? "elsewhere"
@@ -253,7 +257,7 @@ interface PressedAgain {
 export type StoppedControl =
   | PressedAgain
   | (PressedAgain & { readonly again: string })
-  | { readonly anew: string; readonly stopped: Error };
+  | { readonly anew: string | undefined; readonly stopped: Error };
 
 function sentences(...said: readonly (string | undefined)[]): string {
   return said.filter((each) => each !== undefined).join(" ");
@@ -285,7 +289,7 @@ export function doubtedNote(
   refusal: unknown,
   what: string,
   made: string,
-  anew: string
+  anew: string | undefined
 ): string | undefined {
   return refusal instanceof Error && endedWithoutVerdict(refusal)
     ? stoppedWriteNote(what, made, { anew, stopped: refusal })
@@ -307,12 +311,18 @@ export interface EndedWrite {
 export function stoppedNote(
   { error, method, repeatActsAgain }: EndedWrite,
   what: string,
-  made: string
+  made: string,
+  again?: string
 ): string | undefined {
   if (!(error instanceof Error) || !endedWithoutVerdict(error)) return undefined;
   return method === undefined || !retryCanHelp(error)
     ? doubtNote(what, made, error)
-    : stoppedWriteNote(what, made, { method, repeatActsAgain, stopped: error });
+    : stoppedWriteNote(what, made, {
+        ...(again === undefined ? {} : { again }),
+        method,
+        repeatActsAgain,
+        stopped: error,
+      });
 }
 
 export interface WriteFailure {

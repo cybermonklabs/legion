@@ -93,13 +93,8 @@ import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import {
-  endedWithoutVerdict,
-  retryEffect,
-  SendInterruptedError,
-  stoppedNote,
-} from "../writes/keyed-write";
-import { KEY_HOURS, lastAnswerText, SEND_KIND_WORDS } from "../writes/write-words";
+import { endedWithoutVerdict, retryEffect, SendInterruptedError } from "../writes/keyed-write";
+import { KEY_HOURS, lastAnswerText, type SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -200,6 +195,7 @@ import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
   addressWords,
+  doubtedSendNote,
   heldSeeds,
   KeptEditNotHeldError,
   KeptEditUncheckedError,
@@ -210,7 +206,6 @@ import {
   type SentRequest,
   type StatementAnchor,
   sendKind,
-  sendMethod,
   unedited,
   waitsBesideComment,
 } from "./send-request";
@@ -290,11 +285,6 @@ function keptCheckLine(refusal: Error): string {
   return refusal instanceof KeptEditUncheckedError
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, COMPOSER_WORDS.refused.unanswered)}`
     : KEPT_EDIT_WORDS.stopped;
-}
-
-function doubtedSendNote(refusal: Error, request: SentRequest): string | undefined {
-  const { made, what } = SEND_KIND_WORDS[sendKind(request)];
-  return stoppedNote({ error: refusal, method: sendMethod(request) }, what, made);
 }
 
 function refusalMessage(

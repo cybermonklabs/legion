@@ -48,12 +48,7 @@ import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
-import {
-  doubtedNote,
-  endedWithoutVerdict,
-  SendInterruptedError,
-  SendStoppedError,
-} from "../writes/keyed-write";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
@@ -257,9 +252,7 @@ function DecisionControls({
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
             {kept.refusal instanceof SendInterruptedError
               ? ANSWER_LINES.change_interrupted
-              : kept.refusal instanceof SendStoppedError
-                ? ANSWER_LINES.change_not_confirmed
-                : keptChangeNote(kept)}
+              : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button
@@ -370,6 +363,7 @@ function ChangeComposer({
     source,
     surface: "decision-change-quote",
   });
+  const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   useLayoutEffect(() => {
@@ -409,9 +403,8 @@ function ChangeComposer({
       {error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
           {}
-          {endedWithoutVerdict(error)
-            ? ANSWER_LINES.change_not_confirmed
-            : ANSWER_LINES.change_not_sent}
+          {doubtedNote(error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            ANSWER_LINES.change_not_sent}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">

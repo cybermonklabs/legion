@@ -144,7 +144,7 @@ export function IssuePriorityLine({
   );
   const saveFailure = doubted ?? apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = doubted !== undefined || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && doubted === undefined ? saveFailure : null);
+  useDetailsRefusal(write.error === null ? null : saveFailure, write.error);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;

@@ -71,8 +71,8 @@ interface MarkAllRollback {
 export interface MarkAllRead {
   readonly doubt: string | undefined;
   readonly markAll: () => void;
-  readonly failure: "refused" | "stopped" | undefined;
   readonly offered: boolean;
+  readonly refused: boolean;
 }
 
 export function useMarkAllRead({
@@ -141,10 +141,10 @@ export function useMarkAllRead({
 
   return {
     doubt,
-    failure: doubt !== undefined ? "stopped" : failed ? "refused" : undefined,
     markAll: () => {
       if (body !== undefined) write.mutate(body);
     },
     offered,
+    refused: failed && doubt === undefined,
   };
 }

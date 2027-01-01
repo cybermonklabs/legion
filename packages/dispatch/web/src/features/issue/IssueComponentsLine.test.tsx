@@ -1,10 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
+import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -126,7 +128,8 @@ const source: ArchitectureSource = {
 function renderLine(
   components: IssueComponents,
   architecture: ArchitectureTree | undefined,
-  reasonTree?: DisplayTree
+  reasonTree?: DisplayTree,
+  around: (line: ReactNode) => ReactNode = (line) => line
 ) {
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   const getArchitecture = spyOn(api, "getArchitecture");
@@ -145,16 +148,18 @@ function renderLine(
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <IssueComponentsLine
-          issue={{
-            components,
-            key: "CORE-7",
-            project: "CORE",
-            status: "todo",
-            title: "Ship",
-            ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
-          }}
-        />
+        {around(
+          <IssueComponentsLine
+            issue={{
+              components,
+              key: "CORE-7",
+              project: "CORE",
+              status: "todo",
+              title: "Ship",
+              ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
+            }}
+          />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -402,12 +407,22 @@ test.each(lateEndings)(
   async (_ending, { end, stopped }) => {
     const view = renderLine(
       { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-      tree
+      tree,
+      undefined,
+      (line) => <InDetails label="Components">{line}</InDetails>
     );
     try {
       view.patchIssue.mockRejectedValue(
         new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
       );
+      act(() => {
+        view.queryClient.setQueryData(["whoami"], {
+          event_head: "0",
+          kind: "user",
+          login: "alice",
+        });
+      });
+      pressDetails(true);
       await userEvent
         .setup()
         .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
@@ -420,12 +435,12 @@ test.each(lateEndings)(
       screen.getByRole("combobox", { name: "Search components" }).focus();
       await user.keyboard("{Escape}");
       await end(view.queryClient, view.patchIssue);
-      expect(view.q.getByRole("alert").textContent).toBe(
-        stoppedWriteNote("the components of CORE-7", "saved", {
-          anew: "They are read again from Dispatch, and saving them again sends a new write.",
-          stopped,
-        })
-      );
+      const words = stoppedWriteNote("the components of CORE-7", "saved", {
+        anew: "They are read again from Dispatch, and saving them again sends a new write.",
+        stopped,
+      });
+      expect(view.q.getByRole("alert").textContent).toBe(words);
+      expectSaidUnderClosedDetails("Components", words, stopped);
     } finally {
       realClock();
       view.unmountAll();

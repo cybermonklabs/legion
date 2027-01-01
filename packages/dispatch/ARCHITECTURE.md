@@ -90,7 +90,6 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
-  The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
 
 - A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.

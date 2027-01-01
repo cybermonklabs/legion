@@ -180,7 +180,7 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(writesOf(app.queryClient).rows()).toHaveLength(3);
-    expect(keptWrites()).toHaveLength(3);
+    expect(keptWrites()).toHaveLength(2);
     expect(live.draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
@@ -215,6 +215,38 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
   } finally {
     realClock();
     tab.close();
+    app.teardown();
+  }
+});
+
+test("a sign-out with no answer before a reload does not end the next session of the same person", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const logout: typeof api.logout = (bounds) => {
+    bounds?.sent?.({ method: "POST", path: "/auth/logout" });
+    return Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch")));
+  };
+  const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login: "alice" });
+  const resent = spyOn(api, "send").mockImplementation(() => new Promise<never>(() => {}));
+  let app = renderApp({ logout, whoAmI });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await user.click(await signOutItem(user));
+    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
+
+    endAsAReload(() => {
+      app.teardown();
+      writesOf(app.queryClient).clear();
+    });
+    app = renderApp({ logout, whoAmI });
+    await screen.findByText(wholeText("Signed in as alice"));
+    await tick(10_000);
+    expect(resent).not.toHaveBeenCalled();
+    expect(app.logout).not.toHaveBeenCalled();
+    expect(writesOf(app.queryClient).rows()).toEqual([]);
+  } finally {
+    resent.mockRestore();
+    realClock();
     app.teardown();
   }
 });

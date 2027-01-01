@@ -4234,7 +4234,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
+        anew: "The newer change shown goes to Dispatch after it.",
         stopped: new SendStoppedError(),
       })
     );

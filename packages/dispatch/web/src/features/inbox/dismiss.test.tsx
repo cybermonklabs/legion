@@ -9,12 +9,13 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { holdListReads } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { lateEndings } from "../../__tests__/late-endings";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -1343,7 +1344,9 @@ test.each(lateEndings)(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
       await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(threadsRead([replyRow("c9")]));
       await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
       expect(screen.getByRole("alert").textContent).toBe(
         stoppedWriteNote("the dismissal of 1 thread", "made", {
           anew: "Dismissing it again sends a new write.",
@@ -1380,7 +1383,11 @@ test.each(lateEndings)(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
       await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+      spyOn(api, "listMyReplies").mockResolvedValue(
+        threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })])
+      );
       await end(client, dismissed);
+      expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);
       expect(screen.getByRole("alert").textContent).toBe(
         stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
           anew: "Moving it back again sends a new write.",
@@ -1429,3 +1436,48 @@ test.each(lateEndings)(
     }
   }
 );
+
+test("a bulk snooze whose asks may each have been saved counts the answers it does not name", async () => {
+  const lost = new Set<string>();
+  const snoozes = answerAskSnoozes().mockImplementation((id, body, bounds) => {
+    const path = `/api/v2/me/marks/ask/${id}`;
+    bounds.sent?.({ body, method: "PATCH", path });
+    const again = lost.has(id);
+    lost.add(id);
+    return Promise.reject(
+      again
+        ? refusedNamingNoKey(403, "FORBIDDEN", `no access to ${id}`)
+        : new NetworkError(path, new TypeError("Failed to fetch"))
+    );
+  });
+  restores.push(snoozes);
+  const asks = [
+    issueAsk({ id: "ask-1", question: "Which approach?" }),
+    issueAsk({ id: "ask-2", question: "Which name?" }),
+  ];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue(asks));
+  const client = seeded([], asks);
+  renderInbox(client);
+  try {
+    await screen.findByText("Which name?");
+    const user = userEvent.setup();
+    for (const mark of document.querySelectorAll<HTMLElement>(
+      '[data-inbox-row] [role="checkbox"]'
+    )) {
+      await user.click(mark);
+    }
+    await screen.findByText("2 selected");
+    jest.useFakeTimers();
+    const picker = screen.getByLabelText("Snooze selected asks");
+    await pickIn(userOnFakeClock(), () => picker, "Tomorrow");
+    await tick(5_000);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed the snooze of 2 of 2: it may have been saved. " +
+        'Dispatch\'s last answer: "no access to ask-1". Dispatch gave 1 other answer too. ' +
+        "They stay marked, and the next pick snoozes them as a new write."
+    );
+  } finally {
+    realClock();
+    client.clear();
+  }
+});

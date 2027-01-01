@@ -884,6 +884,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
+    stored: false,
     write: (signingOut, bounds) =>
       signOutWithDeviceCleanup(signingOut, bounds).catch((error: unknown) =>
         isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)

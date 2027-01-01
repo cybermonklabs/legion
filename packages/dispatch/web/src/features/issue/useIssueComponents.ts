@@ -16,7 +16,7 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 export interface IssueComponentsWrite {
   error: string | null;
   pending: boolean;
-  stopped: boolean;
+  stopped: Error | undefined;
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -110,7 +110,7 @@ export function useIssueComponents(
   return {
     error: doubted ?? mutation.error?.message ?? null,
     pending: mutation.isPending,
-    stopped: doubted !== undefined,
+    stopped: doubted === undefined ? undefined : (mutation.error ?? undefined),
     submit: async (input) => {
       try {
         await mutation.mutateAsync(input);

@@ -178,7 +178,7 @@ test("a pick that may have been saved keeps its doubt under each new key, and of
   }
 });
 
-test("a pick that may have been saved, with a newer pick behind it, says that the newer one is stored last", async () => {
+test("a pick that may have been saved, with a newer pick behind it, says that the newer one goes after it", async () => {
   jest.useFakeTimers();
   const newer = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -195,7 +195,7 @@ test("a pick that may have been saved, with a newer pick behind it, says that th
     await tick(2_000);
     expect(hook.result.current).toMatchObject({
       error: stoppedWriteNote("the assignee of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
+        anew: "The newer change shown goes to Dispatch after it.",
         stopped: refusedBeforeKey(),
       }),
       pending: true,

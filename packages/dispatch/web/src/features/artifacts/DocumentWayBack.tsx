@@ -17,7 +17,7 @@ import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
-import { doubtedNote, endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict, stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
@@ -180,13 +180,12 @@ export function RemoveDocument({
   });
   const unsettled = unsettledOf(artifact.id);
   const problem = remove.isError
-    ? remove.method === undefined
-      ? apiErrorMessage(remove.error, "Could not delete the document.")
-      : stoppedWriteNote(`the delete of “${(remove.variables ?? artifact).name}”`, "made", {
-          again: "Delete",
-          method: remove.method,
-          stopped: remove.error,
-        })
+    ? (stoppedNote(
+        remove,
+        `the delete of “${(remove.variables ?? artifact).name}”`,
+        "made",
+        "Delete"
+      ) ?? apiErrorMessage(remove.error, "Could not delete the document."))
     : unsettled === undefined
       ? undefined
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;

@@ -12,6 +12,7 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -768,36 +769,57 @@ test("a refused send gives Send back with its error", async () => {
   }
 });
 
-test("a broadcast refused after a try that got no answer says that it may have been delivered", async () => {
-  const user = userEvent.setup();
-  const answers = [
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
-    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true),
-  ];
-  const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
-    return Promise.reject(answers.shift());
-  });
-  const dialog = renderDialog();
-  try {
-    await pickRecipients(user, ["Planner", "Reviewer"]);
-    await write(user, "Broadcast message", "Status, please.");
-    const send = screen.getByRole("button", { name: "Send to 2" });
-    act(() => send.focus());
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await tick(2_000);
-    expect(createBroadcast).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(
-      "Dispatch has not confirmed your message: it may have been delivered. " +
-        'Dispatch\'s last answer: "not yours". With a Retry, it can be delivered twice.'
+test.each([
+  ["a broadcast", "your message", "delivered"],
+  ["an issue comment", "your comment", "posted"],
+] as const)(
+  "%s to two agents that lost its answer keeps its doubt when Send sends it again unchanged, and an edited one starts without it",
+  async (sent, what, made) => {
+    const user = userEvent.setup();
+    const listIssues = mockIssueList();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(
+      lostThenRefused("/api/v2/broadcasts")
     );
-  } finally {
-    realClock();
-    createBroadcast.mockRestore();
-    dialog.restore();
+    const createComment = spyOn(api, "createComment").mockImplementation(
+      lostThenRefused("/api/v1/issues/CORE-1/comments")
+    );
+    const calls = (sent === "a broadcast" ? createBroadcast : createComment).mock.calls;
+    await loadDraftParties();
+    const dialog = renderDialog();
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (sent === "an issue comment") await pickIssue(user);
+      await write(user, "Broadcast message", "Status, please.");
+      jest.useFakeTimers();
+      const pressSend = async () => {
+        await userOnFakeClock().click(screen.getByRole("button", { name: "Send to 2" }));
+        await tick(2_000);
+      };
+      const doubt =
+        `Dispatch has not confirmed ${what}: it may have been ${made}. ` +
+        `Dispatch's last answer: "${refusedBeforeKey().message}". Sent again, it can be ${made} twice.`;
+      await pressSend();
+      expect(calls).toHaveLength(2);
+      expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(doubt);
+
+      await pressSend();
+      expect(calls).toHaveLength(3);
+      expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(doubt);
+
+      await write(userOnFakeClock(), "Broadcast message", " Now.");
+      await pressSend();
+      expect(calls).toHaveLength(4);
+      expect(screen.getByText(`Couldn't send — ${refusedBeforeKey().message}`)).toBeVisible();
+      expect(screen.queryByText(/^Dispatch has not confirmed/)).not.toBeInTheDocument();
+    } finally {
+      realClock();
+      createBroadcast.mockRestore();
+      createComment.mockRestore();
+      listIssues.mockRestore();
+      dialog.restore();
+    }
   }
-});
+);
 
 test("the focus goes to Done once a broadcast's answer lands", async () => {
   const user = userEvent.setup();
@@ -1783,6 +1805,10 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
     await tick(0);
     const first = keys[0];
     expect(new Set(keys)).toEqual(new Set([first]));
+    expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(
+      "Dispatch has not confirmed your message: it may have been delivered. Sent again within 24 hours of " +
+        "the first try, it is delivered only once. After 24 hours, it can be delivered twice."
+    );
 
     keys.length = 0;
     await user.click(screen.getByRole("button", { name: "Send to 2" }));

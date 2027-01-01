@@ -85,12 +85,7 @@ function doubtedPickNote({
   const what = `the ${FIELD_WORDS[field]} of ${issueKey}`;
   return retryable
     ? stoppedNote({ error, method }, what, "saved")
-    : doubtedNote(
-        error,
-        what,
-        "saved",
-        "The newer change shown goes to Dispatch after it, so that one is stored last."
-      );
+    : doubtedNote(error, what, "saved", "The newer change shown goes to Dispatch after it.");
 }
 
 export function useIssueFieldWrite<F extends IssueField>(

@@ -25,7 +25,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { doubtedNote } from "../writes/keyed-write";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
 import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
@@ -211,6 +211,10 @@ export function useInboxDismiss({
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myInboxCountQuery().queryKey;
+  const readAgain = () => {
+    void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+    void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
+  };
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {
@@ -239,6 +243,7 @@ export function useInboxDismiss({
             error.message
           )
       );
+      if (endedWithoutVerdict(error)) readAgain();
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
         current === undefined ? current : withRows(current, rollback.inbox)
@@ -291,10 +296,7 @@ export function useInboxDismiss({
       }
       return { count: unread > 0 ? count : undefined, dismissed, inbox };
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-      void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
-    },
+    onSuccess: readAgain,
     onSettled: (_data, error, input, context) => {
       const refused = error !== null;
       if ("rows" in input) {

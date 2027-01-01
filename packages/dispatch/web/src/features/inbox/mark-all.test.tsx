@@ -67,15 +67,15 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
           markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
-      {markAll.failure === "refused" ? (
+      {markAll.refused ? (
         <p className={dangerText} data-inbox-mark-all-refused="" role="alert">
           {MARK_ALL_REFUSED_TEXT}
         </p>
-      ) : markAll.failure === "stopped" ? (
+      ) : markAll.doubt === undefined ? null : (
         <p className={dangerText} data-inbox-mark-all-stopped="" role="alert">
           {markAll.doubt}
         </p>
-      ) : null}
+      )}
     </>
   );
 }

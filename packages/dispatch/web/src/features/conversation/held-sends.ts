@@ -40,7 +40,6 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   type Unseen,
-  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -63,6 +62,7 @@ import {
   heldSeeds,
   isSessionSend,
   requestFor,
+  resentUnseen,
   SendMovedError,
   type SentDraft,
   type SentEdit,
@@ -667,17 +667,6 @@ function holdsSeeds(held: HeldSend, seeds: HeldDraft["seeds"]): boolean {
   );
 }
 
-function resentUnseen(
-  { refusal, request: refused }: RefusedSend,
-  next: SentRequest
-): Unseen | undefined {
-  const resent =
-    next.sendKey !== refused.sendKey &&
-    !(refusal instanceof SendMovedError) &&
-    unedited(refused, next);
-  return resent ? unseenUnderANewKey(refusal) : undefined;
-}
-
 export class HeldSends {
   readonly #writes: Writes;
 
@@ -785,6 +774,7 @@ export class HeldSends {
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
+          unseen = prior.unseen;
           this.#writes.supersede(prior.id);
         } else {
           request = requestFor(prior.detail.request, prior.refusal, request);
@@ -794,7 +784,10 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
-      unseen = resentUnseen(held, request);
+      unseen = resentUnseen(
+        { ...held, unseen: this.#writes.picked({ id: held.id })[0]?.unseen },
+        request
+      );
       if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }

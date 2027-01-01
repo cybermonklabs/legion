@@ -961,6 +961,45 @@ test("a message that may have arrived keeps its doubt when it is sent again unch
   });
 });
 
+test("a message that may have arrived keeps its doubt through a Retry, a stop and a second Retry under the same key", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      lostThenRefused("/api/v1/agents/planner-session/messages")
+    );
+    const { held } = heldOf();
+    const doubted = () => {
+      const refused = held.get(agentKey);
+      return refused?.status === "refused" && endedWithoutVerdict(refused.refusal);
+    };
+    try {
+      held.send(agentKey, agentSend);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      expect(doubted()).toBe(true);
+
+      createAgentMessage.mockImplementation(down);
+      retryHeld(held, agentKey);
+      await pastTheDeadline();
+      expect(held.stop(agentKey)).toBe(true);
+      await settle();
+      const second = held.get(agentKey)?.request.sendKey;
+      expect(second).not.toBe(agentSend.sendKey);
+      expect(doubted()).toBe(true);
+
+      createAgentMessage.mockRejectedValue(
+        new ApiError(403, { code: "FORBIDDEN", error: "not yours" })
+      );
+      retryHeld(held, agentKey);
+      await settle();
+      expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(second);
+      expect(doubted()).toBe(true);
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
 test("a comment that may have been posted says where it may be once it is carried to another issue", async () => {
   await onFakeClock(async () => {
     const createComment = spyOn(api, "createComment").mockImplementation(
