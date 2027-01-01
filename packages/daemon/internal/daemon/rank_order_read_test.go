@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -118,7 +119,7 @@ func (r *lateOrderRig) publishOrder() {
 	}
 	r.board.storeEvent("", id, raw)
 	r.handled(r.publishProjectUpdate(id, raw))
-	if !r.processedAs("dispatch", intake.DispatchEventID(id)) {
+	if !r.processedAs("dispatch", rankCueMarker(r.busRig, id)) {
 		r.t.Fatalf("the daemon did not take the order's own event %d", id)
 	}
 }
@@ -230,6 +231,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		t.Parallel()
 		r := newLateOrderRig(t)
 		for _, key := range []string{r.earlier, r.first} {
+			r.board.show(key, "todo")
 			r.board.block(key, []string{"OTHER-9"})
 			r.todo(key)
 		}
@@ -264,6 +266,21 @@ func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve 
 	})
 	r.w.dispatch = orderedStopDispatch{r.client, dispatch.New(server.URL, 0, transport)}
 	r.w.admission.UseOrderRead(limit, r.w.readRankOrder)
+}
+
+func (r *backlogStopRig) haveOrder(t *testing.T, keys ...string) {
+	t.Helper()
+	if err := store.TransactAdmission(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.w.admission.Apply(ctx, tx, intake.RankOrder{Project: "CAPTURE", Revision: 1, Keys: keys})
+		return err
+	}); err != nil {
+		t.Fatalf("give the daemon the order %v: %v", keys, err)
+	}
+}
+
+func serveSecondOrder(t *testing.T, w http.ResponseWriter, req *http.Request, keys ...string) {
+	t.Helper()
+	serveRankOrder(t, w, req, dispatch.RankOrder{Project: "CAPTURE", Revision: 2, Keys: keys})
 }
 
 func (r *backlogStopRig) addWaiting(t *testing.T, key, rank string) {
@@ -330,20 +347,12 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				rig := newBacklogStopRig(t, true)
 				rig.addWaiting(t, waitingFirst, "C")
 				rig.list(parked, "D", "backlog")
-				var failing atomic.Bool
+				rig.haveOrder(t, backlogStopRoot, waitingFirst, backlogStopWaiting)
 				var asked atomic.Int64
 				rig.readOrderFrom(t, answer.limit, func(w http.ResponseWriter, req *http.Request) {
-					if failing.Load() {
-						asked.Add(1)
-						answer.serve(w, req)
-						return
-					}
-					serveFixtureRankOrder(t, w, req, "CAPTURE", []string{backlogStopRoot, waitingFirst, backlogStopWaiting})
+					asked.Add(1)
+					answer.serve(w, req)
 				})
-				if err := rig.w.readRankOrder(t.Context()); err != nil {
-					t.Fatalf("read the order before it fails: %v", err)
-				}
-				failing.Store(true)
 
 				acknowledged := make(chan error, 1)
 				rig.offerMove(t, event.issue, "status", backlogStopTo(event.to), func(err error) { acknowledged <- err })
@@ -373,10 +382,11 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 func TestOnlyAPassThatGivesASlotReadsTheOrder(t *testing.T) {
 	t.Parallel()
 	rig := newBacklogStopRig(t, true)
+	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
 	var reads atomic.Int64
 	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
 		reads.Add(1)
-		serveFixtureRankOrder(t, w, req, "CAPTURE", []string{backlogStopRoot, backlogStopWaiting})
+		serveSecondOrder(t, w, req, backlogStopRoot, backlogStopWaiting)
 	})
 	for _, row := range []struct {
 		name, issue, changed string
@@ -411,8 +421,9 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	t.Parallel()
 	const earlier, first = "CAPTURE-980", "CAPTURE-981"
 	rig := newBacklogStopRig(t, true)
+	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
 	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
-		serveFixtureRankOrder(t, w, req, "CAPTURE", []string{first, earlier})
+		serveSecondOrder(t, w, req, first, earlier)
 	})
 	for _, key := range []string{backlogStopRoot, backlogStopWaiting} {
 		rig.offerMove(t, key, "status", backlogStopTo(record.DoneStatus), func(err error) {
@@ -447,6 +458,7 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 	const waitingLast = "CAPTURE-972"
 	rig := newBacklogStopRig(t, true)
 	rig.addWaiting(t, waitingLast, "C")
+	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, waitingLast)
 	others := make([]string, 24)
 	for i := range others {
 		others[i] = fmt.Sprintf("CAPTURE-%d", 2000+i)
@@ -463,7 +475,7 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 		case <-req.Context().Done():
 			return
 		}
-		serveFixtureRankOrder(t, w, req, "CAPTURE", slices.Concat([]string{backlogStopWaiting, waitingLast}, others))
+		serveSecondOrder(t, w, req, slices.Concat([]string{backlogStopWaiting, waitingLast}, others)...)
 	})
 	settled := make(chan string, len(others)+1)
 	offer := func(issue, status string) {
