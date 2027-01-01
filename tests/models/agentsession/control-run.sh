@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: control-run.sh proof <part> <models binary> | summary-drifts'
+usage='usage: control-run.sh proof <part> <models binary> | typecheck <model file> | summary-drifts | summary-clean <seed>'
 model=tests/models/agentsession
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
@@ -69,13 +69,18 @@ model_file() {
     return 1
   }
 }
-apply_patch() {
-  local work file why files=()
+patched_files() {
+  local file why
+  files=()
   while IFS=$'\t' read -r _ _ file; do
     why=$(model_file "$file") || refuse "$1: $why"
     files+=("$file")
   done < <(git_apply --numstat -- "$1")
   (( ${#files[@]} > 0 )) || refuse "$1 names no file"
+}
+apply_patch() {
+  local work file files
+  patched_files "$1"
   work=$(mktemp -d "$tmp/apply.XXXXXXXX")
   mkdir -p -- "$work/$model" "$saved/$model"
   for file in "${files[@]}"; do
@@ -87,6 +92,13 @@ apply_patch() {
   done
   (cd "$work" && git_apply -- "$OLDPWD/$1")
   put "$work" "${files[@]}" || refuse "could not replace the files $1 patches"
+}
+apply_to_copies() {
+  local files
+  patched_files "$2"
+  mkdir -p -- "$1/$model"
+  cp -p -- "$model"/*.qnt "$1/$model/"
+  (cd "$1" && git_apply -- "$OLDPWD/$2")
 }
 restore_files() {
   (( ${#saved_files[@]} == 0 )) || put "$saved" "${saved_files[@]}"
@@ -144,36 +156,69 @@ case ${1:-} in
       exit 1
     fi
     ;;
-  summary-drifts)
-    [[ $# -eq 1 ]] || { echo "$usage" >&2; exit 2; }
-    simulation=("${QUINT:?the test must provide pinned Quint}" run "$model/agentsession.qnt" --main=agentsession --invariant=Agrees
-      --seed=0x51a7 --max-samples=100 --max-steps=60 --n-threads=1 --backend=rust)
-    log=$out/summary-drifts.log
-    apply_patch "$model/faults/summary-drifts.patch"
-    rc=0
-    "${simulation[@]}" --step=summaryWitness >"$log" 2>&1 || rc=$?
-    mapfile -t violated < <(sed -nE 's/^[[:space:]]*❌ (.*)$/\1/p' "$log")
-    if [[ $rc != 1 || ${#violated[@]} != 1 || ${violated[0]} != Agrees ]] ||
-       ! grep -Eq '^\[violation\] Found an issue\b' "$log" ||
-       ! grep -Fxq '[State 1]' "$log" ||
-       ! grep -Fxq 'error: Invariant violated' "$log"; then
-      cat "$log" >&2
-      printf 'control summary-drifts: expected only an Agrees counterexample (Quint exit %d)\n' "$rc" >&2
+  typecheck)
+    [[ $# -eq 2 && ( $2 == agentsession_ind.qnt || $2 == agentsession_sim.qnt ) ]] || {
+      echo "$usage" >&2
+      exit 2
+    }
+    result=$out/$2.typecheck.json
+    "${QUINT:?the test must provide pinned Quint}" typecheck "$model/$2" --out "$result"
+    if ! jq -e '.stage == "typechecking" and (.modules | length > 0) and .types != null and (.errors | length == 0)' "$result" >/dev/null; then
+      printf 'typecheck %s: Quint did not report complete types and effects\n' "$2" >&2
       exit 1
+    fi
+    printf 'typecheck %s: Quint checked types and effects\n' "$2"
+    ;;
+  summary-drifts|summary-clean)
+    simulation=("${QUINT:?the test must provide pinned Quint}" run "$model/agentsession.qnt"
+      --main=agentsession --invariant=Agrees --max-steps=60 --n-threads=1 --backend=rust)
+    samples=25
+    seed=0x51a7
+    if [[ $1 == summary-drifts ]]; then
+      [[ $# -eq 1 ]] || { echo "$usage" >&2; exit 2; }
+      scratch=$(mktemp -d "$tmp/summary-drifts.XXXXXXXX")
+      apply_to_copies "$scratch" "$model/faults/summary-drifts.patch"
+      log=$out/summary-drifts.log
+      (
+        cd "$scratch"
+        exec "${simulation[@]}" --seed="$seed" --max-samples=100 --step=summaryWitness
+      ) >"$log" 2>&1 &
+      mutated_pid=$!
+    else
+      [[ $# -eq 2 && $2 =~ ^0x[[:xdigit:]]+$ ]] || { echo "$usage" >&2; exit 2; }
+      seed=$2
     fi
 
-    restore_files
     clean=$out/summary-drifts.clean.log
-    rc=0
-    "${simulation[@]}" >"$clean" 2>&1 || rc=$?
-    if [[ $rc != 0 ]] || ! grep -Eq '^\[ok\] No violation found\b' "$clean" ||
+    clean_rc=0
+    "${simulation[@]}" --seed="$seed" --max-samples="$samples" --witnesses true >"$clean" 2>&1 || clean_rc=$?
+    if [[ $1 == summary-drifts ]]; then
+      rc=0
+      wait "$mutated_pid" || rc=$?
+      mapfile -t violated < <(sed -nE 's/^[[:space:]]*❌ (.*)$/\1/p' "$log")
+      if [[ $rc != 1 || ${#violated[@]} != 1 || ${violated[0]} != Agrees ]] ||
+         ! grep -Eq '^\[violation\] Found an issue\b' "$log" ||
+         ! grep -Fxq '[State 1]' "$log" ||
+         ! grep -Fxq 'error: Invariant violated' "$log"; then
+        cat "$log" >&2
+        printf 'control summary-drifts: expected only an Agrees counterexample (Quint exit %d)\n' "$rc" >&2
+        exit 1
+      fi
+    fi
+
+    if [[ $clean_rc != 0 ]] || ! grep -Eq '^\[ok\] No violation found\b' "$clean" ||
        ! grep -Fxq 'Checked invariants: Agrees' "$clean" ||
-       ! grep -Eq '^Trace length statistics: max=[1-9][0-9]*,' "$clean"; then
+       ! grep -Eq '^Trace length statistics: max=[1-9][0-9]*,' "$clean" ||
+       ! grep -Fq "true was observed in $samples trace(s) out of $samples explored" "$clean"; then
       cat "$clean" >&2
-      printf 'control summary-drifts: clean Agrees simulation did not complete (Quint exit %d)\n' "$rc" >&2
+      printf 'control %s: clean Agrees simulation did not complete (Quint exit %d)\n' "$1" "$clean_rc" >&2
       exit 1
     fi
-    printf 'control summary-drifts: caught: Agrees violated, clean run completed\n'
+    if [[ $1 == summary-drifts ]]; then
+      printf 'control summary-drifts: caught: Agrees violated, clean run completed\n'
+    else
+      printf 'control summary-clean: %d Agrees samples completed from %s\n' "$samples" "$seed"
+    fi
     ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac

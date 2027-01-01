@@ -265,7 +265,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
 	}
 	if slices.Contains(model.Stages, "typecheck") {
-		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth) }); err != nil {
+		if err := s.stage("typecheck", func() error { return s.typecheck(ctx, m, depth, model.Leg.Part) }); err != nil {
 			return err
 		}
 	}

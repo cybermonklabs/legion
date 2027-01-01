@@ -149,7 +149,15 @@ module protocol {
 
   action stepOnce = any { progress, fault }
 
-  action stepWeighted = any { progress, progress, progress, progress, progress, progress, progress, faultWeighted }
+  // Give calls time to run and reconcile before Stop closes their admission.
+  action sessionProgress = any { gatewayStep, driverStep, executorStep, expireOrphan }
+  action stopProgress = any { stopStep, reaperStep, modelStep, launchStep }
+  action progressWeighted =
+    nondet slot = 0.to(15).oneOf()
+    if (slot == 0 or (stopPending and slot < 8)) stopProgress
+    else if (slot < 8 and unfinishedStarted.exists(c => records.get(c) == "starting")) driverStep
+    else sessionProgress
+  action stepWeighted = any { progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, faultWeighted }
 
 
   val NoLostInput = DELIVERIES.forall(u => inputs.get(u) <= 1 and (acked.contains(u) implies inputs.get(u) == 1)) and

@@ -10,12 +10,12 @@ Each transition module imports `protocol_state` and exports it again, because Qu
 
 [`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance the inductive, scripted, simulated and TLC checks read (the liveness model sets its own smaller bounds): 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
 [`agentsession_ind.qnt`](agentsession_ind.qnt) holds module `agentsessionInd`, the inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. It has its own file so that compiling it reads only the protocol and the bounds, not the scripted runs.
-[`agentsession.qnt`](agentsession.qnt) holds the other three modules:
+[`agentsession_sim.qnt`](agentsession_sim.qnt) holds module `agentsessionSim`, which samples the protocol with `stepWeighted` for witnesses, holds, and planted faults.
+[`agentsession.qnt`](agentsession.qnt) holds the log model and the exhaustive model.
 
 | Module | What reads it |
 | --- | --- |
 | `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and `TestSimulation`'s replay (`packages/daemon/internal/agentsession/sim`). It keeps the session's log (`log`) and the tool starts (`startList`) as history no guard reads. |
-| `agentsessionSim` | Sampled runs: `init` and `protocol`'s `stepWeighted`, the 9 holds and the 8 witnesses. |
 | `agentsessionTlc` | TLC: `protocol`'s `stepOnce`, the holds, the witnesses and `ViewSym`, which counts a state and its swap of `d1` and `d2` as one. |
 
 Each instance module imports `protocol` as `P` and declares again each property and witness it checks (`val NoLostInput = P::NoLostInput`): the manifest validator reads the main module's own text, and a TLA+ transpile drops an imported module's definitions that the main module does not use.
@@ -219,13 +219,16 @@ So when every planned call has its result the checkpoint covers the whole log; o
 action fault = any { gwCrash, driverFault, exCrash, runCrash, machineLost, toolwrapFault }
 action faultWeighted = any { gwCrash, driverFault, exCrash, exCrash, runCrash, machineLost, toolwrapFault }
 action stepOnce = any { progress, fault }
-action stepWeighted = any { progress, progress, progress, progress, progress, progress, progress, faultWeighted }
+action stepWeighted = any { progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, faultWeighted }
 ```
 
 `stepOnce` is the step Apalache and TLC read: each branch once.
-`stepWeighted` is the step of sampled runs, with these weights: `progress` seven times, so a run takes a fault on about one step in eight and reaches the long recovery paths before both leases are spent; `exCrash` twice, and the toolwrap faults beside the crashes, so that an executor crash lands inside a `Run`'s release window and its orphan `toolwrap` stays starting long enough for a new driver to reconcile it.
-A branch listed twice is the same branch, so the two steps have the same transitions.
-[`steps-agree.sh`](steps-agree.sh) holds the four lists to that, and the `//tests/models:agentsession_steps` target runs it: it exits 1 naming a branch that one list has and another lacks, and 2 when a list is not one line of action names or is empty, so that a list it cannot read never passes.
+`stepWeighted` lists progress seven times and the weighted fault group once.
+Each progress choice draws one of 16 slots. Stop, reaper, model and launch work share slot 0 before a Stop and eight slots while one is pending.
+While a committed start still has a starting record, the driver gets extra chances to take over the lease and reconcile before the tool releases or its wrapper exits.
+The full session group is always available through at least one slot.
+The fault group lists `exCrash` twice so a crash can land inside a Run's release window and leave a still-starting toolwrap for a new driver to reconcile.
+[`steps-agree.sh`](steps-agree.sh) checks that both steps offer the same progress and fault actions and that the log model uses the same progress weights.
 Keep each list on one line.
 
 ## Turn liveness
@@ -300,8 +303,42 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks seven witnesses and 10 holds and searches for the 10 search faults. The eighth witness, `attachedWhileStarting`, is required by `heldToolwrapNeverStartsTest`: driver 2 acquires the lease, then reconciles driver 1's still-starting call. The test checks that acquiring alone does not satisfy the witness and that reconciling does, in both the protocol and log models. Random sampling is not required to find this rare state in CI.
-At the `deep` depth: the same, with all eight witnesses sampled, an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
+At `ci`, the scripted parts typecheck the log model, run its scripted scenarios, and check their patches.
+Separate Bazel targets typecheck the inductive and simulation roots within the same 59-second deadline.
+The inductive parts prove the inductive holds.
+The simulator checks the holds and witnesses across 12,000 samples and searches the ten sampled fault patches separately.
+`heldToolwrapNeverStartsTest` checks the deep-only `attachedWhileStarting` witness in the scripted suite by making the second driver reconcile a still-starting call.
+
+At `deep`, sampling includes `attachedWhileStarting`.
+It also checks `Agrees` and `summary-drifts` in `agentsession`, checks each fault of an inductive hold with the inductive checker, and searches with TLC in `agentsessionTlc` for witnesses and unresolved sampled faults.
+
+These CI fault parts start at the catching sample of the full base-seed search.
+They keep the base search's sample and step limits.
+
+| Fault | Sample from seed `0x51a7` | Reproducer seed |
+| --- | ---: | --- |
+| `start-without-fenced-write` | 201 | `0x13dd76` |
+| `reconcile-during-run` | 849 | `0x56cbf6` |
+| `reconcile-starting-as-missing` | 2,690 | `0x114581d` |
+
+Apply the fault's patch in a private checkout and set `property` to its `violates` name in the manifest.
+Run the command from `tests/models/agentsession`. Quint reports the catching sample in the observation count for `true` and prints its seed on the `Use --seed` line.
+
+```sh
+quint run agentsession_sim.qnt --main=agentsessionSim --backend=rust --n-threads=1 \
+  --seed=0x51a7 --max-samples=10000 --max-steps=40 --invariant="$property" --witnesses true
+```
+
+The clean `Agrees` control runs four consecutive parts of the 100-sample search at `0x51a7` with a 60-step limit.
+Each part runs 25 samples. Its seed is the starting seed Quint reports for its first sample in the full search.
+The first part also checks the patched counterexample at the original seed.
+
+| First sample | Starting seed |
+| ---: | --- |
+| 1 | `0x51a7` |
+| 26 | `0x5317c` |
+| 51 | `0x9d242` |
+| 76 | `0xe55e7` |
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
@@ -409,9 +446,12 @@ Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
 quint typecheck tests/models/agentsession/agentsession_ind.qnt
-quint test tests/models/agentsession/agentsession.qnt --main agentsession
+quint typecheck tests/models/agentsession/agentsession_sim.qnt
+quint test tests/models/agentsession/agentsession.qnt --main=agentsession \
+  --backend=typescript --seed=0x51a7 --max-samples=10000
 bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt \
-  tests/models/agentsession/agentsession_ind.qnt tests/models/manifest.json
+  tests/models/agentsession/agentsession_ind.qnt tests/models/manifest.json \
+  tests/models/agentsession/agentsession.qnt
 bash tests/models/agentsession/proof-controls-applies.sh
 ```
 
@@ -434,10 +474,13 @@ quint verify tests/models/agentsession/agentsession_ind.qnt --main agentsessionI
 The witness pair, and `Agrees` over sampled runs:
 
 ```sh
-W='duplicateAcknowledged staleDriverActive attachedAfterReconcile mayHaveRunMarked checkpointCoversCall cancelKilledRunning attachedWhileStarting notStartedReported'
-quint run tests/models/agentsession/agentsession.qnt --main agentsessionSim --max-samples 10000 --max-steps 40 --seed 0x51a7 --witnesses $W
-quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --witnesses $W
-quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
+W='duplicateAcknowledged staleDriverActive attachedAfterReconcile mayHaveRunMarked checkpointCoversCall cancelKilledRunning attachedWhileStarting notStartedReported launchRightOpen drainChallenged'
+quint run tests/models/agentsession/agentsession_sim.qnt --main=agentsessionSim \
+  --backend=rust --n-threads=1 --max-samples=10000 --max-steps=40 --seed=0x51a7 --witnesses $W
+quint run tests/models/agentsession/agentsession.qnt --main=agentsession \
+  --backend=rust --n-threads=1 --max-samples=10000 --max-steps=40 --seed=0x51a7 --witnesses $W
+quint run tests/models/agentsession/agentsession.qnt --main=agentsession \
+  --backend=rust --n-threads=1 --max-samples=10000 --max-steps=40 --seed=0x51a7 --invariant=Agrees
 ```
 
 For a full `deep` run on a build worker, supply the [declared model tools](../README.md#tools), then run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.

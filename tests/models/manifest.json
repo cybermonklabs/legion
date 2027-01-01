@@ -218,6 +218,7 @@
       "quint": {
         "main": "agentsession.qnt",
         "module": "agentsession",
+        "test_backend": "typescript",
         "tests": ["agentsession.qnt"]
       },
       "properties": [
@@ -402,7 +403,10 @@
           "name": "replacement-reaper-counts",
           "patch": "tests/models/agentsession/faults/replacement-reaper-counts.patch",
           "violates": "NoLiveProcessAtStopComplete",
-          "tests": ["replacementReaperCannotCoverLostGenerationTest"]
+          "tests": [
+            "replacementReaperCannotCoverLostGenerationTest",
+            "oldReportCannotCoverSecondCycleTest"
+          ]
         },
         {
           "name": "cgroup-report-after-settle",
@@ -459,7 +463,8 @@
             "samples": 10000,
             "sharded_samples": 12000,
             "steps": 40,
-            "trace_module": "agentsessionSim"
+            "main": "agentsession_sim.qnt",
+            "module": "agentsessionSim"
           },
           "inductive": {
             "main": "agentsession_ind.qnt",
@@ -470,7 +475,66 @@
             "faults": false
           },
           "legs": [
-            { "name": "scripted", "part": "scripted" },
+            {
+              "name": "scripted",
+              "part": "scripted",
+              "members": ["end-after-first-result", "extra-model-call"]
+            },
+            {
+              "name": "scripted-2",
+              "part": "scripted",
+              "members": ["start-despite-refused-write", "start-without-log-refusals"]
+            },
+            {
+              "name": "scripted-3",
+              "part": "scripted",
+              "members": ["fork-without-ticket", "claim-after-seal"]
+            },
+            {
+              "name": "scripted-4",
+              "part": "scripted",
+              "members": ["second-claim-allowed", "drain-with-open-right"]
+            },
+            {
+              "name": "scripted-5",
+              "part": "scripted",
+              "members": ["empty-without-challenge", "turn-from-input-after-stop"]
+            },
+            {
+              "name": "scripted-6",
+              "part": "scripted",
+              "members": ["stopped-turn-calls-model", "refusal-forgotten"]
+            },
+            {
+              "name": "scripted-7",
+              "part": "scripted",
+              "members": ["result-counts-as-evidence", "complete-without-evidence"]
+            },
+            {
+              "name": "scripted-8",
+              "part": "scripted",
+              "members": ["stale-report-counts", "replacement-reaper-counts"]
+            },
+            {
+              "name": "scripted-9",
+              "part": "scripted",
+              "members": ["cgroup-report-after-settle", "fence-leaves-open-calls"]
+            },
+            {
+              "name": "scripted-10",
+              "part": "scripted",
+              "members": ["gate-omits-exit-evidence", "cgroup-report-while-alive"]
+            },
+            {
+              "name": "scripted-11",
+              "part": "scripted",
+              "members": ["start-in-retired-instance", "serial-stop-requests"]
+            },
+            {
+              "name": "scripted-12",
+              "part": "scripted",
+              "members": ["run-crash-admits-during-stop"]
+            },
             { "name": "inductive-init", "part": "inductive", "obligation": "init" },
             { "name": "inductive-false-init", "part": "inductive", "obligation": "false-init" },
             {
@@ -544,21 +608,9 @@
                 "NoStartAfterCancel"
               ]
             },
-            {
-              "name": "witness-one",
-              "part": "witness",
-              "members": ["duplicateAcknowledged"]
-            },
-            {
-              "name": "witness-two",
-              "part": "witness",
-              "members": ["staleDriverActive", "attachedAfterReconcile"]
-            },
-            {
-              "name": "witness-three",
-              "part": "witness",
-              "members": ["mayHaveRunMarked", "checkpointCoversCall"]
-            },
+            { "name": "witness-one", "part": "witness", "members": ["duplicateAcknowledged"] },
+            { "name": "witness-two", "part": "witness", "members": ["staleDriverActive"] },
+            { "name": "witness-three", "part": "witness", "members": ["mayHaveRunMarked"] },
             { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
             {
               "name": "witness-five",
@@ -566,33 +618,148 @@
               "members": ["notStartedReported", "launchRightOpen", "drainChallenged"]
             },
             { "name": "witness-six", "part": "witness" },
+            { "name": "witness-7", "part": "witness" },
+            { "name": "witness-8", "part": "witness" },
+            { "name": "witness-9", "part": "witness" },
+            { "name": "witness-10", "part": "witness" },
+            { "name": "witness-11", "part": "witness" },
+            { "name": "witness-12", "part": "witness", "members": ["attachedAfterReconcile"] },
+            { "name": "witness-13", "part": "witness" },
+            { "name": "witness-14", "part": "witness" },
+            { "name": "witness-15", "part": "witness" },
+            { "name": "witness-16", "part": "witness", "members": ["checkpointCoversCall"] },
+            { "name": "witness-17", "part": "witness" },
+            { "name": "witness-18", "part": "witness" },
+            { "name": "witness-19", "part": "witness" },
+            { "name": "witness-20", "part": "witness" },
+            { "name": "witness-21", "part": "witness" },
+            { "name": "witness-22", "part": "witness" },
+            { "name": "witness-23", "part": "witness" },
+            { "name": "witness-24", "part": "witness" },
+            { "name": "witness-25", "part": "witness" },
+            { "name": "witness-26", "part": "witness" },
+            { "name": "witness-27", "part": "witness" },
+            { "name": "witness-28", "part": "witness" },
+            { "name": "witness-29", "part": "witness" },
+            { "name": "witness-30", "part": "witness" },
+            { "name": "witness-31", "part": "witness" },
+            { "name": "witness-32", "part": "witness" },
+            { "name": "witness-33", "part": "witness" },
+            { "name": "witness-34", "part": "witness" },
+            { "name": "witness-35", "part": "witness" },
+            { "name": "witness-36", "part": "witness" },
+            { "name": "witness-37", "part": "witness" },
+            { "name": "witness-38", "part": "witness" },
+            { "name": "witness-39", "part": "witness" },
+            { "name": "witness-40", "part": "witness" },
+            { "name": "witness-41", "part": "witness" },
+            { "name": "witness-42", "part": "witness" },
+            { "name": "witness-43", "part": "witness" },
+            { "name": "witness-44", "part": "witness" },
+            { "name": "witness-45", "part": "witness" },
+            { "name": "witness-46", "part": "witness" },
+            { "name": "witness-47", "part": "witness" },
+            { "name": "witness-48", "part": "witness" },
+            { "name": "witness-49", "part": "witness" },
+            { "name": "witness-50", "part": "witness" },
+            { "name": "witness-51", "part": "witness" },
+            { "name": "witness-52", "part": "witness" },
+            { "name": "witness-53", "part": "witness" },
+            { "name": "witness-54", "part": "witness" },
+            { "name": "witness-55", "part": "witness" },
+            { "name": "witness-56", "part": "witness" },
+            { "name": "witness-57", "part": "witness" },
+            { "name": "witness-58", "part": "witness" },
+            { "name": "witness-59", "part": "witness" },
+            { "name": "witness-60", "part": "witness" },
+            { "name": "witness-61", "part": "witness" },
+            { "name": "witness-62", "part": "witness" },
+            { "name": "witness-63", "part": "witness" },
+            { "name": "witness-64", "part": "witness" },
+            { "name": "witness-65", "part": "witness" },
+            { "name": "witness-66", "part": "witness" },
+            { "name": "witness-67", "part": "witness" },
+            { "name": "witness-68", "part": "witness" },
+            { "name": "witness-69", "part": "witness" },
+            { "name": "witness-70", "part": "witness" },
+            { "name": "witness-71", "part": "witness" },
+            { "name": "witness-72", "part": "witness" },
+            { "name": "witness-73", "part": "witness" },
+            { "name": "witness-74", "part": "witness" },
+            { "name": "witness-75", "part": "witness" },
+            { "name": "witness-76", "part": "witness" },
+            { "name": "witness-77", "part": "witness" },
+            { "name": "witness-78", "part": "witness" },
+            { "name": "witness-79", "part": "witness" },
+            { "name": "witness-80", "part": "witness" },
+            { "name": "witness-81", "part": "witness" },
+            { "name": "witness-82", "part": "witness" },
+            { "name": "witness-83", "part": "witness" },
+            { "name": "witness-84", "part": "witness" },
+            { "name": "witness-85", "part": "witness" },
+            { "name": "witness-86", "part": "witness" },
+            { "name": "witness-87", "part": "witness" },
+            { "name": "witness-88", "part": "witness" },
+            { "name": "witness-89", "part": "witness" },
+            { "name": "witness-90", "part": "witness" },
+            { "name": "witness-91", "part": "witness" },
+            { "name": "witness-92", "part": "witness" },
+            { "name": "witness-93", "part": "witness" },
+            { "name": "witness-94", "part": "witness" },
+            { "name": "witness-95", "part": "witness" },
+            { "name": "witness-96", "part": "witness" },
             {
               "name": "fault-fence",
               "part": "faults",
-              "members": ["start-without-fenced-write", "reconcile-during-run", "reply-unfenced"]
+              "members": ["reply-unfenced"]
+            },
+            {
+              "name": "fault-fence-stale-write",
+              "part": "faults",
+              "members": ["start-without-fenced-write"],
+              "seed": "0x13dd76"
+            },
+            {
+              "name": "fault-reconcile-during-run",
+              "part": "faults",
+              "members": ["reconcile-during-run"],
+              "seed": "0x56cbf6"
             },
             {
               "name": "fault-log",
               "part": "faults",
-              "members": [
-                "ack-before-commit",
-                "checkpoint-splits-pair",
-                "mark-may-have-run-after-result"
-              ]
+              "members": ["ack-before-commit"]
+            },
+            {
+              "name": "fault-checkpoint-splits-pair",
+              "part": "faults",
+              "members": ["checkpoint-splits-pair"]
+            },
+            {
+              "name": "fault-mark-may-have-run-after-result",
+              "part": "faults",
+              "members": ["mark-may-have-run-after-result"]
             },
             {
               "name": "fault-cancel",
               "part": "faults",
-              "members": [
-                "start-after-cancel",
-                "kill-running-as-not-started",
-                "mark-may-have-run-with-record"
-              ]
+              "members": ["start-after-cancel"]
+            },
+            {
+              "name": "fault-kill-running-as-not-started",
+              "part": "faults",
+              "members": ["kill-running-as-not-started"]
+            },
+            {
+              "name": "fault-mark-may-have-run-with-record",
+              "part": "faults",
+              "members": ["mark-may-have-run-with-record"]
             },
             {
               "name": "fault-starting",
               "part": "faults",
-              "members": ["reconcile-starting-as-missing"]
+              "members": ["reconcile-starting-as-missing"],
+              "seed": "0x114581d"
             }
           ]
         },
@@ -600,6 +767,7 @@
           "simulate": {
             "samples": 10000,
             "steps": 60,
+            "trace_main": "agentsession_sim.qnt",
             "trace_module": "agentsessionSim",
             "timeout": "20m"
           },

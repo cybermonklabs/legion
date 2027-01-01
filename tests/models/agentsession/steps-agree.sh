@@ -3,9 +3,9 @@ set -euo pipefail
 file=${1:?usage: steps-agree.sh <protocol.qnt>}
 
 branches() {
-  local line b
-  line=$(grep -E "^[[:space:]]*action $1 = any \{.*\}[[:space:]]*$" "$file") || {
-    echo "steps-agree.sh: no one-line 'action $1 = any { ... }' in $file" >&2
+  local line b source=${2:-$file}
+  line=$(grep -E "^[[:space:]]*action $1 = any \{.*\}[[:space:]]*$" "$source") || {
+    echo "steps-agree.sh: no one-line 'action $1 = any { ... }' in $source" >&2
     return 2
   }
   line=${line#*\{}
@@ -21,7 +21,7 @@ branches() {
 
 read_list() {
   local list
-  list=$(branches "$1") || exit 2
+  list=$(branches "$@") || exit 2
   [ -n "$list" ] || {
     echo "steps-agree.sh: $1 lists no branch" >&2
     exit 2
@@ -37,13 +37,68 @@ same_set() {
   fi
 }
 
+progress_weights() {
+  awk '
+    found && !/^    / { exit }
+    found { print }
+    /^  action progressWeighted =$/ { found = 1 }
+  ' "$1" | sed 's/P:://g'
+}
+
+check_progress_weights() {
+  local -a choice
+  local slots='^    nondet slot = 0\.to\(([1-9][0-9]*)\)\.oneOf\(\)$'
+  local stop='^    if \(slot == 0 or \(stopPending and slot < ([1-9][0-9]*)\)\) stopProgress$'
+  local recovery='^    else if \(slot < ([1-9][0-9]*) and unfinishedStarted\.exists\(c => records\.get\(c\) == "starting"\)\) driverStep$'
+  local last
+  mapfile -t choice <<<"$1"
+  [[ ${#choice[@]} == 4 && ${choice[0]} =~ $slots ]] || return 1
+  last=${BASH_REMATCH[1]}
+  [[ ${choice[1]} =~ $stop && ${BASH_REMATCH[1]} -le $last ]] || return 1
+  [[ ${choice[2]} =~ $recovery && ${BASH_REMATCH[1]} -le $last ]] || return 1
+  [[ ${choice[3]} == '    else sessionProgress' ]]
+}
+
 fault=$(read_list fault) || exit 2
 weighted=$(read_list faultWeighted) || exit 2
 once=$(read_list stepOnce) || exit 2
 sampled=$(read_list stepWeighted) || exit 2
 same_set "fault and faultWeighted" "$fault" "$weighted"
 same_set "stepOnce and {progress, fault}" "$once" $'progress\nfault'
-same_set "stepWeighted and {progress, faultWeighted}" "$sampled" $'progress\nfaultWeighted'
+same_set "stepWeighted and {progressWeighted, faultWeighted}" "$sampled" $'progressWeighted\nfaultWeighted'
+weights=$(progress_weights "$file")
+if ! check_progress_weights "$weights"; then
+  echo 'steps-agree.sh: progressWeighted must always offer both progress groups' >&2
+  exit 1
+fi
+session_progress=$(read_list sessionProgress) || exit 2
+stop_progress=$(read_list stopProgress) || exit 2
+progress=$(read_list progress) || exit 2
+same_set "sampled progress and progress" "$session_progress"$'\n'"$stop_progress" "$progress"
+if ! grep -Fxq driverStep <<<"$session_progress"; then
+  echo 'steps-agree.sh: the extra driver choice must belong to sessionProgress' >&2
+  exit 1
+fi
+
+if (( $# >= 4 )); then
+  for group in sessionProgress stopProgress; do
+    protocol=$(read_list "$group") || exit 2
+    oracle=$(read_list "$group" "$4") || exit 2
+    if [[ $protocol != "$oracle" ]]; then
+      printf 'steps-agree.sh: protocol and log model weight %s differently\n' "$group" >&2
+      exit 1
+    fi
+  done
+  if [[ $weights != "$(progress_weights "$4")" ]]; then
+    echo 'steps-agree.sh: protocol and log model weight progressWeighted differently' >&2
+    exit 1
+  fi
+  oracle=$(read_list step "$4") || exit 2
+  if [[ $sampled != "$(sed 's/^fault$/faultWeighted/' <<<"$oracle")" ]]; then
+    echo 'steps-agree.sh: protocol and log model weight their steps differently' >&2
+    exit 1
+  fi
+fi
 echo "steps-agree.sh: stepOnce and stepWeighted take the same branches"
 
 if (( $# != 1 )); then

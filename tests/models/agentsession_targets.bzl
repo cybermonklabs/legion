@@ -4,7 +4,7 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _AGENTSESSION_PARTS = {
-    "scripted": ["cpu:16", "exclusive-if-local"],
+    "scripted": ["cpu:4"],
     "inductive-init": ["cpu:2"],
     "inductive-false-init": ["cpu:2"],
     "inductive-gateway": ["cpu:2"],
@@ -23,10 +23,22 @@ _AGENTSESSION_PARTS = {
     "witness-four": ["cpu:2"],
     "witness-five": ["cpu:2"],
     "witness-six": ["cpu:2"],
-    "fault-fence": ["cpu:3"],
-    "fault-log": ["cpu:3"],
-    "fault-cancel": ["cpu:3"],
+    "fault-fence": ["cpu:2"],
+    "fault-fence-stale-write": ["cpu:2"],
+    "fault-reconcile-during-run": ["cpu:2"],
+    "fault-log": ["cpu:2"],
+    "fault-checkpoint-splits-pair": ["cpu:2"],
+    "fault-mark-may-have-run-after-result": ["cpu:2"],
+    "fault-cancel": ["cpu:2"],
+    "fault-kill-running-as-not-started": ["cpu:2"],
+    "fault-mark-may-have-run-with-record": ["cpu:2"],
     "fault-starting": ["cpu:2"],
+} | {
+    "scripted-%d" % part: ["cpu:4"]
+    for part in range(2, 13)
+} | {
+    "witness-%d" % part: ["cpu:2"]
+    for part in range(7, 97)
 }
 
 _CONTROL_SCRIPT = "agentsession/control-run.sh"
@@ -79,29 +91,50 @@ def agentsession_targets(catalog_reads):
             tools = ["git", "go", "jq", "model_tools", "source_tree"],
         )
 
-    with_tools_test(
-        name = "control_agentsession_summary_drifts",
-        size = "small",
-        args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "summary-drifts"],
-        data = [
-            _CONTROL_SCRIPT,
-            "agentsession/agentsession.qnt",
-            "agentsession/bounds.qnt",
-            "agentsession/faults/summary-drifts.patch",
-            "agentsession/protocol.qnt",
-            "agentsession/protocol_state.qnt",
-            "agentsession/protocol_stop.qnt",
-            "agentsession/protocol_reaper.qnt",
-            "agentsession/protocol_gateway.qnt",
-            "agentsession/protocol_driver.qnt",
-            "agentsession/protocol_executor.qnt",
-            "//:bazel_pins",
-        ],
-        deadline = 60,
-        tags = ["block-network"],
-        test = "//bazel/sh:checkout.sh",
-        tools = ["git", "quint", "source_tree"],
-    )
+    for part, model in [
+        ("inductive", "agentsession_ind.qnt"),
+        ("simulation", "agentsession_sim.qnt"),
+    ]:
+        with_tools_test(
+            name = "formal_model_agentsession_typecheck_" + part,
+            size = "small",
+            args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "typecheck", model],
+            data = [_CONTROL_SCRIPT, "//:bazel_pins"] + native.glob(["agentsession/*.qnt"]),
+            deadline = 59,
+            tags = ["block-network", "cpu:2"],
+            test = "//bazel/sh:checkout.sh",
+            tools = ["jq", "quint", "source_tree"],
+        )
+
+    for suffix, control_args in [
+        ("", ["summary-drifts"]),
+        ("_two", ["summary-clean", "0x5317c"]),
+        ("_three", ["summary-clean", "0x9d242"]),
+        ("_four", ["summary-clean", "0xe55e7"]),
+    ]:
+        with_tools_test(
+            name = "control_agentsession_summary_drifts" + suffix,
+            size = "small",
+            args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT] + control_args,
+            data = [
+                _CONTROL_SCRIPT,
+                "agentsession/agentsession.qnt",
+                "agentsession/bounds.qnt",
+                "agentsession/faults/summary-drifts.patch",
+                "agentsession/protocol.qnt",
+                "agentsession/protocol_state.qnt",
+                "agentsession/protocol_stop.qnt",
+                "agentsession/protocol_reaper.qnt",
+                "agentsession/protocol_gateway.qnt",
+                "agentsession/protocol_driver.qnt",
+                "agentsession/protocol_executor.qnt",
+                "//:bazel_pins",
+            ],
+            deadline = 59,
+            tags = ["block-network", "cpu:2"],
+            test = "//bazel/sh:checkout.sh",
+            tools = ["git", "quint", "source_tree"],
+        )
 
     with_tools_test(
         name = "formal_model_agentsession_liveness",
@@ -139,8 +172,10 @@ def agentsession_targets(catalog_reads):
             "$(rootpath agentsession/protocol.qnt)",
             "$(rootpath agentsession/agentsession_ind.qnt)",
             "$(rootpath manifest.json)",
+            "$(rootpath agentsession/agentsession.qnt)",
         ],
         data = [
+            "agentsession/agentsession.qnt",
             "agentsession/agentsession_ind.qnt",
             "agentsession/protocol.qnt",
             "manifest.json",

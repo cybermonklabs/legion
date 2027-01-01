@@ -324,6 +324,27 @@ func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
 	f.refused("depths.ci.legs", "sample shard seed would overflow uint64")
 }
 
+func TestFaultPartMayResumeOneCounterexampleSeed(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	legs[5]["seed"] = "0x8877"
+	m := f.load().Models()[0]
+	ci := m.Depths["ci"]
+	leg, _ := ci.Leg("controls")
+	if leg.Seed != "0x8877" || ci.Simulate.Seed != "0" {
+		t.Fatalf("fault seed = %q, simulation seed = %q", leg.Seed, ci.Simulate.Seed)
+	}
+	legs[5]["members"] = []string{"proved-fault", "another"}
+	f.refused("depths.ci.legs[5].seed", "requires exactly one fault")
+	legs[5]["members"] = []string{"proved-fault"}
+	legs[5]["seed"] = "18446744073709551616"
+	f.refused("depths.ci.legs[5].seed", "expected an unsigned 64-bit integer string")
+	legs[5]["seed"] = "0x88_77"
+	f.refused("depths.ci.legs[5].seed", "expected an unsigned 64-bit integer string")
+	delete(legs[5], "seed")
+	legs[2]["seed"] = "0x8877"
+	f.refused("depths.ci.legs[2].seed", "only a fault part can name a reproducer seed")
+}
+
 func TestCIPartsDivideInterleavedSamples(t *testing.T) {
 	f, parts := ciPartFixture(t)
 	legs := f.load().Models()[0].Depths["ci"].Legs

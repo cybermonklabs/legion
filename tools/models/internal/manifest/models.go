@@ -184,6 +184,29 @@ type Depth struct {
 	Legs                 []Leg
 }
 
+// QuintTypecheckFiles returns the unique roots validated by a Quint typecheck stage.
+func (d Depth) QuintTypecheckFiles(main string) []string {
+	files := []string{filepath.Clean(main)}
+	add := func(main string) {
+		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	for _, stage := range []*Search{d.Simulate, d.Exhaustive} {
+		if stage != nil {
+			add(stage.Main)
+			add(stage.TraceMain)
+		}
+	}
+	if d.Inductive != nil {
+		add(d.Inductive.Main)
+	}
+	if d.Faults != nil {
+		add(d.Faults.Main)
+	}
+	return files
+}
+
 // Part names one kind of independently required check in a partitioned CI depth.
 type Part string
 
@@ -320,11 +343,11 @@ func (d Depth) Leg(name string) (Leg, bool) {
 }
 
 type Search struct {
-	Main, Module, TraceModule, TemporalModule, Seed, Heap string
-	Samples, Steps, Workers                               json.Number
-	SimulateTimeout                                       time.Duration
-	Timeouts                                              map[string]string
-	View                                                  string
+	Main, Module, TraceMain, TraceModule, TemporalModule, Seed, Heap string
+	Samples, Steps, Workers                                          json.Number
+	SimulateTimeout                                                  time.Duration
+	Timeouts                                                         map[string]string
+	View                                                             string
 }
 
 // The inductive stage's bounds where the manifest omits them.
@@ -418,7 +441,7 @@ func runnerDepth(o object) Depth {
 			return nil
 		}
 		s := o.obj(stage)
-		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
+		bounds := &Search{Main: s.text("main"), Module: s.text("module"), TraceMain: s.text("trace_main"), TraceModule: s.text("trace_module"), TemporalModule: s.text("temporal_module"),
 			Seed: s.text("seed"), Heap: s.text("heap"), Samples: number(s, "samples"), Steps: number(s, "steps"), Workers: number(s, "workers")}
 		switch stage {
 		case "simulate":
@@ -445,7 +468,7 @@ func runnerDepth(o object) Depth {
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
-			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
+			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages"), Seed: l.text("seed")}
 			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
 			leg.Obligation, leg.Step = Obligation(l.text("obligation")), l.text("step")
 			if leg.Part != "" {

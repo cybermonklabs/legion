@@ -100,6 +100,43 @@ func TestInductiveModuleDeclares(t *testing.T) {
 	})
 }
 
+func TestSimulateTraceMainRoutesOnlyTraceChecks(t *testing.T) {
+	f := inductiveFixture(t)
+	f.write(fixtureDir+"/traces.qnt", "module traces {\n  val bothEntered = false\n  val proved = true\n}\n")
+	sim := f.depth("ci")["simulate"].(fields)
+	sim["trace_main"] = "traces.qnt"
+	f.refused("depths.ci.simulate.trace_main", "requires trace_module")
+	sim["trace_module"] = "traces"
+	sim["trace_main"] = "absent.qnt"
+	f.refused("depths.ci.simulate.trace_main", "file does not exist: absent.qnt")
+	sim["trace_main"] = "traces.qnt"
+	m := f.load().Models()[0]
+	for _, tc := range []struct {
+		property Property
+		entry    QuintEntry
+	}{
+		{Property{Kind: "hold"}, QuintEntry{Main: "fixture.qnt", Module: "fixture", ModuleField: "module"}},
+		{Property{Kind: "hold", Stage: "inductive"}, QuintEntry{Main: "traces.qnt", Module: "traces", ModuleField: "trace_module"}},
+		{Property{Kind: "witness"}, QuintEntry{Main: "traces.qnt", Module: "traces", ModuleField: "trace_module"}},
+	} {
+		if got := m.Depths["ci"].Simulate.Entry(m.Quint, "simulate", tc.property); got != tc.entry {
+			t.Errorf("simulation entry for %+v = %+v, want %+v", tc.property, got, tc.entry)
+		}
+	}
+}
+
+func TestWitnessPartsRequireHoldsInTheTraceModule(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	traceMain := fixtureDir + "/traces.qnt"
+	f.write(traceMain, "module traces {\n  val bothEntered = false\n  val proved = true\n}\n")
+	sim := f.depth("ci")["simulate"].(fields)
+	sim["trace_main"] = "traces.qnt"
+	sim["trace_module"] = "traces"
+	f.refused("depths.ci.simulate.trace_module", "missing definitions: mutex")
+	f.write(traceMain, "module traces {\n  val bothEntered = false\n  val proved = true\n  val mutex = true\n}\n")
+	f.valid(1)
+}
+
 func TestInductiveStage(t *testing.T) {
 	for _, tc := range []struct {
 		name, field, reason string

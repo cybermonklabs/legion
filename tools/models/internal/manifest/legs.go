@@ -285,7 +285,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	steps := make(set)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
-		leg, err := v.fields(item, where, "name part", "members obligation step")
+		leg, err := v.fields(item, where, "name part", "members obligation seed step")
 		if err != nil {
 			return err
 		}
@@ -295,6 +295,14 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		part := Part(leg.text("part"))
 		if !needed[part] {
 			return v.error(where+".part", "no CI checks for part "+string(part))
+		}
+		if leg.has("seed") {
+			if part != PartFaults {
+				return v.error(where+".seed", "only a fault part can name a reproducer seed")
+			}
+			if _, err := ParseSeed(leg.text("seed")); err != nil || !seedPattern.matches(leg.get("seed")) {
+				return v.error(where+".seed", "expected an unsigned 64-bit integer string")
+			}
 		}
 		count[part]++
 		if part == PartInductive {
@@ -342,6 +350,9 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 		if len(members) == 0 {
 			return v.error(where+".members", "expected a non-empty array")
+		}
+		if leg.has("seed") && len(members) != 1 {
+			return v.error(where+".seed", "requires exactly one fault")
 		}
 		for _, value := range members {
 			name, ok := value.(string)

@@ -149,17 +149,17 @@ module agentsession {
   def oReplyIdx(c: str): int =
     if (oPlanned(c)) lastIdx(log.slice(0, oPlannedIdx(c)), e => e.kind == "model_reply") else -1
 
-  // True when a checkpoint that covers seqs 1..k (log indexes 0..k-1) keeps each call, from the
-  // reply that made it to its result, on one side.
-  def oPairsKept(k: int): bool =
-    CALLS.forall(c => {
-      val p = oReplyIdx(c)
-      val r = oResultIdx(c)
-      (p >= 0 and p < k) implies (r >= 0 and r < k)
-    })
+  def oPairIndexes = CALLS.map(c => { reply: oReplyIdx(c), result: oResultIdx(c) })
 
-  // The exchange boundary a compaction covers to: the newest one that splits no pair.
-  def oBoundary: int = log.indices().map(i => i + 1).filter(k => oPairsKept(k)).fold(0, (m, k) => if (k > m) k else m)
+  pure def pairsKept(pairs: Set[{ reply: int, result: int }], k: int): bool =
+    pairs.forall(p => (p.reply >= 0 and p.reply < k) implies (p.result >= 0 and p.result < k))
+
+  def oPairsKept(k: int): bool = pairsKept(oPairIndexes, k)
+
+  // The newest log boundary that keeps the reply and result on the same side.
+  def oBoundary: int =
+    val pairs = oPairIndexes
+    log.indices().fold(0, (m, i) => if (i + 1 > m and pairsKept(pairs, i + 1)) i + 1 else m)
 
   // The newest checkpoint's covers, or 0.
   def oCovers: int = log.foldl(0, (n, e) => if (e.kind == "checkpoint") e.covers else n)
@@ -724,7 +724,13 @@ module agentsession {
     nondet metered = Bool.oneOf()
     nondet estimated = Bool.oneOf()
     any { sendModel(d, a), finishStoppedAttempt(d, a, usage, metered, estimated) }
-  action progress = any { gatewayStep, driverStep, executorStep, expireOrphan, stopStep, reaperStep, modelStep, launchStep }
+  action sessionProgress = any { gatewayStep, driverStep, executorStep, expireOrphan }
+  action stopProgress = any { stopStep, reaperStep, modelStep, launchStep }
+  action progressWeighted =
+    nondet slot = 0.to(15).oneOf()
+    if (slot == 0 or (P::stopPending and slot < 8)) stopProgress
+    else if (slot < 8 and P::unfinishedStarted.exists(c => P::records.get(c) == "starting")) driverStep
+    else sessionProgress
 
   action fault = any {
     gwCrash,
@@ -743,11 +749,10 @@ module agentsession {
     any { toolwrapGateClosed(c), toolwrapDie(c) },
   }
 
-  action step = any { progress, progress, progress, progress, progress, progress, progress, fault }
+  action step = any { progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, progressWeighted, fault }
 
-  // The steps ImplA9's replay can drive: the gateway, driver, executor, lease-expiry and fault
-  // actions, weighted as `step` weights them. Every transition here is also a transition of
-  // `step`, so a walk of it reaches only states `step` reaches.
+  // The replay drives the gateway, driver, executor, lease expiry and faults. It keeps the
+  // simulator's seven-to-one progress/fault weighting within that subset.
   action replayProgress = any { gatewayStep, driverStep, executorStep, expireOrphan }
   action replayStep = any { replayProgress, replayProgress, replayProgress, replayProgress, replayProgress, replayProgress, replayProgress, fault }
 
@@ -1517,7 +1522,8 @@ module agentsession {
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
-      .expect(P::twoCyclesOnOneExecutor and P::hasPhysical("c2") and not(P::exitEvidence) and P::NoLiveProcessAtStopComplete and Agrees)
+      .expect(P::twoCyclesOnOneExecutor and P::hasPhysical("c2") and not(P::exitEvidence) and P::NoLiveProcessAtStopComplete and
+        not(P::reportAccepted({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) })) and Agrees)
 
   run oldCgroupReceiptCannotCoverNewInstanceTest =
     init
@@ -1554,7 +1560,8 @@ module agentsession {
       // The receipt the first stop issued, at the log head retirement then stood on. The second
       // stop's instance is 2, so this one covers nothing.
       .then(deliverCgroupReportOne({ inc: 1, instance: 1, request: 1, cutoff: 11 }))
-      .expect(P::instance.get(1) == 2 and P::hasPhysical("c2") and not(P::exitEvidence) and P::NoLiveProcessAtStopComplete and Agrees)
+      .expect(P::instance.get(1) == 2 and P::hasPhysical("c2") and not(P::exitEvidence) and P::NoLiveProcessAtStopComplete and
+        P::cgroupAccepted == Set({ inc: 1, instance: 1, request: 1, cutoff: 11 }) and Agrees)
 
   run replacementReaperCannotCoverLostGenerationTest =
     init
@@ -2499,52 +2506,6 @@ module agentsession {
       .then(exCrashWith(false, Set()))
       .expect(P::physicalLive == Set() and P::EmptyAfterChallenge and P::NoLaunchAfterSeal and P::Holds)
       .then(reserveLaunch("c2").fail())
-}
-
-// The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
-// planted faults' searches. They need no log, which made the witness run cost 1.6 times as much.
-module agentsessionSim {
-  import bounds.* from "./bounds"
-  import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
-
-  action init = P::init
-  action step = P::stepWeighted
-
-  val NoLostInput = P::NoLostInput
-  val OneResultPerCall = P::OneResultPerCall
-  val NoSecondStart = P::NoSecondStart
-  val FencedWrites = P::FencedWrites
-  val CheckpointKeepsPairs = P::CheckpointKeepsPairs
-  val MayHaveRunOnlyWithoutRecord = P::MayHaveRunOnlyWithoutRecord
-  val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
-  val NoStartAfterCancel = P::NoStartAfterCancel
-  val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
-  val NoTurnFromInputAfterStop = P::NoTurnFromInputAfterStop
-  val NoLiveProcessAtStopComplete = P::NoLiveProcessAtStopComplete
-  val NoStartInRetiredInstance = P::NoStartInRetiredInstance
-  val NoUnticketedFork = P::NoUnticketedFork
-  val NoLaunchAfterSeal = P::NoLaunchAfterSeal
-  val NoUnchallengedDrain = P::NoUnchallengedDrain
-  val EmptyAfterChallenge = P::EmptyAfterChallenge
-  val FenceClosesOpenCalls = P::FenceClosesOpenCalls
-  val ChargesOnce = P::ChargesOnce
-  val EndsTurnAfterAllResults = P::EndsTurnAfterAllResults
-  val duplicateAcknowledged = P::duplicateAcknowledged
-  val staleDriverActive = P::staleDriverActive
-  val attachedAfterReconcile = P::attachedAfterReconcile
-  val mayHaveRunMarked = P::mayHaveRunMarked
-  val checkpointCoversCall = P::checkpointCoversCall
-  val cancelKilledRunning = P::cancelKilledRunning
-  val attachedWhileStarting = P::attachedWhileStarting
-  val launchRightOpen = P::launchRightOpen
-  val drainChallenged = P::drainChallenged
-  val notStartedReported = P::notStartedReported
-  val continuedAfterStop = P::continuedAfterStop
-  val stopCompletedAfterFence = P::stopCompletedAfterFence
-  val startedThenCancelledByStop = P::startedThenCancelledByStop
-  val refusedThenCompleted = P::refusedThenCompleted
-  val fenceClosedOpenCall = P::fenceClosedOpenCall
-  val twoCyclesOnOneExecutor = P::twoCyclesOnOneExecutor
 }
 
 // The module TLC searches, with each branch once. ViewSym counts a state and its swap of the two

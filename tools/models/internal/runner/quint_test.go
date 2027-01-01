@@ -31,7 +31,7 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	m.Quint.Tests = []string{script}
 	m.Leg = manifest.Leg{Part: manifest.PartScripted}
 	m.Stages = []string{"typecheck", "test"}
-	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Seed: "0x9518", Samples: "300"}}
+	m.Depths["ci"] = manifest.Depth{Simulate: &manifest.Search{Main: "sim.qnt", Seed: "0x9518", Samples: "300"}}
 	s.options.Jobs = 1
 	file(t, s.Root, filepath.Join(m.Dir, script), "module separate_checks { run sampleTest = true }\n")
 
@@ -70,6 +70,37 @@ func TestCIScriptedPartUsesSeparateTestFileAndBounds(t *testing.T) {
 	}
 	if got := rowsOf(s.results.Rows); !slices.Equal(got, []string{"typecheck PASS", "test PASS"}) {
 		t.Errorf("verdicts = %v, want passing typecheck and test", got)
+	}
+}
+
+func TestCIFaultPartResumesWithTheSameSearchBounds(t *testing.T) {
+	s, m := quintFixture(t)
+	m.Leg = manifest.Leg{Name: "mutant", Part: manifest.PartFaults, Seed: "0x8877"}
+	m.Stages = []string{"simulate"}
+	m.Depths["ci"] = manifest.Depth{
+		Simulate: &manifest.Search{Main: "sim.qnt", Module: "sim", Seed: "0x51a7", Samples: "10000", Steps: "40"},
+	}
+	m.Faults = []manifest.Fault{{Name: "unguarded", Patch: "model/guard.patch", Violates: "mutex"}}
+	file(t, s.Root, "model/sim.qnt", "module sim {\n  val mutex = true\n}\n")
+	file(t, s.Root, "model/guard.patch", "--- a/model/sim.qnt\n+++ b/model/sim.qnt\n@@ -1,3 +1,3 @@\n module sim {\n-  val mutex = true\n+  val mutex = false\n }\n")
+	s.options.Jobs = 1
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "git" {
+			return checker.Capture(ctx, c)
+		}
+		for _, arg := range []string{"run", "--seed=0x8877", "--max-samples=10000", "--max-steps=40", "--main", "sim", "--invariant=mutex", filepath.Join(c.Dir, "sim.qnt")} {
+			if !slices.Contains(c.Args, arg) {
+				t.Errorf("quint run missing %q: %v", arg, c.Args)
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(c.Dir, "sim.qnt")); err != nil || !strings.Contains(string(got), "val mutex = false") {
+			t.Errorf("simulation did not read the patched model: %s, %v", got, err)
+		}
+		return checker.Output{Code: 1, Text: "[violation] Found an issue (2ms).\n  ❌ mutex\n"}
+	}
+	s.model(t.Context(), m, nil)
+	if rows := s.results.Rows; len(rows) != 1 || rows[0].Fault != "unguarded" || rows[0].Seed != "0x8877" || s.results.ExitCode() != 0 {
+		t.Fatalf("fault results = %+v", rows)
 	}
 }
 

@@ -53,9 +53,11 @@ The validator refuses unknown fields.
 | `depths.ci.legs[].obligation` | Optional on an inductive part. Use one `init`, one `false-init` control, one or more `preserve` parts, and `implies` parts that together list every inductive hold exactly once. All use the same invariant, module and checker bounds as the full proof. The model defines `proofAssume` as the invariant. For `agentsession`, `//tests/models:agentsession_steps` fails unless the preservation selectors cover each branch of the proved step exactly once. A depth cannot combine a full proof with separate obligations. |
 | `depths.ci.legs[].step` | Required only on a `preserve` part. The name of the action this part takes from a state satisfying `proofAssume`. |
 | `depths.ci.legs[].members` | For `implies`, a nonempty list of holds to prove from the invariant. For `witness`, the witnesses this shard must reach; all witness shards evaluate all witnesses and every simulated `hold`, and each witness must be required in exactly one shard. For `faults`, a nonempty list of search patches of inductive holds, each assigned exactly once. For `scripted`, where more than one part runs the scripted tests, a nonempty list of their faults, each assigned exactly once. |
+| `depths.ci.legs[].seed` | Optional reproducer seed for a `faults` part with exactly one member. Use the seed Quint prints for a counterexample from the unmodified base-seed search with the same patch, sample limit, and step limit. |
 | `depths.deep.legs[].properties` | Optional partition of the deep properties. Either every leg lists its properties or none does. When they list properties, each deep property appears exactly once, and `simulate` and `exhaustive` may run in more than one leg. A leg checks only its own properties and their faults. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. At `ci`, optional `sharded_samples` is the number of samples that the depth's sample shards divide, in place of `samples`, which still bounds the scripted tests and the fault searches. Optional `timeout` bounds each simulator command with a positive Go duration, in place of the default of ten minutes; the depth's `limit` still binds the whole run. |
-| `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults, the searches of the faults of `inductive` holds, and the witness run's check of those holds. Other holds keep the stage's `module`. |
+| `depths.<depth>.simulate.trace_module` | Optional module for witnesses and non-temporal `violate` searches and their faults, the searches of the faults of `inductive` holds, and the witness run's check of those holds. Other holds keep the stage's `module`. |
+| `depths.<depth>.simulate.trace_main` | Optional file relative to `dir` that contains `trace_module`. When omitted, the module is in the effective simulation main file. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks, except a fault of an `inductive` hold, which keeps its patch; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
 | `depths.<depth>.exhaustive` | Quint exhaustive settings: positive TLC `workers`, JVM `heap` such as `2G`, and optional `main` and `module` overrides. TLC always runs with Java's throughput collector (`-XX:+UseParallelGC`). |
 | `depths.<depth>.exhaustive.temporal_module` | Optional module in the effective exhaustive main file for temporal properties and their faults. Other searches keep the stage's `module`. |
@@ -73,7 +75,9 @@ For a pinned `go` generator, `go run` names the generator's files, not a package
 For a depth with `part` legs, the `hold` legs divide the original sample budget among themselves, and the `witness` legs divide it again for the witness batch.
 The parts of each batch start at the configured seed plus their zero-based index times `2^40`, without wrapping; an uneven budget gives the first parts one extra sample each.
 Each part keeps the step bound and must complete its full share. Each witness part also checks the inductive holds on the Rust evaluator.
-The fault parts retain the original seed and sample and step bounds. A run without `--leg` still uses the unsplit depth, including its original seed.
+The fault parts retain the original sample and step bounds.
+A singleton fault part can use its configured reproducer seed.
+A run without `--leg` still uses the unsplit depth, including its original seed.
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
@@ -182,7 +186,7 @@ Without `--stage`, `run` selects every stage of each selected model.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
-| Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, and that depth's fault module file. |
+| Quint | `typecheck` | Types and effects of the main file and the configured simulation, trace, inductive, exhaustive, and fault-module files at the chosen depth. A partitioned CI `scripted` part typechecks the main file. |
 | Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
 | Quint | `inductive` | Proves each hold staged `inductive` in every reachable state with Apalache's inductive-invariant check, and checks that the check notices each of their planted faults. See [Quint search](#quint-search). |
 | Quint | `simulate` | Samples executions for invariants, expected violations, witnesses and the depth's fault module, using the pinned Rust evaluator. |
@@ -344,7 +348,7 @@ A fault with `tests` keeps its `test` row wherever `test` runs, and runs no sear
 The search stages search any other such fault as they search a fault of an unstaged hold, with two changes.
 Each search reads the hold's unpatched `inductive` row as its base, so a proof starts the searches, a failed or undecided proof gives each `NORESULT` with detail `unpatched property did not pass`, and a proof that could not run, without `MODELS_JAVA=1`, leaves each `NOTRUN` as it left the hold.
 A sampled catch ends the fault, so TLC searches it only after a sampled miss.
-Simulation searches it in `simulate.trace_module` where the depth sets one, else in `simulate.module`.
+Simulation searches it in `simulate.trace_module` and its effective main file when set, or in the default simulation entry otherwise.
 Where `inductive.faults` is true, every fault of an `inductive` hold, with `tests` or without, also gets an `inductive` row on its patched tree: `PASS` when the patched check fails in any phase, and `FAIL` with detail `the inductive check did not notice the fault` when it passes.
 These rows run in the `inductive` stage, one at a time, after its baseline and in manifest order.
 A fault is caught when each of its rows is caught, and its search and `inductive` rows start only once the hold's unpatched `inductive` row is decided.
