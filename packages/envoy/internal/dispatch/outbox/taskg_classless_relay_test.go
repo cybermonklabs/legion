@@ -34,8 +34,8 @@ import (
 )
 
 const (
-	taskGSendRefusal    = "{\"error\":\"controller delivery classification \\\"\\\" refused from source \\\"dispatch\\\" session \\\"\\\" event \\\"5b1bcf7d3ef8980be8cb01bfeeb9bfc4\\\" to \\\"notifications.agent.ses_dispatch_compatibility\\\"\",\"expected\":[\"controller_delivery\"]}\n"
-	taskGPublishRefusal = "{\"error\":\"controller delivery classification \\\"\\\" refused from source \\\"dispatch\\\" session \\\"\\\" event \\\"fbf32a7a1a246bb03d8fca4d56d41a71\\\" to \\\"notifications.role.current-writer-no-class\\\"\",\"expected\":[\"controller_delivery\"]}\n"
+	taskGSendRefusal    = "{\"code\":\"controller_delivery_class_required\",\"error\":\"controller delivery classification \\\"\\\" refused from source \\\"dispatch\\\" session \\\"\\\" event \\\"5b1bcf7d3ef8980be8cb01bfeeb9bfc4\\\" to \\\"notifications.agent.ses_dispatch_compatibility\\\"\",\"expected\":[\"controller_delivery\"]}\n"
+	taskGPublishRefusal = "{\"code\":\"controller_delivery_class_required\",\"error\":\"controller delivery classification \\\"\\\" refused from source \\\"dispatch\\\" session \\\"\\\" event \\\"fbf32a7a1a246bb03d8fca4d56d41a71\\\" to \\\"notifications.role.current-writer-no-class\\\"\",\"expected\":[\"controller_delivery\"]}\n"
 )
 
 var taskGReplayStatusFlag = flag.Int("taskg.replay_status", http.StatusServiceUnavailable, "the status the replay answers with; the control run gives 400")
