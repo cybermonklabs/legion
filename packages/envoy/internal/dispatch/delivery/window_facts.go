@@ -979,11 +979,14 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		with recursive subjects as (
 			select distinct issue_key as key from pull_request_heads
 			where lower(repo) = lower($1) and state = 'open' and issue_key is not null
-		), ` + refs.IssueRepoTerms + `
+		), ` + refs.IssueRepoTerms + `, hidden as (
+			select h.number from pull_request_heads h
+				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
-				or exists (select from issues i ` + refs.IssueRepoJoin + `
-					where i.key = h.issue_key and ` + hiddenCredit("h.repo", windowHeldID) + `),
+				or h.number in (select number from hidden),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null

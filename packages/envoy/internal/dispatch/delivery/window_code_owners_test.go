@@ -1677,6 +1677,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	ctx := t.Context()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
+	seedPublicWindowRead(t, ctx, r.pool, repo)
 	backlog := make([]int, 0, 20)
 	for n := 20; n < 40; n++ {
 		backlog = append(backlog, n)

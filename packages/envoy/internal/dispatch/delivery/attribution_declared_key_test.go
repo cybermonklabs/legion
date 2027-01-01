@@ -60,6 +60,14 @@ func seedWindowRepositoryRow(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
+// seedPublicWindowRead records a read of repo, spelled as the window runs for it, that found it
+// public before the test's first pass: that pass then turns no check public, so it owes no read of
+// every open pull request (hiddenCreditReadsOwed), which a test of another matter would count.
+func seedPublicWindowRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+	t.Helper()
+	seedWindowRepositoryRow(t, ctx, pool, repo, new(false))
+}
+
 // declaredKeyReplay has the shape of the pull request INFRA-6481's repro names, with placeholder
 // keys, repository and text: the title ends with the one key of its issue, the branch names that
 // key, the body names another issue of the same project once, in prose, and the commits name the
