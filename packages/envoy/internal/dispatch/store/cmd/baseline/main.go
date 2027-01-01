@@ -33,24 +33,25 @@
 // A baseline covers only files that every deployed database ran, because a file that one of them
 // still lacks can need an edit, and the baseline would keep the result of the older text. So the
 // source of a cut is the newest commit of main whose files all of them record, and a file that
-// merged late with a low number stays out of it until a release ran it. The proof of a new
-// baseline compares it with the texts of that commit, and does not see an edit that a covered file
-// got on main later. baseline cut writes the pins, cmd/baseline/history_pins.json, from the headers
-// of the baselines.
+// merged late with a low number stays out of it until a release ran it. The proof of a new baseline
+// compares it with the texts of that commit, and does not see an edit that a covered file got on
+// main later. So each later run on the branch names the covered files in which main changed a
+// statement after that commit, and a change that alters the schema or the rows of a new database
+// needs a new cut. baseline cut writes the pins, cmd/baseline/history_pins.json, from the headers of
+// the baselines.
 //
 // guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
-// writes each row policy, and each GRANT and REVOKE on an object in the database that a clean
-// server shows, with the exceptions below; the baseline repeats from the files what no dump holds,
-// such as the statements that make the roles dispatch_reader, dispatch_app and dispatch_row_limited
-// where the server has none, the one that lets the server's role act as dispatch_app, those that
-// revoke rights from the first two, the one of 20261224031500_role_statement_timeout that gives the
-// server's role its statement_timeout in the database, the one of
-// 20261230125920_one_process_maintenance that gives the database its
-// max_parallel_maintenance_workers (from the first cut that covers that file), and those of
-// 20261130131125_pull_request_texts that refuse a database whose encoding is not UTF8 or whose
-// collation folds ASCII letters in another way than C. An entry with afterRights runs after the
-// dumped rights; of the others, one that names a role runs before the baseline's first object, and
-// one that names none after the baseline's objects and before those rights.
+// writes each row policy, and each GRANT and REVOKE on an object in the database that a clean server
+// shows, with the exceptions below; the baseline repeats from the files what no dump holds, such as
+// the statements that make the roles dispatch_reader, dispatch_app and dispatch_row_limited where
+// the server has none, the one that lets the server's role act as dispatch_app, those that revoke
+// rights from these roles, the one of 20261224031500_role_statement_timeout that gives the server's
+// role its statement_timeout in the database, the one of 20261230125920_one_process_maintenance that
+// gives the database its max_parallel_maintenance_workers (from the first cut that covers that
+// file), and those of 20261130131125_pull_request_texts that refuse a database whose encoding is not
+// UTF8 or whose collation folds ASCII letters in another way than C. An entry with afterRights runs
+// after the dumped rights; of the others, one that names a role runs before the baseline's first
+// object, and one that names none after the baseline's objects and before those rights.
 //
 // So the two that revoke the rights of dispatch_reader on the tables and sequences of schema
 // public run after every object and before the dumped rights, because a default right that names
@@ -67,17 +68,20 @@
 // after them would take rights that the files do not give it; the cut takes them out of the dump:
 // pg_dump writes them FOR ROLE the role that the cut runs as, which another server can lack.
 //
-// The block of 20261229060001_check_scope_trigger_owners, which refuses a server where another
-// role holds EXECUTE on a trigger function of schema public, or PUBLIC holds it on one of the
-// block's own twelve, stands last in the baseline that the cut writes, after the dumped rights:
-// before them its own functions are still open to PUBLIC. So it judges the end state: where a
-// later covered file opens one of its twelve functions, or gives a role any trigger function of
-// schema public, the baseline refuses every empty database, and the proof fails.
+// The blocks of 20261229060001_check_scope_trigger_owners and
+// 20261230112931_search_upkeep_function_owners refuse a server where another role holds EXECUTE on a
+// trigger function of schema public, or PUBLIC holds it on one of the block's own functions. They
+// stand last in the baseline that the cut writes, after the dumped rights: before them these
+// functions are still open to PUBLIC. So they judge the end state: where a later covered file opens
+// one of their functions, or gives a role any trigger function of schema public, the baseline
+// refuses every empty database, and the proof fails.
 //
-// dumpedBlocks declares the blocks that the cut takes without repeating them. Declare a block in
-// dumpedBlocks instead of guards where the dump holds all of its work and a repeat would do harm:
-// the block of 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a
-// later covered file takes.
+// dumpedBlocks declares the statements that the cut takes without repeating them. It takes three
+// forms. One is a block whose work the dump holds whole, where a repeat would do harm: the block of
+// 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a later covered
+// file takes. One is a function or a procedure whose text holds a REVOKE, where no migration calls
+// it, or where a later migration on main makes the same REVOKE outside of it. One is a REVOKE on an
+// object that is gone under its old name in the end.
 //
 // refuseUnknownKinds refuses each statement of a covered file that no baseline is known to carry.
 // A clean server shows nothing of a statement that acts on what a server or a deployment had
@@ -104,7 +108,7 @@
 //     a change of the search path, or with the name of the database before that of the schema;
 //   - a comment that a block puts on an extension or an object that belongs to one, on a role, on
 //     a database or on a built-in object;
-//   - whatever a function does that a file makes and then calls;
+//   - whatever a function does that a file makes and then calls, but for a REVOKE in its text;
 //   - a block that changes nothing and only refuses some servers;
 //   - a GRANT that a block makes only under a condition that a clean server does not meet, other
 //     than that the role exists;
@@ -114,15 +118,41 @@
 //
 // carried reports whether the cut takes a statement of this kind where neither guards nor
 // dumpedBlocks declares it; blockHides looks inside a block. An undeclared GRANT outside a block
-// passes only in the forms ON TABLE, with or without that word, ON SCHEMA and ON FUNCTION, never
-// on schema_migrations or index_build_declarations, and only to roles that the baseline makes:
-// pg_dump writes no grant that gives an owner what it holds by default, and the role that the cut
-// runs as owns every object that the files make, so such a grant to it would be lost. An
-// undeclared REVOKE outside a block passes only as REVOKE … ON FUNCTION … FROM PUBLIC. pg_dump
-// writes nothing that a file does in information_schema. Outside a block the cut refuses each
-// undeclared GRANT and REVOKE on this schema, or on an object that the statement names with this
-// schema, but it can take another statement that acts on an object there, such as CREATE TABLE or
-// CREATE POLICY, and the baseline then lacks its work.
+// passes only in the forms ON TABLE, with or without that word, ON SCHEMA and ON FUNCTION, never on
+// schema_migrations or index_build_declarations, and only to roles that the baseline makes: pg_dump
+// writes no grant that gives an owner what it holds by default, and the role that the cut runs as
+// owns every object that the files make, so such a grant to it would be lost. pg_dump writes nothing
+// that a file does in information_schema. Outside a block the cut refuses each undeclared GRANT and
+// REVOKE on this schema, or on an object that the statement names with this schema, but it can take
+// another statement that acts on an object there, such as CREATE TABLE or CREATE POLICY, and the
+// baseline then lacks its work.
+//
+// An undeclared REVOKE outside a block passes only on named tables, columns of tables or functions,
+// from PUBLIC or roles that the baseline makes, and without GRANT OPTION FOR or CASCADE. One from a
+// role on a function must also give the function's arguments, because the cut cannot follow a
+// function by its name alone. The cut refuses an undeclared function or procedure whose text holds
+// the word REVOKE, because a migration that calls it takes a right away unseen.
+//
+// plainRevokes answers the REVOKE statements that the cut repeats after the baseline's objects and
+// before the dumped rights, so a right that a later file gives back stays. pg_dump writes the rights
+// that a role has, and never one that a file took away, so on a server whose default rights open new
+// objects to the role, a baseline without them would leave the object open. The cut leaves PUBLIC
+// out of one on a function, because the dump writes that itself. It follows a later rename of the
+// object or the column, and leaves out an object that a later file drops. Where a DO block holds the
+// name of such an object, in capitals or not, and the words DROP, RENAME or SET SCHEMA, the cut
+// refuses and asks for a decision: guards if the object still has that name after the block, else
+// dumpedBlocks, with a new migration that repeats the REVOKE where the block only gave the object
+// another name or schema. The proof refuses a baseline that lacks one of these statements.
+//
+// It does not follow SET SCHEMA or DROP SCHEMA outside a block, or an object that goes with another
+// one through CASCADE: the first replay of the baseline then fails, or, where a later file makes an
+// object of the same name, the baseline repeats one REVOKE too many. Three more objects can be gone
+// in the same way: a partition that goes with its parent, the sequence of a serial column that goes
+// with its table, and a column that an ALTER TABLE drops in a form that the parser cannot read.
+// Where the first replay then stops with "does not exist", declare the REVOKE in dumpedBlocks and
+// not in guards, which would repeat it too, also if the command names guards. Then add its file to
+// the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
+// in that test's call of declaredForNothing, because the cut does not ask for this declaration.
 //
 // refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
 // lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what
@@ -145,6 +175,10 @@
 // refuses a replay where either is not as the runner makes it: one with a constraint, a row
 // policy, a trigger, an index or a setting of its own; it can miss a change in the order of a
 // table's columns, in its tablespace or in its access method.
+//
+// joinedRights writes the columns of one table with the same right and role as one GRANT, in the
+// order of the dump, where pg_dump writes one GRANT for each column, because each statement costs a
+// new database blocks.
 //
 // dumpFlags leave schema_migrations and index_build_declarations out of each dump: the runner makes
 // them. The dump leaves out the rows of those two tables too. The proof finds a row that a covered
