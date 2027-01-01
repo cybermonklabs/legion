@@ -47,6 +47,9 @@ func wantSaved(t *testing.T, what string, answer *httptest.ResponseRecorder, sta
 	if got := apitest.Replayed(answer); got != replayed {
 		t.Errorf("%s: it replays a saved answer: %t, want %t", what, got, replayed)
 	}
+	if kind := answer.Header().Get("Content-Type"); status == http.StatusNoContent && (kind != "" || answer.Body.Len() != 0) {
+		t.Errorf("%s: %d with the content %q %.400s, want none", what, answer.Code, kind, answer.Body.String())
+	}
 }
 
 // Administrator status belongs to the serving process, while request keys belong to the person
