@@ -388,7 +388,6 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 const repeatableMigration = "20261222175000_release_pass_receipts"
 
 func unrecordRepeatableMigration(t *testing.T, db *store.Store) string {
@@ -411,6 +410,7 @@ func linesWaitingForTheStep(p *dispatchProcess) []string {
 	return lines
 }
 
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -448,6 +448,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 }
 
 func TestAWaitingServerNamesTheStepAgainWhenTheMissingListChanges(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")

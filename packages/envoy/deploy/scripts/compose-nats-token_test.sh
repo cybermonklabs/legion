@@ -174,7 +174,6 @@ else:
 calls_of() {
   local docker=$1 file=$2 step=$3
   shift 3
-  FAKE_ENVOY_PORT=9021 render "$docker" '# nothing more' '' "$file" >"$root/config.json"
   rm -f "$root/calls"
   STUB="$root/envoy-dispatch-stub" CALLS="$root/calls" STEP="$step" python3 -c '
 import json, os, re, subprocess, sys
@@ -278,6 +277,7 @@ token_dir "y\$\$z" >/dev/null
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
   for file in dispatch.compose.yml dispatch.acceptance.compose.yml; do
+    FAKE_ENVOY_PORT=9021 render "$docker" '# nothing more' '' "$file" >"$root/config.json"
     got=$(calls_of "$docker" "$file" 0)
     [[ "$got" == "exit 0 after ['migrate', '']" ]] || fail "Compose ($docker): $file's container gives '$got', want the step, then the server"
     got=$(calls_of "$docker" "$file" 3)
