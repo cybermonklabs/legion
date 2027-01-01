@@ -294,7 +294,7 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 			s.deletes(bucket, key)
 			s.opens()
 			s.reads("over the next connection", roleservice.SideListener, roleservice.SideMissing, true)
-			s.logged(bucket, key, "stop=older", "remembered=2")
+			s.logged(bucket, key, "stop=older", "remembered=2", "it has no record")
 			s.logged(bothBuckets[1-i], key, "number=1", "remembered=2")
 			if text := string(s.registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted the older records", text)
@@ -421,7 +421,11 @@ func oneStoreIsAway(t *testing.T, r *rig) {
 			}
 			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
 			s.reads("once it is there again and empty", roleservice.SideService, roleservice.SideService, true)
+			if text := string(s.registry.Text(unreadableRecords)); !strings.Contains(text, unreadableRecords+" 0\n") {
+				t.Errorf("the signal says %q, want that an empty store adds nothing", text)
+			}
 			for _, key := range bothGroups {
+				s.logged(bucket, key, "it has no record")
 				s.writes(bucket, key, onService(1))
 			}
 			s.reads("once it has the records", roleservice.SideService, roleservice.SideService, false)

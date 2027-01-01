@@ -2737,13 +2737,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
-  A record's text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
-  A group's record of this release also has to be one that this release can read (`roles.IsGroupRecord`), so that none without a number hides the good one under it.
+  The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+  A group's record counts if this release can read it or a later one wrote it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
 
-- The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
+- The record that says which side serves a group can lie in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
   `rolestore.GroupReader` reads them for a program that writes no record, such as a listener, and no program uses it yet.
-  The loss of one bucket stops nothing, and no program fills a lost one yet.
+  Where both hold the records, the loss of one stops nothing.
+  No program fills the copy yet, so in this release it is empty, and the loss of the first bucket stops every role.
   The role service writes neither bucket: a record made from what one process remembers would be followed by all of them.
   Where nobody can know which record counts, nobody serves the group and each call hears that it can try again, and only a person writes the record again after a loss of both.
 

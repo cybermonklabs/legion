@@ -52,7 +52,10 @@ var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
 
-var errNewestFailed = errors.New("the store that gave the newest record failed then")
+var (
+	errNewestFailed = errors.New("the store that gave the newest record failed then")
+	errHigherNumber = errors.New("the same read gave a record with a higher number before this one")
+)
 
 func looksAt(conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) groups {
 	g := groups{seen: seen, signals: signals, logger: logger}
@@ -165,7 +168,9 @@ func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets
 			stored := read[i].records[key]
 			if stored.GroupAnswer = said; said.Said == roles.GroupOlder {
 				stored.why = roles.ErrOlderGroup
-				g.signals.UnreadableRecord()
+				if said.Group.Number > 0 {
+					g.signals.UnreadableRecord()
+				}
 			}
 			read[i].records[key] = stored
 		}
@@ -218,37 +223,43 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 
 func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
 	var newest uint64
-	var beforeError bus.LeaderEntry
+	var read roles.Group
+	var newer bool
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
-		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool { return roles.IsGroupRecord(key, value) })
-		if err != nil && last.Revision > beforeError.Revision {
-			beforeError = last
-		}
+		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool {
+			group, err := roles.DecodeGroup(key, value)
+			if group.Number > read.Number {
+				read = group
+			}
+			later := errors.Is(err, roles.ErrNewerGroup)
+			newer = newer || later
+			return err == nil || later
+		})
 		return last, err
 	})
-	if err == nil && beforeError.Revision > last.Revision {
-		err = errNewestFailed
-	}
-	if err != nil {
-		last = beforeError
-	}
 	var stored storedGroup
 	if last.Kind == bus.LeaderPut {
 		stored.Said, stored.covered = roles.GroupGood, newest != last.Revision
 		if stored.Group, stored.why = roles.DecodeGroup(key, last.Value); stored.why != nil {
 			stored.Said = roles.GroupNewer
 		}
-	}
-	switch {
-	case err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue):
-		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
-	case stored.Said == roles.GroupNewer:
-	case errors.Is(err, bus.ErrUnreadableSubject):
-		stored.Said, stored.why = roles.GroupUnread, err
-	case err != nil:
-		stored.Said, stored.why = roles.GroupSpoiled, err
-	case last.Kind != bus.LeaderPut && newest > 0:
+	} else if newest > 0 {
 		stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
+	}
+	if err == nil && stored.Said != roles.GroupNewer && read.Number > stored.Group.Number {
+		err = errHigherNumber
+	}
+	if err != nil {
+		stored.Said, stored.why, stored.Group = roles.GroupUnread, err, read
+		if errors.Is(err, bus.ErrNoGoodValue) {
+			stored.Said = roles.GroupSpoiled
+		}
+		if newer {
+			stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
+		}
+		if !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) && !errors.Is(err, errHigherNumber) {
+			return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
+		}
 	}
 	if stored.why != nil {
 		bucket.signals.UnreadableRecord()
@@ -281,10 +292,10 @@ func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead,
 
 func (s storedGroup) differs(counts roles.JoinedGroup) string {
 	switch {
+	case s.Said == roles.GroupAbsent || s.Said == roles.GroupOlder && s.Group.Number == 0:
+		return "it has no record"
 	case s.why != nil:
 		return s.why.Error()
-	case s.Said == roles.GroupAbsent:
-		return "it has no record"
 	case counts.Stop == roles.StopContradicted && s.Group.Number == counts.Remembered:
 		return "another record was read under its number"
 	case counts.Stop != "":

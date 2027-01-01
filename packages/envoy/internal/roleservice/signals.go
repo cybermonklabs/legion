@@ -46,7 +46,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		groupStores: registry.NewFloatGauge("envoy_role_service_group_stores_differ",
 			"1 while the two stores of the groups' records do not hold the same good record of each group, or nobody serves a group"),
 		side: registry.NewFixedGauge("envoy_role_service_group_side",
-			"1 for the side that the record of a group names in the last minute pass, missing for no record",
+			"1 for the side that the record of a group names in the last minute pass, missing for no record that counts",
 			metrics.Label{Name: "group", Values: []string{"small", "rest"}}, metrics.Label{Name: "side", Values: sideNames}),
 		passedOver: registry.NewFixedCounter("envoy_role_service_copies_passed_over_total",
 			"Copies that a page left out because they could not be read, counted again at each page"),
@@ -57,7 +57,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a group's record that is older than one that was seen"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a group's record with a lower number than one that was read"),
 	}
 }
 
@@ -71,8 +71,8 @@ func (s *Signals) Foreign() {
 }
 
 // UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left, or
-// that this release cannot decode, and one of a group's record that is older than one that was seen. The log names
-// the record. Without Signals it counts nothing.
+// that this release cannot decode, and one of a group's record with a lower number than one that was read. The log
+// names the record. Without Signals it counts nothing.
 func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()

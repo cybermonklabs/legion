@@ -151,13 +151,6 @@ func EncodeGroup(key string, g Group) ([]byte, error) {
 	return json.Marshal(wire)
 }
 
-// IsGroupRecord says whether raw is a record under key, of this release or of a later one. Any other value is a spoiled
-// one, and the record under it counts.
-func IsGroupRecord(key string, raw []byte) bool {
-	_, err := DecodeGroup(key, raw)
-	return err == nil || errors.Is(err, ErrNewerGroup)
-}
-
 // DecodeGroup reads the record under key. It refuses an unknown or a missing field, so a reader never
 // takes a record that it understands in part. The error of a record of a later version is ErrNewerGroup.
 func DecodeGroup(key string, raw []byte) (Group, error) {

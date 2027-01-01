@@ -28,22 +28,17 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // newest is the revision that key has now, 0 for none. If it is not last.Revision, the newest value is
 // spoiled, and a caller that may write puts last back with a write that expects newest. last is LeaderAbsent
 // if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and
-// ErrUnreadableSubject if the leader lists a value that it does not return. Beside an error last is no answer, but
-// the newest good value that was read before it, for a caller that must not forget one.
+// ErrUnreadableSubject if the leader lists a value that it does not return.
 func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
 	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
-	var beforeError LeaderEntry
 	for range 2 {
 		now, err := kv.valueFromLeader(ctx, key, 0)
-		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-			return beforeError, 0, err
-		}
-		if isGood(now) {
-			return now, now.Revision, nil
+		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) || isGood(now) {
+			return now, now.Revision, err
 		}
 		listed, most, err := kv.valuesListed(ctx, key)
 		if err != nil {
-			return beforeError, 0, err
+			return LeaderEntry{}, 0, err
 		}
 		last, newest = LeaderEntry{}, 0
 		read := 0
@@ -53,25 +48,22 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 				break
 			}
 			if err != nil {
-				return beforeError, 0, err
+				return LeaderEntry{}, 0, err
 			}
 			newest = entry.Revision
 			if isGood(entry) {
 				last = entry
-				if entry.Revision > beforeError.Revision {
-					beforeError = entry
-				}
 			}
 		}
 		switch {
 		case read < listed:
 		case last.Kind == LeaderAbsent && listed >= most:
-			return beforeError, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
+			return LeaderEntry{}, 0, fmt.Errorf("key %s of KV bucket %s: %w", key, kv.Bucket(), ErrNoGoodValue)
 		default:
 			return last, newest, nil
 		}
 	}
-	return beforeError, 0, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
+	return LeaderEntry{}, 0, &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + key}
 }
 
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {

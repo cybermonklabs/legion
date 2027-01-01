@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -131,91 +130,6 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 			}
 			if after := last(); after != stored {
 				t.Errorf("LastGood wrote: the stream went from %d to %d", stored, after)
-			}
-		})
-	}
-}
-
-func TestLastGoodGivesWhatItHasReadBesideAnError(t *testing.T) {
-	t.Parallel()
-	const (
-		bucket  = "kv_last_good_cut"
-		subject = "$KV." + bucket + ".group.small"
-		passes  = ""
-		fails   = "{"
-		nothing = `{"seq":1,"next_by_subj":"$KV.` + bucket + `.nobody"}`
-		spoiled = `{"seq":2,"next_by_subj":"` + subject + `"}`
-	)
-	direct, err := Connect([]string{testnats.URL(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(direct.Close)
-	js, err := direct.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := EnsureKeyValue(t.Context(), direct.Conn, js, &nats.KeyValueConfig{Bucket: bucket, History: 3, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatal(err)
-	}
-	for _, message := range []*nats.Msg{
-		{Subject: subject, Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}}, Data: []byte("good")}, {Subject: subject}, {Subject: subject},
-	} {
-		if _, err := js.PublishMsg(message); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var mu sync.Mutex
-	var requests []string
-	relay := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.>", func(request []byte) ([]byte, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if len(requests) == 0 {
-			return request, nil
-		}
-		next := requests[0]
-		requests = requests[1:]
-		if next == passes {
-			return request, nil
-		}
-		return []byte(next), nil
-	})
-	client, err := Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	relayed, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := OpenKeyValue(t.Context(), client.Conn, relayed, bucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstWalk := []string{passes, passes, passes, passes, nothing}
-	for name, c := range map[string]struct {
-		requests []string
-		err      error
-	}{
-		"the walk fails":                         {requests: []string{passes, passes, passes, fails}},
-		"the newest value is refused then":       {requests: append(firstWalk[:5:5], fails)},
-		"the values are not listed again":        {requests: append(firstWalk[:5:5], passes, fails)},
-		"a listed value is not returned":         {requests: append(firstWalk[:5:5], passes, passes, nothing), err: ErrUnreadableSubject},
-		"the second walk finds no good one left": {requests: append(firstWalk[:5:5], passes, passes, spoiled, spoiled, spoiled), err: ErrNoGoodValue},
-	} {
-		t.Run(name, func(t *testing.T) {
-			mu.Lock()
-			requests = c.requests
-			mu.Unlock()
-			got, _, err := kv.LastGood(testwait.Context(t), "group.small", func(value []byte) bool { return string(value) == "good" })
-			if err == nil || c.err != nil && !errors.Is(err, c.err) || got.Kind != LeaderPut || string(got.Value) != "good" {
-				t.Errorf("LastGood = %+v, %v, want the good value beside an error (%v)", got, err, c.err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(requests) > 0 {
-				t.Errorf("LastGood ended %d requests before the one that this case is about", len(requests))
 			}
 		})
 	}

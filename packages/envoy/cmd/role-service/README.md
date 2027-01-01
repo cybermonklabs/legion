@@ -165,7 +165,7 @@ Each group's record (`roles.Group`) names a side:
 - `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
-- `moving`, or no record: neither side takes anything, and each send and each call about a role hears `unavailable`.
+- `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
 
 - `service`: this service serves the group.
 
@@ -202,7 +202,7 @@ The service reads both and writes neither, and `roles.JoinGroup` says what count
 - The record with the higher `number` counts, with its own `leases_lost_at` and `restored_at`.
 
 - Where one bucket is missing, does not answer, or has no good record or a lower number than was read before, the other bucket counts.
-  No role stops.
+  If that one holds the record, no role stops.
 
 - A process that has read both of two different records under one number, at once or one after the other, serves nobody in the group until it reads a higher number, also while one of the buckets is silent or gone.
   A process that starts while one of the buckets is silent cannot know of another record there, and follows the one that it reads.
@@ -452,7 +452,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
 | `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [a record of a group with a lower number](#an-older-record-of-a-group) than one that was read. A bucket without a record of a group adds nothing here: `envoy_role_service_group_stores_differ` shows it. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. For an older one, follow its section: it can also come right by itself. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
@@ -465,7 +465,8 @@ The engine has these series, and each replica reports its own:
 A damaged NATS server can name an older record of a group than the newest, or none.
 Each process remembers the record with the highest `number` that it has read of each group, from either bucket and over all its connections, also where it could not follow that one and where the bucket failed before the read ended.
 Where the leader of one of the two streams names a lower number, or none, nobody follows it, since two sides would then serve the group, and the other bucket counts.
-The log says `the leader names an older record of a group than this process has read, or none`, with the record's `number` and with the number that the process has read as `remembered`.
+The log names the number that the process has read as `remembered`.
+For a lower number it says `the leader names an older record of a group than this process has read, or none`, with the record's `number`, and for none `it has no record`.
 A process that has just started has read nothing, and believes what the leader names.
 
 Where both name an older one, it counts as a missing one, so every act on a role of the group hears `unavailable`:

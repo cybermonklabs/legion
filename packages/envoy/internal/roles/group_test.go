@@ -146,9 +146,6 @@ func TestARecordOfALaterReleaseIsToldApart(t *testing.T) {
 		{"a version as text", `{"v":"2"}`, false},
 		{"a later version in half a value", `{"v":2`, false},
 	} {
-		if IsGroupRecord(bus.RoleGroupRest, []byte(tc.text)) != tc.newer {
-			t.Errorf("%s: that it is a record is %t, want %t", tc.name, !tc.newer, tc.newer)
-		}
 		if group, err := DecodeGroup(bus.RoleGroupRest, []byte(tc.text)); err == nil || errors.Is(err, ErrNewerGroup) != tc.newer {
 			t.Errorf("%s: DecodeGroup = %+v (%v), want a refusal, and one of a later release: %t", tc.name, group, err, tc.newer)
 		}
