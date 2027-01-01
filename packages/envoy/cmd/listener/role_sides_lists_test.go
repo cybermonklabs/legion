@@ -200,10 +200,50 @@ func TestAListOfRolesNeverShortensWhereTheServiceDoesNotAnswer(t *testing.T) {
 	rig := newSidesRig(t, onListener(sidesSmall), onService())
 	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
 	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole}), http.StatusOK, "the claim")
-	rig.stopService(t)
+	list := func() *httptest.ResponseRecorder {
+		rig.deps.lists.forget()
+		return rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
+	}
+
+	leases, err := rig.harness.client.JS().KeyValue(bus.RoleLeasesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := leases.Get(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(role string, value []byte, over uint64) uint64 {
+		t.Helper()
+		revision, err := leases.Update(role, value, over)
+		if err != nil {
+			t.Fatalf("write the lease of %s: %v", role, err)
+		}
+		return revision
+	}
+	awaitAnswer := func(want string) {
+		t.Helper()
+		testwait.Until(t, "the service to answer "+want+" for the list", func() (string, bool) {
+			page, err := rig.deps.sides.service.holders(testwait.Context(t), "")
+			return fmt.Sprintf("%s %v\n%s", page.Result, err, rig.serviceLogs), page.Result == want
+		})
+	}
+	ofALaterRelease := []byte(`{"v":99}`)
+	for i := range native.RoleHoldersMaxUnreadable {
+		write(fmt.Sprintf("INFRA.unread%d", i), ofALaterRelease, 0)
+	}
+	unread := write(sidesRole, ofALaterRelease, lease.Revision())
+	awaitAnswer(native.RoleHoldersResultUnavailable)
+	requireTryAgain(t, list(), "a list that the service cannot give", listenerwire.CodeBusUnanswered, "the role service", "it cannot list the held roles now")
+	write(sidesRole, lease.Value(), unread)
+	awaitAnswer(native.RoleHoldersResultPage)
 	rig.deps.lists.forget()
-	answer := rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
-	requireTryAgain(t, answer, "a list whose half at the service is not read", listenerwire.CodeBusUnanswered, "the role service", "did not say who holds its roles")
+	if got := rig.listedRoles(t, token, sidesHolder); !slices.Equal(got, []string{sidesRole}) {
+		t.Errorf("once the service lists the roles again the list names %v, want %s", got, sidesRole)
+	}
+
+	rig.stopService(t)
+	requireTryAgain(t, list(), "a list whose half at the service is not read", listenerwire.CodeBusUnanswered, "the role service", "did not say who holds its roles")
 	rig.serve(t, onListener(sidesSmall), onListener())
 	if got := rig.listedRoles(t, token, sidesHolder); len(got) != 0 {
 		t.Errorf("with both groups on the listener the list names %v, want the listener's own claims alone, and those are none", got)
