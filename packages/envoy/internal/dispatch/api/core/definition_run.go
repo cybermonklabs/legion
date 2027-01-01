@@ -232,6 +232,11 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
+	worker, admitted := s.Detached.Reserve()
+	if !admitted {
+		return fmt.Errorf("claim a stopped Define: %w", ErrShuttingDown)
+	}
+	defer worker.Release()
 	claiming, cancel := s.Clock().WithTimeout(s.PostContext(), definitionClaimWait)
 	defer cancel()
 	waiting, stopWaiting := context.WithCancel(claiming)
@@ -266,7 +271,7 @@ func (s *Server) ResumeDefinition(ctx context.Context, id, person string) error 
 		return ownTimeError{fmt.Errorf("claim a stopped Define: %w", err)}
 	}
 	if !ended {
-		s.Detached.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
+		worker.Go(func() { s.RunDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }

@@ -104,3 +104,33 @@ func Running(frame string) []uint64 {
 	}
 	return ids
 }
+
+func StartedBy(id uint64) []string { return startedBy(Traces(), id) }
+
+func startedBy(traces []string, id uint64) []string {
+	createdIn := fmt.Sprintf(" in goroutine %d\n", id)
+	var started []string
+	for _, trace := range traces {
+		if strings.Contains(trace+"\n", createdIn) {
+			started = append(started, trace)
+		}
+	}
+	return started
+}
+
+func LockWaitUnder(id uint64, frames ...string) (string, bool) {
+	return lockWaitUnder(Traces(), id, frames)
+}
+
+func lockWaitUnder(traces []string, id uint64, frames []string) (string, bool) {
+	for _, trace := range startedBy(traces, id) {
+		header, _, _ := strings.Cut(trace, "\n")
+		if strings.Contains(header, "[sync.") && !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
+			return trace, true
+		}
+		if waiting, found := lockWaitUnder(traces, parseID(strings.Fields(header)[1], header), frames); found {
+			return waiting, true
+		}
+	}
+	return "", false
+}

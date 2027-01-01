@@ -426,7 +426,8 @@ func TestASnippetReadThatBeginsAfterAnotherKeptItsFileFetchesNothing(t *testing.
 		fetches.Add(1)
 		return want, nil
 	}
-	file, err := new(core.GitHubSnippetFiles).Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
+	files := &core.GitHubSnippetFiles{Exit: t.Context()}
+	file, err := files.Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
 	if err != nil || file != want {
 		t.Errorf("the late reader read %+v, %v; want the kept %+v", file, err, want)
 	}
