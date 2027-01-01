@@ -50,6 +50,7 @@ import {
   UNSURE_PREFIX,
   wordsOf,
 } from "./decision-text";
+import type { DecisionsParts } from "./issue-frame";
 
 interface DecisionBlock {
   readonly text: string;
@@ -313,20 +314,6 @@ function DecisionSection({
       ))}
     </Section>
   );
-}
-
-export interface DecisionsPartsWords {
-  readonly agents: (count: number) => string;
-  readonly open_questions: string;
-  readonly others: string;
-  readonly review: string;
-  readonly yours: string;
-}
-
-export interface DecisionsParts {
-  readonly ready: boolean;
-  readonly rules: DecisionPartRules;
-  readonly words: DecisionsPartsWords;
 }
 
 export interface DecisionsPanelProps {

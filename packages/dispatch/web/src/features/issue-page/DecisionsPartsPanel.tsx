@@ -5,12 +5,11 @@ import { issueCoverageQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Comment } from "../../api/types";
 import { decisionChangesQuery } from "../dashboard/useWaitingItems";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import {
-  DecisionsPanel,
-  type DecisionsPanelProps,
-  type DecisionsPartsWords,
-} from "../issue/DecisionsPanel";
-import type { DecisionPartRules } from "../issue/decision-parts";
+import type {
+  DecisionPartRules,
+  DecisionsPartsSourceProps,
+  DecisionsPartsWords,
+} from "../issue/issue-frame";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { changeDocumentIds, decisionChanges, inReviewList } from "./decision-review";
 import { DECISIONS_WORDS } from "./page-words";
@@ -41,8 +40,7 @@ function changeComments(
   };
 }
 
-export function DecisionsPartsPanel(props: DecisionsPanelProps): ReactNode {
-  const { issueKey } = props;
+export function DecisionsPartsPanel({ children, issueKey }: DecisionsPartsSourceProps): ReactNode {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const issue = useQuery({ ...issueQuery(issueKey, true), ...EVENT_FRESH });
   const decisionsRead = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH });
@@ -84,5 +82,5 @@ export function DecisionsPartsPanel(props: DecisionsPanelProps): ReactNode {
     !decisionsRead.isPending &&
     !coverage.isPending &&
     !changes.pending;
-  return <DecisionsPanel {...props} parts={{ ready, rules, words: PART_WORDS }} />;
+  return children({ ready, rules, words: PART_WORDS });
 }
