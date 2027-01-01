@@ -206,6 +206,7 @@ type liveWriteOptions struct {
 	rendered   *renderedTree
 	stamp      *RenderStamp
 	capRebuild capRebuildKind
+	readSaved  func(*crdt.Snapshot, pmdoc.ValidDocument, bool) error
 	// kept for one release: decisions-step
 	decisionsStep  bool
 	refuse         *batchWrite
@@ -291,6 +292,12 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	before := read.tree
 	var readTree *pmdoc.Node
 	var places *settledPlaces
+	// An unchanged write drops the fork, and the places put on it with it, so what it answers as
+	// saved is the document as it was before them.
+	var stored *crdt.Snapshot
+	if opts.readSaved != nil {
+		stored = crdt.CaptureSnapshot(fork)
+	}
 	if startErr == nil && len(write.updates) == 0 {
 		readTree = before.Node()
 		if opts.capRebuild != capRebuildUpload {
@@ -322,6 +329,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
 	}
 	if len(op.updates) == placed {
+		if opts.readSaved != nil {
+			if err := opts.readSaved(stored, read.tree, false); err != nil {
+				return writtenOperation{}, err
+			}
+		}
 		return writtenOperation{unchanged: true}, nil
 	}
 	s.serviceSeams.runAfterLiveChange()
@@ -335,6 +347,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
+	}
+	if opts.readSaved != nil {
+		if err := opts.readSaved(crdt.CaptureSnapshot(fork), tree, true); err != nil {
+			return writtenOperation{}, err
+		}
 	}
 	contentChanged, weighedFrom := true, (*pmdoc.Node)(nil)
 	was, err := started()

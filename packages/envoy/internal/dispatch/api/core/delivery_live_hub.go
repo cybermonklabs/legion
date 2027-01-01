@@ -530,13 +530,6 @@ func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
 }
 
-func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dirtyLegionProjectLocked(g, project, now, deliveryMarkLegionState)
-}
-
 func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string, now time.Time, mark string) {
 	for _, view := range g.views {
 		if LegionLiveView(view.spec.kind) && view.spec.project == project {
@@ -545,24 +538,13 @@ func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string,
 	}
 }
 
-func (h *DeliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
-		}
-	}
-}
-
-func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
+func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration, mark string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
+			h.markDirtyLocked(g, view, now, mark)
 		}
 	}
 }

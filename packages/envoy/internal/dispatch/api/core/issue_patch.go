@@ -1886,17 +1886,16 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 	}
 	viewer, held := ViewerFrom(ctx)
 	hides := held && !access.SeesEveryRow(viewer)
-	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))
 	var url, owner, project string
 	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = hiddenOwner
+			owner = hiddenLinkHolder
 		}
 		exactOwners[url] = owner
 		if github, ok := githubLinkForms(url); ok {
-			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenOwner {
+			if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenLinkHolder {
 				foldedOwners[github.comparison] = owner
 			}
 		}
@@ -1913,7 +1912,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenOwner) && !retained[link.URL] {
+		if (owner == "" || owner == hiddenLinkHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}
