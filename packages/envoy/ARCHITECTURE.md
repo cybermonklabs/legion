@@ -2140,9 +2140,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The read of a session's stored copy (`StoredCopyAt`) asks that state before it searches the subjects that its caller names, so only a copy that stands and that no read by number returns costs a search.
   `StoredSubjects`, which lists the subjects a lane holds, follows the same rule: an answer that is not the leader's, or that lists fewer subjects than it counts, is an error, so a subject missing from its list held nothing at or below the stream sequence that the answer names.
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`bus.AnsweredByLeader`).
-  An answer about another stream is no answer either, and neither is a message of another subject or number than the one asked for (`bus.ErrOtherAnswer`).
-  The bus compares both for each read of a stream's info, each open of a bucket and each read of a stored message that goes through it, and `presence`, `publish` and the role service's stores compare them in the reads that they send themselves.
-  An error names no stream, so a "not found" that answers another question is taken for the answer wherever the reader does not look at the answer's type; a key list and a page of `presence.ReadSession`'s key list look at it.
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
   So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, the stored header of the private projects' completion marker and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
@@ -2152,6 +2149,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   All calls of one replica of the read service share the questions for the state of a store, so there the stream remembers it and not the call: its next questions take the first answer until the leader has answered one.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
+
+- An answer about another stream is no answer, and neither is a message of another subject or number than the one asked for (`bus.ErrOtherAnswer`).
+  The bus compares both for each read of a stream's info, each open of a bucket and each read of a stored message that goes through it, and `presence`, `publish` and the role service's stores compare them in the reads that they send themselves.
+  An error names no stream, so a "not found" that answers another question is taken for the answer wherever the reader does not look at the answer's type; a key list and a page of `presence.ReadSession`'s key list look at it.
 
 - A relay remembers settled messages only so that a late answer still counts, and forgetting one never decides delivery, acknowledgement, retry or authorization.
   It keeps at most 1,024 messages of a session that it acknowledged without a counted completion, and past that forgets the one with the lowest stream sequence and counts it in `envoy_session_delivery_history_evicted_total`.
