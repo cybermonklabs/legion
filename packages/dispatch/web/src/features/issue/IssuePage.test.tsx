@@ -61,7 +61,10 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import { keptLinesEntry } from "../conversation-tree/kept-lines";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import type { Line } from "../conversation-tree/tree-lines";
+import { TREE_WORDS } from "../conversation-tree/tree-words";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -2674,6 +2677,47 @@ test("a child's copied row link draws the issue with a loading line in its Conve
     view.unmount();
     getTree.mockRestore();
     getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("the Conversation of a closed issue draws the line that this browser has not saved, and today's page once no such line is held", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  answerTree([]);
+  const entry = keptLinesEntry("alice", "CORE-1");
+  const line = {
+    after: null,
+    failed: TREE_WORDS.notes.issueClosed,
+    key: "line:closed",
+    kind: "question",
+    parent: null,
+    text: "Which photo comes first?",
+  } satisfies Line;
+  const restore = stubIssuePage({
+    ...issue,
+    closed_at: "2026-09-12T10:00:00Z",
+    conversation_nodes: false,
+    status: "done",
+  });
+  const isDrawn = async () => {
+    const view = renderIssuePage("/issues/CORE-1/conversation");
+    try {
+      const tree = () => view.container.querySelector("[role=tree]");
+      await waitFor(() =>
+        expect(tree() ?? screen.queryByText("No conversations yet.")).not.toBeNull()
+      );
+      return tree()?.textContent?.includes(line.text) === true;
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    window.localStorage.setItem(entry, JSON.stringify([line]));
+    expect(await isDrawn(), "with the line").toBe(true);
+    window.localStorage.removeItem(entry);
+    expect(await isDrawn(), "without a line").toBe(false);
+  } finally {
+    window.localStorage.removeItem(entry);
     restore();
   }
 });

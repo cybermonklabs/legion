@@ -45,6 +45,7 @@ import {
   onlyClashes,
   placedFirst,
   refusalWords,
+  refusedByClosing,
   respondsToAddress,
   rowHolds,
   type StoredNode,
@@ -1150,7 +1151,8 @@ function createStore(login: string, issueKey: string): HeldStore {
         remove(key);
         return;
       }
-      if (line.stored === undefined && line.failed !== TREE_WORDS.notes.savedElsewhere) {
+      const isNew = line.stored === undefined;
+      if (refusedByClosing(line) || (isNew && line.failed !== TREE_WORDS.notes.savedElsewhere)) {
         patch(key, { refused: undefined });
       }
       save(key);

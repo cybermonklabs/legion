@@ -1,8 +1,9 @@
-import { apiErrorMessage, type WriteRequest } from "../../api/client";
+import { ApiError, apiErrorMessage, type WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
+import { TREE_WORDS } from "./tree-words";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -276,7 +277,15 @@ export function saysNeedsFailsWhen(line: Line): boolean {
 }
 
 export function refusalWords(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.code === "ISSUE_CLOSED") {
+    return TREE_WORDS.notes.issueClosed;
+  }
   return apiErrorMessage(error, fallback).replace(/^op \d+ \([a-z]+\): /u, "");
+}
+
+export function refusedByClosing({ failed }: Line): boolean {
+  const { issueClosed, textUnsaved } = TREE_WORDS.notes;
+  return failed === issueClosed || failed === textUnsaved(issueClosed);
 }
 
 export function onlyAKind(text: string): boolean {

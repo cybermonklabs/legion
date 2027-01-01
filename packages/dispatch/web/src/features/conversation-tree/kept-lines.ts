@@ -97,6 +97,15 @@ function holdsUnsaved({ guess, negative, savedNegative, savedText, text }: Line)
   return trimmed(text) !== trimmed(saved.text) || trimmed(negative) !== trimmed(saved.negative);
 }
 
+export function holdsUnsavedLine(login: string, issueKey: string): boolean {
+  try {
+    const held = readEntry(window.localStorage, keptLinesEntry(login, issueKey));
+    return Array.isArray(held) && (held as readonly Line[]).some(holdsUnsaved);
+  } catch {
+    return false;
+  }
+}
+
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {
   try {
     const storage = window.localStorage;

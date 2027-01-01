@@ -68,6 +68,7 @@ export interface TreeLineProps {
   readonly tabStop: boolean;
   readonly here: boolean;
   readonly live: boolean;
+  readonly waits: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -84,6 +85,7 @@ function TreeLineView({
   tabStop,
   here,
   live,
+  waits,
   kinds,
   issueKey,
   hands,
@@ -237,13 +239,13 @@ function TreeLineView({
             {TREE_WORDS.needsFailsWhen}
           </span>
         )}
-        {line.failed === undefined ? null : (
+        {!waits && line.failed === undefined ? null : (
           <span
-            className="basis-full pt-1 text-xs text-page-failed"
+            className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
-            {line.failed}
+            {waits ? TREE_WORDS.notes.waitsForReopening : line.failed}
           </span>
         )}
       </div>

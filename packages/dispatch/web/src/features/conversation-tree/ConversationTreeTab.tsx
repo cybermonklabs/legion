@@ -81,6 +81,7 @@ import {
   placeAmong,
   placeOfKind,
   readKindTag,
+  refusedByClosing,
   rowLine,
   rowOfLineKey,
   type StoredNode,
@@ -98,6 +99,7 @@ import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
+import { useSendOnClosing, waitsForReopening } from "./useSendOnClosing";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -435,6 +437,8 @@ function ReadersTree({
     target,
     tree,
   ]);
+
+  useSendOnClosing(issueKey, lines, isClosed, !read.loading && read.first !== undefined);
 
   const shownTarget = useRef<string | null>(null);
   useEffect(() => {
@@ -1422,6 +1426,7 @@ function ReadersTree({
                         const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
                         const line = lineOf.get(item.id);
                         if (line !== undefined) {
+                          const waits = isClosed && waitsForReopening(line, lines);
                           return (
                             <TreeLineItem
                               depth={item.depth}
@@ -1435,13 +1440,14 @@ function ReadersTree({
                                 kindsAt
                               )}
                               line={line}
-                              live={lines.live === item.id}
+                              live={lines.live === item.id && !waits}
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
                               selected={selected === item.id}
                               siblings={siblings.length}
                               tabStop={tabStop === item.id}
+                              waits={waits}
                             />
                           );
                         }
@@ -1469,7 +1475,11 @@ function ReadersTree({
                             maySettle={maySettle}
                             mayWrite={mayWrite}
                             near={near}
-                            note={edit?.failed ?? acts.notes.get(item.id)}
+                            note={
+                              isClosed && edit !== undefined && refusedByClosing(edit)
+                                ? TREE_WORDS.notes.waitsForReopening
+                                : (edit?.failed ?? acts.notes.get(item.id))
+                            }
                             parentNode={parentNode}
                             pending={
                               acts.pending.has(item.id) ||
