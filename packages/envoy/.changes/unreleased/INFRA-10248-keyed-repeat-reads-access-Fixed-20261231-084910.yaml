@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A repeat under its own `Idempotency-Key` of a change of a comment, a message or an ask, or of
+  the retraction of a check result, reads its caller's access again before it shows the stored
+  answer. Before, it used the access that the request read at its start, so a project that became
+  private while the repeat ran could still show its caller the stored answer.
+time: 2026-12-31T08:49:10Z
+custom:
+  Issue: INFRA-10248

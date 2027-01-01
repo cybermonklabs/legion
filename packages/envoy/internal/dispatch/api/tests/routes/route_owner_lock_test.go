@@ -365,7 +365,7 @@ func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path strin
 				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if holders := fixture.RowCount(t, `select count(*) from issue_role_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
+			if holders := fixture.RowCount(t, `select count(*) from issue_role_session_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
 				t.Fatalf("the issue holds %d role holders, want the one the route published", holders)
 			}
 			testserver.RequireHeldRole(t, fixture.Database, fixture.IssueKey, "ses-b", "tester")
