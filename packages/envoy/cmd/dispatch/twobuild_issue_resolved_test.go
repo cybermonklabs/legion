@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,10 +20,23 @@ import (
 
 func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	t.Parallel()
+	fixtureStarted := time.Now()
+	fixturePhase := func(t *testing.T, name string) {
+		t.Logf("TWOBUILD_RED_PHASE %q %s", name, time.Since(fixtureStarted))
+	}
+	t.Cleanup(func() { fixturePhase(t, "cleanup complete") })
+	fixturePhase(t, "database and bus begin")
 	builds := newTwoBuilds(t)
+	fixturePhase(t, "database and bus end")
+	fixturePhase(t, "reserve two process slots begin")
 	dispatchSlots.reserve(t, 2)
+	fixturePhase(t, "reserve two process slots end")
+	fixturePhase(t, "boot previous begin")
 	previous := builds.startPrevious(t, nil)
+	fixturePhase(t, "boot previous end")
+	fixturePhase(t, "boot current begin")
 	current := builds.startCurrent(t, nil)
+	fixturePhase(t, "boot current end")
 
 	project := uniqueProjectKey(t, "RSLV")
 	previous.createProject(t, project, "Two builds' resolved values")
@@ -43,9 +57,15 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	}
 	check := func(after string) {
 		t.Helper()
+		fixturePhase(t, "database census begin")
 		requireIssueResolvedEqualTheWalk(t, builds, after)
+		fixturePhase(t, "database census end")
+		fixturePhase(t, "read current listings begin")
 		requireTheListingsAnswerAsTheWalk(t, builds, current, listings, after)
+		fixturePhase(t, "read current listings end")
+		fixturePhase(t, "compare earlier listing begin")
 		requirePreviousListingAnswers(t, builds, previous, current, "/api/v1/issues?project="+project, after)
+		fixturePhase(t, "compare earlier listing end")
 	}
 
 	a := issue("The root", "")
@@ -81,7 +101,9 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 
 	stop(t, current)
 	stop(t, previous)
+	fixturePhase(t, "restart earlier alone begin")
 	previous = builds.startPrevious(t, nil)
+	fixturePhase(t, "restart earlier alone end")
 	rolledBack := []struct {
 		what  string
 		write sourceWrite
@@ -97,10 +119,14 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		requireIssueResolvedEqualTheWalk(t, builds, "the previous build alone "+w.what)
 	}
 
+	fixturePhase(t, "roll forward begin")
 	rolled := builds.startCurrent(t, nil)
+	fixturePhase(t, "roll forward end")
 	requireTheListingReadsIssueResolved(t, builds, rolled, listing, n, a)
 	requireIssueResolvedEqualTheWalk(t, builds, "the roll forward")
+	fixturePhase(t, "read listings after roll forward begin")
 	requireTheListingsAnswerAsTheWalk(t, builds, rolled, listings, "the roll forward")
+	fixturePhase(t, "read listings after roll forward end")
 	requirePreviousListingAnswers(t, builds, previous, rolled, "/api/v1/issues?project="+project, "the roll forward")
 	t.Logf("c-resolved-rollback: the previous build (%s) restarted alone and made %d writes with no process of the %s running, after each of which issue_resolved was the walk; a new process of the %s then answered the project's listing and its page over issue_resolved as the walk at a cut answers them",
 		shortCommit(builds.build.commit), len(rolledBack), builds.currentName(), builds.currentName())

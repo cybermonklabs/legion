@@ -918,16 +918,29 @@ func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	fixtureStarted := time.Now()
+	fixturePhase := func(t *testing.T, name string) {
+		t.Logf("TWOBUILD_RED_PHASE %q %s", name, time.Since(fixtureStarted))
+	}
+	t.Cleanup(func() { fixturePhase(t, "cleanup complete") })
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := prevBuild.commit == currentCommit
 
+	fixturePhase(t, "prepare previous database and bus begin")
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	fixturePhase(t, "prepare previous database and bus end")
+	fixturePhase(t, "prepare current database and bus begin")
 	curr := newExcerptSide(t, "current build", currBinary, "")
+	fixturePhase(t, "prepare current database and bus end")
+	fixturePhase(t, "reserve two process slots begin")
 	dispatchSlots.reserve(t, 2)
+	fixturePhase(t, "reserve two process slots end")
+	fixturePhase(t, "boot previous and current begin")
 	startExcerptPair(t, prev, curr)
+	fixturePhase(t, "boot previous and current end")
 
 	targetProject := uniqueProjectKey(t, "EXT")
 	holderProject := uniqueProjectKey(t, "EXH")
@@ -956,12 +969,14 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	}
 
 	tUnmentioned := newTarget("unmentioned")
+	fixturePhase(t, "unmentioned target compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:      "unmentioned target",
 		toRef:      "dispatch://" + tUnmentioned,
 		targetKind: "issue",
 		targetID:   tUnmentioned,
 	})
+	fixturePhase(t, "unmentioned target compare end")
 
 	tSmall := newTarget("small")
 	smallRef := "dispatch://" + tSmall
@@ -969,6 +984,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	smallText3 := "The plan now lives in " + smallRef + " tomorrow."
 	notesPrev := uploadExcerptDoc(t, prev.process, holderKey, "notes.md", "# Notes\n\n"+smallText1+"\n\nAn uncited paragraph.\n")
 	notesCurr := uploadExcerptDoc(t, curr.process, holderKey, "notes.md", "# Notes\n\n"+smallText1+"\n\nAn uncited paragraph.\n")
+	fixturePhase(t, "recorded mention (v1) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "recorded mention (v1)",
 		toRef:           smallRef,
@@ -981,9 +997,11 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: smallText1,
 	})
+	fixturePhase(t, "recorded mention (v1) compare end")
 
 	uploadExcerptDoc(t, prev.process, holderKey, "notes.md", "# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
 	uploadExcerptDoc(t, curr.process, holderKey, "notes.md", "# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
+	fixturePhase(t, "version changing no excerpt (v2) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "version changing no excerpt (v2)",
 		toRef:           smallRef,
@@ -996,6 +1014,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: smallText1,
 	})
+	fixturePhase(t, "version changing no excerpt (v2) compare end")
 	if row, ok := readStoredExcerptRow(t, curr.name, curr.database, notesCurr.ID, "issue", tSmall); !ok || row.Version == nil || *row.Version != 1 {
 		t.Fatalf("current build notes.md v2 refs row = %+v (ok=%t), want unchanged stamp 1", row, ok)
 	}
@@ -1005,6 +1024,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	uploadExcerptDoc(t, prev.process, holderKey, "notes.md", "# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
 	uploadExcerptDoc(t, curr.process, holderKey, "notes.md", "# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
+	fixturePhase(t, "version changing excerpt (v3) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "version changing excerpt (v3)",
 		toRef:           smallRef,
@@ -1017,6 +1037,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: smallText3,
 	})
+	fixturePhase(t, "version changing excerpt (v3) compare end")
 
 	tAdded := newTarget("ready-added")
 	addedText := "An independent paragraph cites dispatch://" + tAdded + "."
@@ -1034,6 +1055,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		}
 		verifyInsertedArtifactMentionEvent(t, side.side.name, side.side.database, side.doc.ID, tAdded, 4)
 	}
+	fixturePhase(t, "new ready citation in independent block (v4) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "new ready citation in independent block (v4)",
 		toRef:           "dispatch://" + tAdded,
@@ -1046,6 +1068,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: addedText,
 	})
+	fixturePhase(t, "new ready citation in independent block (v4) compare end")
+	fixturePhase(t, "new citation preserves existing cut compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "new citation preserves existing cut",
 		toRef:           smallRef,
@@ -1058,6 +1082,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: smallText3,
 	})
+	fixturePhase(t, "new citation preserves existing cut compare end")
 	releaseReadyPrev()
 	releaseReadyCurr()
 
@@ -1102,6 +1127,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			}
 		}
 	}
+	fixturePhase(t, "large upload before drains (keep) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload before drains (keep)",
 		toRef:           largeKeepRef,
@@ -1114,6 +1140,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "heavy.md",
 	})
+	fixturePhase(t, "large upload before drains (keep) compare end")
+	fixturePhase(t, "large upload before drains (edit) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload before drains (edit)",
 		toRef:           largeEditRef,
@@ -1126,6 +1154,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "heavy.md",
 	})
+	fixturePhase(t, "large upload before drains (edit) compare end")
 
 	for _, s := range []struct {
 		side *excerptSide
@@ -1144,6 +1173,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			t.Fatalf("%s: unrendered upload left the mention of %s served, want it owed: a null stamp, or its document owed whole", s.side.name, tUnrendered)
 		}
 	}
+	fixturePhase(t, "unrendered upload before drains compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "unrendered upload before drains",
 		toRef:           unrenderedRef,
@@ -1156,11 +1186,17 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "same.md",
 	})
+	fixturePhase(t, "unrendered upload before drains compare end")
 
 	releaseCurr()
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	fixturePhase(t, "large upload previous excerpts settle begin")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
+	fixturePhase(t, "large upload previous excerpts settle end")
+	fixturePhase(t, "large upload current excerpts settle begin")
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
+	fixturePhase(t, "large upload current excerpts settle end")
+	fixturePhase(t, "large upload after drains (keep) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1173,6 +1209,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: largeKeepText,
 	})
+	fixturePhase(t, "large upload after drains (keep) compare end")
+	fixturePhase(t, "large upload after drains (edit) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (edit)",
 		toRef:           largeEditRef,
@@ -1185,7 +1223,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: largeEditBefore,
 	})
+	fixturePhase(t, "large upload after drains (edit) compare end")
 
+	fixturePhase(t, "unrendered upload after drains compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "unrendered upload after drains",
 		toRef:           unrenderedRef,
@@ -1198,6 +1238,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: unrenderedText,
 	})
+	fixturePhase(t, "unrendered upload after drains compare end")
 
 	largeEditOps := []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}}
 	editExcerptDoc(t, prev.process, heavyPrev.ID, largeEditOps, "Edit one cited paragraph of a large document")
@@ -1208,6 +1249,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			t.Fatalf("%s: DriftedExcerptsAt after large document edit = %+v (%v), want none", side.name, drifted, err)
 		}
 	}
+	fixturePhase(t, "large document edit (unchanged target) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (unchanged target)",
 		toRef:           largeKeepRef,
@@ -1220,6 +1262,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: largeKeepText,
 	})
+	fixturePhase(t, "large document edit (unchanged target) compare end")
+	fixturePhase(t, "large document edit (edited target) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large document edit (edited target)",
 		toRef:           largeEditRef,
@@ -1232,6 +1276,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: largeEditAfter,
 	})
+	fixturePhase(t, "large document edit (edited target) compare end")
 	if row, ok := readStoredExcerptRow(t, curr.name, curr.database, heavyCurr.ID, "issue", tLargeKeep); !ok || row.Version == nil || *row.Version != 1 {
 		t.Fatalf("current build large edit unchanged row = %+v (ok=%t), want stamp 1", row, ok)
 	}
@@ -1261,8 +1306,12 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
+	fixturePhase(t, "rebuild references on previous begin")
 	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, prev.binary, prev.databaseURL)))
+	fixturePhase(t, "rebuild references on previous end")
+	fixturePhase(t, "rebuild references on current begin")
 	t.Logf("current rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, curr.binary, curr.databaseURL)))
+	fixturePhase(t, "rebuild references on current end")
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc
@@ -1271,6 +1320,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			t.Fatalf("%s: after rebuild-refs, row for %s = %+v (ok=%t), want owed (null stamp)", s.side.name, futureKey, row, ok)
 		}
 	}
+	fixturePhase(t, "rebuilt mention before drains compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention before drains",
 		toRef:           rebuiltRef,
@@ -1283,10 +1333,16 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
+	fixturePhase(t, "rebuilt mention before drains compare end")
 	releaseCurr()
 	prev.releaseForIndex(t, releasePrev, sameSource)
+	fixturePhase(t, "rebuilt mention previous excerpts settle begin")
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
+	fixturePhase(t, "rebuilt mention previous excerpts settle end")
+	fixturePhase(t, "rebuilt mention current excerpts settle begin")
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
+	fixturePhase(t, "rebuilt mention current excerpts settle end")
+	fixturePhase(t, "rebuilt mention after drains compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,
@@ -1299,6 +1355,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: rebuiltText,
 	})
+	fixturePhase(t, "rebuilt mention after drains compare end")
 
 	citedMarkdown1 := "# Cited\n\n:::callout{#cited-passage kind=\"note\" title=\"\"}\nThe cited passage.\n:::\n\nKeep this passage.\n"
 	citedPrev := uploadExcerptDoc(t, prev.process, holderKey, "cited.md", citedMarkdown1)
@@ -1311,6 +1368,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	citingText := "Referencing " + targetBlockRef + " directly."
 	citingPrev := uploadExcerptDoc(t, prev.process, holderKey, "citing.md", "# Citing\n\n"+citingText+"\n")
 	citingCurr := uploadExcerptDoc(t, curr.process, holderKey, "citing.md", "# Citing\n\n"+citingText+"\n")
+	fixturePhase(t, "target block before deletion compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "target block before deletion",
 		toRef:           targetBlockRef,
@@ -1323,8 +1381,10 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: citingText,
 	})
+	fixturePhase(t, "target block before deletion compare end")
 	uploadExcerptDoc(t, prev.process, holderKey, "cited.md", "# Cited\n\nKeep this passage.\n")
 	uploadExcerptDoc(t, curr.process, holderKey, "cited.md", "# Cited\n\nKeep this passage.\n")
+	fixturePhase(t, "deleted target block (unpinned 404) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:        "deleted target block (unpinned 404)",
 		toRef:        targetBlockRef,
@@ -1335,6 +1395,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		currDocID:    citingCurr.ID,
 		wantStatus:   http.StatusNotFound,
 	})
+	fixturePhase(t, "deleted target block (unpinned 404) compare end")
+	fixturePhase(t, "deleted target block (pinned @v1 removed) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:        "deleted target block (pinned @v1 removed)",
 		toRef:        targetBlockRef + "@v1",
@@ -1346,6 +1408,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantStatus:   http.StatusOK,
 		wantPinState: "removed",
 	})
+	fixturePhase(t, "deleted target block (pinned @v1 removed) compare end")
 
 	tBehind := newTarget("behind")
 	behindRef := "dispatch://" + tBehind
@@ -1435,6 +1498,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	rewindBehind(prev, behindPrev.ID, behindV1RowPrev)
 	rewindBehind(curr, behindCurr.ID, behindV1RowCurr)
 
+	fixturePhase(t, "behind latest version before restart compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version before restart",
 		toRef:           behindRef,
@@ -1449,14 +1513,20 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantBlockText:   behindNew,
 		wantBlockID:     true,
 	})
+	fixturePhase(t, "behind latest version before restart compare end")
 
+	fixturePhase(t, "stop previous and current begin")
 	stop(t, prev.process, curr.process)
+	fixturePhase(t, "stop previous and current end")
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
+	fixturePhase(t, "restart previous and current begin")
 	startExcerptPair(t, prev, curr)
+	fixturePhase(t, "restart previous and current end")
 	prev.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	curr.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 
+	fixturePhase(t, "behind latest version after restart MarkStaleExcerpts (reconciliation held) compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
 		toRef:           behindRef,
@@ -1469,12 +1539,22 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "behind.md",
 	})
+	fixturePhase(t, "behind latest version after restart MarkStaleExcerpts (reconciliation held) compare end")
 
+	fixturePhase(t, "clear previous backoff and notify begin")
 	clearBackoffAndNotify(t, prev.name, prev.database, behindPrev.ID)
+	fixturePhase(t, "clear previous backoff and notify end")
+	fixturePhase(t, "clear current backoff and notify begin")
 	clearBackoffAndNotify(t, curr.name, curr.database, behindCurr.ID)
+	fixturePhase(t, "clear current backoff and notify end")
+	fixturePhase(t, "restart previous excerpts settle begin")
 	waitForExcerptSettlement(t, prev.name, prev.database, nil, prev.process)
+	fixturePhase(t, "restart previous excerpts settle end")
+	fixturePhase(t, "restart current excerpts settle begin")
 	waitForExcerptSettlement(t, curr.name, curr.database, nil, curr.process)
+	fixturePhase(t, "restart current excerpts settle end")
 
+	fixturePhase(t, "behind latest version after reconciliation compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after reconciliation",
 		toRef:           behindRef,
@@ -1488,6 +1568,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: behindNew,
 		wantBlockID:     true,
 	})
+	fixturePhase(t, "behind latest version after reconciliation compare end")
+	fixturePhase(t, "ready added citation after both processes restart compare begin")
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "ready added citation after both processes restart",
 		toRef:           "dispatch://" + tAdded,
@@ -1500,6 +1582,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "block",
 		wantExcerptText: addedText,
 	})
+	fixturePhase(t, "ready added citation after both processes restart compare end")
 	verifyInsertedArtifactMentionEvent(t, prev.name, prev.database, notesPrev.ID, tAdded, 4)
 	verifyInsertedArtifactMentionEvent(t, curr.name, curr.database, notesCurr.ID, tAdded, 4)
 }
