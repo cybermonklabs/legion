@@ -208,6 +208,61 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expectWidth(column, 240);
 });
 
+// SLOW(>=2s): open two live conversations and read the lines of their headers at six widths.
+test("the buttons of a pane stand on one line in two panes; over one conversation every button stands on the line of its name, which is 20 px and told whole on hover", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "right"), second);
+  const middles = (side: "left" | "right") =>
+    pane(page, side)
+      .getByTestId("agent-view-header")
+      .evaluate((header) => {
+        const middle = (node: Element) => {
+          const { bottom, top } = node.getBoundingClientRect();
+          return Math.round((bottom + top) / 2);
+        };
+        const name = header.querySelector("h1");
+        if (name === null) throw new Error("The header has no name");
+        const buttons = [...header.querySelectorAll("button")].map((button) => ({
+          at: middle(button),
+          label: button.getAttribute("aria-label") ?? button.textContent,
+        }));
+        return { buttons, name: middle(name) };
+      });
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ height: 900, width });
+    for (const side of ["left", "right"] as const) {
+      const where = `the ${side} pane at ${width} px`;
+      await expect(pane(page, side), where).toBeVisible();
+      const { buttons } = await middles(side);
+      const own = buttons.filter(({ label }) => / pane$/.test(label));
+      expect(own, where).toHaveLength(2);
+      expect.soft(new Set(own.map(({ at }) => at)).size, `the lines of ${where}`).toBe(1);
+    }
+  }
+  for (const width of [1024, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await expect(pane(page, "right")).toHaveCount(0);
+    const offTheLine = async () => {
+      const { buttons, name } = await middles("left");
+      return buttons.filter(({ at }) => Math.abs(at - name) > 3).map(({ label }) => label);
+    };
+    await expect.poll(offTheLine, `one pane at ${width} px`).toEqual([]);
+  }
+  const name = pane(page, "left").getByRole("heading", { level: 1 });
+  await expect(name).toHaveCSS("font-size", "20px");
+  await expect(name).toHaveAttribute("title", first.name);
+  for (const width of [390, 280]) {
+    await page.setViewportSize({ height: 900, width });
+    await expect(name).toBeInViewport({ ratio: 1 });
+    const sideways = () =>
+      page.locator("html").evaluate((html) => html.scrollWidth - html.clientWidth);
+    await expect.poll(sideways, `what the page scrolls sideways at ${width} px`).toBe(0);
+  }
+});
+
 // SLOW(>=2s): a sign-in on a touch screen and a load of the live view.
 test("by touch at 1280 px each button of a pane takes a whole 44 px press that lies over nothing", async ({
   browser,
