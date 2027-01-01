@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "GROUPS", "listener_notice_previous", "listener_test_parts")  # keep
 
@@ -217,6 +217,8 @@ go_library(
         "healthz.go",
         "holder_loops.go",
         "hook_opened_store.go",
+        "intake.go",
+        "intake_repeats.go",
         "interest_row_held.go",
         "issuer_health.go",
         "kept_reports.go",
@@ -343,6 +345,10 @@ go_library(
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/backlog",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/reader",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
@@ -1183,6 +1189,10 @@ go_test(
         "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
+        "intake_backlog_test.go",
+        "intake_lifecycle_test.go",
+        "intake_replay_test.go",
+        "intake_settings_test.go",
         "interest_key_refused_list_test.go",
         "interest_kv_reach_test.go",
         "interest_read_routes_test.go",
@@ -1845,6 +1855,10 @@ go_test(
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/queue/queuetest",
+        "//packages/envoy/internal/intake/reader",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
@@ -1901,6 +1915,9 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_pires_go_proxyproto//:go-proxyproto",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//status",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [
@@ -2402,20 +2419,12 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "fanout_faults_test",
-    size = "small",
-    timeout = "short",
+go_tagged_inner(
+    name = "fanout_faults_program",
     of = "fanout_size_test",
-    args = [
-        "-test.run",
-        anchored(_FANOUT_SIZE + _FANOUT_VISIBILITY),
-    ],
-    deadline = 60,
-    # A control has to fail with its case's own message, and race about doubles the compile of its binary.
-    race = "off",
-    services = [],
-    tags = ["manual"],
+    # A planted fault has to fail with its case's own message. The race detector about doubles its compile.
+    standalone = True,
+    tag = "testhooks",
 )
 
 # keep
@@ -2627,14 +2636,13 @@ _FANOUT_CONTROLS = [
         size = "small",
         timeout = "short",
         deadline = 60,
-        env = _FANOUT_ENV,
         filter = case,
         library = ":listener_lib",
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
         tags = [],
-        test = ":fanout_faults_test",
+        test = ":fanout_faults_program",
     )
     for fault, case, message in _FANOUT_CONTROLS
 ]
@@ -2645,14 +2653,13 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     deadline = 60,
-    env = _FANOUT_ENV,
     filter = "TestADurableHoldTakesNoForgedStoredFrame",
     library = ":listener_lib",
     message = "of the copy for ses_door_hold, want its acknowledgement",
     patch = "faults/no_durable_comparison.patch",
     services = [],
     tags = [],
-    test = ":fanout_faults_test",
+    test = ":fanout_faults_program",
 )
 
 # keep
