@@ -28,7 +28,7 @@
  * SOFTWARE.
  */
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 
 import { textSecondaryOnSurfaceMuted } from "../../../theme/classes";
 import {
@@ -57,12 +57,19 @@ export function ImageMark({ crossed = false }: { crossed?: boolean }): ReactNode
   );
 }
 
-export function ImageRoot({ children }: { children: ReactNode }): ReactNode {
+export function ImageRoot({
+  children,
+  ref,
+}: {
+  children: ReactNode;
+  ref?: Ref<HTMLDivElement>;
+}): ReactNode {
   return (
     <div
       className={`relative max-w-sm overflow-hidden rounded-lg border ${borderDefault}`}
       data-slot="image-root"
       data-testid="agent-image"
+      ref={ref}
     >
       {children}
     </div>

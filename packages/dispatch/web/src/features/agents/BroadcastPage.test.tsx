@@ -7,16 +7,19 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AuthenticatedUser,
   BroadcastExclusion,
   BroadcastRead,
   Message,
@@ -100,6 +103,9 @@ function renderBroadcast(
   listed: Agent[] = agents,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
+  const alice: AuthenticatedUser = { event_head: "0", kind: "user", login: "alice" };
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(alice);
+  queryClient.setQueryData(whoAmIQuery().queryKey, alice);
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
@@ -135,6 +141,7 @@ function renderBroadcast(
       createMessageDelivery.mockRestore();
       listAgents.mockRestore();
       getBroadcast.mockRestore();
+      whoAmI.mockRestore();
     },
     view,
   };
@@ -195,26 +202,34 @@ test("opening a broadcast marks the recipient's answers read by id, and only the
   }
 });
 
-test("a broadcast page keeps the server exclusion reason as written", async () => {
-  const serverExcluded = [
-    {
-      reason: "does not advertise btw",
-      session_id: "reviewer-session",
-      title: "Reviewer",
-    },
-  ] satisfies BroadcastExclusion[];
-  const page = renderBroadcast(broadcast([attempt({ state: "sent" })]), {
-    excluded: serverExcluded,
-  });
+const reviewerLeftOut = {
+  excluded: [
+    { reason: "does not advertise btw", session_id: "reviewer-session", title: "Reviewer" },
+  ],
+} satisfies { excluded: BroadcastExclusion[] };
 
+const leftOutLine = (_: string, element: Element | null) =>
+  element?.textContent === "Excluded: Reviewer (does not advertise btw). Nothing was sent to them.";
+
+test("a broadcast page keeps the server exclusion reason as written", async () => {
+  const page = renderBroadcast(broadcast([attempt({ state: "sent" })]), reviewerLeftOut);
   try {
-    expect(
-      await screen.findByText(
-        (_, element) =>
-          element?.textContent ===
-          "Excluded: Reviewer (does not advertise btw). Nothing was sent to them."
-      )
-    ).toBeTruthy();
+    expect(await screen.findByText(leftOutLine)).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast page does not tell another person whom its sender's broadcast left out", async () => {
+  const sentByCarol = {
+    ...broadcast([attempt({ state: "sent" })]),
+    author: { id: "carol", kind: "user" },
+  } satisfies BroadcastRead;
+  const page = renderBroadcast(sentByCarol, reviewerLeftOut);
+  try {
+    await screen.findByRole("heading", { name: "Broadcast to 1 agent" });
+    expect(screen.queryByText(leftOutLine)).toBeNull();
   } finally {
     page.view.unmount();
     page.restore();
@@ -264,20 +279,32 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
   }
 });
 
-test("a stranded recipient's Retry keeps the keyboard focus while its retry is out, and a second press sends nothing", async () => {
+test("a stranded recipient's Retry says so and keeps the keyboard focus while its retry is out, a second press sends nothing, and a refusal gives its words back", async () => {
+  const user = userEvent.setup();
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
+  const refused = Promise.withResolvers<MessageDelivery>();
   const delivered = Promise.withResolvers<MessageDelivery>();
-  page.createMessageDelivery.mockImplementation(() => delivered.promise);
+  page.createMessageDelivery
+    .mockImplementationOnce(() => refused.promise)
+    .mockImplementation(() => delivered.promise);
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     const retry = within(row).getByRole("button", { name: "Retry" });
-    await pressHeld(userEvent.setup(), retry, {
+    await pressHeld(user, retry, {
+      busy: { words: "Retrying…" },
       name: "Retry",
       sent: () => page.createMessageDelivery.mock.calls.length,
     });
     expect(retry).toBeEnabled();
     expect(retry).toHaveAttribute("aria-busy", "true");
+    await act(async () => refused.reject(new ApiError(409, { error: "Planner is gone." })));
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+    expectWords(retry, { words: "Retry" });
+
+    await user.click(retry);
+    await waitFor(() => expect(page.createMessageDelivery).toHaveBeenCalledTimes(2));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
     await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {
@@ -506,6 +533,69 @@ test("the broadcast's body and a recipient's answer render as Markdown blocks, l
     );
     expect(row.querySelector("ul > li > em")?.textContent).toBe("green");
     expect(row.textContent).not.toContain("- stopped");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test.each([
+  ["its own read", 1],
+  ["a later read", 2],
+] as const)(
+  "Retry of a delivery hands the focus to the place of the broadcast's error when Dispatch refuses %s after it",
+  async (_which, refused) => {
+    const user = userEvent.setup();
+    const first = attempt({ error: "no live session", state: "failed" });
+    const page = renderBroadcast(
+      broadcast([first]),
+      undefined,
+      {},
+      agents,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      act(() => retry.focus());
+      if (refused === 1) page.getBroadcast.mockRejectedValue(refusal());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.getBroadcast).toHaveBeenCalledTimes(2));
+      if (refused === 2) {
+        await afterFrameAndTasks();
+        page.getBroadcast.mockRejectedValue(refusal());
+        await act(() => page.queryClient.invalidateQueries({ queryKey: ["broadcast"] }));
+      }
+      const words = "Could not load this broadcast: You cannot read this";
+      await screen.findByText(words);
+      await waitFor(() => expectReplaced(words));
+    } finally {
+      stopFixup();
+      page.view.unmount();
+      page.restore();
+    }
+  }
+);
+
+test("Retry of a broadcast that never loaded stays, held and with the focus, while its read is out", async () => {
+  const user = userEvent.setup();
+  const page = renderBroadcast(
+    broadcast([attempt({ state: "sent" })]),
+    undefined,
+    {},
+    agents,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    page.getBroadcast.mockRejectedValue(noAnswer());
+    await act(() => page.queryClient.resetQueries({ queryKey: ["broadcast"] }));
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
+    page.getBroadcast.mockImplementation(() => new Promise<never>(() => {}));
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
   } finally {
     page.view.unmount();
     page.restore();

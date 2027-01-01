@@ -414,7 +414,7 @@ function useItemPresses(item: string, held = false, version?: string | null, doc
   return press;
 }
 
-interface ItemPress {
+export interface ItemPress {
   readonly cancel: (fn: () => void) => void;
   readonly press: (action: PressAction, fn: () => void) => void;
 }

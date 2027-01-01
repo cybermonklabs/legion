@@ -47,6 +47,7 @@ const (
 	githubLinkSettingsPage      = "/settings"
 	githubLinkCookie            = "dispatch_github_link"
 	githubLinkCookiePath        = "/auth/github"
+	githubLinkPersonField       = "principal_key"
 	githubLinkMaxAge            = oauthStateMaxAge
 	githubLinkStateFormat       = "gs1"
 	githubLinkFlowFormat        = "gf1"
@@ -118,6 +119,12 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	origin := r.ctx.hosts.publicOrigin(req)
 	if origin == "" {
 		apirefusal.Write(w, req, refusalform.V1, apicode.OriginRefused, "invalid request origin")
+		return
+	}
+	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
+	if person := req.PostFormValue(githubLinkPersonField); person != "" && person != r.principalKey(principal) {
+		setNoStoreNoReferrer(w.Header())
+		http.Redirect(w, req, githubLinkSettingsPage, http.StatusSeeOther)
 		return
 	}
 	nonce := auth.RandomToken("", 24)

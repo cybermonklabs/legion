@@ -2,7 +2,7 @@ import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
-import { heldField } from "../../components/held-press";
+import { armHeldClick, heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
@@ -120,7 +120,7 @@ export function EditTokenDialog({
         {editable ? (
           <>
             <Button onClick={onCancel}>Cancel</Button>
-            <Button pending={saving} type="submit" variant="primary">
+            <Button onClick={armHeldClick} pending={saving} type="submit" variant="primary">
               {saving ? "Saving…" : "Save"}
             </Button>
           </>

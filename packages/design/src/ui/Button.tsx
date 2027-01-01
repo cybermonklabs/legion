@@ -180,7 +180,7 @@ export function PressButton(all: PressButtonProps) {
     wrap,
     corner,
     refused,
-    pending = false,
+    pending,
     square,
     type = "button",
     onClick,
@@ -193,11 +193,12 @@ export function PressButton(all: PressButtonProps) {
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
-  const held = pending || reason !== undefined;
+  const held = pending === true || reason !== undefined;
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
+        data-acts-at-once={pending === undefined ? undefined : ""}
         {...props}
         {...usePaletteMark()}
         aria-busy={pending || undefined}

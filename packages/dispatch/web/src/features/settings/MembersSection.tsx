@@ -9,11 +9,14 @@ import {
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
-import { StepButton } from "../../components/StepButton";
+import { ReadStepButton } from "../../components/ReadStepButton";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
   TableCell,
@@ -38,37 +41,55 @@ function MemberKind({
   held,
   member,
   onPick,
+  saving,
 }: {
   readonly held: boolean;
   readonly member: Member;
   readonly onPick: (kind: Member["member_kind"]) => void;
+  readonly saving: boolean;
 }): ReactNode {
   const label = `Member kind for ${member.email}`;
   return (
-    <Select<Member["member_kind"]>
-      items={MEMBER_KINDS}
-      onValueChange={(kind) => {
-        if (kind === null || kind === member.member_kind) return;
-        onPick(kind);
-      }}
-      readOnly={held}
-      value={member.member_kind}
-    >
-      <SelectTrigger aria-disabled={held || undefined} aria-label={label} sizing="content">
-        <SelectValue />
-        <Icon name="chevron-down" />
-      </SelectTrigger>
-      <SelectPopup align="start" aria-label={label}>
-        <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
-        <SelectItem value="restricted">{MEMBER_KINDS.restricted}</SelectItem>
-      </SelectPopup>
-    </Select>
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <Select<Member["member_kind"]>
+        items={MEMBER_KINDS}
+        onValueChange={(kind) => {
+          if (kind === null || kind === member.member_kind) return;
+          onPick(kind);
+        }}
+        readOnly={held}
+        value={member.member_kind}
+      >
+        <SelectTrigger
+          aria-disabled={held || undefined}
+          aria-label={label}
+          data-acts-at-once=""
+          sizing="content"
+        >
+          <SelectValue />
+          <Icon name="chevron-down" />
+        </SelectTrigger>
+        <SelectPopup align="start" aria-label={label}>
+          <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
+          <SelectItem value="restricted">{MEMBER_KINDS.restricted}</SelectItem>
+        </SelectPopup>
+      </Select>
+      {saving ? (
+        <span className={`text-xs ${textSecondaryOnCanvas}`} role="status">
+          Saving…
+        </span>
+      ) : null}
+    </span>
   );
 }
 
 export function MembersSection(): ReactNode {
   const queryClient = useQueryClient();
-  const [offset, setOffset] = useState(0);
+  const [{ offset, step, reading }, setPage] = useState<{
+    readonly offset: number;
+    readonly step?: "next" | "previous";
+    readonly reading: boolean;
+  }>({ offset: 0, reading: false });
   const query = membersQuery(pageSize, offset);
   const members = useQuery({
     ...query,
@@ -97,14 +118,22 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  if (members.isPending || isNotOfferedYet(members.error)) return null;
-  const page = members.data;
+  const read = usePageRead(query.queryKey, {
+    data: members.isPlaceholderData ? undefined : members.data,
+    error: members.error,
+    fetchStatus: members.fetchStatus,
+    refetch: members.refetch,
+  });
+  if (reading && read.fetchStatus === "idle") setPage({ offset, reading: false, step });
+  const notOffered = isNotOfferedYet(read.error);
+  const page = read.replaced && !notOffered ? undefined : members.data;
+  if (page === undefined && (read.kind === "loading" || notOffered)) return null;
   const items = page?.items ?? [];
-  const busy = save.isPending || members.isPlaceholderData;
-  const unread = members.isError
-    ? apiErrorMessage(members.error, "Could not load members.")
-    : undefined;
-  const held = busy || members.isError;
+  const stepRead: PageRead = reading ? read : { ...read, fetchStatus: "idle" };
+  const busy =
+    save.isPending || members.isPlaceholderData || (reading && read.fetchStatus !== "idle");
+  const unread = read.replaced ? apiErrorMessage(read.error, "Could not load members.") : undefined;
+  const held = busy || read.replaced;
   const failure = writeFailure(
     save,
     "the member change",
@@ -118,14 +147,8 @@ export function MembersSection(): ReactNode {
       <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
         Members
       </h2>
-      {unread === undefined ? null : (
-        <QueryError
-          error={members.error}
-          message={unread}
-          onRetry={() => members.refetch()}
-          retrying={members.isFetching}
-        />
-      )}
+      {unread === undefined ? null : <PageError message={unread} reads={[read]} />}
+      <RefreshFailed reads={[read]} what="the members" />
       {page === undefined ? null : (
         <>
           <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
@@ -147,6 +170,7 @@ export function MembersSection(): ReactNode {
                       held={held}
                       member={member}
                       onPick={(kind) => save.mutate({ email: member.email, kind })}
+                      saving={save.isPending && save.variables?.email === member.email}
                     />
                   </TableCell>
                 </TableRow>
@@ -157,24 +181,26 @@ export function MembersSection(): ReactNode {
             <div
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
-              <StepButton
-                onClick={() => setOffset(offset - pageSize)}
-                pending={busy}
+              <ReadStepButton
+                busy={busy}
+                onPress={() =>
+                  setPage({ offset: offset - pageSize, reading: true, step: "previous" })
+                }
+                read={step === "previous" ? stepRead : undefined}
                 refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
-              >
-                Previous members
-              </StepButton>
+                words={{ busy: "Loading members…", idle: "Previous members" }}
+              />
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
-              <StepButton
-                onClick={() => setOffset(offset + pageSize)}
-                pending={busy}
+              <ReadStepButton
+                busy={busy}
+                onPress={() => setPage({ offset: offset + pageSize, reading: true, step: "next" })}
+                read={step === "next" ? stepRead : undefined}
                 refused={
                   unread ??
                   (offset + page.limit >= page.total ? "This is the last page." : undefined)
                 }
-              >
-                Next members
-              </StepButton>
+                words={{ busy: "Loading members…", idle: "Next members" }}
+              />
             </div>
           ) : null}
         </>

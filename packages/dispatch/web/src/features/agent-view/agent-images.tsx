@@ -8,8 +8,12 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useLastError } from "../../hooks/useLastError";
 import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import type { PictureSession } from "./agent-images-part";
@@ -27,6 +31,7 @@ function ShownImage({
   session: PictureSession;
   type: PictureType;
 }): ReactNode {
+  const queryKey = ["agent-stream-image", sessionId, image.cursor];
   const bytes = useQuery({
     queryFn: async ({ signal }) => {
       try {
@@ -38,10 +43,13 @@ function ShownImage({
         throw error;
       }
     },
-    queryKey: ["agent-stream-image", sessionId, image.cursor],
+    queryKey,
     staleTime: "static",
   });
-  const refused = bytes.isError && isAgentHistoryNoAnswer(bytes.error);
+  const read = usePageRead(queryKey, bytes);
+  const unanswered = isAgentHistoryNoAnswer(useLastError(bytes.error));
+  const refused = bytes.isError && unanswered;
+  const canRetry = readFailed(bytes) && !unanswered;
   const { refetch } = bytes;
   const readAt = useRef(replays);
   useEffect(() => {
@@ -52,26 +60,32 @@ function ShownImage({
     readAt.current = replays;
     void readingAs(backgroundRead(), () => refetch());
   }, [refetch, refused, replays]);
+  const frame = useRef<HTMLDivElement>(null);
+  const againLeft = useFocusHandOff((left) => {
+    const thread = frame.current?.closest<HTMLElement>("[data-live-thread]");
+    return thread != null && causedByReader(left) ? ownStopOf(thread) : null;
+  });
   const src = bytes.data;
   const format = type.slice("image/".length).toUpperCase();
   return (
-    <ImageRoot>
+    <ImageRoot ref={frame}>
       {src === undefined ? (
         <div className={`flex flex-col items-center justify-center gap-1 p-4 ${surfaceMutedBg}`}>
-          <ImageMark crossed={bytes.isError} />
-          {!bytes.isError ? (
-            <span className="sr-only">Loading the image…</span>
-          ) : refused ? (
-            <p className={`text-sm ${textMutedOnSurfaceMuted}`}>This image cannot be shown.</p>
-          ) : (
+          <ImageMark crossed={refused || canRetry} />
+          {canRetry ? (
             <QueryError
               alert={false}
               error={bytes.error}
               message="Could not load the image."
-              onRetry={() => bytes.refetch()}
+              onRetry={() => void bytes.refetch()}
+              reads={[read]}
               retryLabel="Try again"
-              retrying={bytes.isFetching}
+              retryRef={againLeft}
             />
+          ) : refused ? (
+            <p className={`text-sm ${textMutedOnSurfaceMuted}`}>This image cannot be shown.</p>
+          ) : (
+            <span className="sr-only">Loading the image…</span>
           )}
         </div>
       ) : (

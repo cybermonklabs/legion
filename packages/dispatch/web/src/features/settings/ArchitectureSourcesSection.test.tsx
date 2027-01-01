@@ -5,14 +5,17 @@ import userEvent from "@testing-library/user-event";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { projectsQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArchitectureSource, Project } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -294,21 +297,40 @@ test("each architecture source of a project is its own row, refreshed and delete
   }
 });
 
+const sourceButtons = [
+  ...["legion/arch", "legion/other"].flatMap((repo) =>
+    ["Refresh", "Delete"].map((words) => ({
+      name: `${words} architecture source ${repo} for CORE`,
+      words,
+    }))
+  ),
+  { name: "Add source", words: "Add source" },
+];
+
 test.each([
-  { label: "Refresh architecture source legion/arch for CORE", role: "button" },
-  { label: "Delete architecture source legion/arch for CORE", role: "button" },
-  { label: "Add source", role: "button" },
-  { label: "Source repository", role: "textbox" },
-  { label: "Branch", role: "textbox" },
+  {
+    busy: { name: "Refreshing architecture source legion/arch for CORE", words: "Refreshing…" },
+    label: "Refresh architecture source legion/arch for CORE",
+    role: "button",
+  },
+  {
+    busy: { name: "Deleting architecture source legion/arch for CORE", words: "Deleting…" },
+    label: "Delete architecture source legion/arch for CORE",
+    role: "button",
+  },
+  { busy: { words: "Adding source…" }, label: "Add source", role: "button" },
+  { busy: { words: "Adding source…" }, label: "Source repository", role: "textbox" },
+  { busy: { words: "Adding source…" }, label: "Branch", role: "textbox" },
 ] as const)(
-  "$label, held while its write is out, keeps the focus, and a second press sends nothing",
-  async ({ label, role }) => {
+  "$label, held while its write is out, keeps the focus, a second press sends nothing, and only the button of the write says so until the refusal",
+  async ({ busy, label, role }) => {
     const user = userEvent.setup();
     const listProjectArchitectureSources = spyOn(
       api,
       "listProjectArchitectureSources"
-    ).mockResolvedValue([architectureSource]);
+    ).mockResolvedValue([architectureSource, { ...architectureSource, repo: "legion/other" }]);
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
     const answer = Promise.withResolvers<never>();
     const writes = [
       spyOn(api, "syncArchitectureSource").mockReturnValue(answer.promise),
@@ -328,14 +350,24 @@ test.each([
       await pickFromLabelled(user, "Source project", "CORE · Core");
       await user.click(section.getByLabelText("Source repository"));
       await user.paste("acme/infra");
+      const named = (name: string) => section.getByRole("button", { name });
+      const writer = role === "button" ? label : "Add source";
+      const button = named(writer);
       await pressHeld(user, section.getByRole(role, { name: label }), {
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
-      const writer = role === "button" ? label : "Add source";
-      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      expectWords(button, busy);
+      for (const other of sourceButtons) {
+        if (other.name !== writer) expectWords(named(other.name), other);
+      }
+
+      await act(async () => answer.reject(refused));
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+      for (const each of sourceButtons) expectWords(named(each.name), each);
     } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+      await act(async () => answer.reject(refused));
       cleanup();
       queryClient.clear();
       listProjectArchitectureSources.mockRestore();
@@ -458,6 +490,121 @@ test("the Source project list holds a text box that narrows the projects, and a 
   }
 });
 
+test("Add source keeps the focus, and its form, through its own refresh that gets no answer, its live event's read, and a refusal that takes the project's sources away", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArchitectureSource[]>();
+  const eventRead = Promise.withResolvers<ArchitectureSource[]>();
+  const list = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  const projects = spyOn(api, "listProjects").mockResolvedValue([core]);
+  const put = spyOn(api, "putArchitectureSource").mockResolvedValue(architectureSource);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  render(
+    <QueryClientProvider client={client}>
+      <main>
+        <ArchitectureSourcesSection />
+        <button type="button">Next section</button>
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const add = await screen.findByRole("button", { name: "Add source" });
+    await pickFromLabelled(user, "Source project", "CORE · Core");
+    await user.type(screen.getByLabelText("Source repository"), "legion/arch");
+    list.mockReturnValueOnce(read.promise).mockReturnValueOnce(eventRead.promise);
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(add).toHaveFocus();
+
+    refreshQueries(client, [{ queryKey: projectArchitectureSourcesQuery("CORE").queryKey }]);
+    await act(async () => read.reject(noAnswer()));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    await afterFrameAndTasks();
+    expectKept("the architecture sources", add, "Add source");
+
+    await act(async () => eventRead.resolve([architectureSource]));
+    await screen.findByText("legion/arch");
+    await afterFrameAndTasks();
+    expect(screen.queryByText(/Could not refresh the architecture sources/)).toBeNull();
+    expect(focusedName(add, "Add source")).toBe("Add source");
+
+    await pickFromLabelled(user, "Source project", "CORE · Core");
+    await user.type(screen.getByLabelText("Source repository"), "legion/arch");
+    const refused = Promise.withResolvers<ArchitectureSource[]>();
+    list.mockReturnValue(refused.promise);
+    act(() => add.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => refused.reject(new ApiError(403, { error: "no" })));
+    await screen.findByText("Couldn't load architecture sources.");
+    await afterFrameAndTasks();
+    expect(screen.queryByText("legion/arch")).toBeNull();
+    expect(focusedName(add, "Add source")).toBe("Add source");
+  } finally {
+    read.resolve([]);
+    eventRead.resolve([]);
+    cleanup();
+    client.clear();
+    stopFixup();
+    for (const stub of [list, projects, put]) stub.mockRestore();
+  }
+});
+
+test("Refresh of a source keeps the focus, and the list, when its own refresh of the list gets no answer, and hands it to the error's place when Dispatch refuses the next one", async () => {
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<ArchitectureSource[]>();
+  const list = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([architectureSource]);
+  const projects = spyOn(api, "listProjects").mockResolvedValue([core]);
+  const sync = spyOn(api, "syncArchitectureSource").mockResolvedValue({
+    items: [architectureSource],
+    limit: 1,
+    offset: 0,
+    total: 1,
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  render(
+    <QueryClientProvider client={client}>
+      <main>
+        <ArchitectureSourcesSection />
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const refresh = await screen.findByRole("button", {
+      name: "Refresh architecture source legion/arch for CORE",
+    });
+    list.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(refresh).toHaveFocus();
+
+    await act(async () => read.reject(noAnswer()));
+    await afterFrameAndTasks();
+    expectKept("the architecture sources", refresh, "Refresh");
+
+    list.mockRejectedValue(new ApiError(403, { error: "no" }));
+    await act(() =>
+      client.refetchQueries({ queryKey: projectArchitectureSourcesQuery("CORE").queryKey })
+    );
+    await waitFor(() => expect(refresh).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expectReplaced("Couldn't load architecture sources.");
+  } finally {
+    read.resolve([]);
+    cleanup();
+    client.clear();
+    stopFixup();
+    for (const stub of [list, projects, sync]) stub.mockRestore();
+  }
+});
+
 test("with no project picked, Add source files nothing and says to choose a project", async () => {
   const user = userEvent.setup();
   const view = renderSourceForm();
@@ -518,7 +665,7 @@ async function sourcesOf(
     spyOn(api, "putArchitectureSource").mockImplementation(put),
     spyOn(api, "deleteArchitectureSource").mockImplementation(remove),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       {}
@@ -709,11 +856,12 @@ test("while one source refreshes only its Refresh is busy, and Refresh of every 
     });
   try {
     await page.section.findByRole("cell", { name: "acme/infra" });
-    await user.click(refresh("acme/infra"));
+    const refreshing = refresh("acme/infra");
+    await user.click(refreshing);
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(refresh("acme/infra")).toHaveAttribute("aria-busy", "true");
-    expect(refresh("acme/infra")).toHaveTextContent("Refreshing…");
-    expect(refresh("acme/infra")).not.toHaveAccessibleDescription();
+    expect(refreshing).toHaveAttribute("aria-busy", "true");
+    expect(refreshing).toHaveTextContent("Refreshing…");
+    expect(refreshing).not.toHaveAccessibleDescription();
 
     const other = refresh("legion/arch");
     expect(heldNotDisabled(other, "Refresh legion/arch")).toBe(true);
@@ -883,11 +1031,13 @@ test("one project's failed read keeps the other sources and the form, and Retry 
   const server = sourceServer([architectureSource, opsSource]);
   const asked: string[] = [];
   let failing = true;
+  let coreOut: Promise<void> | undefined;
   const page = await sourcesOf(
     async (project) => {
       asked.push(project);
       if (failing && project === "OPS")
         throw new ApiError(500, { code: "INTERNAL", error: "boom" });
+      if (project === "CORE") await coreOut;
       return server.list(project);
     },
     server.put,
@@ -903,10 +1053,58 @@ test("one project's failed read keeps the other sources and the form, and Retry 
     expect(asked).toEqual(["CORE", "OPS"]);
 
     failing = false;
+    const coreRead = Promise.withResolvers<void>();
+    coreOut = coreRead.promise;
+    const { queryKey } = projectArchitectureSourcesQuery("CORE");
+    act(() => void page.queryClient.refetchQueries({ queryKey }));
+    await waitFor(() => expect(asked).toEqual(["CORE", "OPS", "CORE"]));
     await user.click(page.section.getByRole("button", { name: "Retry" }));
     expect(await page.section.findByRole("cell", { name: "acme/runbooks" })).toBeDefined();
     expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeDefined();
-    expect(asked).toEqual(["CORE", "OPS", "OPS"]);
+    expect(asked).toEqual(["CORE", "OPS", "CORE", "OPS"]);
+    await act(async () => coreRead.resolve());
+  } finally {
+    page.restore();
+  }
+});
+
+test("once read, one project's sources stay through a read with no answer and go at a refusal, while the other project's row keeps the focus in both", async () => {
+  const server = sourceServer([architectureSource, opsSource]);
+  let failure: Error | undefined;
+  const page = await sourcesOf(
+    async (project) => {
+      if (failure !== undefined && project === "OPS") throw failure;
+      return server.list(project);
+    },
+    server.put,
+    server.remove,
+    [core, ops]
+  );
+  const readAgain = (error: Error) => {
+    failure = error;
+    return act(() =>
+      page.queryClient.refetchQueries({ queryKey: projectArchitectureSourcesQuery("OPS").queryKey })
+    );
+  };
+  const cell = (name: string) => page.section.queryByRole("cell", { name });
+  try {
+    const refresh = await page.section.findByRole("button", {
+      name: "Refresh architecture source legion/arch for CORE",
+    });
+    act(() => refresh.focus());
+
+    await readAgain(noAnswer());
+    await afterFrameAndTasks();
+    expectKept("the architecture sources", refresh, "Refresh");
+    expect(cell("acme/runbooks")).toBeInTheDocument();
+
+    await readAgain(refusal());
+    await afterFrameAndTasks();
+    expect(cell("acme/runbooks")).toBeNull();
+    expect(page.section.getByRole("alert")).toHaveTextContent(
+      "Couldn't load architecture sources."
+    );
+    expect(focusedName(refresh, "Refresh")).toBe("Refresh");
   } finally {
     page.restore();
   }
@@ -973,7 +1171,7 @@ test("the sources show although the project list, once read, could not be read a
   }
 });
 
-test("Retry of a failed first read says the sources are loading, not that there are none", async () => {
+test("Retry of a failed first read stays until the answer, and says at no moment that there are no sources", async () => {
   const user = userEvent.setup();
   const server = sourceServer([]);
   const retried = Promise.withResolvers<void>();
@@ -992,12 +1190,12 @@ test("Retry of a failed first read says the sources are loading, not that there 
     failing = false;
     await user.click(page.section.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(1));
-    expect(await page.section.findByText("Loading architecture sources…")).toBeInTheDocument();
+    expect(await page.section.findByRole("button", { name: "Retrying…" })).toHaveFocus();
     expect(page.section.queryByText("No architecture sources yet.")).not.toBeInTheDocument();
 
     retried.resolve();
     expect(await page.section.findByText("No architecture sources yet.")).toBeInTheDocument();
-    expect(page.section.queryByText("Loading architecture sources…")).not.toBeInTheDocument();
+    expect(page.section.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     page.restore();
   }
