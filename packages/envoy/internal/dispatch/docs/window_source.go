@@ -83,7 +83,7 @@ func judgeDocument(ctx context.Context, tx pgx.Tx, artifactID string, live rende
 	case err != nil || changed:
 		return liveIsStray, err
 	case !stamped && live.tokenErr == nil:
-		return liveIsHeldByRoom, nil
+		return liveIsStray, nil
 	case !stamped || live.loaded.Version < cursor:
 		return liveIsStray, nil
 	}

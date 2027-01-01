@@ -56,7 +56,7 @@ func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMe
 	if state.size == 0 {
 		state.size = 1
 	}
-	for first := true; first || !state.seeded && time.Since(started) < windowMembershipTickBudget/2; first = false {
+	for !state.seeded && time.Since(started) < windowMembershipTickBudget/2 {
 		batch, err := refs.SeedWindowMembershipBatch(ctx, s.store.Pool, state.size)
 		if err != nil {
 			state.size = 1
