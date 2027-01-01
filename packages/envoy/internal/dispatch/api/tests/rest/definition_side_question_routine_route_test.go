@@ -394,6 +394,24 @@ const release82ClaimSideQuestion = `
 const release82SettleSentSideQuestion = `update definitions set side_question_claimed_at = null
 	where id = $1::uuid and side_question_claimed_at = $2`
 
+const release82SettleUnsentSideQuestion = `update definitions set question_owed = false, side_question_claimed_at = null,
+			writer = case when agent_answer is null then null else writer end,
+			agent_question = case when agent_answer is null then null else agent_question end
+		where id = $1::uuid and side_question_claimed_at = $2`
+
+func refuseAsRelease82(t *testing.T, rig *testserver.RewriteRig, id string) {
+	t.Helper()
+	var claimed time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), release82ClaimSideQuestion, id,
+		core.IntervalOfForTest(core.SideQuestionWaitForTest), core.IntervalOfForTest(core.SideQuestionClaimBound)).Scan(&claimed); err != nil {
+		t.Fatalf("legion-envoy-v82.0.0's claim of the side question (b19cafb0 graphkit.(*Server).ClaimSideQuestion): %v", err)
+	}
+	if settled, err := rig.Database.Pool.Exec(t.Context(), release82SettleUnsentSideQuestion, id, claimed); err != nil || settled.RowsAffected() != 1 {
+		t.Fatalf("legion-envoy-v82.0.0's unsent settle of a refused side question (b19cafb0 graph/graphkit/definitions.go:201-211) settled %d rows (%v), want the one",
+			settled.RowsAffected(), err)
+	}
+}
+
 func lapseAsRelease82(t *testing.T, question strandedRoutineSideQuestion) {
 	t.Helper()
 	settled, err := question.rig.Database.Pool.Exec(t.Context(), release82SettleLapsedSideQuestions,
@@ -623,5 +641,54 @@ func TestASideQuestionSentOnItsPlainPathIsNotSentAgainAfterTheClaimBound(t *test
 	}
 	if stored := rig.StoredSideQuestion(defined.ID); stored.Owed || !stored.Asks(apitest.AskWriter, asked) {
 		t.Fatalf("after the sweeps: %v, want %s's sent question %q, settled", stored, apitest.AskWriter, asked)
+	}
+}
+
+func TestASideQuestionAnOlderReleaseRefusedIsSentOnceMoreAndASecondRefusalSettlesIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	api.ServerDetachedForTest(rig.Served).Stop()
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+		map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("alice's Define: %d %s", response.Code, response.Body.String())
+	}
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
+	refuseAsRelease82(t, rig, id)
+	if stored := rig.StoredSideQuestion(id); stored.Owed || !stored.Cleared() {
+		t.Fatalf("after legion-envoy-v84.0.0's refusal (466738af, the same statements as b19cafb0): %v, want the question settled unsent", stored)
+	}
+	rig.EndSideQuestionWait(id)
+	var refused atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != routineSendRoute {
+			t.Errorf("the side question used %s %s, want POST %s", r.Method, r.URL.Path, routineSendRoute)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		refused.Add(1)
+		w.Header().Set(routineDeliveryHeader, "1")
+		core.WriteJSON(w, http.StatusBadRequest, listenerwire.APIError{Error: "the listener refuses the send"})
+	}))
+	t.Cleanup(listener.Close)
+	_, _, _, next := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: rig.Database, EnvoyURL: listener.URL, EnvoyTimeout: 2 * time.Second,
+	})
+	sweepSideQuestions(t, next, 1)
+	if refused.Load() != 1 {
+		t.Fatalf("this release's sweep sent the question an older release refused %d times, want exactly one more send", refused.Load())
+	}
+	if stored := rig.StoredSideQuestion(id); stored.Owed || !stored.Cleared() {
+		t.Fatalf("after the second refusal: %v, want the question settled unsent", stored)
+	}
+	sweepSideQuestions(t, next, 3)
+	if refused.Load() != 1 {
+		t.Fatalf("three more sweeps sent the twice-refused question %d times in all, want the one send: nothing sends it again", refused.Load())
+	}
+	var copied bool
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select side_question_writer is not null or side_question_text is not null
+		from definitions where id = $1::uuid`, id).Scan(&copied); err != nil || copied {
+		t.Fatalf("after the second refusal the definition keeps its copy (%v, %v), want none", copied, err)
 	}
 }
