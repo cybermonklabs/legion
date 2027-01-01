@@ -11,11 +11,11 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { PlanDrawingPage, PlannedDocument } from "../going/page/Planned";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
+import { PlanDrawingPage, PlannedDocument } from "../refs/Planned";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";

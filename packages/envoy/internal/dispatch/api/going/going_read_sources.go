@@ -13,6 +13,7 @@ var goingReadSourcesByHand = map[string]core.GoingReadRows{
 	"/api/v2/projects":        {Open: true, Projects: true},
 	"/api/v2/ci-verification": {IssueQuery: "issue"},
 	"/api/v2/repositories/{owner}/{repo}/snippet": {Own: true},
+	"/api/v2/snippets": {Own: true},
 }
 
 var goingPathItems = map[core.ProjectPath]string{

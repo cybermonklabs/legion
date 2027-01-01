@@ -23,7 +23,7 @@ import {
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { RunContext } from "../plan-card/run-api";
-import type { RunLevel } from "../RunControls";
+import type { RunLevel } from "../run-states";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {

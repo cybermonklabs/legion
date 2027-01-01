@@ -3,7 +3,8 @@ import { pageStorage, readEntry, removeEntry, shape } from "../../writes/tab-sto
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
 import type { RunLine } from "../plan-card/usePlanBar";
-import type { ApprovalMode, RunLevel } from "../RunControls";
+import type { ApprovalMode } from "../RunControls";
+import type { RunLevel } from "../run-states";
 
 export type PanelWidth = "side" | "wide";
 

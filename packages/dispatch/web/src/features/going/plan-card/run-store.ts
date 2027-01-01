@@ -1,6 +1,8 @@
+import { api, isRefusal, writeRequest } from "../../../api/client";
+import { goingBounds } from "../going-store";
 import type { Choices } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
-import type { RunPlace } from "./run-api";
+import { type ChangeRun, type RunPlace, runGone } from "./run-api";
 
 export interface KeptRun {
   readonly draft?: string;
@@ -134,4 +136,45 @@ export function resetKeptRun(): void {
   endsSeen.clear();
   runsReplaced.clear();
   told(NONE);
+}
+
+export type StopReason = "superseded";
+
+export async function stopChangeRun(
+  id: string,
+  login: string | undefined,
+  reason?: StopReason
+): Promise<ChangeRun | undefined> {
+  const body =
+    reason === undefined ? { state: "stopped" as const } : { reason, state: "stopped" as const };
+  const stop = (): Promise<ChangeRun> =>
+    api.send(
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, body),
+      goingBounds(login)
+    );
+  let ended: ChangeRun;
+  try {
+    ended = await stop();
+  } catch (error) {
+    if (runGone(error)) {
+      markGone(id);
+      return undefined;
+    }
+    if (isRefusal(error)) {
+      owesStop(id, true);
+      throw error;
+    }
+    try {
+      ended = await stop();
+    } catch (again) {
+      if (runGone(again)) {
+        markGone(id);
+        return undefined;
+      }
+      owesStop(id, true);
+      throw again;
+    }
+  }
+  owesStop(id, false);
+  return ended;
 }

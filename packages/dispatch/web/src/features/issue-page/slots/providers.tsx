@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { PlanDrawingPage } from "../../going/page/Planned";
+import { PlanDrawingPage } from "../../refs/Planned";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";

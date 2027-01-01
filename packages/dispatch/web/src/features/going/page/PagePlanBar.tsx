@@ -9,12 +9,12 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { ValueEdits } from "../plan-card/call-values";
-import type { RunPhase } from "../plan-card/PlanCard";
 import { ApproveControls, Spinner } from "../plan-card/plan-parts";
 import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
 import { APPROVAL_KEPT, resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
+import type { RunPhase } from "../plan-card/useRun";
 import { drawnWords } from "./going-words";
 
 export interface PageBarModel {

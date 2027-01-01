@@ -491,7 +491,7 @@ var goingRunsPastTheHour = `
 	select r.id
 	from going_request_facts r
 	where r.created_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
-	  and not (` + goingLeaseEnd("r.id") + ` > coalesce($3::timestamptz, now()) and ` + graphstore.RunEndingSQL("r.id") + ` is null)
+	  and not (coalesce(` + goingLeaseEnd("r.id") + ` > coalesce($3::timestamptz, now()), false) and ` + graphstore.RunEndingSQL("r.id") + ` is null)
 	order by r.created_at, r.id
 	limit $2`
 
