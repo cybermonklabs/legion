@@ -10,7 +10,6 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
 from ratchet_moves import consume_move, take_shard
 
