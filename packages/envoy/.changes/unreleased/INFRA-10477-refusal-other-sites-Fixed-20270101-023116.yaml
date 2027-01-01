@@ -6,9 +6,9 @@ body: |-
   subject failed with `no_right`, also where its write of the record may be stored; a read of the log
   that went unanswered while another sender's read of the log was refused ended the whole reading.
   Now the hub hears a refusal of a request's subject only while the request is open, and such a
-  refusal makes the request uncertain. A read, or a write of the move's record under the last
-  sequence of its subject that it expects, goes out again as the one publish of a connection of its
-  own, and only a refusal there is `no_right`. The log reader sends an unanswered request again on a
+  refusal makes the request uncertain. A read goes out again as the one publish of a connection of
+  its own, and only a refusal there is `no_right`. A write of the move's record goes out once, as the
+  one publish of a connection of its own, so only its own refusal is `no_right`. The log reader sends an unanswered request again on a
   connection of its own where a refusal came in while it waited, and only a refusal there ends the
   reading.
 time: 2027-01-01T02:31:16Z

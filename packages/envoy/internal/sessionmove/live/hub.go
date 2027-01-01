@@ -96,10 +96,14 @@ func asked[T any](ctx context.Context, h *Hub, subject string, send func(ctx con
 	return value, err
 }
 
-// Request sends msg and gives its answer.
+// Request sends msg and gives its answer. A write of a move's record goes out alone on a connection of
+// its own (recordWrite); every other request goes out on the hub's connection (asked).
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	if strings.HasPrefix(msg.Subject, recordSubject) {
+		return h.recordWrite(ctx, msg)
+	}
 	var again func(context.Context, *nats.Conn) (*nats.Msg, error)
-	if sendsTwice(msg) {
+	if bus.SendsSafelyTwice(msg) {
 		again = func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 			return bus.AskDefinitely(ctx, conn, msg)
 		}
@@ -107,14 +111,20 @@ func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	return asked(ctx, h, msg.Subject, func(ctx context.Context) (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) }, again)
 }
 
-// sendsTwice reports whether msg may go out again on a connection of its own: a read that the bus
-// sends twice (bus.SendsSafelyTwice), or a write of a record under the last sequence of its subject
-// that it expects (records.publish). The stream stores at most one copy of such a write, since the
-// copy that comes second finds another last sequence. So a second copy where the first was stored
-// changes nothing, and its answer sends the move to read the record back; a second copy that the
-// server refuses shows a grant without the write.
-func sendsTwice(msg *nats.Msg) bool {
-	return bus.SendsSafelyTwice(msg) || strings.HasPrefix(msg.Subject, recordSubject) && msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) != ""
+// recordWrite sends msg, a write of a move's record, once, as the one publish of a connection of its
+// own, so a refusal there is the write's own: sessionmove.ErrDenied. The write never goes out twice: a
+// second copy could meet another grant after the first was stored. Where the connection answers
+// nothing, the write may be stored, and the outcome is no denial, so the move reads the record back.
+func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestWait)
+	defer cancel()
+	reply, err := bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, msg)
+	})
+	if errors.Is(err, bus.ErrPublishDenied) {
+		return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, msg.Subject)
+	}
+	return reply, err
 }
 
 // RequestWithContext sends data on subject and gives the answer.
