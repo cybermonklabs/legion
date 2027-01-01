@@ -3229,6 +3229,76 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 	}
 }
 
+func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
+	t.Parallel()
+	const issue, saved, following = "LEGION-1",
+		"acme/widgets#42 at 1234 still needs a passing result for merge-storage.",
+		"The pull request is missing."
+	for _, tc := range []struct {
+		name         string
+		status       int
+		retry        bool
+		queueAnother bool
+		want         []string
+	}{
+		{name: "timeout retries", retry: true},
+		{name: "404 retires", status: http.StatusNotFound},
+		{name: "410 retires", status: http.StatusGone},
+		{name: "500 sends the saved notice", status: http.StatusInternalServerError, want: []string{saved}},
+		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, queueAnother: true, want: []string{saved, following}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+			runner, id, topic := queueNoticeOn(t, listener, issue, record.Notice{
+				Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: saved,
+			}, supervise.StateWorking, "ses_live")
+			var reads int
+			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+				}
+				reads++
+				if tc.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+			}))
+
+			now := runner.now()
+			runner.now = func() time.Time { return now }
+			cycles := 1
+			if tc.queueAnother {
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.Notice{
+					Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: following,
+				}, now))
+				cycles = 3
+			}
+			for range cycles {
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Hour)
+			}
+
+			var received []string
+			for _, publication := range listener.publishes() {
+				var notice record.Notice
+				if publication.Topic != topic || publication.Payload == nil || json.Unmarshal([]byte(*publication.Payload), &notice) != nil {
+					t.Fatalf("unexpected publish %+v, want a notice to %s", publication, topic)
+				}
+				received = append(received, notice.Reason)
+			}
+			t.Logf("%d Dispatch reads, architect received %q", reads, received)
+			if reads == 0 || !slices.Equal(received, tc.want) {
+				t.Errorf("after %d Dispatch reads, architect received %q, want %q", reads, received, tc.want)
+			}
+			if row, kept := outboxRowOf(t, runner.pool, id); kept != tc.retry || kept && row.Attempts != 1 {
+				t.Errorf("verification notice row %d kept: %t with %d attempts, want kept: %t", id, kept, row.Attempts, tc.retry)
+			}
+		})
+	}
+}
+
 func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

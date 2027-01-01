@@ -2651,11 +2651,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
 	if payload.Kind == record.ProductionVerificationEndedNotice {
-		current, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
+		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
 		if err != nil {
-			return err
+			var response *dispatch.Error
+			if !errors.As(err, &response) {
+				return err
+			}
+			publish = response.Status != http.StatusNotFound && response.Status != http.StatusGone
 		}
-		if !current {
+		if !publish {
 			r.log.Info("outbox verification notice finished without publishing: Dispatch no longer reports its list of outstanding checks",
 				"row", row.ID, "issue", row.Issue)
 			return nil
