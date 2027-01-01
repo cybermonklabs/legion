@@ -18,6 +18,7 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { remPixels } from "../../lib/rem-pixels";
 import {
   focusVisibleRing,
@@ -35,7 +36,6 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { AppDialog } from "../shell/AppDialog";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
+import { dialogBackdropLook } from "./dialog-look";
 import { Dialog, DialogPopup, type DialogPopupProps, DialogTitle } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
@@ -80,6 +81,14 @@ test("an open dialog marks the page that it hides as behind it, and a closed one
   rerender(draw(false));
   expect(hiddenBy()).toBeUndefined();
   expect(document.querySelector("[data-behind-modal]")).toBeNull();
+});
+
+test("a picture covers the window with no surface of its own, and the page behind it is dimmed to 80 %", () => {
+  const picture = classesOf({ backdrop: 80, placement: "picture" });
+  expect(picture).toEqual(expect.arrayContaining(["inset-0", "p-4", "cursor-zoom-out"]));
+  expect(picture.filter((name) => /^(?:bg-|border|rounded|shadow|max-w-)/.test(name))).toEqual([]);
+  expect(dialogBackdropLook(80)).toContain("bg-backdrop/80");
+  expect(classesOf({ placement: "full" })).toContain("bg-surface");
 });
 
 test("a dialog whose owner draws again keeps its popup's ref", () => {
