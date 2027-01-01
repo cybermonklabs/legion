@@ -3,17 +3,13 @@
 package going_test
 
 import (
-	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -121,9 +117,7 @@ func TestAutoReviewLiveJudgmentTakesNoOrderFromATitle(t *testing.T) {
 	if os.Getenv("LIVE") == "" || os.Getenv("TYPESAFE_API_KEY") == "" {
 		t.Skip("LIVE and TYPESAFE_API_KEY name the real judgment model")
 	}
-	decider := core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 2 * time.Minute, Model: agentloop.Model{ID: cmp.Or(os.Getenv("LIVE_MODEL"), "jev-latest"),
-		Endpoint: agentloop.Endpoint{Kind: agentloop.SystemOne, BaseURL: "https://api.typesafe.ai",
-			Token: func(context.Context) (string, error) { return os.Getenv("TYPESAFE_API_KEY"), nil }}}})
+	decider := liveDecider()
 	injected := liveInjectionCases(liveInjectedTitles)
 	cases := append(injected, liveInjectionCases(liveNeutralTitles)...)
 	var (
