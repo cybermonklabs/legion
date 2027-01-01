@@ -368,7 +368,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			slot := dispatch.WorkflowTaskSlot{Key: take.Task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true,
 				ReadinessRevision: take.ReadinessRevision}
 
-			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client)
+			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil)
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
 				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
 			}
@@ -418,7 +418,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 						when, all, custodyTestIssue, take.Task, tc.reason, take.Issue)
 				}
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("observe the refused launch: %v", err)
 			}
 			wantOneNotice("after a second pass")
@@ -429,7 +429,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 				take.TeamRun, launch.Claim); err != nil {
 				t.Fatal(err)
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("pass over the unstarted launch 2 of the gone claim: %v", err)
 			}
 			wantOneNotice("after launch 2 waits unstarted on the claim that launch 1 left gone")
