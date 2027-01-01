@@ -1215,11 +1215,6 @@
       "capture_account": ""
     },
     {
-      "pattern": "$KV.envoy_privacy_answer.>",
-      "writer_accounts": ["CLIENTS", "TOPOLOGY"],
-      "capture_account": ""
-    },
-    {
       "pattern": "notifications.envoy.brokerwake.>",
       "writer_accounts": [],
       "capture_account": ""

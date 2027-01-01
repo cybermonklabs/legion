@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,45 +141,65 @@ type switchboard struct {
 	clock clock.Clock
 	repos []string
 	out   io.Writer
-
-	outMu sync.Mutex
+	wake  chan struct{}
 
 	mu      sync.Mutex
 	next    int
 	armed   []*armedSwitch
 	entries [][]byte
 	written int
+	wrote   chan struct{}
 }
 
 func newSwitchboard(c clock.Clock, repos []string, out io.Writer) *switchboard {
-	return &switchboard{clock: c, repos: repos, out: out, next: 1}
+	b := &switchboard{clock: c, repos: repos, out: out, next: 1, wake: make(chan struct{}, 1), wrote: make(chan struct{})}
+	if out != nil {
+		go b.writeOut()
+	}
+	return b
 }
 
 func (b *switchboard) locked(f func()) {
 	b.mu.Lock()
-	before := len(b.entries)
+	defer b.mu.Unlock()
 	f()
-	logged := len(b.entries) != before
-	b.mu.Unlock()
-	if logged {
-		b.flush()
+}
+
+func (b *switchboard) writeOut() {
+	for range b.wake {
+		for {
+			b.mu.Lock()
+			lines := b.entries[b.written:len(b.entries):len(b.entries)]
+			b.mu.Unlock()
+			if len(lines) == 0 {
+				break
+			}
+			for _, line := range lines {
+				_, _ = fmt.Fprintf(b.out, "%s\n", line)
+			}
+			b.mu.Lock()
+			b.written += len(lines)
+			close(b.wrote)
+			b.wrote = make(chan struct{})
+			b.mu.Unlock()
+		}
 	}
 }
 
-func (b *switchboard) flush() [][]byte {
-	b.outMu.Lock()
-	defer b.outMu.Unlock()
-	b.mu.Lock()
-	lines := b.entries[b.written:]
-	b.written = len(b.entries)
-	all := b.entries[:b.written:b.written]
-	b.mu.Unlock()
-	if b.out != nil {
-		for _, line := range lines {
-			_, _ = fmt.Fprintf(b.out, "%s\n", line)
+func (b *switchboard) awaitWritten(ctx context.Context) bool {
+	for {
+		b.mu.Lock()
+		done, wrote := b.out == nil || b.written == len(b.entries), b.wrote
+		b.mu.Unlock()
+		if done {
+			return true
+		}
+		select {
+		case <-wrote:
+		case <-ctx.Done():
+			return false
 		}
 	}
-	return all
 }
 
 func (b *switchboard) plan(c call, method, path string, released bool) decision {
@@ -275,6 +296,10 @@ func (b *switchboard) appendLocked(e entry) {
 		return
 	}
 	b.entries = append(b.entries, line)
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
 }
 
 type arming struct {
@@ -402,7 +427,9 @@ func (b *switchboard) views() []switchView {
 }
 
 func (b *switchboard) log() [][]byte {
-	return slices.Clone(b.flush())
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.entries)
 }
 
 func (b *switchboard) control(caPEM []byte) http.Handler {
