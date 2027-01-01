@@ -215,7 +215,7 @@ func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string
 func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
 	t.Helper()
 	var marked []core.ApiRouteForTest
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		if route.CallerIntrospection {
 			marked = append(marked, route)
 		}
@@ -427,7 +427,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	}
 	reads, hosted := 0, 0
 	var admittedRoutes, introspection []string
-	for _, route := range table {
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		want, path := refused, testserver.ReadOnlyProbePath(route.Pattern)
 		if target, reader := own[name]; reader {
@@ -439,20 +439,19 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 			admittedRoutes = append(admittedRoutes, name)
 			introspection = append(introspection, name)
 		}
-		route.Handler = standIn
-		mux := http.NewServeMux()
-		mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
-		request := class.Request(t, route.Method, path, testserver.RouteProbeBodyValue(route))
+		asked := testserver.AtPublicAddress(t, table, route, path, testserver.RouteProbeBodyValue(route))
+		request := class.Request(t, asked.Method, asked.Target, asked.Body)
+		chain := testserver.ChainOf(t, served, table, route, standIn)
 		if route.Caller.Kind == core.CallerHostedCI {
 			hosted++
 			ran = 0
 			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, request)
+			chain.ServeHTTP(response, request)
 			if apitest.NotTheHostedCIResolversRefusal(response) != "" || ran != 0 {
 				t.Errorf("%s answered the %s token %d %s and ran its handler %d times, want the hosted CI resolver's refusal and no handler run, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
 					name, service, response.Code, response.Body.String(), ran)
 			}
-		} else if got := answer(mux, request); got != want {
+		} else if got := answer(chain, request); got != want {
 			t.Errorf("%s answered the %s token %+v, want %+v", name, service, got, want)
 		}
 		judged, err := api.ServerJudgeLimitedTokenForTest(served, t.Context(), nil, caller, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)

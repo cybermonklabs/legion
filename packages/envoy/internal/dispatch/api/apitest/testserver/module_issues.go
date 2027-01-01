@@ -52,6 +52,7 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/issues?sort=rank&open=true&limit=1&offset=1"},
 		}
 	}},
+	{Route: "GET /api/v2/issues/{key}/runs", Reads: asOfOne(func(w *AsOfWorld) string { return "/api/v2/issues/" + w.Parent + "/runs" })},
 	{Route: "GET /api/v2/projects/{key}/issues", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/issues"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?status=triage&priority=none"}, {Target: list + "?parent=" + w.Parent}}

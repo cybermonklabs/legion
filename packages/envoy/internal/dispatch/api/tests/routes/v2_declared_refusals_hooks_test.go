@@ -38,7 +38,7 @@ func readHeldV2Rows() heldV2Rows {
 		// A hosted CI row is left out: no tour step's credential is an Actions OIDC token, so no
 		// request of these tests reaches one, and TestEveryHostedCIRouteAnswersItsContract
 		// (api/tests/access) sends each with an admitted token instead.
-		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || route.Caller.Kind == core.CallerHostedCI {
+		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || testserver.MadeUp(route) || route.Caller.Kind == core.CallerHostedCI {
 			continue
 		}
 		if core.ApiRouteV2BoundForTest(route) {

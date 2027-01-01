@@ -65,6 +65,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Target:    "/api/v2/workflow-changes?day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+workflow_tuples\b`),
 	},
+	"GET /api/v2/issues/{key}/runs": {Target: "/api/v2/issues/$issue/runs", Statement: apitest.StatementOf(`\bfrom\s+public\.workflow_task_attempts\s+a\s+where\s+a\.issue_key\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
