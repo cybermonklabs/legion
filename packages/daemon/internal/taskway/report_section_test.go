@@ -64,6 +64,8 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 		"an implementer": {task: Task{Role: "implementer"}},
 		"a joiner":       {task: Task{Role: "joiner"}},
 		"a planner":      {task: Task{Role: "planner"}, noCommit: true},
+		"an implementer whose task checks another": {task: Task{Role: "implementer", Judges: []string{"retry"}}, verdict: true},
+		"a planner whose task checks another":      {task: Task{Role: "planner", Judges: []string{"retry"}}, noCommit: true, verdict: true},
 		"a tester of a pull request": {commit: head, verdict: true,
 			task: Task{Role: "tester", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}},
 		"a tester with no commit of its launch": {task: Task{Role: "tester", Judges: []string{"retry"}}, verdict: true},
@@ -136,7 +138,7 @@ func TestTheShownPullRequestIsTheOneThatTheRoleReports(t *testing.T) {
 
 func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 	t.Parallel()
-	for _, role := range []string{"tester", "reviewer"} {
+	for _, role := range []string{"planner", "implementer", "tester", "reviewer"} {
 		one := Task{Role: role, Judges: []string{"retry"}}.ReportSection()
 		if strings.Contains(one, "failed_tasks") || strings.Contains(one, "`retry`") {
 			t.Errorf("the %s of one task is asked which one failed:\n%s", role, one)

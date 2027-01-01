@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -71,13 +72,24 @@ func (t Task) form() reportForm {
 	case t.Role == "merger":
 		return t.mergerForm()
 	case t.Role == "planner":
-		return plannerForm()
+		return t.judgedForm(plannerForm())
 	case t.Role == "tester" || t.Type == "testing":
 		return t.testForm()
 	case report.IsReviewTaskRole(t.Role, t.Type):
 		return t.reviewForm()
 	}
-	return workForm()
+	return t.judgedForm(workForm())
+}
+
+// judgedForm adds the verdict to the report of other work whose task also checks a task of the plan.
+// Dispatch takes no report without one from any task that checks another.
+func (t Task) judgedForm(form reportForm) reportForm {
+	if len(t.Judges) == 0 {
+		return form
+	}
+	form.fields = slices.Insert(form.fields, 1, reportField{"verdict", "pass", "`pass` or `fail` for the work that your task checks. It decides the task."})
+	form.after += t.failedTasks()
+	return form
 }
 
 func workForm() reportForm {
