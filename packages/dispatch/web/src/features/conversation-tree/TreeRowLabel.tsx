@@ -30,16 +30,26 @@ import type { LineKind } from "./tree-lines";
 import { stateWord, TREE_WORDS } from "./tree-words";
 
 const LABEL_PLACE: RowLabelPlace = {
-  box: "col-start-1 -col-end-1 row-start-2 flex min-w-0 flex-wrap items-center justify-end gap-x-2 py-1 text-xs @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:row-[1/span_2] @min-[600px]/tree:block @min-[600px]/tree:self-start @min-[600px]/tree:py-0 @min-[600px]/tree:pl-3 @min-[600px]/tree:text-right",
+  box: "col-start-1 -col-end-1 row-start-2 flex min-w-0 flex-row-reverse flex-wrap items-center gap-x-2 py-1 text-xs @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:row-[1/span_2] @min-[600px]/tree:block @min-[600px]/tree:self-start @min-[600px]/tree:py-0 @min-[600px]/tree:pl-3 @min-[600px]/tree:text-right",
   line: "flex flex-wrap items-baseline justify-end gap-x-2 @min-[600px]/tree:min-h-6 @min-[600px]/tree:content-center xl:@min-[600px]/tree:min-h-(--leading-prose)",
   state: "flex items-center justify-end font-semibold",
 };
 
-/** While the person answers, a narrow tree draws the Answer button over the label's line. */
-const ANSWERING_PLACE: RowLabelPlace = {
+/** A question's kind is as wide as the Answer button that a narrow tree draws over it. */
+const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
-  box: `${LABEL_PLACE.box} @max-[600px]/tree:invisible`,
+  line: `${LABEL_PLACE.line} @max-[600px]/tree:min-w-23`,
 };
+
+const ANSWERING_PLACE: RowLabelPlace = {
+  ...QUESTION_PLACE,
+  line: `${QUESTION_PLACE.line} @max-[600px]/tree:opacity-0`,
+};
+
+function placeOf(kind: LineKind | RowKind, covered: boolean): RowLabelPlace {
+  if (covered) return ANSWERING_PLACE;
+  return kind === "question" ? QUESTION_PLACE : LABEL_PLACE;
+}
 
 const LABEL_MARKS: Readonly<Record<string, string>> = { "data-tree-label": "" };
 
@@ -212,13 +222,13 @@ function TreeLabel({
 }: {
   readonly kind: LineKind | RowKind;
   readonly maySettle: boolean;
-  /** The Answer button stands over the label's line in a narrow tree. */
+  /** The Answer button stands over the kind in a narrow tree. */
   readonly covered?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {
   const room = stateRoom(kind, maySettle);
   const shown = children ?? null;
-  const place = covered ? ANSWERING_PLACE : LABEL_PLACE;
+  const place = placeOf(kind, covered);
   return (
     <RowLabelBox marks={LABEL_MARKS} place={place}>
       <RowLabelLine kind={kindOf(kind)} place={place} />
@@ -249,7 +259,7 @@ export function TreeRowLabel({
   readonly row: Row;
   readonly issueKey: string;
   readonly maySettle: boolean;
-  /** The person answers the row's question, and its Answer button stands over a narrow label. */
+  /** The person answers the row's question, and its Answer button stands over a narrow label's kind. */
   readonly answering?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {

@@ -90,6 +90,7 @@ export interface TreeRowProps {
   readonly position: number;
   readonly siblings: number;
   readonly parentNode: string | null;
+  readonly here: boolean;
   readonly answering: boolean;
   readonly asked: boolean;
   readonly menuOpen: boolean;
@@ -123,6 +124,9 @@ function answerShift(depth: number): CSSProperties {
     "--tree-answer-shift": `calc(var(--tree-step) * (min(${depth + 1}, var(--tree-cap)) - min(${depth}, var(--tree-cap))))`,
   } as CSSProperties;
 }
+
+/** The ring at the bullet of the row that the conversation stands on. */
+export const HERE_MARK = "shadow-[0_0_0_2px_var(--color-page-quiet)]";
 
 export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
@@ -502,6 +506,7 @@ function TreeRowView({
   position,
   siblings,
   parentNode,
+  here,
   answering,
   asked,
 }: TreeRowProps): ReactNode {
@@ -540,6 +545,7 @@ function TreeRowView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
+      {...(here ? { "data-tree-here": "" } : {})}
     >
       {hasChildren ? (
         // biome-ignore lint/plugin/native-control: the fold mark is an icon that takes no focus; the design Button takes only a string child
@@ -570,7 +576,8 @@ function TreeRowView({
           type="button"
         >
           <span
-            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""}`}
+            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
+            {...(here ? { "data-tree-here-mark": "" } : {})}
           >
             <span
               className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
@@ -660,7 +667,6 @@ function TreeRowView({
         <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-2 xl:grid-cols-[76px_minmax(0,1fr)]">
           {note === undefined ? null : (
             <span
-              aria-hidden
               className="col-span-full min-w-0 py-1 text-xs font-semibold text-page-failed [overflow-wrap:anywhere]"
               data-tree-refusal=""
             >
@@ -699,10 +705,10 @@ function TreeRowView({
       {answerable ? (
         // The Answer button's place, no wider and no higher than nothing, so the button hangs
         // from it and the row keeps no line of its own for it: in a narrow tree at the end of the
-        // label's line, whose words it covers while the person answers; in a wide one under the
+        // label's line, whose kind it covers while the person answers; in a wide one under the
         // state, on the field's last line.
         <span
-          className={`col-start-1 -col-end-1 row-start-2 flex h-0 w-0 items-center justify-end self-center justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
+          className={`col-start-1 -col-end-1 row-start-2 mt-3 flex h-0 w-0 items-center justify-end self-start justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mt-0 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
           ref={setActionsSlot}
           {...{ [ANSWER_ACTIONS]: row.node.id }}
         />

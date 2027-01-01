@@ -46,7 +46,7 @@ export function StateWord({ state }: { readonly state: RowLabelState }): ReactNo
       className={`inline-flex items-baseline gap-1 ${state.tone === undefined ? "" : pageStateText[state.tone]}`}
     >
       {state.glyph === undefined ? null : (
-        <NodeGlyph className="size-3 shrink-0 self-center" token={state.glyph} />
+        <NodeGlyph className="size-3 shrink-0 self-center" token={state.glyph} worded />
       )}
       <span data-node-state={state.value} {...pageChrome}>
         {state.word}
@@ -106,7 +106,7 @@ export function RowLabelLine({
           data-node-tag=""
         >
           {kind.glyph === undefined ? null : (
-            <NodeGlyph className="size-3 shrink-0 self-center" token={kind.glyph} />
+            <NodeGlyph className="size-3 shrink-0 self-center" token={kind.glyph} worded />
           )}
           <span {...pageChrome}>{kind.name}</span>
         </span>

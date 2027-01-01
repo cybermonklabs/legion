@@ -1224,8 +1224,8 @@ async function threeRows(title: string) {
   return { key, post: `comment/${post}`, question, rule };
 }
 
-// SLOW(>=2s): one issue at three widths, then one issue at each of two widths answered and accepted.
-test("tree-label-place: long words keep their label at the right of the first line at 1440 px and under the words at 800 and 390 px, never flow under it, a post draws none, and answering or accepting moves neither words nor label", async ({
+// SLOW(>=2s): one issue at three widths, an answer and a refusal on it, then one issue at each of two widths answered and accepted.
+test("tree-label-place: long words keep their label at the right of the first line at 1440 px and under the words at 800 and 390 px, never flow under it, a post draws none, a phone keeps the state beside Answer, a row's name says its label once and a refusal whole, and answering or accepting moves neither words nor label", async ({
   page,
 }) => {
   const seeded = await threeRows("Labels beside long words");
@@ -1259,6 +1259,32 @@ test("tree-label-place: long words keep their label at the right of the first li
       expect(post.height, "the long post takes more than one line").toBeGreaterThan(30);
     });
   }
+  await test.step("390 px: the state stands beside Answer, and a refusal is in its row's name", async () => {
+    const question = rowOf(page, `ask/${seeded.question}`);
+    const rule = rowOf(page, nodeRow(seeded.rule.address));
+    await expect(question).toHaveAccessibleName(/ question Open/);
+    await expect(rule).toHaveAccessibleName(/(?<! statement) requirement Accept/);
+    const state = await boxIn(question, "[data-node-state]");
+    await question.locator("[data-ask-answer]").click();
+    const button = question.locator('[data-control="split-button"]');
+    await expect(button).toBeVisible();
+    await expect(question.locator("[data-node-state]")).toBeVisible();
+    expect(await boxIn(question, "[data-node-state]"), "the state did not move").toEqual(state);
+    expect(
+      (await boxIn(question, '[data-control="split-button"]')).x,
+      "the Answer button stands clear of the state"
+    ).toBeGreaterThan(state.x + state.width);
+
+    const refusal =
+      "Dispatch refused the change, since somebody changed the same words before you.";
+    await page.route("**/node-operations", (route) =>
+      route.fulfill({ json: { code: "COMMENT_INPUT", error: refusal }, status: 400 })
+    );
+    await rule.getByRole("button", { exact: true, name: "Accept" }).click();
+    await expect(rule.locator("[data-tree-refusal]")).toContainText(refusal);
+    await expect(rule).toHaveAccessibleName(new RegExp(refusal));
+    await page.unroute("**/node-operations");
+  });
   for (const width of [1440, 800] as const) {
     await test.step(`${width} px: answering and accepting move nothing`, async () => {
       const fresh = await threeRows(`Nothing moves at ${width} px`);
