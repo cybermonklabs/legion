@@ -793,20 +793,18 @@ func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route 
 	return who, true
 }
 
-// heldAgain is the verdict that refuses a release which its route's hold step let in, found as the
-// release asked the hold again (recheckHold).
+// heldAgain is the hold verdict that refuses an attempt after the route's hold step let it in.
 type heldAgain struct{ hold.Verdict }
 
 func (h heldAgain) Error() string { return h.Words() }
 
-// recheckHold is the hold step of a release that waited (requests.ReleaseCall.Recheck): it asks
-// Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
-// a person whom the hold step would refuse.
-func (s *server) recheckHold(ctx context.Context, person string) error {
+// checkReleaseHold checks the operator for a release attempt whose captured policy checks projects
+// (requests.ReleaseCall.Recheck). The request machine chooses when to ask Dispatch again.
+func (s *server) checkReleaseHold(ctx context.Context, person string) error {
 	if person == "" {
 		return nil
 	}
-	if v := s.holdGate(ctx).Decide(projectaccess.Fresh(ctx), person); v.Kind != hold.Served {
+	if v := s.deps.Hold.Decide(ctx, person); v.Kind != hold.Served {
 		return heldAgain{v}
 	}
 	return nil

@@ -816,9 +816,9 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // when the grant touches a private project the session cannot see, and 503
 // PROJECT_ACCESS_UNAVAILABLE, releasing nothing, when Dispatch could not say. A stored secret under
 // a proxy block of kind dpop is answered 403 MINTED_ONLY, releasing nothing: the refusal is the
-// policy's, never a fault of the broker's. A release that took longer than requests.CheckLife is
-// checked again before it answers, its hold step included (recheckHold), and refused as that step
-// refuses, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
+// policy's, never a fault of the broker's. Each attempt checks the hold under its captured policy,
+// and a release that took longer than requests.CheckLife checks it again. The hold refuses with
+// 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
 // finished (context.Canceled), so that a mint or a read of the store failed on that end, is 503
 // REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it says
 // nothing of the broker, the store or the upstream. One that passed the request bound
@@ -835,7 +835,10 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	}
 	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
-		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock), Recheck: s.recheckHold}
+		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock)}
+	if s.deps.Hold != nil {
+		call.Recheck = s.checkReleaseHold
+	}
 	var release requests.Release
 	var err error
 	var held heldAgain

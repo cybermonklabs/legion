@@ -400,16 +400,14 @@ type releaseReads struct {
 }
 
 // releaseFacts is a release's reads before its fenced transaction, in this order, under set, the
-// set the release captured: the grant's row and its
-// names on the pool, answering ErrGrantNotLive for a grant no row has or that is not live and
-// ErrNotYours for another session's; the chain (verifyChain), whose refusal ends the reads; whether
-// Dispatch calls the session's person a restricted member (restrictedOperator), which ends them
-// when it does; and, where set re-checks the grant (checkRelease), the session's own rows on the
-// pool and then the facts Dispatch holds of the grant's projects (projectFacts). A read that
-// fails, Dispatch's among them, answers its error, which decides nothing about the grant. Nothing
-// here holds a transaction, so no wait on the pool or on Dispatch holds the head's share lock or a
-// second connection.
-func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, owner string) (releaseReads, error) {
+// set the release captured: the grant's row on the pool, answering ErrGrantNotLive for a grant no
+// row has or that is not live and ErrNotYours for another session's; the session hold where
+// requested; the names and chain (verifyChain); whether Dispatch calls the session's person a
+// restricted member (restrictedOperator); and, where set re-checks the grant (checkRelease), the
+// session's own rows and the grant's project facts (projectFacts). A failed read decides nothing
+// about the grant. These reads hold no transaction, so a wait on the pool or on Dispatch holds
+// neither the head's share lock nor a second connection.
+func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, owner string, checkHold func(context.Context, string) error) (releaseReads, error) {
 	var r releaseReads
 	var live bool
 	enr := &r.enr
@@ -430,6 +428,11 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	}
 	if !live {
 		return releaseReads{}, ErrGrantNotLive
+	}
+	if checkHold != nil {
+		if err := checkHold(ctx, deref(enr.Operator)); err != nil {
+			return releaseReads{}, err
+		}
 	}
 	// The one roster reading this release rests on, taken once the grant is the caller's and live:
 	// its requester, the project facts' read of the projects the credential names
@@ -490,13 +493,13 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 // fence that finds the head ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with
 // nothing committed.
 func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner, at string) (grantRelease, error) {
-	return m.releaseChecks(ctx, set, grantID, owner, at, true)
+	return m.releaseChecks(ctx, set, grantID, owner, at, true, nil)
 }
 
 // releaseChecks is preflight, or, where releases is false, its checks for a caller that is given no
 // value whatever they answer, which so need no full validation of the head (fence's aged).
-func (m *Machine) releaseChecks(ctx context.Context, set *policy.Set, grantID, owner, at string, releases bool) (grantRelease, error) {
-	read, err := m.releaseFacts(ctx, set, grantID, owner)
+func (m *Machine) releaseChecks(ctx context.Context, set *policy.Set, grantID, owner, at string, releases bool, checkHold func(context.Context, string) error) (grantRelease, error) {
+	read, err := m.releaseFacts(ctx, set, grantID, owner, checkHold)
 	if err != nil {
 		return grantRelease{}, err
 	}
@@ -644,17 +647,21 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if !call.CheckedAt.IsZero() && call.CheckedAt.Before(began) {
 		began = call.CheckedAt
 	}
-	checked, asked, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
+	checkHold := call.Recheck
+	if checkHold != nil && !m.checksProjectsUnder(set) {
+		checkHold = nil
+	}
+	checked, asked, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing, checkHold)
 	if err != nil {
 		return Release{}, err
 	}
 	check := releaseCheck{began: began, again: func(ctx context.Context) error {
-		if call.Recheck != nil {
-			if err := call.Recheck(ctx, deref(checked.enr.Operator)); err != nil {
+		if checkHold != nil {
+			if err := checkHold(projectaccess.Fresh(ctx), deref(checked.enr.Operator)); err != nil {
 				return err
 			}
 		}
-		_, _, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
+		_, _, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing, nil)
 		return err
 	}}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
@@ -724,7 +731,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 
 // checkValues is every check of the grant that the session's release makes before it reads a value,
 // and for one with narrowing the name its value is handed over as.
-func (m *Machine) checkValues(ctx context.Context, set *policy.Set, grantID, enrollmentID string, narrowing *GitHubAppNarrowing) (checked grantRelease, asked string, err error) {
+func (m *Machine) checkValues(ctx context.Context, set *policy.Set, grantID, enrollmentID string, narrowing *GitHubAppNarrowing, checkHold func(context.Context, string) error) (checked grantRelease, asked string, err error) {
 	if narrowing != nil && set.Configuration().GitHubAppFieldOff {
 		return grantRelease{}, "", ErrGitHubAppFieldRefused
 	}
@@ -733,7 +740,7 @@ func (m *Machine) checkValues(ctx context.Context, set *policy.Set, grantID, enr
 	} else if err != nil {
 		return grantRelease{}, "", err
 	}
-	if checked, err = m.preflight(ctx, set, grantID, enrollmentID, "values"); err != nil {
+	if checked, err = m.releaseChecks(ctx, set, grantID, enrollmentID, "values", true, checkHold); err != nil {
 		return grantRelease{}, "", err
 	}
 	if narrowing != nil {

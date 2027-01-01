@@ -51,11 +51,15 @@ type AirlockPolicy struct {
 
 // airlockPolicyOf is set as the proxy decides by it, with no rules and no head for no set.
 func (m *Machine) airlockPolicyOf(set *policy.Set) AirlockPolicy {
-	checks := m.ProjectsUnder == nil || m.ProjectsUnder(set, nil) != nil
+	checks := m.checksProjectsUnder(set)
 	if set == nil {
 		return AirlockPolicy{ChecksProjects: checks}
 	}
 	return AirlockPolicy{Rules: set.ProxyRules(), Head: set.Head, Passed: set.Passed(), ChecksProjects: checks, ValuesVersion: set.ValuesVersion()}
+}
+
+func (m *Machine) checksProjectsUnder(set *policy.Set) bool {
+	return m.ProjectsUnder == nil || m.ProjectsUnder(set, nil) != nil
 }
 
 // airlockSet is the set one airlock read decides under (policy.Current.AtHeadGeneration): the
@@ -1471,7 +1475,7 @@ func (m *Machine) AirlockCheck(ctx context.Context, grantID string) (string, err
 		return set.ValuesVersion(), nil
 	}
 	return fenced(ctx, m, func(ctx context.Context) (string, error) {
-		checked, err := m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
+		checked, err := m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false, nil)
 		if err != nil {
 			return "", err
 		}

@@ -183,10 +183,10 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 //
-// A route that has checked its caller before the release says so here, so that a release that waited
-// makes that check again with its own (auditGrantUsed): CheckedAt is no later than the start of that
-// check, by Machine.Clock's time, and Recheck makes it again for operator, the person the session's
-// enrollment names, "" for none. Both are zero for a caller that checked nothing.
+// Recheck is the session hold check, for operator as stored on the enrollment. Every attempt
+// runs it under its captured policy when that policy checks projects, and a release that waited
+// asks it again with a fresh context (auditGrantUsed). CheckedAt also counts time from a route's
+// earlier check. A caller without a session hold leaves Recheck nil.
 type ReleaseCall struct {
 	Command   []string
 	Reason    string
