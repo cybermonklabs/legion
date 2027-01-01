@@ -168,6 +168,35 @@ test("a stored list ends the row", () => {
   expect(b.judge.faults).toEqual([]);
 });
 
+test("a slow save before the third answer of a row makes no later pause of it longer", () => {
+  const b = overtaken(0);
+  const wish = ["T", "U", "V"];
+  const changes = wish.map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  b.host = { ...b.host, wish: new Set(wish), changes };
+  const sends = (topic: string): number =>
+    b.send({ verb: "list", request: { ...follow(b.host.at?.listSeq ?? 0n), add: [topic] } });
+  const hearsStored = (topic: string): void => {
+    const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
+    const topics = [...b.host.topics, topic];
+    const stored = { ...list, list_seq, topics };
+    b.answer(sends(topic), { status: "stored", list: stored, added: [topic], refused: [] });
+    const at = { logId: "log-1", listSeq: list_seq, write: list.write };
+    const left = b.host.changes.filter(({ id }) => id !== topic);
+    const after = { ...b.host, at, topics, changes: left };
+    const news = { answered: [topic], refused: [], takenOff: [], takenOn: [] };
+    b.judge.saved({ ...news, list: { topics, leavesOut: [], at } }, b.host, after);
+    b.host = after;
+  };
+  hearsStored("T");
+  b.now += 5_000;
+  hearsStored("U");
+  hearsChanged(b, sends("V"));
+  b.now += 6_249;
+  expect(rests(b)).toEqual([]);
+  b.now += 1;
+  expect(rests(b)).toEqual([LATE]);
+});
+
 test("a sign-in that is owed after a stored list and its save waits for the pause of its row, and is a fault when it never goes", () => {
   const OWED = "follows: a sign-in that is owed does not go at once";
   const b = overtaken(1);
