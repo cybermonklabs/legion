@@ -878,7 +878,6 @@ registerText("icon rail current entry", THEME_COLORS["on-accent"], pageColor("ic
 registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("icon-rail-active"));
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
-export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 
 export const bgTransparent = "bg-transparent";
