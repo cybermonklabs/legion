@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/notice/notice.go b/packages/envoy/internal/fanout/notice/notice.go
 --- a/packages/envoy/internal/fanout/notice/notice.go
 +++ b/packages/envoy/internal/fanout/notice/notice.go
-@@ -95,7 +95,11 @@
+@@ -97,7 +97,11 @@
  // TakeUp says that c stood in its mailbox at the takeover, whoever stored it. It can wake a session a second
  // time for one absence.
  func (n *Notices) TakeUp(c Copy) {

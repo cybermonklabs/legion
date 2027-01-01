@@ -10,7 +10,7 @@ After each of these errors the slice needs a new claim and a new `Start`.
 
 `Take` writes only the loss values, the place after a recovery, a note of a loss sign and why it waits.
 `Start` names everything that it read.
-The package needs inputs of the session records, `Entries`, `ListOrigin` and, for wakes, `Wakes.Records` and `Wakes.Project`, and has stand-ins for them only in its tests.
+The package needs inputs of the session records, `Entries`, `ListOrigin` and, for wakes, `Wakes.Records`, and has stand-ins for them only in its tests.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
@@ -198,7 +198,8 @@ A gap wakes nobody, and a daemon's instruction wakes only a session that no othe
 The session to wake is the end of the chain by the newest records, since the slice's own lists can be behind.
 From the first try of a wake until its lanes have accepted it, the message of its copy holds the log place, if the place has not passed it yet.
 A new owner takes up every unread copy, so a wake is never lost with the place above it.
-A session whose presence, record or project is not known is not woken, and holds nothing.
+A session whose presence, record or project is not known is not woken, and holds nothing; neither does a wake whose project can no longer be told private or public.
+`Wakes.Project` reads a session's project, as `notice.Projects` does, and `Wakes.PrivateProjects` must answer from memory, because a wake that holds the place asks it at each try.
 The first list of a session puts `ready_owed` into its row, which goes once `delivery_ready` is accepted or the session has moved back.
 
 ## Who follows a topic

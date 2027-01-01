@@ -20,6 +20,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const (
+	sharedLane     = "notifications.legion.wake"
+	infraLane      = "notifications.legion.infra.wake"
+	secretLane     = "private.SECRET.notifications.legion.wake"
+	unknownProject = "unknown"
+)
+
 var start = time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC)
 
 func after(offset time.Duration) time.Time { return start.Add(offset) }
@@ -31,18 +38,22 @@ type rig struct {
 	service   func(now time.Time) ReadService
 	presence  map[string]time.Time
 	projects  map[string]string
+	private   func() ([]string, error)
 	ends      map[string]string
 	isRead    bool
 	refusing  bool
 	refuses   string
 	sent      []string
+	owed      []string
+	failed    []string
 	events    []string
 	messageID []string
 }
 
 func newRig(border time.Time) *rig {
 	r := &rig{clock: clocktest.New(start), steps: map[time.Duration]func(){}, service: serviceRuns,
-		presence: map[string]time.Time{}, projects: map[string]string{}, ends: map[string]string{}}
+		presence: map[string]time.Time{}, projects: map[string]string{}, ends: map[string]string{},
+		private: func() ([]string, error) { return []string{"---", "SECRET"}, nil }}
 	r.Notices = New(r, Config{Presences: r, Slice: r, Border: border, Clock: r.clock})
 	return r
 }
@@ -72,15 +83,20 @@ func (r *rig) Unread(ctx context.Context, mailbox string) (string, bool, error) 
 	return end, !r.isRead, err
 }
 
-func (r *rig) Project(session string) (string, bool, error) {
+func (r *rig) Project(_ context.Context, session string) (string, error) {
 	project, isNamed := r.projects[session]
-	if !isNamed {
-		project = "INFRA"
+	switch {
+	case !isNamed:
+		return "infra", nil
+	case project == unknownProject:
+		return "", errors.New("the registry gives no answer")
 	}
-	return project, project == "SECRET", nil
+	return project, nil
 }
 
-func (r *rig) WakeOwed(Copy) {}
+func (r *rig) PrivateProjects() ([]string, error) { return r.private() }
+
+func (r *rig) WakeOwed(Copy) { r.owed = append(r.owed, r.clock.Now().Sub(start).String()) }
 
 func (r *rig) WakeDone(cause Copy) {
 	if cause.LogSeq == 0 {
@@ -91,7 +107,7 @@ func (r *rig) WakeDone(cause Copy) {
 
 func (r *rig) ReadyAccepted(session string, _ native.FanoutListID) { r.note("ready accepted", session) }
 
-func (r *rig) Failed(error) {}
+func (r *rig) Failed(err error) { r.failed = append(r.failed, err.Error()) }
 
 func (r *rig) PublishMsg(_ context.Context, msg *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	r.messageID = append(r.messageID, msg.Header.Get(jetstream.MsgIDHeader))
@@ -172,7 +188,7 @@ func TestAnUnreadCopyWakesItsSessionOnceForEachAbsence(t *testing.T) {
 
 func TestARefusedWakeIsSentAgainUnderItsIDUntilItIsAccepted(t *testing.T) {
 	r := newRig(time.Time{})
-	r.projects["ses_a"] = "SECRET"
+	r.projects["ses_a"] = "secret"
 	r.copyAt(0, 7)
 	r.refusing = true
 	r.steps[80*time.Second] = func() { r.refusing = false }
@@ -189,7 +205,7 @@ func TestARefusedWakeIsSentAgainUnderItsIDUntilItIsAccepted(t *testing.T) {
 
 func TestAWakeIsDoneWhenNothingWaitsAnyMore(t *testing.T) {
 	r := newRig(time.Time{})
-	r.projects["ses_a"] = "SECRET"
+	r.projects["ses_a"] = "secret"
 	r.copyAt(0, 7)
 	r.refusing = true
 	r.steps[62*time.Second] = func() { r.NothingWaits("ses_a") }
@@ -326,16 +342,15 @@ func TestTheLooksAtManySessionsShareOneTimerAndABoundedNumberOfReads(t *testing.
 }
 
 func TestAWakeGoesToTheLanesOfItsProjectAndAgainOnlyToTheOneThatRefused(t *testing.T) {
-	const shared, project, private = "notifications.legion.wake", "notifications.legion.infra.wake", "private.SECRET.notifications.legion.wake"
 	for name, c := range map[string]struct {
 		project, refuses string
 		want             []string
 	}{
-		"public":                            {"INFRA", "", []string{shared, project}},
-		"public-shared-lane-refused-once":   {"INFRA", shared, []string{shared, project, shared}},
-		"public-projects-lane-refused-once": {"INFRA", project, []string{shared, project, project}},
-		"private":                           {"SECRET", "", []string{private}},
-		"no-project":                        {"", "", []string{shared}},
+		"public":                            {"infra", "", []string{sharedLane, infraLane}},
+		"public-shared-lane-refused-once":   {"infra", sharedLane, []string{sharedLane, infraLane, sharedLane}},
+		"public-projects-lane-refused-once": {"infra", infraLane, []string{sharedLane, infraLane, infraLane}},
+		"private":                           {"secret", "", []string{secretLane}},
+		"no-project":                        {"", "", []string{sharedLane}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(time.Time{})
@@ -353,22 +368,112 @@ func TestAWakeGoesToTheLanesOfItsProjectAndAgainOnlyToTheOneThatRefused(t *testi
 				}
 				ids[lane] = r.messageID[i]
 			}
-			if len(ids) == 2 && ids[shared] == ids[project] {
-				t.Errorf("both lanes' messages have the id %s, so the log drops the second", ids[shared])
+			if len(ids) == 2 && ids[sharedLane] == ids[infraLane] {
+				t.Errorf("both lanes' messages have the id %s, so the log drops the second", ids[sharedLane])
 			}
 		})
 	}
 }
 
-func TestAProjectThatHasNoLaneKeepsTheWakeOwed(t *testing.T) {
-	r := newRig(time.Time{})
-	r.copyAt(0, 7)
-	r.projects["ses_a"] = "---"
-	r.steps[70*time.Second] = func() { r.projects["ses_a"] = "INFRA" }
-	if events, want := r.run(10*time.Minute), []string{"wake done ses_a at 1m10s"}; !slices.Equal(events, want) {
-		t.Fatalf("%q, want %q", events, want)
+func TestALookThatCannotSettleTheLanesOwesNoWakeAndTheNextOneDoes(t *testing.T) {
+	for name, without := range map[string]func(r *rig) (settle func()){
+		"project-not-read": func(r *rig) func() {
+			r.projects["ses_a"] = unknownProject
+			return func() { r.projects["ses_a"] = "infra" }
+		},
+		"private-list-not-known": func(r *rig) func() {
+			known := r.private
+			r.private = func() ([]string, error) { return nil, errors.New("the list of private projects is old") }
+			return func() { r.private = known }
+		},
+		"project-without-a-lane": func(r *rig) func() {
+			r.projects["ses_a"] = "---"
+			return func() { r.projects["ses_a"] = "infra" }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(time.Time{})
+			r.copyAt(0, 7)
+			r.steps[90*time.Second] = without(r)
+			if events, want := r.run(10*time.Minute), []string{"wake done ses_a at 2m0s"}; !slices.Equal(events, want) {
+				t.Fatalf("%q, want %q", events, want)
+			}
+			if !slices.Equal(r.owed, []string{"2m0s"}) || len(r.failed) != 1 {
+				t.Errorf("wakes held the place from %q, after the failures %q, want none at the look that failed once", r.owed, r.failed)
+			}
+			if !slices.Equal(r.sent, []string{sharedLane, infraLane}) || !strings.HasPrefix(r.messageID[0], "legion.wake.fanout.ses_a.") {
+				t.Errorf("sent %q on %q, want the one wake on its two lanes", r.messageID, r.sent)
+			}
+		})
 	}
-	if len(r.messageID) != 2 || !strings.HasPrefix(r.messageID[0], "legion.wake.fanout.ses_a.") {
-		t.Fatalf("messages %q, want the one wake on its two lanes once the project has one", r.messageID)
+}
+
+func TestAWakeWhoseLanesAreNotKnownAnyMoreIsDroppedUntilTheNextLook(t *testing.T) {
+	for name, c := range map[string]struct {
+		refusing   bool
+		knownFor   int
+		done, owed []string
+		sent       int
+	}{
+		"before-its-first-try": {false, 1, []string{"wake done ses_a at 1m0s", "wake done ses_a at 2m0s"}, []string{"1m0s", "2m0s"}, 1},
+		"between-two-tries":    {true, 2, []string{"wake done ses_a at 1m5s", "wake done ses_a at 2m0s"}, []string{"1m0s", "2m0s"}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(time.Time{})
+			r.projects["ses_a"], r.refusing = "secret", c.refusing
+			r.copyAt(0, 7)
+			known, asked := r.private, 0
+			r.private = func() ([]string, error) {
+				if asked++; asked > c.knownFor && r.clock.Now().Before(after(90*time.Second)) {
+					return nil, errors.New("the list of private projects is old")
+				}
+				return known()
+			}
+			r.steps[90*time.Second] = func() { r.refusing = false }
+			if events := r.run(10 * time.Minute); !slices.Equal(events, c.done) || !slices.Equal(r.owed, c.owed) {
+				t.Fatalf("%q after the wakes owed at %q, want %q after %q", events, r.owed, c.done, c.owed)
+			}
+			if len(r.sent) != c.sent || slices.ContainsFunc(r.sent, func(lane string) bool { return lane != secretLane }) {
+				t.Errorf("sent on %q, want %d tries on %s alone", r.sent, c.sent, secretLane)
+			}
+		})
+	}
+}
+
+func TestALookThatFoundTheSessionWokenStartsNoWakeOnceThatOneIsDropped(t *testing.T) {
+	s := newSchedule(time.Time{})
+	s.waits(start, Copy{Session: "ses_a", LogID: "log", LogSeq: 7})
+	look := s.due(after(firstLook))[0]
+	dropped := s.looked(after(firstLook), look, seen{session: "ses_a", project: "secret", hasProject: true, isAbsent: true})
+	s.dropWake(dropped)
+	if again := s.looked(after(firstLook), look, seen{session: "ses_a", isAbsent: true}); again != nil {
+		t.Fatalf("a wake of the project %q starts from a look that read none", again.project)
+	}
+	if again := s.looked(after(2*firstLook), look, seen{session: "ses_a", project: "secret", hasProject: true, isAbsent: true}); again == nil || again.project != "secret" {
+		t.Fatalf("the next look starts %+v, want the wake of the project secret", again)
+	}
+}
+
+func TestReadyGoesToTheProjectsOwnLaneAndWithoutAProjectToTheSharedOne(t *testing.T) {
+	for name, c := range map[string]struct{ project, lane, accepted string }{
+		"public":                 {"infra", infraLane, "ready accepted ses_a at 0s"},
+		"private":                {"secret", secretLane, "ready accepted ses_a at 0s"},
+		"no-project":             {"", sharedLane, "ready accepted ses_a at 0s"},
+		"project-not-read-first": {unknownProject, infraLane, "ready accepted ses_a at 10s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(start)
+			r.projects["ses_a"] = c.project
+			r.steps[0] = func() {
+				r.Passed(12, start.UnixNano())
+				r.OweReady("ses_a", native.FanoutListID{LogSeq: 10, WriteID: "first"})
+			}
+			if c.project == unknownProject {
+				r.steps[7*time.Second] = func() { r.projects["ses_a"] = "infra" }
+			}
+			if events := r.run(time.Minute); !slices.Equal(events, []string{c.accepted}) || !slices.Equal(r.sent, []string{c.lane}) {
+				t.Fatalf("%q on %q, want %q on %s", events, r.sent, c.accepted, c.lane)
+			}
+		})
 	}
 }

@@ -58,7 +58,7 @@ func (r *Reader) ReadService(ctx context.Context) (ReadService, error) {
 	if err != nil {
 		return ReadService{}, fmt.Errorf("notice: read the record of the presences' writer: %w", err)
 	}
-	if header := nats.Header(stored.Header); header.Get("KV-Operation") != "" || header.Get(jetstream.MarkerReasonHeader) != "" {
+	if isDeleted(stored.Header) {
 		return ReadService{}, nil
 	}
 	record, err := native.DecodeReadServiceRecord(stored.Data)
@@ -66,6 +66,10 @@ func (r *Reader) ReadService(ctx context.Context) (ReadService, error) {
 		return ReadService{}, fmt.Errorf("notice: read the record of the presences' writer: %w", err)
 	}
 	return ReadService{ReadServiceRecord: record, StoredAt: time.Unix(0, stored.StoredAt)}, nil
+}
+
+func isDeleted(header nats.Header) bool {
+	return header.Get("KV-Operation") != "" || header.Get(jetstream.MarkerReasonHeader) != ""
 }
 
 // Newest reads when the server stored the newest presence of session. It is zero where there is none.

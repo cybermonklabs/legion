@@ -42,16 +42,18 @@ type Presences interface {
 // Slice is the owner of the mailboxes. End names the session at the end of the chain of a mailbox's session,
 // as the slice has read it, and "" once the mail has ended by its age. Unread reads at the leaders whom the
 // unread mail of a mailbox waits for: "" where it can wake nobody now, and isUnread is false where none is
-// left that could. Project names the project whose daemon runs session, "" where it has none, and says
-// whether it is private now; it fails while either is not known. From WakeOwed to WakeDone the cause of a
-// wake holds the slice's place: each WakeOwed gets one WakeDone, once each lane of the wake has accepted it
-// or nothing waits for it any more, unless Run ends first. ReadyAccepted says that the row of session no
-// longer owes list. Failed is told of each read or send that failed. Run calls these from several
-// goroutines at once, with no lock of Notices held.
+// left that could. Project reads the token of the project whose daemon runs session, "" where it has none, as
+// Projects does. PrivateProjects gives the names of the private projects from memory, since a wake that holds
+// the slice's place asks it at each try, and fails while they are not known. From WakeOwed to WakeDone the
+// cause of a wake holds the slice's place: each WakeOwed gets one WakeDone, once each lane of the wake has
+// accepted it, its lanes are not known any more or nothing waits for it, unless Run ends first. ReadyAccepted
+// says that the row of session no longer owes list. Failed is told of each read or send that failed. Run calls
+// these from several goroutines at once, with no lock of Notices held.
 type Slice interface {
 	End(ctx context.Context, mailbox string) (session string, err error)
 	Unread(ctx context.Context, mailbox string) (session string, isUnread bool, err error)
-	Project(session string) (project string, isPrivate bool, err error)
+	Project(ctx context.Context, session string) (project string, err error)
+	PrivateProjects() (names []string, err error)
 	WakeOwed(cause Copy)
 	WakeDone(cause Copy)
 	ReadyAccepted(session string, list native.FanoutListID)
@@ -216,9 +218,11 @@ func (n *Notices) settle(ctx context.Context, service func() ReadService, t *tas
 }
 
 type seen struct {
-	session  string
-	isAbsent bool
-	isRead   bool
+	session    string
+	project    string
+	hasProject bool
+	isAbsent   bool
+	isRead     bool
 }
 
 func (n *Notices) lookAt(ctx context.Context, service func() ReadService, mailbox string) seen {
@@ -246,14 +250,30 @@ func (n *Notices) lookAt(ctx context.Context, service func() ReadService, mailbo
 	case session != "" && session != end:
 		isAbsent = n.isAbsent(ctx, service, session)
 	}
-	return seen{session: session, isAbsent: isAbsent && session != ""}
+	if session == "" || !isAbsent {
+		return seen{session: session}
+	}
+	if n.isWoken(mailbox, session) {
+		return seen{session: session, isAbsent: true}
+	}
+	project, err := n.projectOf(ctx, session)
+	if err == nil {
+		_, err = n.lanes(wake, project)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			n.slice.Failed(fmt.Errorf("notice: look for the lanes of %s: %w", session, err))
+		}
+		return seen{}
+	}
+	return seen{session: session, project: project, hasProject: true, isAbsent: true}
 }
 
 func (n *Notices) isWoken(mailbox, session string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	of := n.schedule.unread[mailbox]
-	return of != nil && of.woken == session
+	return of != nil && of.isWoken(session)
 }
 
 func (n *Notices) isAbsent(ctx context.Context, service func() ReadService, session string) bool {
@@ -274,8 +294,16 @@ func (n *Notices) send(ctx context.Context, t *task) {
 	n.change(func(time.Time) { isOwed = n.schedule.isOwed(t) })
 	var err error
 	if isOwed {
-		err = n.publish(ctx, t)
+		var lanes []string
+		lanes, err = n.lanesOf(ctx, t)
+		isDropped := t.kind == wake && err != nil
+		if err == nil {
+			err = n.publish(ctx, t, lanes)
+		}
 		n.change(func(now time.Time) {
+			if isDropped {
+				n.schedule.dropWake(t)
+			}
 			isOwed = n.schedule.isOwed(t)
 			n.schedule.sent(now, t, err == nil)
 		})

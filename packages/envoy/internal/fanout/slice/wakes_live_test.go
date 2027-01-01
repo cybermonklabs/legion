@@ -81,20 +81,22 @@ func (w *wakeRig) Recorded(_ context.Context, session string) (Recorded, error) 
 	return record, nil
 }
 
-func (w *wakeRig) project(session string) (string, bool, error) {
+func (w *wakeRig) project(_ context.Context, session string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	project, known := w.projects[session]
 	if !known {
-		return "", false, fmt.Errorf("the project of %s is not known", session)
+		return "", fmt.Errorf("the project of %s is not known", session)
 	}
-	return project, project == "SHUT", nil
+	return project, nil
 }
+
+func privateProjects() ([]string, error) { return []string{"SHUT"}, nil }
 
 func (w *wakeRig) wakes(border time.Time) func(*Config, *Dependencies) {
 	return func(_ *Config, d *Dependencies) {
 		d.Routing = []route.Option{route.InstructionsFrom(time.Now().Add(-2 * time.Hour))}
-		d.Wakes = &Wakes{Publisher: w.js, Presences: notice.NewReader(w.js), Records: w, Project: w.project, Border: border, Clock: w.clock}
+		d.Wakes = &Wakes{Publisher: w.js, Presences: notice.NewReader(w.js), Records: w, Project: w.project, PrivateProjects: privateProjects, Border: border, Clock: w.clock}
 	}
 }
 
@@ -164,11 +166,12 @@ func TestAnAbsentSessionIsWokenForTheUnreadMailOfEachMailboxThatLeadsToIt(t *tes
 	w.begun()
 	absent, shut, live, done := w.name(0), w.name(1), w.name(2), w.name(3)
 	replaced, heir, instructed, next, back, lost := w.name(4), w.name(5), w.name(6), w.name(7), w.name(8), w.name(9)
+	alone, stray := w.name(10), w.name(11)
 	w.with(func() {
 		for _, session := range []string{absent, live, done, replaced, heir, instructed, next, back, lost} {
-			w.projects[session] = "OPEN"
+			w.projects[session] = "open"
 		}
-		w.projects[shut] = "SHUT"
+		w.projects[shut], w.projects[alone] = "shut", ""
 		w.unreadable[lost] = true
 	})
 	if _, err := presence.Write(w.ctx, w.conn, live, native.Presence{SessionID: live, ClientInstanceID: "4f1c2b7e-8a7f-4b63-9f0b-0d2f5c1f7a10"}); err != nil {
@@ -176,10 +179,10 @@ func TestAnAbsentSessionIsWokenForTheUnreadMailOfEachMailboxThatLeadsToIt(t *tes
 	}
 	former := w.runner(w.take("first"), w.wakes(time.Time{}))
 	former.begin()
-	for _, session := range []string{absent, shut, live, done, replaced, heir, instructed, next, back, lost} {
+	for _, session := range []string{absent, shut, live, done, replaced, heir, instructed, next, back, lost, alone, stray} {
 		w.list(session)
 	}
-	for _, session := range []string{absent, shut, live, done, replaced, back, lost} {
+	for _, session := range []string{absent, shut, live, done, replaced, back, lost, alone, stray} {
 		w.mail(session, "to "+session)
 	}
 	w.instruct(replaced)
@@ -197,18 +200,19 @@ func TestAnAbsentSessionIsWokenForTheUnreadMailOfEachMailboxThatLeadsToIt(t *tes
 	w.clock.AwaitArmedAt(t, "the first looks", w.clock.Now().Add(time.Minute))
 	w.clock.Advance(time.Minute)
 	open := []string{absent, heir}
-	woken := map[string][]string{bus.LegionWakeTopic: open, openLane: open, shutLane: {shut}}
+	woken := map[string][]string{bus.LegionWakeTopic: append([]string{alone}, open...), openLane: open, shutLane: {shut}}
 	w.wantTold("agent_message", "a wake for the absent sessions alone", woken)
 
 	w.with(func() {
 		delete(w.unreadable, lost)
 		delete(w.handled, done)
+		w.projects[stray] = "open"
 	})
 	w.passed(w.mail(heir, "the heir's own"))
 	w.lookAgain()
-	open = append(open, lost, heir)
-	woken = map[string][]string{bus.LegionWakeTopic: open, openLane: open, shutLane: {shut}}
-	w.wantTold("agent_message", "one wake for a record that can be read again and one for the heir's own mailbox", woken)
+	open = append(open, lost, heir, stray)
+	woken = map[string][]string{bus.LegionWakeTopic: append([]string{alone}, open...), openLane: open, shutLane: {shut}}
+	w.wantTold("agent_message", "one wake for a record and a project that can be read again and one for the heir's own mailbox", woken)
 }
 
 func TestTheRowOwesTheFirstListsNoticeUntilItIsAccepted(t *testing.T) {
@@ -234,7 +238,7 @@ func TestTheRowOwesTheFirstListsNoticeUntilItIsAccepted(t *testing.T) {
 	if row, _ := w.row(session); row.ReadyOwed == nil || row.ReadyOwed.LogSeq != list {
 		t.Fatalf("the row owes %+v before the notice was accepted, want the first list at %d", row.ReadyOwed, list)
 	}
-	w.with(func() { w.projects[session] = "OPEN" })
+	w.with(func() { w.projects[session] = "open" })
 	w.clock.Advance(5 * time.Second)
 	w.wantTold(listenerwire.DeliveryReadyKind, "the notice on the project's own lane alone", map[string][]string{openLane: {session}})
 	testwait.Until(t, "the row to owe no notice", func() (native.FanoutRow, bool) {

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/notice/schedule.go b/packages/envoy/internal/fanout/notice/schedule.go
 --- a/packages/envoy/internal/fanout/notice/schedule.go
 +++ b/packages/envoy/internal/fanout/notice/schedule.go
-@@ -130,6 +130,9 @@
+@@ -153,6 +153,9 @@
  }
  
  func (s *schedule) oweReady(now time.Time, session string, list native.FanoutListID) *native.FanoutListID {

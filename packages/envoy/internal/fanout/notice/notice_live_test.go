@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -32,6 +33,7 @@ const (
 )
 
 type liveSlice struct {
+	*Projects
 	mu                   sync.Mutex
 	owed, done, accepted []string
 	lists                []native.FanoutListID
@@ -50,12 +52,7 @@ func (s *liveSlice) Unread(_ context.Context, mailbox string) (string, bool, err
 	return mailbox, true, nil
 }
 
-func (s *liveSlice) Project(session string) (string, bool, error) {
-	if session == "ses_private" {
-		return "SECRET", true, nil
-	}
-	return "INFRA", false, nil
-}
+func (s *liveSlice) PrivateProjects() ([]string, error) { return []string{"SECRET"}, nil }
 
 func (s *liveSlice) WakeOwed(cause Copy) { s.note(&s.owed, cause.Session) }
 
@@ -91,24 +88,38 @@ type liveRig struct {
 	js       jetstream.JetStream
 	leader   nats.JetStreamContext
 	presence nats.KeyValue
+	agents   nats.KeyValue
 	stream   nats.StreamConfig
 	slice    *liveSlice
 }
 
 func startLive(t *testing.T, subjects ...string) *liveRig {
 	t.Helper()
-	r := &liveRig{cluster: testnats.StartCluster(t, 3), slice: &liveSlice{}}
+	r := &liveRig{cluster: testnats.StartCluster(t, 3)}
 	r.conn = testnats.Connect(t, r.cluster.URL())
 	t.Cleanup(r.conn.Close)
 	r.stream = nats.StreamConfig{Name: bus.Stream, Subjects: subjects, Replicas: 3, Duplicates: contracts.DeliveryDuplicateWindow}
 	r.cluster.CreateStream(t, r.stream)
 	r.presence = r.cluster.CreateKeyValue(t, r.conn, &nats.KeyValueConfig{Bucket: native.PresenceBucket, Replicas: 3})
+	r.agents = r.cluster.CreateKeyValue(t, r.conn, &nats.KeyValueConfig{Bucket: bus.LegionAgentBucket, Replicas: 3})
 	r.leader = r.cluster.JetStream(t)
 	var err error
 	if r.js, err = jetstream.New(r.conn, testnats.RequestTimeout(t)); err != nil {
 		t.Fatal(err)
 	}
+	r.slice = &liveSlice{Projects: NewProjects(r.js)}
 	return r
+}
+
+func (r *liveRig) registers(t *testing.T, session, project string) {
+	t.Helper()
+	entry, err := json.Marshal(legionagents.Entry{SessionID: session, LegionProject: project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.agents.Put("session."+session, entry); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *liveRig) own(t *testing.T, js Publisher, border time.Time, clock *clocktest.Fake) *Notices {
@@ -181,6 +192,8 @@ func (r *liveRig) wantWake(t *testing.T, lane, session string, at time.Time) {
 
 func TestLiveAbsentSessionsAreWokenOnTheirProjectsLanesAlone(t *testing.T) {
 	r := startLive(t, "notifications.>")
+	r.registers(t, "ses_absent", "infra")
+	r.registers(t, "ses_private", "secret")
 	ctx := testnats.Context(t)
 	if _, err := presence.Write(ctx, r.conn, "ses_live", native.Presence{SessionID: "ses_live", ClientInstanceID: "4f1c2b7e-8a7f-4b63-9f0b-0d2f5c1f7a10"}); err != nil {
 		t.Fatal(err)
@@ -284,6 +297,41 @@ func TestTheWritersRecordIsReadAgainWhereOneReadMissesIt(t *testing.T) {
 	}
 }
 
+func TestTheProjectOfASessionIsReadFromLegionsAgentRegistry(t *testing.T) {
+	r := startLive(t, "notifications.>")
+	r.registers(t, "ses_agent", "infra")
+	r.registers(t, "ses_deleted", "infra")
+	if err := r.agents.Delete("session.ses_deleted"); err != nil {
+		t.Fatal(err)
+	}
+	for session, broken := range map[string]string{
+		"ses_no_json":    "not an entry",
+		"ses_no_project": `{"session_id":"ses_no_project"}`,
+		"ses_other":      `{"session_id":"ses_agent","legion_project":"infra"}`,
+	} {
+		if _, err := r.agents.Put("session."+session, []byte(broken)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wants := func(session, want string, isRead bool) {
+		t.Helper()
+		if project, err := r.slice.Project(testnats.Context(t), session); project != want || (err == nil) != isRead {
+			t.Errorf("the project of %s is %q (%v), want %q and a read that succeeds: %t", session, project, err, want, isRead)
+		}
+	}
+	wants("ses_agent", "infra", true)
+	wants("ses_without_an_entry", "", true)
+	wants("ses_deleted", "", true)
+	wants("ses_no_json", "", false)
+	wants("ses_no_project", "", false)
+	wants("ses_other", "", false)
+	if err := r.leader.DeleteKeyValue(bus.LegionAgentBucket); err != nil {
+		t.Fatal(err)
+	}
+	wants("ses_agent", "", false)
+	wants("ses_without_an_entry", "", false)
+}
+
 type lostAnswer struct {
 	Publisher
 	once sync.Once
@@ -310,6 +358,7 @@ func (r *liveRig) logged(t *testing.T) *nats.RawStreamMsg {
 
 func TestLiveReadyWaitsForAMessageStoredAtTheBorder(t *testing.T) {
 	r := startLive(t, "notifications.>", privateLanes)
+	r.registers(t, "ses_private", "secret")
 	list := r.logged(t)
 	border := list.Time.Add(time.Nanosecond)
 	clock := clocktest.New(border.Add(time.Hour))

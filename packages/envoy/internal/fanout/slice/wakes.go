@@ -33,16 +33,19 @@ type Records interface {
 // Wakes is what a slice wakes absent sessions with, and tells a project's daemon of a session's new path. All
 // of its fields are required but Border and Clock.
 //
-// Publisher stores a wake on the lanes of a project. Project names the project whose daemon runs a session, ""
-// where it has none, and says whether it is private now. It fails while either is not known, and must not block.
-// Border is when the log takes daemon instructions, zero where that is not set.
+// Publisher stores a wake on the lanes of a project. Project reads the token of the project whose daemon runs a
+// session, "" where it has none, and fails where that cannot be read. PrivateProjects gives the names of the
+// private projects from memory, because a wake that holds the slice's place asks it at each try, and fails while
+// they are not known or too old to count. Border is when the log takes daemon instructions, zero where that is
+// not set.
 type Wakes struct {
-	Publisher notice.Publisher
-	Presences notice.Presences
-	Records   Records
-	Project   func(session string) (project string, isPrivate bool, err error)
-	Border    time.Time
-	Clock     clock.Clock
+	Publisher       notice.Publisher
+	Presences       notice.Presences
+	Records         Records
+	Project         func(ctx context.Context, session string) (project string, err error)
+	PrivateProjects func() (names []string, err error)
+	Border          time.Time
+	Clock           clock.Clock
 }
 
 type wakes struct {
@@ -205,9 +208,11 @@ func isDaemonInput(body []byte) (bool, error) {
 	return native.ParseAgentInputSubject(mail.OriginSubject).Class == native.AgentInputInFamily, err
 }
 
-func (w *wakes) Project(session string) (project string, isPrivate bool, err error) {
-	return w.d.Project(session)
+func (w *wakes) Project(ctx context.Context, session string) (project string, err error) {
+	return w.d.Project(ctx, session)
 }
+
+func (w *wakes) PrivateProjects() (names []string, err error) { return w.d.PrivateProjects() }
 
 func (w *wakes) WakeOwed(cause notice.Copy) {
 	w.c.r.queue.put(func() {
