@@ -348,6 +348,7 @@ go_test(
         "lost_reply_test.go",
         "lost_stream_wait_test.go",
         "main_test.go",
+        "marked_expiry_test.go",
         "marker_gate_test.go",
         "message_id_direct_test.go",
         "message_id_key_test.go",

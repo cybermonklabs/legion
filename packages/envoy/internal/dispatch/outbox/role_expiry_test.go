@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/topology"
@@ -308,20 +309,33 @@ func TestAnExpiredRoutineCopyWaitsForANonControllerHolder(t *testing.T) {
 	}
 }
 
+// provisionKeptNotices makes ENVOY_KEPT_NOTICES and Dispatch's marked durable on it from their
+// declared row, with one copy, room for ten notices, and the durable's acknowledgement wait set to
+// ackWait where it is not zero.
+func provisionKeptNotices(t *testing.T, js natsgo.JetStreamContext, ackWait time.Duration) {
+	t.Helper()
+	i := slices.IndexFunc(topology.Declared(), func(row topology.Store) bool { return row.Name() == topology.KeptNoticesStream })
+	if i < 0 {
+		t.Fatalf("the topology declares no %s", topology.KeptNoticesStream)
+	}
+	row := topology.Declared()[i]
+	config := row.Config()
+	config.Replicas, config.MaxMsgs, config.MaxBytes = 1, 10, 1<<20
+	if _, err := js.AddStream(&config); err != nil {
+		t.Fatal(err)
+	}
+	durable := row.Consumers[0].Config
+	if ackWait != 0 {
+		durable.AckWait = ackWait
+	}
+	if _, err := js.AddConsumer(topology.KeptNoticesStream, &durable); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func withMarkedExpiryReader(t *testing.T, rig *roleRig, deps Deps) Deps {
 	t.Helper()
-	js := rig.client.JS()
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name: topology.MarkedExpiryStream, Subjects: []string{topology.MarkedExpirySubject},
-		Retention: natsgo.WorkQueuePolicy, Discard: natsgo.DiscardNew, MaxMsgs: 10,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.AddConsumer(topology.MarkedExpiryStream, &natsgo.ConsumerConfig{
-		Durable: topology.MarkedExpiryDurable, FilterSubject: topology.MarkedExpirySubject, AckPolicy: natsgo.AckExplicitPolicy,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	provisionKeptNotices(t, rig.client.JS(), 0)
 	deps.ReadMarkedExpiries = rig.client.ReadMarkedExpiries
 	return deps
 }
@@ -353,7 +367,7 @@ func TestTheFinalExpiryOfADeferredRoutineCopyStaysOwed(t *testing.T) {
 	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
 		t.Fatalf("publish the deferred copy's expiry notice: %v", err)
 	}
-	stored, err := rig.client.JS().GetLastMsg(topology.MarkedExpiryStream, topology.MarkedExpirySubject)
+	stored, err := rig.client.JS().GetLastMsg(topology.KeptNoticesStream, topology.MarkedExpirySubject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,8 +486,8 @@ func TestADeferredExpiryReopensItsOriginalAfterAPlainExpiry(t *testing.T) {
 	if after := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); after != before {
 		t.Fatalf("the ordinary stream stored %d more expiry notices, want none for the marked form", after-before)
 	}
-	if info, err := rig.client.JS().StreamInfo(topology.MarkedExpiryStream); err != nil || info.State.Msgs != 1 {
-		t.Fatalf("marked stream state = %+v (%v), want one notice despite replay", info, err)
+	if info, err := rig.client.JS().StreamInfo(topology.KeptNoticesStream); err != nil || info.State.Msgs != 1 {
+		t.Fatalf("kept-notices stream state = %+v (%v), want one marked notice despite replay", info, err)
 	}
 	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
 		t.Fatal("the marked expiry pass failed")
@@ -504,6 +518,90 @@ func TestADeferredExpiryReopensItsOriginalAfterAPlainExpiry(t *testing.T) {
 	if got := ordinary.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != want.EventID ||
 		got[0].DedupeKey != contracts.RoleForwardDedupeKey(want, successor) {
 		t.Fatalf("successor received %v, want exactly the reopened copy %d", got, original.Sequence)
+	}
+}
+
+// TestALostAckOfAMarkedExpiryGivesOneMoreDeliveryAndNoSecondRow commits a marked expiry notice and
+// loses its acknowledgement: the connection the notice was read on closes between the commit and
+// the ack, as when Dispatch stops there. After the durable's acknowledgement wait, here one second,
+// the durable delivers the notice once more, and its second commit must add no row: the copy's one
+// row in outbox_marked_role_copy_expiries stays alone (storeMarkedExpiry's ON CONFLICT ... DO
+// NOTHING), and the second acknowledgement lands, so the durable delivers it no more.
+func TestALostAckOfAMarkedExpiryGivesOneMoreDeliveryAndNoSecondRow(t *testing.T) {
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	const role = "expiry-marked-lost-ack"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	provisionKeptNotices(t, rig.client.JS(), time.Second)
+	deps := rig.withIssueMessages(t, rig.guardedDeps(t, nil))
+	deps.ReadMarkedExpiries = rig.client.ReadMarkedExpiries
+	outbox := holding(t, deps)
+	outbox.scan(ctx, unfenced{})
+	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
+
+	final := newestCopyOf(t, rig, role, event.ID)
+	notice := expiryNoticeOf(t, role, final)
+	rig.claim(t, role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	deferredID := bus.KeptCopyIdentity{Key: bus.MsgIDKey(envelopeOf(t, final)).String(), Role: role, Attempt: notice.Attempt, After: notice.Sequence}.LogicalID()
+	if err := rig.client.PublishStoredAs(ctx, "notifications.envoy.kept.for.ordinary.role."+role, envelopeOf(t, final), deferredID); err != nil {
+		t.Fatalf("store the copy for the next ordinary holder: %v", err)
+	}
+	notice.DeferredForOrdinaryHolder = true
+	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
+		t.Fatalf("publish the deferred copy's expiry notice: %v", err)
+	}
+
+	var delivered []uint64
+	lose := true
+	lossy := deps
+	lossy.ReadMarkedExpiries = func(ctx context.Context, limit int) ([]bus.MarkedExpiryDelivery, error) {
+		reader := rig.client
+		if lose {
+			lose = false
+			closing, err := envoybustest.Connect([]string{rig.url}, envoybustest.WithEnvironment(testnats.SeedOnly("")))
+			if err != nil {
+				return nil, err
+			}
+			defer closing.Close()
+			reader = closing
+		}
+		deliveries, err := reader.ReadMarkedExpiries(ctx, limit)
+		for _, delivery := range deliveries {
+			delivered = append(delivered, delivery.Notice.Sequence)
+		}
+		return deliveries, err
+	}
+	outbox = holding(t, lossy)
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); !failed || len(delivered) != 1 {
+		t.Fatalf("the pass that lost the acknowledgement took %v and failed=%t, want the one notice and a failure", delivered, failed)
+	}
+	if rows := markedExpiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].sequence != final.Sequence {
+		t.Fatalf("the committed notice recorded %+v, want the one row of copy %d", rows, final.Sequence)
+	}
+
+	var redeliveryFailed bool
+	testwait.Eventually(t, "the durable to deliver the notice whose acknowledgement was lost once more", func() bool {
+		_, failed := outbox.passKeptExpiries(ctx, unfenced{})
+		redeliveryFailed = failed
+		return len(delivered) >= 2
+	})
+	if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the pass after the second delivery failed")
+	}
+	if len(delivered) != 2 || delivered[0] != delivered[1] {
+		t.Fatalf("the durable delivered the stream sequences %v, want the one notice twice", delivered)
+	}
+	if rows := markedExpiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].sequence != final.Sequence {
+		t.Fatalf("after the notice came again outbox_marked_role_copy_expiries holds %+v for event %d, want the one row of copy %d", rows, event.ID, final.Sequence)
+	}
+	if redeliveryFailed {
+		t.Fatal("the pass that took the notice again failed, so its commit or its acknowledgement did not land")
+	}
+	state, err := rig.client.JS().ConsumerInfo(topology.KeptNoticesStream, topology.MarkedExpiryDurable)
+	if err != nil || state.NumPending != 0 || state.NumAckPending != 0 {
+		t.Fatalf("after the second acknowledgement the marked durable is %+v (%v), want nothing left to deliver", state, err)
 	}
 }
 

@@ -4220,9 +4220,12 @@ When an outbox copy's hour ends with no session taking it, or the role's live ho
 Within either storage form, the stream stores one notice per copy under the logical message id `envoy.kept-expired.<role>.<sequence>`, counted on `envoy_role_kept_expiry_notices_total`.
 A routine Dispatch copy that waits for an eligible ordinary holder lives on `notifications.envoy.kept.for.ordinary.role.<role>` until delivery or expiry.
 Its expiry notice carries `deferred_for_ordinary_holder` and the original copy's sequence, attempt, and dedupe key.
-That notice goes not to the ordinary stream but to `envoy.dispatch.marked-expiry.v1` on the `DISPATCH_MARKED_EXPIRIES` stream (`topology.MarkedExpiryStream`), with `source_stream_id` set to the id of the stream that held the copy.
+That notice goes not to the ordinary stream but to `envoy.dispatch.marked-expiry.v1` on the `ENVOY_KEPT_NOTICES` stream (`topology.KeptNoticesStream`), with `source_stream_id` set to the id of the stream that held the copy.
+That stream also holds the listeners' kept notices on `envoy.kept.notices.>`; each family has its own durable, whose filter is its family's subject alone, so neither durable delivers the other's notices.
 Within either storage form, its logical message id is `envoy.marked-expiry.v1.<stream id>.envoy.kept-expired.<role>.<sequence>`, so a plain notice for that same copy does not stop the broker from storing it.
-Dispatch reads it from the `dispatch-marked-expiries` durable (`bus.Client.ReadMarkedExpiries`) and acknowledges it after it commits the copy's debt.
+Dispatch reads it from the `dispatch-marked-expiries` durable (`bus.Client.ReadMarkedExpiries`) and acknowledges it after it commits the copy's debt; a notice whose acknowledgement is lost comes again after the durable's two-minute acknowledgement wait, and its second commit adds no row.
+The stream keeps a notice for at most 72 hours, acknowledged or not, so a marked notice that Dispatch does not take within 72 hours is lost, as a plain expiry notice is.
+While the stream is full it refuses a new notice (`DiscardNew`); the walk then keeps the parked copy and stores the notice on a later walk.
 The walk stores an expiry notice for a copy of a role publish that names a Dispatch post (`dispatch_post`, above) and that the publish route kept, at the same two ends.
 Its source event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event.
 The walk judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time read from its header.

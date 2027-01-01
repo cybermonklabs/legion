@@ -719,7 +719,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
 	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*")
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+".*", jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket)
-	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+	markedConsumer := topology.KeptNoticesStream + "." + topology.MarkedExpiryDurable
 	publish = append(publish, topology.MarkedExpirySubject,
 		jsAPI+"CONSUMER.INFO."+markedConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+markedConsumer,

@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,27 +20,40 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
-	markedExpiryTestStream   = "DISPATCH_MARKED_EXPIRIES"
+	markedExpiryTestStream   = "ENVOY_KEPT_NOTICES"
 	markedExpiryTestSubject  = "envoy.dispatch.marked-expiry.v1"
 	markedExpiryTestConsumer = "dispatch-marked-expiries"
 )
 
+// provisionMarkedExpiryTestQueue makes ENVOY_KEPT_NOTICES and Dispatch's marked durable on it from
+// their declared row, with one copy, room for 100 notices and a one-second acknowledgement wait.
 func provisionMarkedExpiryTestQueue(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name: markedExpiryTestStream, Subjects: []string{markedExpiryTestSubject},
-		Retention: natsgo.WorkQueuePolicy, Storage: natsgo.FileStorage, Discard: natsgo.DiscardNew,
-		MaxMsgs: 100,
-	}); err != nil {
-		t.Fatalf("provision the marked expiry stream: %v", err)
+	provisionKeptNoticesHolding(t, js, 100)
+}
+
+func provisionKeptNoticesHolding(t *testing.T, js natsgo.JetStreamContext, notices int64) {
+	t.Helper()
+	i := slices.IndexFunc(topology.Declared(), func(row topology.Store) bool { return row.Name() == markedExpiryTestStream })
+	if i < 0 {
+		t.Fatalf("the topology declares no %s", markedExpiryTestStream)
 	}
-	if _, err := js.AddConsumer(markedExpiryTestStream, &natsgo.ConsumerConfig{
-		Durable: markedExpiryTestConsumer, FilterSubject: markedExpiryTestSubject,
-		AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Second, MaxDeliver: -1,
-	}); err != nil {
+	row := topology.Declared()[i]
+	config := row.Config()
+	config.Replicas, config.MaxMsgs, config.MaxBytes = 1, notices, 64<<20
+	if _, err := js.AddStream(&config); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
+	durable := row.Consumers[0].Config
+	if durable.Durable != markedExpiryTestConsumer || durable.FilterSubject != markedExpiryTestSubject {
+		t.Fatalf("the row's durable is %s on %s, want %s on %s", durable.Durable, durable.FilterSubject, markedExpiryTestConsumer, markedExpiryTestSubject)
+	}
+	durable.AckWait = time.Second
+	if _, err := js.AddConsumer(markedExpiryTestStream, &durable); err != nil {
 		t.Fatalf("provision the marked expiry consumer: %v", err)
 	}
 }
@@ -112,6 +128,88 @@ func TestRefusedMarkedExpiryKeepsTheParkedCopy(t *testing.T) {
 	}
 	if copies := rig.stored(bus.KeptRoleOrdinarySubject(role)); len(copies) != 1 || copies[0].Sequence != parked.Sequence {
 		t.Fatalf("after refusal the parked lane holds %+v, want the retryable copy at %d", copies, parked.Sequence)
+	}
+}
+
+// jsStreamStoreFailed is the JetStream error code of a store a stream refused, as under its
+// DiscardNew when it holds its MaxMsgs.
+const jsStreamStoreFailed = 10077
+
+// TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy parks a copy for the role's
+// next ordinary holder while ENVOY_KEPT_NOTICES, made from its row, holds at most one notice and
+// already holds a kept notice, so the row's DiscardNew refuses the marked notice of the copy's
+// expiry. The walk must keep the parked copy: endKeptCopyWithPublish (role_keep.go) ends an expiry's
+// copy only once its notice is stored (requireStored), and a store's refusal is neither
+// bus.ErrRefused nor bus.ErrPublishDenied, so the walk returns the failure with its claim on the
+// copy and a later walk judges the copy again. Once the store has room, a walk must store the
+// marked notice and end the copy.
+func TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy(t *testing.T) {
+	t.Parallel()
+	const role = "marked-expiry-full-store"
+	rig := newHourRig(t)
+	js := rig.client().JS()
+	provisionKeptNoticesHolding(t, js, 1)
+	if _, err := js.Publish(topology.KeptNoticesSubjectPrefix+"given-up.filler", []byte("a kept notice that fills the store"),
+		natsgo.ExpectStream(markedExpiryTestStream)); err != nil {
+		t.Fatalf("fill the kept-notices stream: %v", err)
+	}
+	original, parked := parkedExpiryTestCopy(t, rig, role, "43", "ses_marked_expiry_full_store")
+	var mu sync.Mutex
+	var published []error
+	cfg := rig.listeners[0].cfg
+	cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+		err := rig.client().PublishKeptCopyExpiry(ctx, notice)
+		if notice.DeferredForOrdinaryHolder {
+			mu.Lock()
+			published = append(published, err)
+			mu.Unlock()
+		}
+		return err
+	}
+	rig.moveClock(time.Hour + time.Minute)
+	sweepPassEnded(rig.ctx, cfg, newKeptRoleSweep())
+	mu.Lock()
+	refusals := slices.Clone(published)
+	mu.Unlock()
+	var apiErr *natsgo.APIError
+	if len(refusals) == 0 || !errors.As(refusals[0], &apiErr) || apiErr.ErrorCode != jsStreamStoreFailed {
+		t.Fatalf("the walk's marked notices returned %v, want the full store's refusal (code %d) first", refusals, jsStreamStoreFailed)
+	}
+	t.Logf("the full store refused the marked notice of original %d: %v", original.sequence, refusals[0])
+	if info, err := js.StreamInfo(markedExpiryTestStream); err != nil || info.State.Msgs != 1 {
+		t.Fatalf("the refused notice changed the store: %+v (%v), want the one kept notice", info, err)
+	}
+	if cursor := readParkedExpiryCursor(t, rig, role); cursor.Kept >= parked.Sequence {
+		t.Fatalf("the store refused the marked notice of original %d, yet the parked cursor advanced to %d across copy %d", original.sequence, cursor.Kept, parked.Sequence)
+	}
+	if copies := rig.stored(bus.KeptRoleOrdinarySubject(role)); len(copies) != 1 || copies[0].Sequence != parked.Sequence {
+		t.Fatalf("after the refusal the parked lane holds %+v, want the copy at %d", copies, parked.Sequence)
+	}
+
+	info, err := js.StreamInfo(markedExpiryTestStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomy := info.Config
+	roomy.MaxMsgs = 2
+	if _, err := js.UpdateStream(&roomy); err != nil {
+		t.Fatalf("give the kept-notices stream room for one more notice: %v", err)
+	}
+	sweep := newKeptRoleSweep()
+	testwait.Eventually(t, "a walk to store the marked notice and end the parked copy once the store has room", func() bool {
+		sweepPassEnded(rig.ctx, cfg, sweep)
+		return readParkedExpiryCursor(t, rig, role).Kept >= parked.Sequence
+	})
+	stored, err := js.GetLastMsg(markedExpiryTestStream, markedExpiryTestSubject)
+	if err != nil {
+		t.Fatalf("the parked copy ended with no marked notice stored: %v", err)
+	}
+	var notice bus.KeptCopyExpiry
+	if err := json.Unmarshal(stored.Data, &notice); err != nil || !notice.DeferredForOrdinaryHolder || notice.Sequence != original.sequence {
+		t.Fatalf("the stored marked notice is %s (%v), want the deferred expiry of original %d", stored.Data, err, original.sequence)
+	}
+	if info, err := js.StreamInfo(markedExpiryTestStream); err != nil || info.State.Msgs != 2 {
+		t.Fatalf("the kept-notices stream holds %+v (%v), want the kept notice and the marked one", info, err)
 	}
 }
 

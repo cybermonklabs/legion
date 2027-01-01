@@ -64,11 +64,11 @@ const (
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
-	// MarkedExpiryStream holds parked role expiries until Dispatch commits their debt.
-	MarkedExpiryStream = "DISPATCH_MARKED_EXPIRIES"
-	// MarkedExpirySubject is outside the ordinary notification stream.
+	// MarkedExpirySubject is the marked expiry notices' subject on KeptNoticesStream, outside the
+	// ordinary notification stream.
 	MarkedExpirySubject = "envoy.dispatch.marked-expiry.v1"
-	// MarkedExpiryDurable is the sole consumer of marked expiry notices.
+	// MarkedExpiryDurable is Dispatch's durable of the marked expiry notices on KeptNoticesStream,
+	// filtered to MarkedExpirySubject, and the only consumer of them.
 	MarkedExpiryDurable = "dispatch-marked-expiries"
 )
 
@@ -271,32 +271,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-9487",
 			Source: "dispatch://INFRA-9487/artifact/spec@v20",
 		},
-		{
-			Stream: &nats.StreamConfig{
-				Name:       MarkedExpiryStream,
-				Subjects:   []string{MarkedExpirySubject},
-				Retention:  nats.WorkQueuePolicy,
-				Storage:    nats.FileStorage,
-				Replicas:   3,
-				Discard:    nats.DiscardNew,
-				MaxBytes:   256 << 20,
-				DenyDelete: true,
-				DenyPurge:  true,
-			},
-			Consumers: []Consumer{{
-				Config: nats.ConsumerConfig{
-					Durable:       MarkedExpiryDurable,
-					FilterSubject: MarkedExpirySubject,
-					AckPolicy:     nats.AckExplicitPolicy,
-					AckWait:       2 * time.Minute,
-					MaxDeliver:    -1,
-				},
-				Owner:  "dispatch://INFRA-9487",
-				Source: "Dispatch commits the parked copy's debt before acknowledging",
-			}},
-			Owner:  "dispatch://INFRA-9487",
-			Source: "Parked role expiries retain custody during a Dispatch worker rollback",
-		},
+		keptNotices(),
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   MergeStateBucket,

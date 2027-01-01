@@ -62,7 +62,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_marks":         "STORE",
 	"KV_envoy_transfers":             "STORE",
 	"ENVOY_CONTROL":                  "STORE",
-	"DISPATCH_MARKED_EXPIRIES":       "STORE",
+	"ENVOY_KEPT_NOTICES":             "STORE",
 	"ENVOY_CONTROLLER_FEED_RECEIPTS": "STORE",
 }
 
@@ -1210,7 +1210,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
-	{"envoy.dispatch.marked-expiry.v1", "DISPATCH_MARKED_EXPIRIES", []string{"CLIENTS"}},
+	{"envoy.dispatch.marked-expiry.v1", "ENVOY_KEPT_NOTICES", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
