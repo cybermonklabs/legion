@@ -7,6 +7,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 const referenceRowsQuery = "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v2/definitions": {Target: "/api/v2/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
 	"GET /api/v1/reference-reads": {
 		Target: "/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
 			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +

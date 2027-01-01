@@ -20,6 +20,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"POST /api/v2/asks/{id}/rewrites":               answer410,
 	"POST /api/v1/asks/{id}/instructed-rewrites":    answer410,
 	"POST /api/v2/asks/{id}/instructed-rewrites":    answer410,
+	"PUT /api/v2/asks/{id}/rewrite":                 answer410,
 	"POST /api/v2/issues/{key}/asks":                answer410,
 })
 
@@ -39,6 +40,8 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"POST /api/v2/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},
+		fixed(map[string]any{"instructions": "Make it shorter."})),
+	"PUT /api/v2/asks/{id}/rewrite": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrite" },
 		fixed(map[string]any{"instructions": "Make it shorter."})),
 	"PUT /api/v2/asks/{id}/state": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/state" },
 		fixed(map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})),
@@ -113,9 +116,11 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 			{"POST /api/v2/asks/{id}/rewrites", f.rewrites.ID, http.StatusAccepted,
 				f.request(http.MethodPost, "/api/v2/asks/"+f.rewritten("rewritten_v2")+"/rewrites", nil)},
 			{"POST /api/v1/asks/{id}/instructed-rewrites", f.rewrites.ID, http.StatusAccepted,
-				f.instructedRewrite("v1", f.rewritten("instructed_v1"))},
+				f.instructedRewrite(http.MethodPost, "v1", f.rewritten("instructed_v1"), "instructed-rewrites")},
 			{"POST /api/v2/asks/{id}/instructed-rewrites", f.rewrites.ID, http.StatusAccepted,
-				f.instructedRewrite("v2", f.rewritten("instructed_v2"))},
+				f.instructedRewrite(http.MethodPost, "v2", f.rewritten("instructed_v2"), "instructed-rewrites")},
+			{"PUT /api/v2/asks/{id}/rewrite", f.rewrites.ID, http.StatusAccepted,
+				f.instructedRewrite(http.MethodPut, "v2", f.rewritten("put_v2"), "rewrite")},
 		}
 	},
 })

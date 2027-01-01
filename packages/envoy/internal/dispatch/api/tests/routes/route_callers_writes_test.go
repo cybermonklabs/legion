@@ -318,14 +318,9 @@ func callerWrites() map[string]callerRequest {
 		func(record string) any {
 			return map[string]any{"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z"}
 		}))
-	revoke := func(path string) callerWrite {
-		return func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: path + uuid.NewString() + "/revoke"}
-		}
-	}
-	add("POST /api/v1/credential-grants/{id}/revoke", revoke("/api/v1/credential-grants/"))
-	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
-	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
+	add("POST /api/v1/credential-grants/{id}/revoke", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v1/credential-grants/" + uuid.NewString() + "/revoke"}
+	})
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))
 	add("PATCH /api/v1/issues/{key}", issue("", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {

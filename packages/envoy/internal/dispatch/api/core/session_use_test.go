@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -16,7 +17,7 @@ type requiredAnswer struct {
 	err      error
 }
 
-func (a requiredAnswer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+func (a requiredAnswer) WithOwnerReads(_ context.Context, _ ownerrule.Rule, read func(store.Queryer) error) error {
 	return read(a)
 }
 
