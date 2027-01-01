@@ -68,7 +68,9 @@ func taskTeamMatches(savedRun, savedProject, run, project string) bool {
 }
 
 // Take grants one team the selected ready slot, or recovers its exact current grant.
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority, legacyRetry *report.TaskRetry, authorizeGrant func() error) (report.TaskGrant, bool, error) {
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority,
+	legacy bool, legacyRetry *report.TaskRetry, authorizeGrant func() error,
+) (report.TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return report.TaskGrant{}, false, ErrTaskMissing
@@ -79,14 +81,16 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
-	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, coalesce(attempt::text, '')
+	var returned bool
+	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project,
+			coalesce(return_readiness_revision, readiness_revision), coalesce(attempt::text, ''), return_digest is not null
 		from workflow_task_take_requests where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
-		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
+		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt, &returned)
 	switch {
 	case err == nil:
 		saved := w.Attempt(attempt)
 		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
-			keptTask != slot.Key ||
+			keptTask != slot.Key || returned && (!legacy || revision <= 0) ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
 			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return report.TaskGrant{}, false, ErrTaskStale

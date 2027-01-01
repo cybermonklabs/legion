@@ -749,6 +749,87 @@ func TestALostTaskReturnReplyIsRetriedWithTheSameRequestAfterARestart(t *testing
 	}
 }
 
+func TestAnUnansweredOrdinaryTakeSurvivesADaemonUpgrade(t *testing.T) {
+	t.Parallel()
+	g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
+		return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+	})
+	saved, err := g.st.ReserveTaskTakeWithBasis(t.Context(), g.source.Issue, "a", 3, `[]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.reconcile(g.daemon(nil), g.source); err != nil {
+		t.Fatalf("reconcile an unanswered ordinary take: %v", err)
+	}
+	sent := g.dispatch.requests()
+	if len(sent) != 1 || sent[0].take.RequestID != saved.RequestID || sent[0].take.ReadinessRevision != 3 ||
+		sent[0].take.TeamRun != saved.TeamRun || sent[0].take.Retry != nil || sent[0].marker != "" {
+		t.Fatalf("Dispatch received %+v, want the original ordinary take %s", sent, saved.RequestID)
+	}
+}
+
+func TestThePreviousDaemonCanDecodeAnUnansweredTaskReturn(t *testing.T) {
+	t.Parallel()
+	g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
+		return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+	})
+	g.source.Tasks[0].DependencyInputs = []dispatch.WorkflowDependencyInput{{Issue: heldReturnSource, TaskKey: "input", Attempt: heldReturnTeamPlan}}
+	lost := &lostTakeResponse{RoundTripper: g.server.Client().Transport}
+	if err := g.reconcile(g.daemon(lost), g.source); err == nil || !lost.lost {
+		t.Fatalf("the return reply was delivered: lost %v, error %v", lost.lost, err)
+	}
+	sent := g.dispatch.requests()
+	if len(sent) != 1 {
+		t.Fatalf("Dispatch received %+v, want one grouped return", sent)
+	}
+	saved, pending, err := g.st.PendingTaskTake(t.Context(), g.source.Issue, "a")
+	if err != nil || !pending || saved.RequestID != sent[0].take.RequestID {
+		t.Fatalf("the previous daemon would read %+v, pending %v, error %v", saved, pending, err)
+	}
+	var inputs []dispatch.WorkflowDependencyInput
+	if saved.TakeBasis != "" {
+		if err := json.Unmarshal([]byte(saved.TakeBasis), &inputs); err != nil {
+			t.Fatalf("the previous daemon cannot decode the stored take basis %s: %v", saved.TakeBasis, err)
+		}
+	}
+	if !slices.Equal(inputs, g.source.Tasks[0].DependencyInputs) {
+		t.Fatalf("the previous daemon would send inputs %+v, want %+v", inputs, sent[0].take.DependencyInputs)
+	}
+}
+
+func TestAnEarlierDispatchRefusalLeavesIndependentTaskWorkRunnable(t *testing.T) {
+	t.Parallel()
+	g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
+		if take.Retry != nil {
+			return http.StatusBadRequest, map[string]string{"code": "QUERY_KEY_UNKNOWN", "error": "unknown return query"}
+		}
+		return http.StatusOK, dispatch.TaskGrant{Task: "independent", Attempt: heldReturnTeamPlan, TeamRun: take.TeamRun}
+	})
+	_ = g.reconcile(g.daemon(nil), g.source)
+	sent := g.dispatch.requests()
+	if len(sent) != 1 || sent[0].take.Retry == nil {
+		t.Fatalf("Dispatch received %+v, want one unanswered grouped return", sent)
+	}
+	request := sent[0].take.RequestID
+	snapshot := g.source
+	snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "independent", Role: "reviewer"})
+	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{
+		ID: "independent", Key: "independent", Role: "reviewer", Ready: true, ReadinessRevision: 1,
+	})
+	snapshot.FailureRounds = nil
+	err := g.reconcile(g.daemon(nil), snapshot)
+	sent = g.dispatch.requests()
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+		len(sent) != 3 || sent[1].take.RequestID != request || sent[1].take.Retry == nil ||
+		sent[2].take.Retry != nil || !strings.HasSuffix(sent[2].path, "/tasks/independent/take") {
+		t.Fatalf("reconcile after refusal: %v; Dispatch received %+v, want the same return and a take for the independent task", err, sent)
+	}
+	if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
+		t.Fatalf("saved grouped returns = %+v, want %s still unanswered", takes, request)
+	}
+}
+
 func TestOnlyTheOutsideHoldersDaemonReturnsATaskItsTeamHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -794,7 +875,7 @@ func TestOnlyTheOutsideHoldersDaemonReturnsATaskItsTeamHolds(t *testing.T) {
 	sent := g.dispatch.requests()
 	g.requireReturn(sent[0], 4)
 	var teamIssue string
-	if err := g.st.Pool().QueryRow(ctx, `select take_basis->>'team_issue' from task_take_requests where request_id = $1::uuid`,
+	if err := g.st.Pool().QueryRow(ctx, `select return_basis->>'team_issue' from task_take_requests where request_id = $1::uuid`,
 		sent[0].take.RequestID).Scan(&teamIssue); err != nil || teamIssue != g.team {
 		t.Fatalf("the executing daemon saved its return for team issue %q, want %s: %v", teamIssue, g.team, err)
 	}
@@ -873,7 +954,8 @@ func heldReturnSnapshot(issue, project string, holder, checkers heldReturnCustod
 			Report:   &report.Receipt{ID: receipt, Issue: issue, Run: id, Launch: 1, Facts: report.Facts{Summary: summary}},
 			Decision: "fail", RoundState: &report.TaskRoundState{Failed: []string{heldReturnFailed}}, Current: true}
 	}
-	return dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 12, Open: true, Status: "in_progress", Labeled: true,
+	repository := "example/project"
+	return dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 12, Open: true, Status: "in_progress", Labeled: true, Repository: &repository,
 		Admission: dispatch.WorkflowAdmission{Eligible: true},
 		Plan: &dispatch.WorkflowPlan{ID: "plan", Generation: 1, Source: "plan", Tasks: []dispatch.WorkflowTask{
 			{ID: "a", Role: "implementer", Needs: []string{}},
@@ -995,13 +1077,14 @@ func reconcileHeldReturn(t *testing.T, w *workflowRuntime, plans dispatch.TaskPl
 	if !ok {
 		t.Fatal("the daemon's Dispatch client cannot take tasks")
 	}
-	if err := w.replayTaskReturns(t.Context(), client, snapshot.Issue); err != nil {
+	retry, err := w.replayTaskReturns(t.Context(), client, snapshot.Issue)
+	if err != nil {
 		return err
 	}
 	if snapshot.Project != w.dispatchProject {
 		snapshot = outsideSourceSnapshot(w.dispatchProject, snapshot)
 	}
-	return w.applyTaskSnapshot(t.Context(), snapshot, plans, nil)
+	return errors.Join(w.applyTaskSnapshot(t.Context(), snapshot, plans, nil), retry)
 }
 
 func (g *heldReturnRig) requireReturn(sent heldReturnRequest, revision int64) {
@@ -1027,7 +1110,7 @@ type heldReturnTake struct {
 func (g *heldReturnRig) returnTakes() []heldReturnTake {
 	g.t.Helper()
 	rows, err := g.st.Pool().Query(g.t.Context(), `select request_id::text, coalesce(attempt::text, ''), refused from task_take_requests
-		where issue = $1 and task_key = 'a' and take_basis ? 'retry' order by reserved_outbox_row`, g.source.Issue)
+		where issue = $1 and task_key = 'a' and return_basis is not null order by reserved_outbox_row`, g.source.Issue)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -1102,9 +1185,9 @@ func (heldReturnPlans) PutTaskPlan(context.Context, string, string, dispatch.Tas
 }
 
 type heldReturnRequest struct {
-	daemon, path, body, answer string
-	status                     int
-	take                       dispatch.TaskTake
+	daemon, path, body, answer, marker string
+	status                             int
+	take                               dispatch.TaskTake
 }
 
 type heldReturnDispatch struct {
@@ -1117,7 +1200,8 @@ type heldReturnDispatch struct {
 func (d *heldReturnDispatch) serve(t *testing.T, daemon string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/take") || r.URL.RawQuery != "return=true" {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/take") ||
+			(r.URL.RawQuery != "return=true" && r.URL.RawQuery != "") {
 			d.t.Errorf("the %s daemon sent an unexpected Dispatch request: %s %s", daemon, r.Method, r.URL)
 			http.NotFound(w, r)
 			return
@@ -1132,6 +1216,11 @@ func (d *heldReturnDispatch) serve(t *testing.T, daemon string) *httptest.Server
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if (r.URL.RawQuery == "return=true") != (take.Retry != nil) {
+			d.t.Errorf("the %s daemon sent a mismatched task take: %s %s", daemon, r.URL, body)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		status, value := d.decide(take)
 		answer, err := json.Marshal(value)
 		if err != nil {
@@ -1141,7 +1230,7 @@ func (d *heldReturnDispatch) serve(t *testing.T, daemon string) *httptest.Server
 		}
 		d.mu.Lock()
 		d.seen = append(d.seen, heldReturnRequest{daemon: daemon, path: r.URL.Path, body: string(body), answer: string(answer),
-			status: status, take: take})
+			status: status, take: take, marker: r.Header.Get(report.TaskReturnModeHeader)})
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)

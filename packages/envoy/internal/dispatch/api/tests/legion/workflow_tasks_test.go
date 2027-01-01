@@ -293,8 +293,8 @@ func TestTaskFailureRoundCapturesOnlyConfirmedChecks(t *testing.T) {
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests r
 		join workflow_task_attempts a on (a.issue_key, a.id) = (r.issue_key, r.attempt)
 		where r.issue_key = $1 and r.attempt = $2 and a.previous_attempt = $3 and r.request_id = $4
-		  and r.readiness_revision = 0 and r.return_digest is not null and r.refusal is null and r.event_id = $5`,
-		rig.Issue.Key, grant.Attempt, work, request.RequestID, originalEvents[0]); count != 1 {
+		  and r.readiness_revision = 0 and r.return_readiness_revision = $6 and r.return_digest is not null and r.refusal is null and r.event_id = $5`,
+		rig.Issue.Key, grant.Attempt, work, request.RequestID, originalEvents[0], request.ReadinessRevision); count != 1 {
 		t.Fatalf("the return request %s did not record replacement %s and event %d in its answer", request.RequestID, grant.Attempt, originalEvents[0])
 	}
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_take_requests

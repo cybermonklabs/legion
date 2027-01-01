@@ -429,8 +429,12 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 		}
 	}
-	if err := q.work.replayTaskReturns(ctx, q.client, snapshot.Issue); err != nil {
+	retryReturns, err := q.work.replayTaskReturns(ctx, q.client, snapshot.Issue)
+	if err != nil {
 		return err
+	}
+	if retryReturns != nil {
+		defer func() { result = errors.Join(result, retryReturns) }()
 	}
 	outside, err := q.rememberOutsideTeams(ctx, snapshot)
 	if err != nil {
@@ -3938,12 +3942,25 @@ func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	var saved store.SavedTaskTake
-	if teamIssue == snapshot.Issue {
-		saved, err = w.bootStore.ReserveTaskTakeWithBasis(ctx, snapshot.Issue, slot.Key, slot.ReadinessRevision, string(encoded))
-	} else {
-		saved, err = w.bootStore.ReserveOutsideTaskTake(ctx, teamIssue, attempt.TeamRun, snapshot.Issue, slot.Key, slot.ReadinessRevision, string(encoded))
+	var ordinary any
+	if teamIssue != snapshot.Issue {
+		take := dispatch.TaskTake{TeamIssue: attempt.TeamIssue, DependencyInputs: slot.DependencyInputs}
+		if repo, err := outsideTaskRepository(snapshot, attempt.Definition); err == nil {
+			take.Capability = &dispatch.TaskCapability{Repository: repo.String(), Role: attempt.Definition.Role}
+		}
+		ordinary = take
+	} else if len(slot.DependencyInputs) != 0 {
+		ordinary = slot.DependencyInputs
 	}
+	var basis []byte
+	if ordinary != nil {
+		basis, err = json.Marshal(ordinary)
+		if err != nil {
+			return err
+		}
+	}
+	saved, err := w.bootStore.ReserveTaskReturn(ctx, teamIssue, attempt.TeamRun, snapshot.Issue, slot.Key,
+		slot.ReadinessRevision, string(basis), string(encoded))
 	if errors.Is(err, store.ErrTaskCustodyChanged) || err == nil && saved.Attempt != "" {
 		return nil
 	}
@@ -3970,45 +3987,64 @@ func (w *workflowRuntime) taskReturnArchitect(ctx context.Context, issue string)
 
 func (w *workflowRuntime) pendingTaskReturns(ctx context.Context, issue string) ([]store.SavedTaskTake, error) {
 	return store.ReadOnly(ctx, w.pool, "read unanswered task returns", func(ctx context.Context, tx pgx.Tx) ([]store.SavedTaskTake, error) {
-		rows, err := tx.Query(ctx, `select r.issue, r.task_key, r.team_run::text, r.request_id::text, r.readiness_revision, r.take_basis::text
-			from task_take_requests r join issues i on i.key = coalesce(nullif(r.take_basis->>'team_issue', ''), r.issue)
+		rows, err := tx.Query(ctx, `select r.issue, r.task_key, r.team_run::text, r.request_id::text, r.readiness_revision, r.return_basis::text
+			from task_take_requests r join issues i on i.key = coalesce(nullif(r.return_basis->>'team_issue', ''), r.issue)
 			where i.project = $1 and ($2 = '' or r.issue = $2)
-			  and r.attempt is null and not r.refused and r.take_basis ? 'retry'
+			  and r.attempt is null and not r.refused and r.return_basis is not null
 			order by r.issue, r.task_key`, w.dispatchProject, issue)
 		if err != nil {
 			return nil, err
 		}
 		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.SavedTaskTake, error) {
 			var saved store.SavedTaskTake
-			err := row.Scan(&saved.Issue, &saved.Task, &saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
+			err := row.Scan(&saved.Issue, &saved.Task, &saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.ReturnBasis)
 			return saved, err
 		})
 	})
 }
 
-func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch.TaskWorkflowClient, issue string) error {
+func (w *workflowRuntime) replayTaskReturns(ctx context.Context, client dispatch.TaskWorkflowClient, issue string) (retry, fatal error) {
 	if w.bootStore == nil {
-		return nil
+		return nil, nil
 	}
 	pending, err := w.pendingTaskReturns(ctx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, saved := range pending {
 		if err := w.submitTaskReturn(ctx, client, saved); err != nil {
-			return err
+			var refusal *dispatch.Error
+			if !errors.As(err, &refusal) || refusal.Code != "QUERY_KEY_UNKNOWN" {
+				return nil, err
+			}
+			retry = errors.Join(retry, err)
 		}
 	}
-	return nil
+	return retry, nil
 }
 
 func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.TaskWorkflowClient, saved store.SavedTaskTake) error {
+	grouped := saved.ReturnBasis != ""
+	if !grouped {
+		ctx = dispatch.WithLegacyTaskTake(ctx)
+		if !strings.HasPrefix(saved.TakeBasis, "{") {
+			_, err := w.sendTaskTake(ctx, client, saved)
+			return err
+		}
+	}
 	var input dispatch.TaskTake
-	if err := json.Unmarshal([]byte(saved.TakeBasis), &input); err != nil {
+	if err := json.Unmarshal([]byte(cmp.Or(saved.ReturnBasis, saved.TakeBasis)), &input); err != nil {
 		return err
 	}
-	if input.Retry == nil {
-		return fmt.Errorf("the pending take of task %s in %s has no return evidence", saved.Task, saved.Issue)
+	if grouped && input.Retry == nil {
+		return fmt.Errorf("the pending return of task %s in %s has no return evidence", saved.Task, saved.Issue)
+	}
+	if !grouped {
+		architect, err := w.taskReturnArchitect(ctx, input.TeamIssue)
+		if err != nil {
+			return err
+		}
+		input.ArchitectSession = architect
 	}
 	input.TeamRun, input.RequestID, input.ReadinessRevision = saved.TeamRun, saved.RequestID, saved.ReadinessRevision
 	grant, err := client.TakeTask(ctx, saved.Issue, saved.Task, input)
@@ -4016,9 +4052,20 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 		err = w.bootStore.RecordTaskTake(ctx, saved, grant.Attempt)
 	} else {
 		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code == "QUERY_KEY_UNKNOWN" ||
-			(refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
-				refusal.Status != http.StatusNotFound && refusal.Status != http.StatusBadRequest) {
+		if !errors.As(err, &refusal) {
+			return err
+		}
+		if !grouped {
+			if refusal.Status == http.StatusConflict {
+				return w.bootStore.RefuseTaskTake(ctx, saved)
+			}
+			return err
+		}
+		if refusal.Code == "QUERY_KEY_UNKNOWN" {
+			return err
+		}
+		if refusal.Status != http.StatusConflict && refusal.Status != http.StatusForbidden &&
+			refusal.Status != http.StatusNotFound && refusal.Status != http.StatusBadRequest {
 			return err
 		}
 		if err := w.tellTaskReturnRefused(ctx, saved, cmp.Or(input.TeamIssue, saved.Issue), refusal.Message); err != nil {
@@ -4026,8 +4073,8 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 		}
 		err = w.bootStore.RefuseTaskTake(ctx, saved)
 	}
-	if err == nil && w.life != nil {
-		go w.wakeTaskObservation(w.life, saved.Issue)
+	if err == nil {
+		w.readTaskIssueAgain(saved.Issue)
 	}
 	return err
 }

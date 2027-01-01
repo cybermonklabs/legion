@@ -201,7 +201,23 @@ func assertPreviousDaemonTakesAfterReviews(t *testing.T, release, firstVerdict, 
 	if upgrade {
 		findings := []string{firstReport.ID, secondFailure.ID}
 		slices.Sort(findings)
-		next := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", produced, findings)
+		key, request := readTaskRetry(t, f.TaskWorkflowRig, "work", "", produced, findings)
+		grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return the work after upgrading",
+			postTaskRetry(t, f.TaskWorkflowRig, key, request), http.StatusOK))
+		next := grant.Attempt
+		ordinary := report.TaskTake{TeamRun: request.TeamRun, RequestID: request.RequestID, ReadinessRevision: request.ReadinessRevision,
+			DependencyInputs: request.DependencyInputs}
+		apitest.RequireRefused(t, f.Call(t, http.MethodPost, "/tasks/work/take", f.Daemon, ordinary),
+			http.StatusConflict, "RUN_REPORT_CONFLICT")
+		stale := ordinary
+		stale.ReadinessRevision++
+		apitest.RequireRefused(t, legacy(http.MethodPost, "/tasks/work/take", f.Daemon, stale),
+			http.StatusConflict, "RUN_REPORT_CONFLICT")
+		replay := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "recover the grouped grant after rolling back the daemon",
+			legacy(http.MethodPost, "/tasks/work/take", f.Daemon, ordinary), http.StatusOK))
+		if replay.Task != grant.Task || replay.TeamRun != grant.TeamRun || replay.Attempt != next {
+			t.Fatalf("the rolled-back daemon found %+v, want the grouped grant %+v", replay, grant)
+		}
 		apitest.RequireRefused(t, legacy(http.MethodPost, "/tasks/work/take", f.Daemon, plain),
 			http.StatusConflict, "RUN_REPORT_CONFLICT")
 		after := daemonTaskWorkflow(t, f.TaskWorkflowRig)
@@ -730,4 +746,26 @@ func requireTaskHeld(t *testing.T, view workflowstore.TaskWorkflow, task, attemp
 	if slot := apitest.TaskSlotIn(t, view, task); slot.Attempt != attempt || taskAttemptCount(view, task) != 1 {
 		t.Fatalf("%s was returned %s: slot %+v, attempts %d, want only %s", task, when, slot, taskAttemptCount(view, task), attempt)
 	}
+}
+
+func TestTransitiveRejectedInputBlocksNewWork(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "a", "role": "implementer", "merges": false},
+		map[string]any{"id": "b", "role": "implementer", "needs": []string{"a"}, "merges": false},
+		map[string]any{"id": "c", "role": "reviewer", "needs": []string{"b"}},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"a"}})
+	for _, task := range []string{"a", "b"} {
+		attempt := f.Take(t, task, f.Team)
+		worker := f.Worker(t, "session-transitive-"+task)
+		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker,
+			report.Facts{Summary: "Completed " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	}
+	c := f.Take(t, "c", f.Team)
+	f.RequireLaunchReady(t, c, true)
+	review := f.Take(t, "review", f.Team)
+	worker := f.Worker(t, "session-transitive-review")
+	f.ReportFor(t, review, f.Confirm(t, review, f.Team, worker), worker,
+		report.Facts{Summary: "A needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireLaunchReady(t, c, false)
 }

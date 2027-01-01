@@ -2562,11 +2562,8 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 			continue
 		}
 		shares := slices.ContainsFunc(inputs, func(in AttemptInput) bool {
-			if in.Attests {
-				return slices.Contains(round.Inputs, in.Attempt)
-			}
-			return !GeneratedRetro(key) && slices.Contains(round.Failed, in.Attempt)
-		})
+			return in.Attests && slices.Contains(round.Inputs, in.Attempt)
+		}) || !GeneratedRetro(key) && len(round.Failed) > 0 && w.hasRejectedInput(inputs, round.Failed)
 		if !shares || slices.Contains(round.Members, attempt) && !slices.Contains(round.Released, attempt) {
 			continue
 		}
@@ -2579,6 +2576,27 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 		return true
 	}
 	return false
+}
+
+func (w *TaskWorkflow) hasRejectedInput(inputs []AttemptInput, rejected []string) bool {
+	seen := make(map[string]bool)
+	var visit func([]AttemptInput) bool
+	visit = func(inputs []AttemptInput) bool {
+		for _, in := range inputs {
+			if seen[in.Attempt] {
+				continue
+			}
+			seen[in.Attempt] = true
+			if slices.Contains(rejected, in.Attempt) {
+				return true
+			}
+			if parent := w.Attempt(in.Attempt); parent != nil && visit(parent.Inputs) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(inputs)
 }
 
 // ProjectFailureRoundFacts exposes individual check results and the currently applicable pending CI failures.

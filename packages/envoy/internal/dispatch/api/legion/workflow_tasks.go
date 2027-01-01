@@ -268,9 +268,9 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		if returned, ok := answer.(taskReturnGrant); ok {
 			if returned.requestID != "" {
 				if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
-					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id)
-					values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, key, returned.requestID, returned.Task,
-					returned.TeamRun, writer.CallerProject.Key(), returned.Attempt, returned.digest, event.ID); err != nil {
+					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id, return_readiness_revision)
+					values ($1, $2, $3, $4, $5, 0, $7, $8, $9, $6)`, key, returned.requestID, returned.Task,
+					returned.TeamRun, writer.CallerProject.Key(), returned.revision, returned.Attempt, returned.digest, event.ID); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
@@ -366,13 +366,14 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		var legacyRetry *report.TaskRetry
 		var noticeBasis workflowstore.TaskNoticeBasis
-		if held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r) {
+		legacy := held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r)
+		if legacy {
 			legacyRetry = workflow.LegacyTaskRetry(slot)
 			if legacyRetry != nil {
 				noticeBasis = workflow.TaskNoticeBasis()
 			}
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, legacyRetry, func() error {
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, legacy, legacyRetry, func() error {
 			if legacyRetry != nil {
 				return authorizeTaskReturn(ctx, tx, workflow, held, *definition, input.ArchitectSession, true)
 			}
@@ -407,6 +408,7 @@ type taskReturnGrant struct {
 	report.TaskGrant
 	requestID   string
 	digest      string
+	revision    int64
 	eventID     int64
 	noticeBasis workflowstore.TaskNoticeBasis
 }
@@ -491,7 +493,8 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 			return authorizeTaskReturn(ctx, tx, workflow, attempt, definition, input.ArchitectSession, false)
 		})
 		if retryErr == nil {
-			return taskReturnGrant{TaskGrant: grant, requestID: input.RequestID, digest: digest, noticeBasis: noticeBasis}, true, nil
+			return taskReturnGrant{TaskGrant: grant, requestID: input.RequestID, digest: digest,
+				revision: input.ReadinessRevision, noticeBasis: noticeBasis}, true, nil
 		}
 		err = retryErr
 	}

@@ -111,6 +111,9 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
+	if saved.ReturnBasis != "" {
+		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+	}
 	var take dispatch.TaskTake
 	if err := json.Unmarshal([]byte(saved.TakeBasis), &take); err != nil {
 		return dispatch.TaskGrant{}, err

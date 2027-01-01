@@ -65,6 +65,9 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
+	if saved.ReturnBasis != "" {
+		return nil
+	}
 	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
 		if pending && slot.Ready && saved.ReadinessRevision < slot.ReadinessRevision {
 			refused, err := w.sendTaskTake(ctx, client, saved)
@@ -90,7 +93,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 				return err
 			}
 		}
-		if saved.Attempt != "" {
+		if saved.Attempt != "" || saved.ReturnBasis != "" {
 			return nil
 		}
 		_, err := w.sendTaskTake(ctx, client, saved)

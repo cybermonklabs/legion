@@ -550,13 +550,25 @@ func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]Iss
 		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
 }
 
+type legacyTaskTakeKey struct{}
+
+// WithLegacyTaskTake keeps an ordinary Take reserved before grouped Return support on its original wire contract.
+func WithLegacyTaskTake(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyTaskTakeKey{}, true)
+}
+
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
 	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
 	if take.Retry != nil {
 		path += "?return=true"
 	}
-	err := c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &grant)
+	var err error
+	if take.Retry == nil && ctx.Value(legacyTaskTakeKey{}) == true {
+		err = c.request(ctx, http.MethodPost, path, take, &grant)
+	} else {
+		err = c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &grant)
+	}
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
