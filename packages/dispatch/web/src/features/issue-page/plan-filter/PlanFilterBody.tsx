@@ -280,11 +280,6 @@ export function PlanFilterBody({
       data-plan-body=""
     >
       {}
-      {reads.state === "runs-again" ? (
-        <p className={`mb-2.5 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
-          {ANSWER_LINES.steps_loading}
-        </p>
-      ) : null}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -406,6 +401,11 @@ export function PlanFilterBody({
           }}
         </PlanChart>
       )}
+      {reads.state === "runs-again" ? (
+        <p className={`mt-2.5 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+          {ANSWER_LINES.steps_loading}
+        </p>
+      ) : null}
       {children?.(steps)}
     </div>
   );

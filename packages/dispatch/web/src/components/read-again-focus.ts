@@ -1,7 +1,10 @@
 import { type FocusEvent, type RefObject, useLayoutEffect, useRef } from "react";
+import { ENTRY_CONTROLS } from "../features/shell/roving";
 import { focusLost } from "./focus-place";
 
-const CONTROLS = "a[href], button";
+function focusInPlace(element: HTMLElement): void {
+  element.focus({ preventScroll: true });
+}
 
 interface FocusPlace {
   readonly control: number;
@@ -17,7 +20,8 @@ export function useReadAgainFocus(
   readingAgain: boolean,
   holder: RefObject<HTMLElement | null>,
   rows: RefObject<HTMLElement | null>,
-  attribute: string
+  attribute: string,
+  land: (element: HTMLElement) => void = focusInPlace
 ): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const back = useRef<FocusPlace | undefined>(undefined);
@@ -33,9 +37,12 @@ export function useReadAgainFocus(
     const held = back.current;
     back.current = undefined;
     if (held === undefined || document.activeElement !== holder.current) return;
-    const row = rows.current?.querySelector(`[${attribute}="${CSS.escape(held.place)}"]`);
-    const controls = row?.querySelectorAll<HTMLElement>(CONTROLS);
-    (controls?.item(held.control) ?? controls?.item(0))?.focus({ preventScroll: true });
+    const row = rows.current?.querySelector<HTMLElement>(
+      `[${attribute}="${CSS.escape(held.place)}"]`
+    );
+    if (row == null) return;
+    const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
+    land(controls.item(held.control) ?? controls.item(0) ?? row);
   });
   return {
     onBlur: ({ currentTarget, relatedTarget, target }) => {
@@ -53,7 +60,7 @@ export function useReadAgainFocus(
       focused.current =
         row == null || place == null
           ? undefined
-          : { control: [...row.querySelectorAll(CONTROLS)].indexOf(target), place };
+          : { control: [...row.querySelectorAll(ENTRY_CONTROLS)].indexOf(target), place };
     },
   };
 }
