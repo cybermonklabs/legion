@@ -247,7 +247,6 @@ export function PlanFilterBody({
       className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
-      {}
       {failedLines.map((line) => (
         <div className="mb-3" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
@@ -317,7 +316,6 @@ export function PlanFilterBody({
           {cycles.map((cycle) => (
             <CycleLine key={cycle.map((one) => one.id).join(" ")} tasks={cycle} />
           ))}
-          {}
           <IssueTree
             {...tree}
             focusReveal={tree.focusReveal && landing}

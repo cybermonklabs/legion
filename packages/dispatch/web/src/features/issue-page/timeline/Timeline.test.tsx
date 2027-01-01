@@ -2580,6 +2580,24 @@ test("a row's details open for a press of the main button that lifts where it we
   }
 });
 
+test("a task no longer in the plan stands after every task of the plan, in the read's order, whatever order the page gives", () => {
+  const ran = (key: string, from: number) =>
+    timelineTask(key, { in_plan: false, runs: [timelineRun("implement", from, from + 1)] });
+  const view = renderTimeline(
+    timelineRead([timelineTask("t2"), ran("x", -5), ran("t1", -3), timelineTask("t3")]),
+    { order: ["t1", "t3", "t2"] }
+  );
+  try {
+    expect(
+      [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      )
+    ).toEqual(["t3", "t2", "x", "t1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a press on a row's name cell hands the page its task, and a press on a link, the track or a drag across the name does not", async () => {
   const user = userEvent.setup();
   const pressed: string[] = [];

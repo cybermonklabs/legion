@@ -545,7 +545,8 @@ function TimelineChart({
       only === undefined ? all : all.filter((task) => task.in_plan && only.has(task.key));
     if (order === undefined) return shown;
     const place = new Map(order.map((key, index) => [key, index]));
-    const rank = (task: TimelineTask) => place.get(task.key) ?? order.length;
+    const rank = (task: TimelineTask) =>
+      task.in_plan ? (place.get(task.key) ?? order.length) : order.length + 1;
     return [...shown].sort((one, other) => rank(one) - rank(other));
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];

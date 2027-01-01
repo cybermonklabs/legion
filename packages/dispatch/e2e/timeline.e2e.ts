@@ -585,10 +585,12 @@ test("a task of the plan marked overtaken keeps a row out of the plan when it ra
       ["t2", "Read the rows back", true],
       ["t1", "Stand the harness up", false],
     ]);
-    await expect(
-      timeline(page).locator("[data-timeline-task]"),
-      "the timeline does not draw the two tasks left"
-    ).toHaveCount(2);
+    const rows = timeline(page).locator("[data-timeline-task]");
+    await expect(rows, "the timeline does not draw the two tasks left").toHaveCount(2);
+    expect(
+      await rows.evaluateAll((all) => all.map((one) => one.getAttribute("data-timeline-task"))),
+      "a task no longer in the plan does not stand after the plan's tasks"
+    ).toEqual(["t2", "t1"]);
     await expect(row(page, "t1").locator("[data-author-text]")).toHaveText("Stand the harness up");
     await expect(hours(page, "t1")).toHaveText(`1h · ${TIMELINE_WORDS.not_in_plan}`);
     await expect(
