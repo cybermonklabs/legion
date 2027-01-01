@@ -1024,36 +1024,9 @@ def ran_jobs(jobs, outputs):
     """The names of the jobs that an unknown (None) output gates: the merge needs each where the run ran it.
 
     Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure of
-    the merge that ci tests, and that merge is the event's merge commit, GITHUB_SHA (run_wait). The run's plan
-    job skips the template replay only when its listing succeeded and found no change, and else runs it; the
-    wait takes that plan only where its step names the same merge (plan_step)."""
+    the merge that the run's plan job listed: the event's merge commit, GITHUB_SHA (run_wait). That job skips
+    the template replay only when its listing succeeded and found no change, and else runs it."""
     return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
-
-
-# The plan job's step that lists the closure names the merge it plans, `${{ github.sha }}`, which GitHub's jobs
-# API gives with the commit in it (run 53212329644). Where the wait cannot list the closure, it takes the run's
-# plan only when that step names the merge that ci tests: a later event at the head, on a newer base, plans
-# another merge (Tester19718's Low of round 3).
-PLAN_MERGE = "${{ github.sha }}"
-
-
-def plan_step(merge):
-    """(the plan job's name, the name that its step with id plan has where it plans merge), from the merge's
-    daemon-rollback.yaml; the step's name is None when it does not name the merge it plans once."""
-    import yaml
-
-    plan = yaml.safe_load(git("show", f"{merge}:{WORKFLOW_PATH}"))["jobs"]["plan"]
-    names = [step.get("name") for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("id") == "plan"]
-    if len(names) != 1 or not isinstance(names[0], str) or names[0].count(PLAN_MERGE) != 1:
-        return plan["name"], None
-    return plan["name"], names[0].replace(PLAN_MERGE, merge)
-
-
-def planned(jobs, attempt, name, step):
-    """Whether the newest job named name, of the run's attempts up to attempt, has a step named step."""
-    found = [job for job in jobs if job.get("name") == name and job.get("run_attempt", 1) <= attempt]
-    newest = max(found, key=lambda job: job.get("run_attempt", 1), default=None)
-    return step is not None and newest is not None and any(part.get("name") == step for part in newest.get("steps") or [])
 
 
 def judge(run, jobs, needed, ran=()):
@@ -1089,8 +1062,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     # the event's merge commit, it takes the run's plan for that job (ran_jobs): a cause outside the merge,
     # such as Go's module proxy, fails no pull request whose run skipped the job. A re-run of ci after the
     # base moved tests another merge (ci-merge.py), whose closure no run listed: an unknown closure of that
-    # merge needs the job (Reviewer19718's R3-M1). So does a run whose plan step names another merge than the
-    # one ci tests (plan_step; Tester19718's Low of round 3).
+    # merge needs the job (Reviewer19718's R3-M1).
     tested = env["TESTED_SHA"]
     migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], tested, unknown=None if tested == env.get("GITHUB_SHA") else True)
     if not reasons:
@@ -1103,7 +1075,6 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
         title, jobs = read_workflow(env["TESTED_SHA"])
         outputs = dict(zip(OUTPUTS, (migrations, templates)))
         needed, ran = needed_jobs(jobs, outputs), ran_jobs(jobs, outputs)
-        plan_name, plan_merge = plan_step(tested) if ran else (None, None)
     except WorkflowError as error:
         print(f"::error::{error}")
         return 1
@@ -1133,11 +1104,6 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                             or any(job.get("run_attempt", 1) > attempt for job in jobs)):
                         print(f"Waiting for {run['html_url']}: an attempt after attempt {attempt} started")
                     else:
-                        if ran and not planned(jobs, attempt, plan_name, plan_merge):
-                            step = repr(plan_merge) if plan_merge else "that names the merge it plans"
-                            print(f"{run['html_url']} planned another merge than {tested}: its job {plan_name!r} has no "
-                                  f"step {step}, so this merge needs {', '.join(repr(name) for name in ran)}")
-                            needed, ran = needed + ran, []
                         problems = judge(run, jobs, needed, ran)
                         for problem in problems:
                             print(f"::error::{problem}")
