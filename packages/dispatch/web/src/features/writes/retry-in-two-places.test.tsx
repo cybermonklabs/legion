@@ -11,7 +11,7 @@ import type { Artifact, ArtifactReview } from "../../api/types";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
-import { writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
 
 const awaiting: Artifact = {
   approval: { carries_version: null, latest_version: 3, state: "awaiting" },

@@ -691,8 +691,6 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	}
 }
 
-// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
-// headers and no other route declares one. It returns how many keyed writes it read.
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
 	keyed := 0
@@ -840,13 +838,13 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		return found
 	}
 	rows, members := 0, 0
-	for _, route := range apptest.Table(false) {
+	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue
 		}
 		rows++
-		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		answer := apitest.OpenAPIAt(document, "paths", served.Pattern, "get", "responses", "200", "content", "application/json", "schema")
 		for _, field := range route.AbsentFields {
 			holders := resolve(answer)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
@@ -903,4 +901,40 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	}
 	sort.Strings(required)
 	return required
+}
+
+type openAPIPointerMembers struct {
+	Carried int `json:"carried"`
+}
+
+type openAPIPointerHolder struct {
+	Own int `json:"own"`
+	*openAPIPointerMembers
+}
+
+func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
+	t.Parallel()
+	written, err := json.Marshal(openAPIPointerHolder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != `{"own":0}` {
+		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
+	}
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
+		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
+		properties, _ := holder["properties"].(map[string]any)
+		if properties["own"] == nil || properties["carried"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		}
+		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
+			t.Errorf("%s requires %v, want own alone", name, required)
+		}
+	})
 }
