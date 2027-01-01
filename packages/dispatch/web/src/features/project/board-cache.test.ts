@@ -8,6 +8,7 @@ import {
   boardPageQuery,
 } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { cachedBoardCards, placeInBoardCache } from "./board-cache";
 import { placeInNewLanes } from "./board-lanes";
 import { moveIssue, moveIssueToLane } from "./board-model";
@@ -149,7 +150,7 @@ test("a card picked into a lane of two loaded pages stands by its rank, and the 
   expect(cell(client, p0)?.pages.map(({ total }) => total)).toEqual([5, 5]);
 });
 
-test("a card that may belong behind the loaded cards of its new lane is not drawn at their end", () => {
+test("the list of a lane takes a card that may belong behind its loaded cards only when the whole lane is loaded", () => {
   const above = issue({ key: "CORE-1", priority: 0, rank: "a" });
   const placed = (total: number) => {
     const client = new QueryClient();
@@ -160,6 +161,46 @@ test("a card that may belong behind the loaded cards of its new lane is not draw
   };
   expect(placed(2), "one more card is not loaded").toEqual([["CORE-1"]]);
   expect(placed(1), "the whole lane is loaded").toEqual([["CORE-1", "CORE-9"]]);
+});
+
+test("a lane that is loaded to its last card takes two picked cards at once and then has no more to load", () => {
+  const client = new QueryClient();
+  const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], { limit: 2 });
+  seed(client, 3, [[picked, row("CORE-8", "n")]]);
+  placeInNewLanes(client, new Set(["CORE-8", "CORE-9"]));
+  expect(keys(client, p0)).toEqual([["CORE-1", "CORE-2", "CORE-9", "CORE-8"]]);
+  const { pageParams, pages } = cell(client, p0) ?? { pageParams: [], pages: [] };
+  const last = pages.at(-1);
+  expect(last?.total).toBe(4);
+  expect(
+    last &&
+      boardPageQuery(scope.project, scope.filters, p0).getNextPageParam(last, pages, 0, pageParams)
+  ).toBeUndefined();
+});
+
+test("a card picked into a lane whose next page is being read stays when that read answers without it", async () => {
+  const client = new QueryClient();
+  const page = Promise.withResolvers<BoardPages["pages"][number]>();
+  const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], { limit: 2, total: 3 });
+  seed(client, 3, [[picked]]);
+  const query = {
+    ...boardPageQuery(scope.project, scope.filters, p0),
+    queryFn: () => page.promise,
+  };
+  const after = queryContinuation(
+    client,
+    query,
+    String,
+    { data: cell(client, p0), fetchStatus: "idle" },
+    ONE_POPULATION
+  );
+  const read = after.load("2", after.population);
+  placeInNewLanes(client, only);
+  page.resolve({ items: [row("CORE-3", "x")], limit: 2, offset: 2, total: 3 });
+  expect(await read).toBe("skipped");
+  expect(keys(client, p0)).toEqual([["CORE-1", "CORE-9", "CORE-2"]]);
 });
 
 test("a pick puts no other card into the lane that answered without it", () => {

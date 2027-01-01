@@ -1749,6 +1749,8 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
       });
       await afterFrameAndTasks();
     },
+    cards: () => articleLabels(lane("3")).map((label) => label?.split(" ")[0]),
+    sent: () => patch.mock.calls.slice(1).map(([key, body]) => [key, body]),
     takenAway: () => {
       taken = true;
     },
@@ -1800,6 +1802,45 @@ for (const order of [
       await board.othersLeave();
       await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
       expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+const firstFifty = fullP3Lane.slice(0, 50).map(({ key }) => key);
+
+for (const [who, key, press, rank, order] of [
+  [
+    "the second card",
+    "CORE-101",
+    "K",
+    { before: "CORE-100" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the first card",
+    "CORE-100",
+    "J",
+    { after: "CORE-101", before: "CORE-102" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the picked card",
+    "CORE-1",
+    "K",
+    { after: "CORE-148", before: "CORE-149" },
+    [...firstFifty.slice(0, 49), "CORE-1"],
+  ],
+] as const) {
+  test(`Shift+${press} on ${who} moves it by one place in a lane that draws a picked card behind its first 50 cards`, async () => {
+    const board = await pickIntoP3Lane(fullP3Lane);
+    try {
+      expect(board.cards()).toEqual([...firstFifty, "CORE-1"]);
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await userEvent.setup().keyboard(`{Shift>}${press}{/Shift}`);
+      await waitFor(() => expect(board.sent()).toEqual([[key, { rank }]]));
+      expect(board.cards()).toEqual([...order]);
     } finally {
       await board.cleanup();
     }
@@ -2127,7 +2168,11 @@ type LaneReads = "held" | "answered" | "failed";
 
 async function pickIntoP0Lane(
   status: IssueSummary["status"],
-  reads: { readonly oldLane: LaneReads; readonly newLane: LaneReads }
+  reads: { readonly oldLane: LaneReads; readonly newLane: LaneReads },
+  beforePick?: (read: {
+    readonly client: DispatchQueryClient;
+    readonly fails: () => void;
+  }) => Promise<void>
 ) {
   const low = issue({ key: "CORE-1", priority: 3, rank: "m", status, title: "Picked" });
   const top = issue({ key: "CORE-5", priority: 0, rank: "b", status, title: "Top" });
@@ -2174,6 +2219,10 @@ async function pickIntoP0Lane(
       if (how === "held") await release.promise;
       return server;
     });
+  await beforePick?.({
+    client,
+    fails: () => answersAs({ newLane: "failed", oldLane: "answered" }),
+  });
   act(() => control().focus());
   await user.keyboard("{Enter}0");
   await waitFor(() => expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]));
@@ -2201,6 +2250,7 @@ async function pickIntoP0Lane(
       await waitFor(() => expect([...new Set(reading())].sort()).toEqual(held));
       expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]);
     },
+    lanesAnswer: () => act(async () => release.resolve()),
     async laterLands() {
       server = [top, { ...low, ...level(1), last_seq: 3 }, bottom];
       await act(async () => later.resolve({ ...patched, ...level(1), rank: "m", status }));
@@ -2271,6 +2321,29 @@ for (const [oldLane, when] of [
   });
 }
 
+test("the line about a lane that could not be read stays from a pick into that lane until the lane is read", async () => {
+  const line = "Could not load some board columns.";
+  const board = await pickIntoP0Lane(
+    "todo",
+    { newLane: "held", oldLane: "held" },
+    async ({ client, fails }) => {
+      fails();
+      const { queryKey } = boardPageQuery("CORE", {}, { lane: 0, status: "todo" });
+      await act(() => client.invalidateQueries({ queryKey }));
+      await screen.findByText(line);
+    }
+  );
+  try {
+    expect(screen.queryByText(line), "once the card is picked").not.toBeNull();
+    await board.lands();
+    expect(screen.queryByText(line), "once the pick is saved").not.toBeNull();
+    await board.lanesAnswer();
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  } finally {
+    await board.cleanup();
+  }
+});
+
 test("each lane counts a picked card once while the card stands in the lists of both", async () => {
   const board = await pickIntoP0Lane("todo", { newLane: "held", oldLane: "held" });
   const counts = () =>
@@ -2310,6 +2383,37 @@ test("a card picked into P0 stays there for the keys when the P0 lane is read be
     await waitFor(() => expect(board.cards("P0")).toEqual(["CORE-1", "CORE-5", "CORE-6"]));
   } finally {
     await board.cleanup();
+  }
+});
+
+test("a refused move draws a card that a later move still takes to another column there alone", async () => {
+  const user = userEvent.setup();
+  const first = Promise.withResolvers<Issue>();
+  const second = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(() => second.promise);
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  const columnsWith = (name: RegExp) =>
+    screen
+      .getAllByRole("article", { name })
+      .map((card) => card.closest("[data-board-column]")?.getAttribute("aria-label"));
+  try {
+    const alpha = await screen.findByRole("article", { name: /^CORE-1 / });
+    act(() => alpha.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    act(() => screen.getByRole("article", { name: /^CORE-2 / }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    await waitFor(() => expect(columnsWith(/^CORE-2 /)).toEqual(["In progress"]));
+    await act(async () => {
+      first.reject(new ApiError(409, { code: "RANK_INPUT", error: "stale" }));
+    });
+    await screen.findByText(staleBoardMessage);
+    expect(columnsWith(/^CORE-2 /)).toEqual(["In progress"]);
+  } finally {
+    second.resolve(patched);
+    cleanup();
+    patchIssue.mockRestore();
   }
 });
 

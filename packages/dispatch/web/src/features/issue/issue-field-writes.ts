@@ -15,7 +15,7 @@ import {
   subscribeToMutationCache,
 } from "../../api/pending-writes";
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { DispatchQueryClient, setDataKeepingError } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
@@ -134,11 +134,13 @@ function asOwnWrite(change: () => void): void {
 }
 
 function put(client: QueryClient, queryKey: QueryKey, data: unknown): void {
-  asOwnWrite(() => client.setQueryData(queryKey, data));
+  asOwnWrite(() => setDataKeepingError(client, queryKey, data));
 }
 
-const pickedKeys = (showings: readonly Showing[]) =>
-  new Set(showings.map(({ issueKey }) => issueKey));
+function placePicked(client: QueryClient, showings: readonly Showing[]): void {
+  const picked = showings.filter(({ field }) => field === "priority");
+  asOwnWrite(() => placeInNewLanes(client, new Set(picked.map(({ issueKey }) => issueKey))));
+}
 
 function showEverywhere(client: QueryClient, showings: readonly Showing[]): void {
   if (showings.length === 0) return;
@@ -147,7 +149,7 @@ function showEverywhere(client: QueryClient, showings: readonly Showing[]): void
     const next = shownOn(client, query.queryKey, data, showings);
     if (next !== data) put(client, query.queryKey, next);
   }
-  asOwnWrite(() => placeInNewLanes(client, pickedKeys(showings)));
+  placePicked(client, showings);
 }
 
 interface Watch {
@@ -590,7 +592,7 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   const shown = [...showings.values()];
   const next = shownOn(client, query.queryKey, data, shown);
   if (next !== data) put(client, query.queryKey, next);
-  if (fetched) asOwnWrite(() => placeInNewLanes(client, pickedKeys(shown)));
+  if (fetched) placePicked(client, shown);
 }
 
 function follow(client: QueryClient, watch: Watch): void {
