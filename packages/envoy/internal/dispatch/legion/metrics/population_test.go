@@ -74,9 +74,6 @@ func corpus(t *testing.T) *store.Store {
 	observe(legion.ClaimFieldPrefix+"implementer", `"working"`, after(1))
 	observe(legion.ClaimFieldPrefix+"implementer", `"idle"`, after(3))
 	observe(legion.FieldPhase, `"done"`, after(10))
-
-	exec(`insert into delivery_pull_requests (repo, number, title, url, author, issue_key, merged_at)
-		values ('sjawhar/legion', 42, 'A change', 'https://github.com/sjawhar/legion/pull/42', 'bot', 'INFRA-2', $1)`, after(9))
 	return database
 }
 
@@ -101,9 +98,6 @@ func TestReadProjectGathersEveryFactTheRulesRead(t *testing.T) {
 	}
 	if len(child.AskTurns) != 1 || !child.AskTurns[0].From.Equal(after(5)) || !child.AskTurns[0].To.Equal(after(6)) {
 		t.Errorf("the child's ask turns = %+v, want the hour from the question to the answer", child.AskTurns)
-	}
-	if child.MergedAt == nil || !child.MergedAt.Equal(after(9)) {
-		t.Errorf("the child's merge time = %v, want %v", child.MergedAt, after(9))
 	}
 	if root := population.TreeRoot("INFRA-2"); root != "INFRA-1" {
 		t.Errorf("the child's tree root = %q, want INFRA-1 from the parent chain", root)

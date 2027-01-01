@@ -12,4 +12,4 @@
 +	if false {
  		return Verdict{Answer: Withheld}
  	}
- 	switch max(worst, reader.projectSight(private, named, readErr)) {
+ 	if errors.Is(readErr, frameprojects.ErrProtectedProjectsUnread) {

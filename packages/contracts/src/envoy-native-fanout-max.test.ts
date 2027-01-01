@@ -150,6 +150,10 @@ for (const [name, text, max] of [
         mention_dedupe_keys: { s: "m".repeat(c.COPY_MENTION_KEYS_MAX_BYTES - 8) },
         origin_subject: '"'.repeat(SUBJECT_MAX_BYTES),
         origin_project: "A123456789",
+        protected_projects: Array.from(
+          { length: c.COPY_PROTECTED_PROJECTS_MAX },
+          (_, i) => `A${String(i).padStart(9, "0")}`
+        ),
         body: "b".repeat(c.COPY_TEXT_MAX_BYTES - 2),
       }),
     c.COPY_BODY_MAX_BYTES,
@@ -187,6 +191,7 @@ test("one more byte of a bounded field passes no bound", () => {
       mention_dedupe_keys: {},
       origin_subject: "a",
       origin_project: "",
+      protected_projects: [],
       body: "b".repeat(c.COPY_TEXT_MAX_BYTES - 1),
     })
   ).toThrow();
