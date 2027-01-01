@@ -555,8 +555,6 @@ func (s stopScopeRig) updates(t *testing.T, change func(*KnownSession)) {
 	}
 }
 
-// claimsBesideARegistration records the scope of a claim beside a registration of PRIV alone, which writes its entry before
-// the claim's write of the record, and runs between before the claim's second look at the entry.
 func (s stopScopeRig) claimsBesideARegistration(t *testing.T, between func()) {
 	t.Helper()
 	claim, looks := s.claimsLive(t, "INFRA", "PRIV"), 0
