@@ -1,0 +1,222 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+type lostNumber struct {
+	look.Known
+	past func() bool
+}
+
+func TestTheNextLookFindsEachNumberThatAnotherMessageTook(t *testing.T) {
+	rig := newRig(t)
+	old := time.Now().Add(-time.Hour)
+	foreign := func() uint64 { return rig.mail(rig.foreign(), "for another slice") }
+	placePasses := func(seq uint64) func() bool { return func() bool { return rig.place().LogSeq >= seq } }
+	rowNames := func(session string, entry uint64) func() bool {
+		return func() bool {
+			row, _ := rig.row(session)
+			return row.Copy >= entry
+		}
+	}
+	read := func(seq uint64, past func() bool) lostNumber {
+		return lostNumber{look.Known{Seq: seq, StoredAt: rig.storedAt(bus.Stream, seq).UnixNano()}, past}
+	}
+	named := func(seq uint64, past func() bool) lostNumber {
+		return lostNumber{look.Known{Seq: seq, StoredAt: old.UnixNano()}, past}
+	}
+	cases := []struct {
+		name string
+		play func(log *toldLog, session string) lostNumber
+	}{
+		{"read_under_the_lead_before", func(log *toldLog, _ string) lostNumber {
+			log.leads("a", settled, nil)
+			run := log.begin(log.take("reader"))
+			rig.passed(foreign())
+			log.silence()
+			lost, last := foreign(), foreign()
+			run.reads(last)
+			log.leads("b", settled, map[uint64]time.Time{lost: old})
+			return read(lost, placePasses(last))
+		}},
+		{"read_while_a_look_waits_for_the_lead", func(log *toldLog, _ string) lostNumber {
+			log.leads("a", settled, nil)
+			run := log.begin(log.take("reader"))
+			rig.passed(foreign())
+			testwait.Receive(t, "a look that asks for the lead", log.hold())
+			lost, last := foreign(), foreign()
+			run.reads(last)
+			log.leads("b", settled, map[uint64]time.Time{lost: old})
+			return read(lost, placePasses(last))
+		}},
+		{"read_in_a_leads_first_minute", func(log *toldLog, _ string) lostNumber {
+			log.leads("a", settled, nil)
+			log.begin(log.take("reader"))
+			rig.passed(foreign())
+			log.leads("b", 0, nil)
+			lost := foreign()
+			rig.passed(foreign())
+			log.leads("b", settled, map[uint64]time.Time{lost: old})
+			return read(lost, placePasses(foreign()))
+		}},
+		{"found_right_at_the_takeover", func(log *toldLog, session string) lostNumber {
+			lost := foreign()
+			rig.namedAs(session, lost, old)
+			log.leads("a", settled, map[uint64]time.Time{lost: old})
+			start := log.take("reader")
+			log.leads("b", settled, nil)
+			last := foreign()
+			log.begin(start)
+			return named(lost, placePasses(last))
+		}},
+		{"found_right_in_a_leads_first_minute", func(log *toldLog, session string) lostNumber {
+			lost := foreign()
+			rig.namedAs(session, lost, old)
+			log.leads("a", 0, map[uint64]time.Time{lost: old})
+			start := log.take("reader")
+			log.leads("a", settled, nil)
+			last := foreign()
+			log.begin(start)
+			return named(lost, placePasses(last))
+		}},
+		{"read_below_a_number_found_right", func(log *toldLog, session string) lostNumber {
+			lost, right := foreign(), foreign()
+			rig.namedAs(session, right, rig.storedAt(bus.Stream, right))
+			log.leads("a", settled, map[uint64]time.Time{lost: old})
+			start := log.take("reader")
+			log.silence()
+			log.begin(start).reads(right)
+			log.leads("a", settled, map[uint64]time.Time{lost: old})
+			return read(lost, placePasses(right))
+		}},
+		{"read_at_the_number_found_right", func(log *toldLog, session string) lostNumber {
+			lost := foreign()
+			rig.namedAs(session, lost, old)
+			log.leads("a", settled, map[uint64]time.Time{lost: old})
+			log.begin(log.take("reader"))
+			return read(lost, placePasses(foreign()))
+		}},
+		{"read_by_the_pass_alone", func(log *toldLog, _ string) lostNumber {
+			log.leads("a", settled, nil)
+			run := log.begin(log.take("reader"))
+			rig.passed(foreign())
+			log.silence()
+			lost, last := foreign(), foreign()
+			run.reads(last)
+			run.Read(route.Message{LogID: rig.logID, Seq: lost, StoredAt: old.UnixNano()})
+			log.leads("b", settled, nil)
+			return named(lost, placePasses(last))
+		}},
+		{"named_by_a_late_copy", func(log *toldLog, session string) lostNumber {
+			log.leads("a", settled, nil)
+			log.begin(log.take("reader"))
+			lost := foreign()
+			rig.passed(lost)
+			return named(lost, rowNames(session, rig.namedAs(session, lost, old)))
+		}},
+		{"named_by_a_late_copy_found_right", func(log *toldLog, session string) lostNumber {
+			log.leads("a", settled, nil)
+			run := log.begin(log.take("reader"))
+			before := foreign()
+			rig.passed(before)
+			log.leads("a", settled, map[uint64]time.Time{before + 1: old})
+			entry := rig.namedAs(session, before+1, old)
+			testwait.Until(t, "the row of the late copy", func() (bool, bool) { return false, rowNames(session, entry)() })
+			log.silence()
+			lost, last := foreign(), foreign()
+			run.reads(last)
+			log.leads("b", settled, nil)
+			return named(lost, placePasses(last))
+		}},
+		{"named_by_a_late_copy_beside_a_newer_note", func(log *toldLog, session string) lostNumber {
+			log.leads("a", settled, nil)
+			run := log.begin(log.take("reader"))
+			lost := foreign()
+			rig.passed(lost)
+			other := rig.otherSign(rig.slice+1, native.FanoutSign{Store: rig.logID, Seq: lost + 1, PublicationDigest: messageID, StoredAt: time.Now().UnixNano()})
+			t.Cleanup(func() { rig.endSign(rig.slice+1, other) })
+			rig.stoppedFor(native.FanoutStopSignNote)
+			run.looksOn()
+			return named(lost, rowNames(session, rig.namedAs(session, lost, old)))
+		}},
+	}
+	rig.servedOnce(len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rig.in(t)
+			standing := rig.lastOf(native.MailboxStream)
+			rig.putPlace(rig.placeAt(foreign()))
+			log := rig.toldLog()
+			lost := c.play(log, rig.name(i))
+			note, revision := rig.notedBefore(lost.past)
+			if note.Store != rig.logID || note.Seq != lost.Seq || note.StoredAt != lost.StoredAt {
+				t.Fatalf("the slice went on over message %d, stored at %d, whose number another message took: the place is at %d and the note is %+v", lost.Seq, lost.StoredAt, rig.place().LogSeq, note)
+			}
+			log.run.stop()
+			rig.endSign(rig.slice, revision)
+			for seq := rig.lastOf(native.MailboxStream); seq > standing; seq-- {
+				rig.drop(native.MailboxStream, seq)
+			}
+		})
+	}
+}
+
+func (r *rig) loseSince(snap testnats.StreamSnapshot) {
+	r.t.Helper()
+	members := make([]*nats.Conn, len(r.cluster.Servers))
+	for i, server := range r.cluster.Servers {
+		members[i] = testnats.Connect(r.t, server.URL())
+		defer members[i].Close()
+	}
+	if err := r.raw.DeleteStream(bus.Stream, nats.Context(r.ctx)); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := testnats.RestoreStream(r.ctx, r.conn, bus.Stream, snap, members...); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestALogThatLosesItsEndStopsTheRunningSliceAndEachNewOwner(t *testing.T) {
+	rig := newRig(t)
+	session := rig.name(0)
+	rig.servedOnce(1)
+	kept := rig.place()
+	snap, err := testnats.SnapshotStream(rig.ctx, rig.conn, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := rig.runner(rig.take("running"), nil)
+	running.begin()
+	lost := rig.mail(session, "the lost one")
+	rig.passed(lost)
+	at := rig.storedAt(bus.Stream, lost).UnixNano()
+	rig.loseSince(snap)
+	for taken := uint64(0); taken < lost+1; {
+		taken = rig.mail(rig.foreign(), "takes a lost number")
+	}
+	note, revision := rig.notedBefore(func() bool { return rig.place().LogSeq > lost })
+	if note.Seq != lost || note.StoredAt != at || rig.place().LogSeq != lost {
+		t.Fatalf("the running slice noted %+v with its place at %d, want message %d stored at %d noted and the place at it", note, rig.place().LogSeq, lost, at)
+	}
+	running.stop()
+	rig.endSign(rig.slice, revision)
+	rig.forgetRow(session)
+	rig.putPlace(kept)
+	taken := rig.taking("new")
+	if note, _ := rig.notedBefore(func() bool { return len(taken) > 0 }); note.Seq != lost || note.StoredAt != at {
+		t.Fatalf("a new owner that has only the lost message's copy noted %+v, want message %d stored at %d", note, lost, at)
+	}
+}

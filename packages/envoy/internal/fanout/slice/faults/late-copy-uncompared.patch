@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/fanout/slice/tail.go b/packages/envoy/internal/fanout/slice/tail.go
+--- a/packages/envoy/internal/fanout/slice/tail.go
++++ b/packages/envoy/internal/fanout/slice/tail.go
+@@ -118,14 +118,7 @@
+ 		slog.ErrorContext(c.ctx, "fanout: a stored copy is not readable", "slice", c.cfg.Slice, "session", mail.session, "copy", seq, "error", mail.damaged)
+ 		return
+ 	}
+-	if seq <= c.compared {
+-		c.takeFound(s, mail.entry)
+-		return
+-	}
+-	s.late = append(s.late, lateCopy{entry: mail.entry, held: c.front.beginCopy()})
+-	if len(s.late) == 1 {
+-		c.compareLate(s)
+-	}
++	c.takeFound(s, mail.entry)
+ }
+ 
+ func (c *core) takeFound(s *session, entry storedEntry) {

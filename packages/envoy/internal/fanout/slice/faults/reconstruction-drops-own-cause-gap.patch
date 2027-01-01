@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -351,7 +351,7 @@
+@@ -356,7 +356,7 @@
  			s.entry, s.judged = &list, false
  		}
  		applyList(&s.row, c.accepted(list))
@@ -13,7 +13,7 @@ diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/inter
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -52,7 +52,7 @@
+@@ -53,7 +53,7 @@
  
  func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
  	note := s.row.SubagentBeforeList

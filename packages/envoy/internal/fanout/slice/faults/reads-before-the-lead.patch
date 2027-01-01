@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -107,6 +107,7 @@
+ }
+ 
+ func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message) lookedAt {
++	read := c.readSoFar(ctx)
+ 	stands, err := signStands(ctx, c.d.State, c.stores)
+ 	if err != nil || stands {
+ 		return lookedAt{signs: stands, err: err}
+@@ -120,11 +121,7 @@
+ 	case at.Verdict == look.Sign:
+ 		return lookedAt{sign: signOfPlace(placed, at.Store, stood)}
+ 	}
+-	var read *reads
+-	found, err := c.d.Look.Compare(ctx, func(lead look.Lead) []look.Known {
+-		read = c.readSoFar(ctx)
+-		return read.due(lead)
+-	})
++	found, err := c.d.Look.Compare(ctx, read.due)
+ 	switch {
+ 	case err != nil:
+ 		return lookedAt{err: err}

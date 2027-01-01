@@ -306,3 +306,50 @@ Each must fail in the case named below; the release source contains no fault swi
 `wait-for-list.patch` holds the whole slice at a message that waits for the list of private projects.
 `slack-passes-without-list.patch` lets an event of Slack pass while that list can't be read, and `unreadable-as-public.patch` takes an unread list for an empty one.
 `TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt` must fail for each: only public mail is copied before the list can be read.
+
+`look-newest-only.patch` compares only the newest number read, also under another lead.
+`young-lead-as-good-look.patch` takes a look in a lead's first minute for a good one.
+`reads-before-the-lead.patch` takes the numbers of a look before the leader has told its age.
+`next-look-from-own-reads.patch` forgets what the takeover compared, and `own-read-below-skipped.patch` compares nothing below the highest of those numbers.
+`pass-read-uncompared.patch` leaves out what the old-log pass has read.
+`TestTheNextLookFindsEachNumberThatAnotherMessageTook` must fail for each, in the case of its name in `BUILD.bazel`: the place passes a number that another message took.
+
+`late-copy-uncompared.patch` stores the row of a late copy without a look at the log, and `late-copy-not-read.patch` forgets its number once it was right.
+`stopped-slice-skips-late-copy.patch` compares no late copy while a note stands.
+The same test must fail for each.
+
+`waiting-owner-skips-late-copy.patch` lets an owner that waits at a note read no copies.
+`TestANewOwnerThatWaitsAtANoteComparesTheCopiesThatLand` must fail.
+
+`compare-as-place-moves.patch` leaves the comparison of a takeover to the looks of the running slice.
+`look-without-later-copies.patch` leaves out the copies above the mailbox place, `below-place-skipped.patch` those of them that name a message at or below the log place, `gap-above-place-uncompared.patch` the gaps, and `mark-uncompared.patch` the marks.
+`late-copies-in-one-stretch.patch` reads the log from the oldest number that a copy names up to the place.
+`TestANewOwnerComparesEachNumberThatItsStoresName` must fail for each, in the case of its name in `BUILD.bazel`.
+
+`unread-copy-passed.patch` takes a read without an answer for a missing copy, and `only-absent-counts.patch` tries a copy without end that the leader lists and does not give out.
+`TestANewOwnerWaitsForACopyOnlyWhileItsReadHasNoAnswer` must fail for each.
+
+`covered-message-without-read.patch` passes a message that the row covers before it reads the session's newest copy.
+`TestAMessageThatOnlyTheRowCoversIsNotPassed` must fail: the mailboxes have lost that copy.
+
+`limit-only-at-first-place.patch` compares the last proved number only before the first place after a recovery, and `place-time-anew.patch` only after it.
+`place-above-limit-skipped.patch` compares the message at the stored place instead, and `limit-not-read.patch` forgets the number once it was right.
+`TestANewOwnerLooksAtTheLastNumberThatTheLossValueProved` must fail for each, in the case of its name in `BUILD.bazel`.
+
+`draw-without-starts.patch` draws a loss value by the notes and the recovery's time alone.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+`recovery-gap-by-newest.patch` leaves the slice that is furthest back out of the value's time.
+`TestARecoveryWithNothingLeftCountsItsTimeFromThePlaces` must fail.
+
+`keep-value-of-lost-message.patch` keeps the value that the copies name although the log has lost the message of the places.
+`copy-value-over-newer-key.patch` lets the newest copy's value replace a key that names it as the value before.
+`TestALostLogKeyGoesByTheMessageThatThePlacesName` must fail for each.
+
+`hole-not-read-again.patch` never asks the leader for the missing number again.
+`TestANumberThatTheLeaderMissesForAWhileEndsNoReading` must fail.
+
+`first-start-by-other-places.patch` counts another slice's place as a sign that this one had one, and `first-start-by-note-row.patch` a row that only notes a subagent's mail.
+`TestEverySliceBeginsAlikeAtAFirstStart` must fail for each.
+
+`start-line-at-first-start-only.patch` and `end-line-at-first-start-only.patch` each log one of an owner's two lines only where the slice had no place.
+`TestEachOwnerLogsWhereItBeginsAndWhenItHasReadToTheEnd` must fail for each.
