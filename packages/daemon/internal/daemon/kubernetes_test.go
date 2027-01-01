@@ -1245,6 +1245,31 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	}
 }
 
+func TestTheNativeNATSServersReachBothRuntimesBesideTheDaemonsOwn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.NatsURLs, cfg.NativeNatsURLs = []string{"nats://nats.example.com:4222"}, []string{"wss://a.example.com:443", "wss://b.example.com:443"}
+
+	pods, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	for _, row := range []struct {
+		option    string
+		got, want []string
+	}{
+		{"sandbox NATSURLs", pods.NATSURLs, cfg.NatsURLs},
+		{"sandbox NativeNATSURLs", pods.NativeNATSURLs, cfg.NativeNatsURLs},
+		{"tmux NatsURLs", panes.NatsURLs, cfg.NatsURLs},
+		{"tmux NativeNatsURLs", panes.NativeNatsURLs, cfg.NativeNatsURLs},
+	} {
+		if !slices.Equal(row.got, row.want) {
+			t.Errorf("%s = %q, want %q", row.option, row.got, row.want)
+		}
+	}
+}
+
 func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
