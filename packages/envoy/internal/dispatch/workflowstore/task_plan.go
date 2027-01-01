@@ -486,14 +486,23 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	if !selected.TaskForm() {
 		return nil
 	}
-	generated := selected.generatedTasks()
+	workflow := &TaskWorkflow{Plan: selected}
+	if previous.TaskForm() && slices.ContainsFunc(selected.Tasks, defaultMergeNeedsAttempt) {
+		retained, err := readTaskWorkflowFacts(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		workflow = retained
+		workflow.Plan = selected
+	}
+	generated := workflow.generatedTasks()
 	keys := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	slugs := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	defects := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	merges := make([]bool, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	for i, task := range selected.Tasks {
 		keys[i], slugs[i], defects[i] = task.TaskKey(), task.ID, task.FixesDefect
-		merges[i] = selected.SeparatelyMerges(task)
+		merges[i] = workflow.sourceSeparatelyMerges(task)
 	}
 	for _, task := range generated {
 		key := task.key()

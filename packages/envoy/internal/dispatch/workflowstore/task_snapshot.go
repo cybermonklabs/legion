@@ -2318,7 +2318,7 @@ func TaskForAttempt(attempt *TaskAttempt) PlanTask {
 // unset when launching implementers and joiners as producers, even for tasks with attests.
 func TaskForLaunch(attempt *TaskAttempt, roleType string) PlanTask {
 	task := PlanTask(attempt.Definition)
-	if roleType == "" && report.IsProducerTask(task.Role, "", nil) {
+	if report.IsLegacyProducerLaunch(task.Role, roleType) {
 		task.Attests = nil
 	}
 	task.Type = cmp.Or(task.Type, roleType)

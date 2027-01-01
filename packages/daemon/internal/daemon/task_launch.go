@@ -394,8 +394,8 @@ func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatc
 			return
 		}
 		d := input.Definition
-		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges ||
-			!report.IsProducerTask(d.Role, cmp.Or(input.RoleType, d.Type), d.Attests)) {
+		_, produced := taskCheckedWorkLaunch(input)
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
 			return
 		}
 		contributors[input.TaskKey] = true
@@ -415,12 +415,29 @@ func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatc
 		if !contributors[input.TaskKey] || input.Report == nil {
 			return false
 		}
-		d := input.Definition
-		return slices.ContainsFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
-			return launch.Number == input.Report.Launch && taskAgentIdentity(launch.Agent) == agent &&
-				report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
-		})
+		launch, produced := taskCheckedWorkLaunch(input)
+		return produced && launch != nil && taskAgentIdentity(launch.Agent) == agent
 	})
+}
+
+func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLaunch, bool) {
+	d := input.Definition
+	var launch *dispatch.WorkflowLaunch
+	if input.Report != nil {
+		at := slices.IndexFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == input.Report.Launch && launch.Session == input.Report.Session
+		})
+		if at >= 0 {
+			launch = &input.Launches[at]
+		}
+	} else if len(input.Launches) > 0 {
+		launch = &input.Launches[len(input.Launches)-1]
+	}
+	if launch == nil {
+		return nil, report.IsProducerTask(d.Role, cmp.Or(input.RoleType, d.Type), d.Attests)
+	}
+	return launch, report.IsLegacyProducerLaunch(d.Role, launch.RoleType) ||
+		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {

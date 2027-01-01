@@ -47,14 +47,26 @@ func (task generatedTask) occurrence(issue string) string {
 	return uuid.NewSHA1(mergeOccurrenceNamespace, []byte(fmt.Sprintf("%s/%d/%s", issue, task.generation, task.serves))).String()
 }
 
-func (plan *Plan) generatedTasks() []generatedTask {
+func defaultMergeNeedsAttempt(task PlanTask) bool {
+	return task.Merges == nil && len(task.Attests) != 0 && report.IsProducerTask(task.Role, "", nil)
+}
+
+func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
+	if defaultMergeNeedsAttempt(task) {
+		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && TaskForAttempt(attempt).ProducesWork() {
+			task.Attests = nil
+		}
+	}
+	return w.SeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) generatedTasks() []generatedTask {
 	var generated []generatedTask
-	workflow := TaskWorkflow{Plan: plan}
-	for _, task := range plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+	for _, task := range w.Plan.Tasks {
+		if !w.sourceSeparatelyMerges(task) {
 			continue
 		}
-		duty := generatedTask{generation: plan.Generation, serves: task.TaskKey()}
+		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
 		for _, role := range []string{generatedMerger, generatedRetro} {
 			duty.role = role
 			generated = append(generated, duty)
@@ -88,7 +100,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	task := &w.Plan.Tasks[index]
-	if task.TaskKey() != duty.serves || !w.SeparatelyMerges(*task) {
+	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) {
 		return nil, nil
 	}
 	return task, attempt

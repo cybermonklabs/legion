@@ -2183,6 +2183,73 @@ func TestAnOlderDaemonCanReportItsAttestingJoinToNewDispatch(t *testing.T) {
 	}
 }
 
+func TestAnUntypedJoinKeepsItsDefaultMergerWhenThePlanSyncs(t *testing.T) {
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "build", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"build"}, "attests": []string{"build"}},
+		map[string]any{"id": "review", "role": "reviewer", "needs": []string{"join"}, "attests": []string{"build", "join"}})
+	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
+		update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	build := f.Take(t, "build", f.Team)
+	builder := f.Worker(t, "session-default-build")
+	f.ReportFor(t, build, f.ConfirmAt(t, build, builder, head), builder,
+		report.Facts{Summary: "Built the change", Body: "{}", Commit: head})
+	join := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-default-join")
+	pull := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	f.ReportFor(t, join, f.ConfirmAt(t, join, joiner, head), joiner,
+		report.Facts{Summary: "Joined the change", Body: "{}", Commit: head, Verdict: "pass", PullRequest: &pull})
+	review := f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-default-review")
+	f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, head), reviewer, "pass")
+
+	ctx := t.Context()
+	tx, err := f.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	plan, err := workflowstore.NewestPlan(ctx, tx, f.Issue.Key)
+	if err != nil || plan == nil {
+		t.Fatalf("read selected plan: %v", err)
+	}
+	if err := workflowstore.SyncTaskPlan(ctx, tx, f.Issue.Key, plan, plan, nil); err != nil {
+		t.Fatalf("sync the selected plan: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	state := f.Workflow(t)
+	joinSlot := apitest.TaskSlotIn(t, state, "join")
+	at := slices.IndexFunc(state.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "merger" && slot.Serves != nil && *slot.Serves == joinSlot.Key && slot.Ready
+	})
+	if at < 0 {
+		t.Fatalf("the untyped join's default merger did not become ready after plan sync: %+v", state.Tasks)
+	}
+	merge := testserver.TakeGeneratedRolesTask(t, f, state.Tasks[at])
+	merger := f.Worker(t, "session-default-merge")
+	binding := f.ConfirmAt(t, merge, merger, head)
+	now := time.Now()
+	pull.MergeCommit = strings.Repeat("c", 40)
+	if err := delivery.UpsertPullRequestHead(ctx, f.Database.Pool, api.ServerDepsForTest(f.Served).Events,
+		apitest.WithTestPullIDs(delivery.PullRequestHead{
+			Repo: pull.Repository, Number: pull.Number, HeadSHA: head, HeadRef: "legion/" + f.Issue.Key,
+			BaseRef: "main", IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
+			State: "merged", MergeCommitSHA: pull.MergeCommit, MergedAt: &now, EventAt: &now, CheckedAt: &now,
+			VerifiedHeadRepository: pull.Repository,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	f.ReportFor(t, merge, binding, merger, report.Facts{Summary: "Merged the join", Commit: head, PullRequest: &pull})
+	if attempt := apitest.TaskAttemptIn(t, f.Workflow(t), join); !attempt.Delivered {
+		t.Fatalf("the protected merge did not deliver the original join attempt: %+v", attempt)
+	}
+}
+
 func TestTaskConfirmationDoesNotReopenASealedLaunch(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "other", "role": "implementer"})

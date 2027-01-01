@@ -109,8 +109,35 @@ func TestAttestingReplacesAnAgentWhoWroteAnEarlierInput(t *testing.T) {
 		t.Fatalf("an author of the checked input was not replaced: got agent %q", got)
 	}
 	snapshot.Attempts[0].Definition.Attests = []string{"unrelated"}
+	snapshot.Attempts[0].Launches[0].RoleType = "implementation"
 	if got := taskAgentKey(snapshot, check); got != agent {
 		t.Fatalf("an independent agent was replaced: got %q, want %q", got, agent)
+	}
+}
+
+func TestReviewLaunchReplacesTheAuthorOfAnUntypedJoin(t *testing.T) {
+	const author = "join-author"
+	join := dispatch.WorkflowAttempt{
+		ID: "join", TaskKey: "join",
+		Definition: dispatch.WorkflowTask{Role: "joiner", Attests: []string{"build"}},
+		Launches: []dispatch.WorkflowLaunch{
+			{Number: 1, Session: "join-session", Agent: author},
+			{Number: 2, Session: "later-session", Agent: author, RoleType: "joining"},
+		},
+		Report: &report.Receipt{Launch: 1, Session: "join-session"},
+	}
+	review := dispatch.WorkflowAttempt{
+		ID: "review", TaskKey: "review",
+		Definition: dispatch.WorkflowTask{Role: "reviewer", Agent: author, Attests: []string{"join"}},
+		Inputs:     []dispatch.WorkflowInput{{Attempt: join.ID, Attests: true}},
+	}
+	snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{join, review}}
+	if got := taskAgentKey(snapshot, review); got == "" || got == author {
+		t.Errorf("the review launch selected %q, want a worker other than the join author", got)
+	}
+	snapshot.Attempts[0].Launches[0].RoleType = "joining"
+	if got := taskAgentKey(snapshot, review); got != author {
+		t.Errorf("the review launch replaced the typed attester with %q, want %q", got, author)
 	}
 }
 
