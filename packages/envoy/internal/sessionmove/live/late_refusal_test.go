@@ -512,3 +512,34 @@ func TestAReadWhoseConnectionIsLostIsSentAgainAlone(t *testing.T) {
 		t.Fatalf("the read whose connection was lost answered %v, %v, want the stream's info from its second send", got.reply, got.err)
 	}
 }
+
+// TestARowReadEndsByItsDeadlineWhileTheHubsConnectionLockIsHeld holds nats.go's lock of the hub's
+// connection, as nats.go holds it through a reconnect's dial and handshake, and reads a row under a
+// deadline of 200ms. The read ends with the deadline while the lock is still held. It catches a hub
+// whose send of a read, or whose check of its connection before the second send, waits for that lock
+// past the caller's deadline.
+func TestARowReadEndsByItsDeadlineWhileTheHubsConnectionLockIsHeld(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	hub, err := connect([]string{url}, clock.Real(), nats.NoEcho())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hub.Close)
+	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, hub.conn)
+	ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		_, err := readRow(ctx, hub, "LOCKED", func(ctx context.Context, kv bus.KeyValue) (nats.KeyValueEntry, error) {
+			return kv.NewestFromLeader(ctx, "head")
+		})
+		done <- err
+	}()
+	err, ended := testwait.Within(done, time.Second)
+	testnats.RequireLockHeld(t, hub.conn)
+	release()
+	if !ended || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read under a deadline of 200ms with the connection lock held ended %v within 1s, with %v; want context deadline exceeded", ended, err)
+	}
+}
