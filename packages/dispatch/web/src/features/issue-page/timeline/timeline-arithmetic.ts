@@ -600,8 +600,8 @@ export function latenessOf(
   due: number | undefined
 ): Lateness | undefined {
   if (due === undefined) return undefined;
-  if (early > due) return "late";
-  return last > due ? "may_be_late" : "in_time";
+  if (early >= due) return "late";
+  return last >= due ? "may_be_late" : "in_time";
 }
 
 export function finishOf(
@@ -647,7 +647,7 @@ export function lateChain(
     undefined
   );
   const chain = new Set<string>();
-  if (due === undefined || last === undefined || endOf(last) <= due) return chain;
+  if (due === undefined || last === undefined || endOf(last) < due) return chain;
   for (let key: string | undefined = last; key !== undefined && !chain.has(key); ) {
     chain.add(key);
     const held = open.get(key);

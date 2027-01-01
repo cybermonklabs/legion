@@ -311,7 +311,7 @@ test("only the chain that decides a late finish makes the issue late: back throu
     ["e", { from: at(1), to: at(5) }],
   ]);
   expect([...lateChain(tasks, planned, at(4), NOW)]).toEqual(["c", "b", "a"]);
-  expect([...lateChain(tasks, planned, at(6), NOW)]).toEqual([]);
+  expect([...lateChain(tasks, planned, at(6) + 1, NOW)]).toEqual([]);
   expect([...lateChain(tasks, planned, undefined, NOW)]).toEqual([]);
 });
 
@@ -1027,24 +1027,26 @@ test("the finish runs the same forecast with the quartile ratios, with the same 
   });
   expect(finish(ratio, at(30))?.lateness).toBe("may_be_late");
   expect(finish(ratio, at(9))?.lateness).toBe("late");
-  expect(finish(ratio, at(40))?.lateness).toBe("in_time");
+  expect(finish(ratio, at(40))?.lateness).toBe("may_be_late");
+  expect(finish(ratio, at(40) + 1)?.lateness).toBe("in_time");
   expect(finish(null, at(19))).toMatchObject({
     at: at(20),
     early: at(20),
     last: at(20),
     lateness: "late",
   });
-  expect(finish(null, at(20))?.lateness).toBe("in_time");
+  expect(finish(null, at(20))?.lateness).toBe("late");
+  expect(finish(null, at(20) + 1)?.lateness).toBe("in_time");
   expect(finishOf([], new Map(), undefined, NOW, ratio)).toBeUndefined();
 });
 
-test("an issue is late only when the early end is past the due date, may be late when the due date falls inside the range, and in time when the late end is not past it", () => {
+test("an issue is late once the early end reaches the due date's end, may be late when that end falls inside the range, and in time when the late end comes before it", () => {
   expect(latenessOf(at(10), at(40), undefined)).toBeUndefined();
-  expect(latenessOf(at(10), at(40), at(10))).toBe("may_be_late");
-  expect(latenessOf(at(10), at(40), at(10) - 1)).toBe("late");
-  expect(latenessOf(at(10), at(40), at(40))).toBe("in_time");
-  expect(latenessOf(at(10), at(10), at(10))).toBe("in_time");
-  expect(latenessOf(at(10), at(10), at(10) - 1)).toBe("late");
+  expect(latenessOf(at(10), at(40), at(10) + 1)).toBe("may_be_late");
+  expect(latenessOf(at(10), at(40), at(10))).toBe("late");
+  expect(latenessOf(at(10), at(40), at(40) + 1)).toBe("in_time");
+  expect(latenessOf(at(10), at(10), at(10) + 1)).toBe("in_time");
+  expect(latenessOf(at(10), at(10), at(10))).toBe("late");
 });
 
 test("a running task with no estimate keeps its slot: one at a time leaves the waiting task no forecast and the issue no finish, and with two at once it starts now in the other", () => {
@@ -1062,4 +1064,18 @@ test("a running task with no estimate keeps its slot: one at a time leaves the w
     timelineTask("t4", { done_at: hoursFromNow(-8), runs: [timelineRun("test", -10, -8)] }),
   ];
   expect(Object.fromEntries(forecasts(together, NOW))).toEqual({ t2: { from: NOW, to: at(1) } });
+});
+
+test("a due date ends where the next day starts, and an end at that instant falls on the next day: late when the early end reaches it, may be late when only the late end does", () => {
+  const due = at(24);
+  expect(latenessOf(due, due, due)).toBe("late");
+  expect(latenessOf(due - 1, due, due)).toBe("may_be_late");
+  expect(latenessOf(due - 1, due - 1, due)).toBe("in_time");
+  const tasks = [timelineTask("a", { runs: [timelineRun("implement", -1, null)] })];
+  expect([...lateChain(tasks, new Map([["a", { from: at(0), to: due }]]), due, NOW)]).toEqual([
+    "a",
+  ]);
+  expect([...lateChain(tasks, new Map([["a", { from: at(0), to: due - 1 }]]), due, NOW)]).toEqual(
+    []
+  );
 });

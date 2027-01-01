@@ -3481,3 +3481,22 @@ test("the quiet line leaves a planning run alone: none between runs that plannin
     view.unmount();
   }
 });
+
+test("a finish at the midnight that ends the due day is late, and one a minute before it is not", () => {
+  const midnight = new Date(2026, 10, 26).getTime();
+  const finishLine = (minutes: number) => {
+    const view = renderTimeline(
+      timelineRead([timelineTask("a", { estimate_minutes: minutes })], { due_date: "2026-11-25" })
+    );
+    try {
+      return view.container.querySelector("[data-timeline-finish]")?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  const minutes = (midnight - TIMELINE_NOW) / MINUTE;
+  expect(finishLine(minutes)).toBe(
+    `${TIMELINE_WORDS.finish(day(midnight))}. ${TIMELINE_WORDS.finish_late(day(midnight - 1))}`
+  );
+  expect(finishLine(minutes - 1)).toBe(`${TIMELINE_WORDS.finish(day(midnight - MINUTE))}.`);
+});
