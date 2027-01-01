@@ -126,7 +126,8 @@ type BuildEvent struct {
 	MainFailureWritten bool   `json:",omitempty"`
 
 	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
-	PlanParts int `json:"plan_parts,omitempty"`
+	PlanParts int             `json:"plan_parts,omitempty"`
+	Platforms *BuildPlatforms `json:"platforms,omitempty"`
 	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
 	// the hold counted, the cap and the run's parts left to send.
 	Running         int `json:"running,omitempty"`

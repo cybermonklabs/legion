@@ -31,6 +31,8 @@ const OtherLabel = "//pkg:other_test"
 // SPECIMEN_FAILURE. When SPECIMEN_OOM_KILL is true, its test run raises the out-of-memory kill
 // count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1. Its test run writes its arguments, one
 // per line, to SPECIMEN_BAZEL_ARGS, and its environment to SPECIMEN_BAZEL_ENV, where each is set.
+// Its canonical command line carries the test's --test_output, LEGION_BASE_SHA and each REGISTRY_
+// repository environment value, and the BASE_SHA build metadata, as Bazel's does.
 // Where SPECIMEN_BAZEL_LOG is set, it appends each call's arguments there, one call to a line.
 const Bazel = `#!/usr/bin/env bash
 set -euo pipefail
@@ -83,7 +85,7 @@ test)
 		printf 'oom_kill 1\n' >"$MB_TEST_OOM_ROOT/proc/vmstat"
 	fi
 	[[ ${*: -${#labels[@]}} == "${labels[*]}" ]]
-	base='' metadata_base='' other=''
+	base='' metadata_base='' other='' registry='[]'
 	if [[ ${#labels[@]} == 2 ]]; then other=file://$SPECIMEN_LOGS/pkg/other_test/test.log; fi
 	for arg; do
 		case $arg in
@@ -92,17 +94,19 @@ test)
 		--build_metadata=BASE_SHA=*) metadata_base=${arg#--build_metadata=BASE_SHA=} ;;
 		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=LEGION_BASE_SHA=} ;;
 		--test_output=*) test_output=${arg#*=} ;;
+		--repo_env=REGISTRY_*) registry=$(jq -c --arg v "${arg#--repo_env=}" '. + [{"optionName":"repo_env","optionValue":$v}]' <<<"$registry") ;;
 		esac
 	done
 	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --argjson failure "${SPECIMEN_FAILURE:-null}" \
 		--argjson build_exit "${SPECIMEN_BUILD_EXIT:-1}" --arg other "$other" \
-		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" '
+		--arg stderr "file://$SPECIMEN_LOGS/action.stderr" --arg commit "$commit" --arg base "$base" --arg metadata_base "$metadata_base" --arg output "$test_output" --argjson registry "$registry" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$metadata_base}}},
 		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":(
 			[{"optionName":"test_output","optionValue":$output},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}] +
 			(if $base != "" then [{"optionName":"repo_env","optionValue":("LEGION_BASE_SHA="+$base)}] else [] end) +
-			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end)
+			(if $metadata_base != "" then [{"optionName":"build_metadata","optionValue":("BASE_SHA="+$metadata_base)}] else [] end) +
+			$registry
 		)}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
 		(if $failure == null then

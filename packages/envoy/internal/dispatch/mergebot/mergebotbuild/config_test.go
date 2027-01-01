@@ -159,6 +159,31 @@ func TestBuildConfigLoadsRemoteExecution(t *testing.T) {
 	}
 }
 
+func mainSuiteFile() map[string]any {
+	return map[string]any{"checkout": "/work/run/source", "output_root": "/work/run/bazel-root", "home": "/work",
+		"platform_suffix": "kata-amd64", "go_sdk_helper": ".github/actions/setup-bazel/host-go.sh"}
+}
+
+// The settings say where main's full suite runs its tests, with main_suite, only where a
+// deployment gives it; the native parts then give their tests main's client values from it.
+func TestBuildConfigLoadsMainsSuite(t *testing.T) {
+	t.Parallel()
+	ca, _ := testCA(t, t.TempDir())
+	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
+		withRemote(ca)(c)
+		c["main_suite"] = mainSuiteFile()
+	}))
+	want := mergebot.BuildMainSuite{Checkout: "/work/run/source", OutputRoot: "/work/run/bazel-root", Home: "/work",
+		PlatformSuffix: "kata-amd64", GoSDKHelper: ".github/actions/setup-bazel/host-go.sh"}
+	if err != nil || l.Settings.MainSuite == nil || *l.Settings.MainSuite != want {
+		t.Fatalf("LoadConfig with main_suite: %+v, %v; want %+v", l.Settings.MainSuite, err, want)
+	}
+	l, err = LoadConfig(writeConfig(t, withRemote(ca)))
+	if err != nil || l.Settings.MainSuite != nil {
+		t.Fatalf("LoadConfig without main_suite: %+v, %v; want no main suite", l.Settings.MainSuite, err)
+	}
+}
+
 func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -233,6 +258,57 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 			c["cache_credential_helper"] = "cache.example.invalid=/usr/local/bin/bazel-cache-credential"
 		}},
 		{"the legacy cache key", `unknown field "cache_key_ref"`, func(c map[string]any) { c["cache_key_ref"] = "legacy-key" }},
+		{"main_suite with no remote execution", "main_suite needs remote execution", func(c map[string]any) { c["main_suite"] = mainSuiteFile() }},
+		{"main_suite with no checkout", "main_suite checkout \"\" is not an absolute clean path", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			delete(m, "checkout")
+			c["main_suite"] = m
+		})},
+		{"main_suite with a relative checkout", "main_suite checkout \"run/source\" is not an absolute clean path", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["checkout"] = "run/source"
+			c["main_suite"] = m
+		})},
+		{"main_suite with an unclean output root", "main_suite output_root \"/work/run/../bazel-root\" is not an absolute clean path", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["output_root"] = "/work/run/../bazel-root"
+			c["main_suite"] = m
+		})},
+		{"main_suite with a relative home", "main_suite home \"work\" is not an absolute clean path", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["home"] = "work"
+			c["main_suite"] = m
+		})},
+		{"main_suite with no platform suffix", "main_suite platform_suffix \"\" is not a platform name", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			delete(m, "platform_suffix")
+			c["main_suite"] = m
+		})},
+		{"main_suite with a platform suffix of two names", "main_suite platform_suffix \"kata/amd64\" is not a platform name", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["platform_suffix"] = "kata/amd64"
+			c["main_suite"] = m
+		})},
+		{"main_suite with no helper", "main_suite go_sdk_helper \"\" is not a clean path in the checkout", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			delete(m, "go_sdk_helper")
+			c["main_suite"] = m
+		})},
+		{"main_suite with an absolute helper", "main_suite go_sdk_helper \"/usr/local/bin/host-go.sh\" is not a clean path in the checkout", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["go_sdk_helper"] = "/usr/local/bin/host-go.sh"
+			c["main_suite"] = m
+		})},
+		{"main_suite with a helper outside the checkout", "main_suite go_sdk_helper \"../host-go.sh\" is not a clean path in the checkout", remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["go_sdk_helper"] = "../host-go.sh"
+			c["main_suite"] = m
+		})},
+		{"main_suite with an unknown key", `unknown field "helper"`, remote(func(c map[string]any) {
+			m := mainSuiteFile()
+			m["helper"] = "host-go.sh"
+			c["main_suite"] = m
+		})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

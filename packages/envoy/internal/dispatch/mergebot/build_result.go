@@ -46,22 +46,22 @@ type buildPlan struct {
 	BazelOptions  []string          `json:"bazel_options"`
 	BaseFiles     map[string]string `json:"base_files"`
 	TargetsSHA256 string            `json:"targets_sha256"`
-	Platforms     buildPlatforms    `json:"platforms"`
+	Platforms     BuildPlatforms    `json:"platforms"`
 	Targets       []buildTarget     `json:"targets"`
 	Dropped       []buildDropped    `json:"dropped"`
 	Parts         []buildPlanPart   `json:"parts"`
 }
 
-// buildPlatforms are the platforms a plan read its targets' compatibility on, which its parts test
+// BuildPlatforms are the platforms a plan read its targets' compatibility on, which its parts test
 // on: Native for the native and Kata parts (empty for Bazel's default platform), Arm for the Arm
 // part.
-type buildPlatforms struct {
+type BuildPlatforms struct {
 	Native string `json:"native"`
 	Arm    string `json:"arm"`
 }
 
 // of is the platform that a part on arch tests on.
-func (p buildPlatforms) of(arch string) string {
+func (p BuildPlatforms) of(arch string) string {
 	if arch == BuildArchArm {
 		return p.Arm
 	}
@@ -307,7 +307,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, submitted BuildPlatforms) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label

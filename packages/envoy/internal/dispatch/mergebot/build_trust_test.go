@@ -178,6 +178,25 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[BuildBEPObject] = []byte(strings.Join(kept, ""))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
+		{name: "bep_with_no_command_options_section", want: "part 1's BEP's canonical command line has 0 command options sections",
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				objects := r.partObjects(1, 0, nil)
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sectionLabel":"command options"`, `"sectionLabel":"startup options"`, 1))
+				return r.partsRun(map[int]jobRun{1: {objects: objects}})
+			}},
+		{name: "bep_with_two_command_options_sections", want: "part 1's BEP's canonical command line has 2 command options sections",
+			run: func(t *testing.T, r *buildRig) BuildRead {
+				objects := r.partObjects(1, 0, nil)
+				const other = `{"sectionLabel":"command options","optionList":{"option":[{"optionName":"platforms","optionValue":"//example:other"}]}},`
+				objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sections":[`, `"sections":[`+other, 1))
+				return r.partsRun(map[int]jobRun{1: {objects: objects}})
+			}},
+		{name: "native_part_bep_with_a_platform_outside_its_command_options", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			const startup = `{"sectionLabel":"startup options","optionList":{"option":[{"optionName":"platforms","optionValue":"//bazel/remote:linux_arm64"}]}},`
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), `"sections":[`, `"sections":[`+startup, 1))
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
 		{name: "arm_part_wrong_plan_digest", want: "manifest gives another list digest", run: func(t *testing.T, r *buildRig) BuildRead {
 			arm := r.armPart()
 			return r.partsRun(map[int]jobRun{arm: {manifest: func(m *buildManifest) { m.TargetsSHA256 = strings.Repeat("f", 64) }}})
@@ -343,7 +362,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepCompletion(label, "k8", true), bepCompletion(label, "k8", false), 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
-		{name: "manifest_unexpected_name", want: "which no Job of a run stores", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_unexpected_name", want: "the manifest names object extra.bin, which a part Job does not store", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			objects["extra.bin"] = []byte("bytes a test stored")
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
@@ -882,6 +901,18 @@ func TestBuildPlanRefusesATargetOnAPartOfAnotherPlatform(t *testing.T) {
 				p.Platforms.Arm = ""
 				return inventory
 			}},
+		{name: "plan_read_another_native_platform_than_its_job_was_submitted_with",
+			want: `the plan read the native platform "//example:amd64" and the Arm platform "//bazel/remote:linux_arm64", and Dispatch submitted its Job with "" and "//bazel/remote:linux_arm64"`,
+			edit: func(p *buildPlan, inventory []buildTarget) []buildTarget {
+				p.Platforms.Native = "//example:amd64"
+				return inventory
+			}},
+		{name: "plan_read_another_arm_platform_than_its_job_was_submitted_with",
+			want: `the plan read the native platform "" and the Arm platform "//example:arm64", and Dispatch submitted its Job with "" and "//bazel/remote:linux_arm64"`,
+			edit: func(p *buildPlan, inventory []buildTarget) []buildTarget {
+				p.Platforms.Arm = "//example:arm64"
+				return inventory
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -894,7 +925,7 @@ func TestBuildPlanRefusesATargetOnAPartOfAnotherPlatform(t *testing.T) {
 			if tc.edit != nil {
 				inventory = tc.edit(&p, inventory)
 			}
-			got := checkPlan(r.s, r.tester.Settings, p, inventory, r.tester.Settings.Parts)
+			got := checkPlan(r.s, r.tester.Settings, p, inventory, r.tester.Settings.Parts, r.tester.Settings.platforms())
 			if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
 				t.Fatalf("checkPlan() = %q, want %q", got, tc.want)
 			}
@@ -963,7 +994,7 @@ func TestBuildServiceRefusesAPlanItsInventoryJobContradicts(t *testing.T) {
 			inventory: func(*buildRig) jobRun { return jobRun{end: "failed:BackoffLimitExceeded"} }},
 		{name: "inventory_job_stores_no_inventory", want: "object all-targets.json is not in the manifest",
 			inventory: func(*buildRig) jobRun { return jobRun{objects: map[string][]byte{}} }},
-		{name: "plan_job_stores_an_inventory", want: "the manifest names object all-targets.json, which no Job of a run stores",
+		{name: "plan_job_stores_an_inventory", want: "the manifest names object all-targets.json, which a plan Job does not store",
 			plan: func(objects map[string][]byte) map[string][]byte { return objects }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1015,5 +1046,46 @@ func TestBuildServiceSubmitsTheInventoryOfARunWithOnlyAPlan(t *testing.T) {
 	}
 	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRoleInventory)) != 1 {
 		t.Fatalf("read of a run with only a plan Job: state %v (%s), inventory Jobs %v; want pending with one", read.State, read.Reason, r.jobsOf(BuildRoleInventory))
+	}
+}
+
+// Dispatch records in the intents of a run's plan Job and inventory Job the platforms it submitted
+// each with, and an inventory Job that it submits after a restart reads the plan Job's platforms,
+// whatever the settings then give.
+func TestBuildServiceRecordsThePlatformsItSubmitsThePlanWith(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.read()
+	want := r.tester.Settings.platforms()
+	plans, inventories := r.jobsOf(BuildRolePlan), r.jobsOf(BuildRoleInventory)
+	if len(plans) != 1 || len(inventories) != 1 {
+		t.Fatalf("the first read made plan Jobs %v and inventory Jobs %v, want one of each", plans, inventories)
+	}
+	for _, job := range []string{plans[0], inventories[0]} {
+		if got := r.jobEvent(job, BuildJobIntent).Platforms; got == nil || *got != want {
+			t.Fatalf("the intent of %s records the platforms %+v, want the ones Dispatch submitted it with, %+v", job, got, want)
+		}
+	}
+	name := r.jobName(inventories[0])
+	r.jr.mu.Lock()
+	r.jr.events = slices.DeleteFunc(r.jr.events, func(e BuildEvent) bool { return e.Job == inventories[0] })
+	r.jr.mu.Unlock()
+	r.mgr.remove(name)
+	r.restart(func(bt *BuildTester) {
+		bt.Settings.NativePlatform, bt.Settings.ArmPlatform = "//settings:amd64", "//settings:arm64"
+	})
+	r.read()
+	inventories = r.jobsOf(BuildRoleInventory)
+	if len(inventories) != 1 {
+		t.Fatalf("the read after the restart made inventory Jobs %v, want one", inventories)
+	}
+	_, command := BuildPlanCheckoutForTest(t, r.tester, r.jobName(inventories[0]))
+	for variable, value := range map[string]string{"MB_NATIVE_PLATFORM": want.Native, "MB_ARM_PLATFORM": want.Arm} {
+		if !strings.Contains(command, variable+"="+shellQuote(value)+"\n") {
+			t.Errorf("the inventory Job submitted after the restart does not set %s to %q, the plan Job's", variable, value)
+		}
+	}
+	if got := r.jobEvent(inventories[0], BuildJobIntent).Platforms; got == nil || *got != want {
+		t.Errorf("the intent of the inventory Job submitted after the restart records the platforms %+v, want the plan Job's %+v", got, want)
 	}
 }

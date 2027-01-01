@@ -93,6 +93,12 @@ type BuildSettings struct {
 	// is set with remote execution, and 0 is no bound.
 	MaxRunningParts int
 	WriterPin       map[string]WriterPin
+	MainSuite       *BuildMainSuite
+}
+
+// BuildMainSuite is where main's full suite runs its tests on the build service.
+type BuildMainSuite struct {
+	Checkout, OutputRoot, Home, PlatformSuffix, GoSDKHelper string
 }
 
 // WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
@@ -274,7 +280,7 @@ type buildJobRequest struct {
 	TargetsSHA256           string
 	Labels                  []string
 	// Platforms, for a part Job, are the platforms its plan read, which it tests on.
-	Platforms buildPlatforms
+	Platforms BuildPlatforms
 }
 
 type preparedBuildJob struct {
@@ -354,14 +360,14 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 // platforms are the platforms that a plan Job these settings render reads: the native_platform and
 // arm_platform settings.
-func (s BuildSettings) platforms() buildPlatforms {
-	return buildPlatforms{Native: s.NativePlatform, Arm: s.ArmPlatform}
+func (s BuildSettings) platforms() BuildPlatforms {
+	return BuildPlatforms{Native: s.NativePlatform, Arm: s.ArmPlatform}
 }
 
 // nativeSelect is the platform on which a Job on arch reads which targets the native parts run:
 // Native where it is set, else Bazel's default platform (empty), or buildNativeSelectPlatform on an
 // Arm host, whose default platform is another.
-func (p buildPlatforms) nativeSelect(arch string) string {
+func (p BuildPlatforms) nativeSelect(arch string) string {
 	if p.Native == "" && arch == BuildArchArm {
 		return buildNativeSelectPlatform
 	}

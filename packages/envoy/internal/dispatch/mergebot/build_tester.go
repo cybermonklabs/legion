@@ -414,7 +414,7 @@ func (t *BuildTester) readPlan(ctx context.Context, s Staging, plan, inventory *
 		out.rejected = "the inventory's manifest gives another list digest than all-targets.json"
 		return out, nil
 	}
-	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts); why != "" {
+	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts, t.Settings.platforms()); why != "" {
 		out.rejected = "the plan is inconsistent: " + why
 	}
 	return out, nil
