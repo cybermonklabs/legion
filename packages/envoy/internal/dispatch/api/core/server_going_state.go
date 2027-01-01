@@ -1,13 +1,25 @@
 package core
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// GoingPlans is what a subject below api/going reads of the command bar's runs, which api/going
+// answers once the route table is registered: HideLostPlaces sets each place to nil whose person
+// can no longer read something it names, and RefusedGoingPlans says, by run, whether the run's plan
+// is hidden from caller.
+type GoingPlans interface {
+	HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error
+	RefusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error)
+}
 
 type ServerGoingState struct {
 	GoingV2            GoingCatalogue           `json:"-" dispatch:"private"`
@@ -25,4 +37,5 @@ type ServerGoingState struct {
 	GoingCallsInUse    atomic.Int64             `json:"-" dispatch:"private"`
 	AgentReading       AgentReadQueue           `json:"-" dispatch:"private"`
 	GoingLines         GoingLineAnswers         `json:"-" dispatch:"private"`
+	GoingPlans         GoingPlans               `json:"-" dispatch:"private"`
 }

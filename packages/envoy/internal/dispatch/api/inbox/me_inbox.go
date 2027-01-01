@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -365,7 +364,7 @@ func (s *Server) hideLostInboxPlaces(ctx context.Context, reader model.Actor, bo
 			places = append(places, &item.Plan.Context)
 		}
 	}
-	return apigoing.Of(s.Server).HideLostPlaces(ctx, reader, places...)
+	return s.GoingPlans.HideLostPlaces(ctx, reader, places...)
 }
 
 func (s *Server) readableInboxPlans(ctx context.Context, who model.Actor, page inbox.Page) ([]inbox.Entry, error) {
@@ -376,7 +375,7 @@ func (s *Server) readableInboxPlans(ctx context.Context, who model.Actor, page i
 	if len(runs) == 0 {
 		return page.Entries, nil
 	}
-	refused, err := apigoing.Of(s.Server).RefusedGoingPlans(ctx, who, runs)
+	refused, err := s.GoingPlans.RefusedGoingPlans(ctx, who, runs)
 	if err != nil {
 		return nil, err
 	}
