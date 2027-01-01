@@ -93,10 +93,10 @@ func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 		name    string
 		set     bool
 		backend runtime.Backend
-		want    shimwire.AgentProgram
+		want    string
 	}{
 		{"in acp_roles", true, runtime.BackendClaude, shimwire.AgentProgramClaudeCode},
-		{"not in acp_roles", false, runtime.BackendOMP, ""},
+		{"not in acp_roles", false, runtime.BackendOmp, ""},
 	} {
 		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, commandPrompts: commanded, appOwners: noAppOwners,
 			agentRole:  func(claim.Role) bool { return tc.set },
