@@ -70,7 +70,7 @@ function daemon(answer: (received: Received) => Response): { url: string; receiv
         ...openProof(request.headers.get("dpop")),
       };
       received.push(call);
-      if (call.proof.nonce !== NONCE) {
+      if (call.proof["nonce"] !== NONCE) {
         return Response.json(
           { code: "USE_DPOP_NONCE", error: "sign the request again with the nonce" },
           { status: 401, headers: { "DPoP-Nonce": NONCE } }
@@ -170,8 +170,8 @@ describe("the architect's commands at the Legion daemon", () => {
         expect(call.proof).toMatchObject({ htm: "POST", htu: `${url}${path}` });
         expect(call.authorization).toBeNull();
       }
-      expect(received.map(({ proof }) => proof.nonce)).toEqual([undefined, NONCE]);
-      expect(received[0]?.proof.jti).not.toBe(received[1]?.proof.jti);
+      expect(received.map(({ proof }) => proof["nonce"])).toEqual([undefined, NONCE]);
+      expect(received[0]?.proof["jti"]).not.toBe(received[1]?.proof["jti"]);
     });
 
     test(`${argv[0]} repeats the daemon's refusal and its code`, async () => {
@@ -319,7 +319,7 @@ describe("the architect's commands at the Legion daemon", () => {
         },
         fetchImpl: async (_url, init) => {
           const { proof } = openProof(new Headers(init?.headers).get("DPoP"));
-          sent.push({ at, nonce: proof.nonce });
+          sent.push({ at, nonce: proof["nonce"] });
           const answer = answers[Math.min(sent.length, answers.length) - 1];
           if (answer === undefined) throw new Error("no answer is left");
           return answer((ms) => {
