@@ -422,6 +422,7 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     _CODEX_HANDOFF_BOUNDARY_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
+    "tests/follow-slow-save.test.ts",
 ]
 
 _CHANNEL_START_TESTS = glob(
@@ -538,6 +539,27 @@ bun_test(
     size = "small",
     srcs = _CHANNEL_TESTS,
     data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_follow_slow_save",
+    size = "small",
+    srcs = ["tests/follow-slow-save.test.ts"],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_follow_slow_save_unbound",
+    size = "small",
+    srcs = ["tests/follow-slow-save.test.ts"],
+    data = _TEST_MAIN_DATA,
+    env = {"FOLLOW_SAVES_AT_STOP_MS": "600000"},
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
