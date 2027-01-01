@@ -116,7 +116,8 @@ export function IssuePropertyGroups({
           documentArtifact={documentArtifact}
           fold={folds.fold("review")}
           issue={issue}
-          reading={reading && folds.isOpen("review") && titlesSettled}
+          reading={reading && folds.isOpen("review")}
+          settled={titlesSettled}
         />
       </div>
       <div className={line}>

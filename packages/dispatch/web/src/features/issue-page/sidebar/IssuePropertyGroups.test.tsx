@@ -5556,6 +5556,14 @@ test("with no parent, no blocker and no blocked issue, Review draws its approval
   }
 });
 
+function approvalHeld(): { held: boolean; reachable: number } {
+  const steps = screen.queryByTestId("issue-details-approval-steps");
+  return {
+    held: steps !== null && steps.closest('[inert][aria-hidden="true"]') !== null,
+    reachable: screen.queryAllByRole("button", { name: /^(Approve|Request changes)\b/ }).length,
+  };
+}
+
 test("while the titles of a blocker are out, Review draws its heading and no approval, and a read that hangs keeps Approve away no longer than the short wait", async () => {
   jest.useFakeTimers();
   const { getIssue, restore } = stubIssueApi();
@@ -5574,24 +5582,22 @@ test("while the titles of a blocker are out, Review draws its heading and no app
       groupFold("review"),
       "Review's heading does not stand while the titles are out"
     ).toBeTruthy();
-    expect(
-      screen.queryByTestId("issue-details-approval-steps"),
-      "Review drew its approval before the titles above it landed"
-    ).toBeNull();
+    expect(approvalHeld(), "Review showed its approval before the titles above it landed").toEqual({
+      held: true,
+      reachable: 0,
+    });
 
     await tick(RELATION_TITLES_WAIT_MS - 1_000, 50);
-    expect(
-      screen.queryByTestId("issue-details-approval-steps"),
-      "Review drew its approval before the short wait ended"
-    ).toBeNull();
+    expect(approvalHeld(), "Review showed its approval before the short wait ended").toEqual({
+      held: true,
+      reachable: 0,
+    });
 
     await tick(1_000, 50);
     expect(
-      within(screen.getByTestId("issue-details-approval-steps")).getAllByRole("button", {
-        name: /^(Approve|Request changes)\b/,
-      }).length,
+      approvalHeld(),
       "a title read that hangs kept Approve and Request changes away past the short wait"
-    ).toBe(2);
+    ).toEqual({ held: false, reachable: 2 });
   } finally {
     realClock();
     titles.mockRestore();

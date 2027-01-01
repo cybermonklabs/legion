@@ -19,11 +19,13 @@ export function ReviewGroup({
   fold,
   issue,
   reading,
+  settled,
 }: {
   documentArtifact: Artifact | undefined;
   fold: PropertyGroupFold;
   issue: IssueDetails;
   reading: boolean;
+  settled: boolean;
 }): ReactNode {
   const review = useRef<HTMLDivElement>(null);
   useFocusKeeper(review, REVIEW_FOCUS_FALLBACKS);
@@ -58,7 +60,15 @@ export function ReviewGroup({
           data-testid="issue-review"
           ref={review}
         >
-          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+          {reading ? (
+            <div
+              aria-hidden={settled ? undefined : true}
+              className={`w-full min-w-0 ${settled ? "" : "invisible"}`}
+              inert={!settled}
+            >
+              <ReviewRows documentArtifact={documentArtifact} issue={issue} />
+            </div>
+          ) : null}
         </div>
       </Property>
     </PropertyGroup>
