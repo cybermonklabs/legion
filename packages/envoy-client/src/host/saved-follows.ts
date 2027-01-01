@@ -16,6 +16,7 @@ export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
+  readonly addedAt: ReadonlyMap<string, number>;
 }
 
 function setsOf(
@@ -85,12 +86,16 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
   const timesAtEnd = new Map<string, number>();
+  const addedAt = new Map<string, number>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
       const before = sets;
       sets = changed(before, change);
       isListed ||= !namesAlone(change);
+      for (const topic of sets.topics) {
+        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+      }
       for (const topic of before?.topics ?? []) {
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
@@ -130,6 +135,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     state: sets !== undefined && isListed ? stateOf(sets) : undefined,
     asked: [...(sets?.asked ?? [])],
     position,
+    addedAt,
   };
 }
 

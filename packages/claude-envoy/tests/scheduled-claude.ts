@@ -69,6 +69,8 @@ export type ReadFault = (
   sessionID: string,
 ) => Promise<Awaited<ReturnType<DeliveryRecords["read"]>> | undefined>
 
+export type WriteHold = (process: string, batch: readonly HostRecord[]) => Promise<void> | undefined
+
 export interface ClaudeProcess {
   readonly process: ScheduledProcess
   readonly pid: number
@@ -113,6 +115,7 @@ const openRecords =
     { saved, cards }: SessionStore,
     shown: readonly string[],
     readFault: ReadFault | undefined,
+    heldWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined,
   ): OpenHostRecords =>
   async ({ binding }) => {
     const read = () => projectRecords(binding, saved)
@@ -126,6 +129,7 @@ const openRecords =
       fence: { kind: "local" },
     })
     const append = async (_binding: Binding, batch: readonly HostRecord[]) => {
+      await heldWrite(batch)
       saved.push(...batch)
       return { kind: "committed", receipt: receiptNow() } as const
     }
@@ -357,6 +361,7 @@ export function useScheduledClaude(): (
     readonly seed: number
     readonly product: ClaudeProduct
     readonly readFault?: ReadFault
+    readonly writeHold?: WriteHold
   },
 ) => ScheduledClaude {
   let current: Scheduler | undefined
@@ -368,7 +373,7 @@ export function useScheduledClaude(): (
     simulated.clear()
     globalThis.process.kill = realKill
   })
-  return (listener, { seed, product, readFault }) => {
+  return (listener, { seed, product, readFault, writeHold }) => {
     const scheduler = createScheduler({ seed, listener })
     const stores = new Map<string, SessionStore>()
     const mail = createRelayedMail<SentFrame>()
@@ -435,7 +440,9 @@ export function useScheduledClaude(): (
                   ...own,
                   hostRecords: {
                     open: (opening) =>
-                      openRecords(storeOf(opening.binding.sessionId), shown, readFault)(opening),
+                      openRecords(storeOf(opening.binding.sessionId), shown, readFault, (batch) =>
+                        writeHold?.(name, batch),
+                      )(opening),
                     file: (session) => `the records of ${session}`,
                   },
                 })
