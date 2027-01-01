@@ -588,7 +588,12 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
 // row and its ReleasedMessage line (auditGrantUsed); nothing else reads them, and they decide
-// nothing about the release.
+// nothing about the release. call also carries the check its route made of the session.
+//
+// A release whose reads, mint and locks took longer than CheckLife makes every check again, its
+// route's among them, before it answers (auditGrantUsed): a person who has lost the grant's project,
+// has become a restricted member or is held since gets no value. It reads and mints nothing a second
+// time.
 //
 // The release decides under the one policy set it captures at its start, and only while that set
 // is the committed head's: its preflight's fenced transaction (preflight), which commits any
@@ -621,21 +626,23 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 
 // valuesUnder is one run of values under set, the set it captured.
 func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
-	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
-		return Release{}, ErrGrantNotLive
-	} else if err != nil {
-		return Release{}, err
+	began := m.clock().Now()
+	if !call.CheckedAt.IsZero() && call.CheckedAt.Before(began) {
+		began = call.CheckedAt
 	}
-	checked, err := m.preflight(ctx, set, grantID, enrollmentID, "values")
+	checked, asked, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
 	if err != nil {
 		return Release{}, err
 	}
-	asked := ""
-	if narrowing != nil {
-		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
-			return Release{}, err
+	check := releaseCheck{began: began, again: func(ctx context.Context) error {
+		if call.Recheck != nil {
+			if err := call.Recheck(ctx, deref(checked.enr.Operator)); err != nil {
+				return err
+			}
 		}
-	}
+		_, _, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
+		return err
+	}}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{narrowing: narrowing})
 	if err != nil {
 		return Release{}, err
@@ -691,7 +698,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, check, use, read); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
@@ -699,6 +706,23 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
+}
+
+// checkValues is every check of the grant that the session's release makes before it reads a value,
+// and for one with narrowing the name its value is handed over as.
+func (m *Machine) checkValues(ctx context.Context, set *policy.Set, grantID, enrollmentID string, narrowing *GitHubAppNarrowing) (checked grantRelease, asked string, err error) {
+	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
+		return grantRelease{}, "", ErrGrantNotLive
+	} else if err != nil {
+		return grantRelease{}, "", err
+	}
+	if checked, err = m.preflight(ctx, set, grantID, enrollmentID, "values"); err != nil {
+		return grantRelease{}, "", err
+	}
+	if narrowing != nil {
+		asked, err = m.narrowedRelease(ctx, checked, *narrowing)
+	}
+	return checked, asked, err
 }
 
 // grantLocations is the target granted names recorded, as the request signed it
