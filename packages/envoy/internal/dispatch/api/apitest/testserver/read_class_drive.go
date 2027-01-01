@@ -147,6 +147,12 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement:        apitest.StatementOf(apitest.ReportReadIssueScope + `\s+and\s+r\.id\s*=\s*\$3\b`),
 		ProvenSession:    true,
 	},
+	apitest.InternalReportReadRow: {
+		Target:           "/api/internal/issues/$workflowIssue/runs/$workflowRun/reports/$workflowReceipt",
+		StepReportTarget: "/api/internal/issues/$reportIssue/runs/$reportRun/reports/$reportReceipt",
+		Statement:        apitest.StatementOf(apitest.ReportReadIssueScope + `\s+and\s+r\.id\s*=\s*\$3\b`),
+		ProvenSession:    true,
+	},
 	"GET /api/v1/issues/{key}/summary":    {Target: "/api/v1/issues/$issue/summary", Statement: apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
 	"GET /api/v1/issues/{key}/events":     {Target: "/api/v1/issues/$issue/events", Statement: apitest.StatementOf(`\bselect\s+i\.last_seq,\s*i\.created_at,.*\bfrom\s+issues\s+i\s+where\s+i\.key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/references": {Target: "/api/v1/issues/$issue/references", Statement: apitest.StatementOf(regexp.QuoteMeta(refs.ClosureTag))},

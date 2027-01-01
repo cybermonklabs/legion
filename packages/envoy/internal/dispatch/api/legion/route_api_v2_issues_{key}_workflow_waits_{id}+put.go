@@ -11,7 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Caller: core.CallerRule{Kind: core.CallerWorkflowWaitSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Internal: core.InternalAddress{Programs: []core.Program{core.DispatchCommand, core.Launcher, core.LegionDaemon}, Pattern: "/issues/{key}/waits/{id}"},
+		Sight:    core.SightPathForAPI,
 		Description: "Declare a wait on the named revision of an ask of this issue. The issue's current architect, " +
 			"using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. " +
 			"A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon can declare a wait for an exact current task launch.",

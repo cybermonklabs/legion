@@ -21,6 +21,20 @@ type PlanRecordInput struct {
 	report.PlanWrite
 }
 
+// NamedPlanInput is a plan write that names the plan in its body.
+type NamedPlanInput struct {
+	ID string `json:"id" required:"true"`
+	PlanRecordInput
+}
+
+// PlanBodyOf is the plan that a decoded plan write carries, whether its path or its body names the plan.
+func PlanBodyOf(r *http.Request) PlanRecordInput {
+	if named, ok := V2BodyArm(r).(NamedPlanInput); ok {
+		return named.PlanRecordInput
+	}
+	return V2Body[PlanRecordInput](r)
+}
+
 func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
 		ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
@@ -49,7 +63,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		var input PlanRecordInput
 		if route.Decoded() {
-			input = V2Body[PlanRecordInput](r)
+			input = PlanBodyOf(r)
 		} else {
 			if refusal := JsonContentTypeRefusal(r); refusal != nil {
 				s.WriteHandlerError(w, r, refusal)

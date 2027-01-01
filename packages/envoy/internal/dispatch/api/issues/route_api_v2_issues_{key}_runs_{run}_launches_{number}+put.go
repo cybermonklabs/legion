@@ -11,7 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: core.CallerRule{Kind: core.CallerReportDaemonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, OutsideTeam: core.OutsideTeamOfRun,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Sight:    core.SightPathForAPI, OutsideTeam: core.OutsideTeamOfRun,
 		Description: "Confirm a task launch as the attempt's executing daemon or bind a projected step run as the issue's daemon. " +
 			"A task confirmation sends team_run and binding_id and records the attempt's placement. A later write can bind its worker session. " +
 			"Dispatch uses the repository ID from default-branch preparation when available, then the issue project's recorded repository ID. It confirms pull IDs from recorded observations in that repository. " +

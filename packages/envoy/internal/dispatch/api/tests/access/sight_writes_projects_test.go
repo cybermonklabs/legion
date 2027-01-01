@@ -89,6 +89,8 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		ask("a step of the visible issue", put, v+"/issues/{key}/steps/{id}", on+"/steps/"+run, apitest.TourStepStart())
 		ask("the commits of that step", put, v+"/issues/{key}/steps/{id}/commit-set", on+"/steps/"+run+"/commit-set", apitest.TourCommits())
 	}
+	ask("a plan of the visible issue that its body names", put, "/api/internal/issues/{key}/plan", "/api/internal/issues/"+visible+"/plan",
+		apitest.WithFields(apitest.TourDefaultPlan(), map[string]any{"id": uuid.NewString()}))
 	const setting = "/api/v2/settings/new-issue"
 	set := w.send(w.member, sightWrite{step: "the session for new issues", method: put, path: setting, body: map[string]any{"label": "sight", "session": hidden}})
 	if set.Code != http.StatusOK {

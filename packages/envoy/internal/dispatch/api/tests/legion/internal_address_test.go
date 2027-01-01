@@ -44,7 +44,7 @@ func TestTheRaiseAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
 	const unscopedToken, readOnly = "a-daemon-token-without-legion-status", "a-read-only-token"
-	unscoped := testserver.FenceDaemonToken(rig.caller.Jkt, fenceTestProject)
+	unscoped := testserver.LiveDaemonTokenOf(rig.caller.Jkt, fenceTestProject)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedToken, unscoped)
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.caller.Jkt))

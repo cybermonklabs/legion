@@ -12,7 +12,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	replay := core.ReplayRecovered(s, (&Server{Server: s}).replayRunReport)
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Internal: core.InternalAddress{Programs: []core.Program{core.DispatchCommand, core.Launcher, core.LegionDaemon}, Method: http.MethodPost},
+		Sight:    core.SightPathForAPI,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
