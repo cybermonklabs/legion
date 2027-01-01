@@ -15,11 +15,11 @@ function isListWaiting({ hostQuestion, projects, news }: Follows): boolean {
   );
 }
 
-function isConfirmed(follows: Follows, answeredCall: number, mail: KnownMail): boolean {
+function isConfirmed(follows: Follows, changedCall: number, mail: KnownMail): boolean {
   return (
     mail.list_read &&
     !mail.gaps &&
-    answeredCall === follows.answeredCall &&
+    changedCall === follows.changedCall &&
     follows.base?.log_id === mail.log_id &&
     follows.base.list_seq === mail.list_seq &&
     follows.base.write === mail.list_write &&
@@ -45,7 +45,7 @@ export function confirm(
   mail: KnownMail
 ): void {
   const { follows, listConfirmedAt = -Infinity, nothingMissingAt, name } = turn.state;
-  if (!isConfirmed(follows, list.answeredCall, mail)) return;
+  if (!isConfirmed(follows, list.changedCall, mail)) return;
   const at = Math.max(listConfirmedAt, sentAt);
   const nothingAt = Math.max(nothingMissingAt.get(name) ?? -Infinity, sentAt);
   update(turn, {

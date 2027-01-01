@@ -707,7 +707,7 @@ at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
-`dispatch artifact-delete`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
+`dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
 The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.

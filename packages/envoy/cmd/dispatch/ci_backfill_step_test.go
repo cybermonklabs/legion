@@ -276,7 +276,7 @@ func TestTheBackfillStep(t *testing.T) {
 		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
-		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)
+		code, out := rig.run(args...)
 		if code != 0 {
 			t.Fatalf("%s exited %d:\n%s", name, code, out)
 		}
@@ -289,14 +289,12 @@ func TestTheBackfillStep(t *testing.T) {
 				if caller != ciBackfillCaller {
 					t.Errorf("%s: %s counted under %q, want %q", name, request, caller, ciBackfillCaller)
 				}
-				if request != "GET /rate_limit" {
-					counted++
-				}
+				counted++
 			}
 		}
 		recorder.mu.Unlock()
 		if run.line.calls != counted || counted == 0 {
-			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", name, run.line.calls, counted)
+			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw", name, run.line.calls, counted)
 		}
 		own := ":" + strconv.FormatInt(started.UnixNano(), 10)
 		for key, delivery := range rig.deliveries() {
