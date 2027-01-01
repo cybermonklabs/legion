@@ -24,8 +24,8 @@ use crate::rule::{self, Uses};
 use incremental::ability::{Ability, Sign};
 use incremental::drive::End;
 use incremental::message::{
-    Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
-    Two, Unit, Used,
+    Answer, Asked, Asks, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen,
+    Side, Two, Unit, Use, Used,
 };
 use incremental::plugin::{Coming, Event, Plugin, ReadInRun};
 use incremental::store::Record;
@@ -164,6 +164,8 @@ pub struct Lake {
     /// The units that ended without a run since a compile or a step last started, each with the result that the engine keeps or
     /// put back, or none ([`Lake::knows`]).
     ended_known: Vec<(String, Option<Rc<Record>>)>,
+    /// The units whose outputs came back since the engine last let them go ([`Plugin::let_go`]).
+    came_back: HashSet<String>,
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -242,6 +244,17 @@ impl Shared {
 
     fn work(&self, name: &str) -> Option<Work> {
         self.node(name).map(Work::Module).or_else(|| self.step_of.get(name).copied().map(Work::Step))
+    }
+
+    /// The lock of what a unit writes ([`crate::lock`]).
+    fn lock_of(&self, unit: &str) -> Option<PathBuf> {
+        match self.work(unit)? {
+            Work::Module(node) => {
+                let module = &self.project.modules[self.graph.nodes[node].module?];
+                Some(crate::lock::of_module(self.project.lib(module), &module.name))
+            }
+            Work::Step(step) => Some(crate::lock::of_native(&self.project, &self.steps[step].output)),
+        }
     }
 
     /// What the plug-in hands a step's tool, or that this can not be told. Then it runs each time.
@@ -449,6 +462,11 @@ impl Shared {
                 return (ran, None);
             }
         };
+        if let Some(why) = compiled.again {
+            ran.ended = Ended::Again;
+            ran.word = Some(why);
+            return (ran, None);
+        }
         if let Some(why) = compiled.failed {
             ran.word = Some(why);
             return (ran, None);
@@ -608,6 +626,7 @@ impl Lake {
     /// The plug-in for this project, which compiles so many modules at once.
     pub fn new(mut project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Result<Self> {
         let (is_led, heads) = (lists::led_by_meta(&graph.nodes), Mutex::new(Heads::new(&graph)));
+        crate::lock::raise_open_files();
         // Before the engine looks at any file: what changed after this was written by this run or by somebody else.
         crate::compile::Entries::of(&graph).begin(&project);
         let (mut steps, mut loads) = (Vec::new(), HashMap::new());
@@ -673,6 +692,7 @@ impl Lake {
             counts: BTreeMap::new(),
             unrecorded: 0,
             ended_known: Vec::new(),
+            came_back: HashSet::new(),
         })
     }
 
@@ -741,6 +761,59 @@ impl Lake {
             Some(Work::Step(step)) if project.is_elsewhere => vec![self.shared.steps[step].output.clone()],
             Some(Work::Step(step)) => vec![there::there_file(&self.shared.steps[step].output)],
             None => Vec::new(),
+        }
+    }
+
+    /// The files of these outputs of a unit.
+    fn files_of(&self, unit: &str, outputs: &[&str]) -> Vec<PathBuf> {
+        let project = &self.shared.project;
+        match self.shared.work(unit) {
+            Some(Work::Module(node)) => match self.shared.graph.nodes[node].module.map(|at| &project.modules[at]) {
+                Some(module) => {
+                    let lib = project.lib(module);
+                    outputs.iter().map(|part| crate::compile::part_file(lib, module, part)).collect()
+                }
+                None => Vec::new(),
+            },
+            Some(Work::Step(step)) => {
+                let step = &self.shared.steps[step];
+                let part = step.made.names().0;
+                let of = |name: &&str| match *name {
+                    THERE => Some(there::there_file(&step.output)),
+                    name if name == part => Some(step.output.clone()),
+                    _ => None,
+                };
+                outputs.iter().filter_map(of).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Takes away what lies at the places of a unit and is no output of the result that comes back ([`Plugin::outputs_come_back`]).
+    fn clear_for(&self, unit: &str, outputs: &[&str]) -> Result<()> {
+        let project = &self.shared.project;
+        match self.shared.work(unit) {
+            Some(Work::Module(node)) => match self.shared.graph.nodes[node].module.map(|at| &project.modules[at]) {
+                Some(module) => crate::compile::clear_for(project.lib(module), module, outputs),
+                None => Ok(()),
+            },
+            Some(Work::Step(step)) => {
+                let step = &self.shared.steps[step];
+                let gone = |file: &std::path::Path| match std::fs::remove_file(file) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        Err(Error::new(format!("{}: {error}", file.display())))
+                    }
+                    _ => Ok(()),
+                };
+                if !outputs.contains(&THERE) {
+                    gone(&there::there_file(&step.output))?;
+                }
+                if !outputs.contains(&step.made.names().0) {
+                    gone(&step.output)?;
+                }
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 
@@ -982,9 +1055,56 @@ impl Plugin for Lake {
             let mut heads = locked(&self.shared.heads);
             coming.iter().filter_map(|one| self.shared.node(one.unit)).for_each(|node| heads.made_anew(node));
         }
-        // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes.
         for one in coming {
-            self.brought(one.unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
+            // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes, unless
+            // that one has a file there too: the engine puts it back only where it is not as the result has it.
+            let named = self.files_of(one.unit, &one.outputs);
+            let brought = self.brought(one.unit).into_iter().filter(|file| !named.contains(file));
+            brought.for_each(|file| drop(std::fs::remove_file(file)));
+            // First clear, then put: what is no output of the result that comes goes before the first of them comes, the note
+            // first, so that a run that is killed in between leaves no file beside another result's note.
+            self.clear_for(one.unit, &one.outputs)?;
+            self.came_back.insert(one.unit.to_owned());
+        }
+        Ok(())
+    }
+
+    fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
+        // Who keeps a result writes nothing, and takes no lock.
+        if what == Use::Keep {
+            return Ok(vec![Claim::Mine; units.len()]);
+        }
+        let (shared, entries) = (&self.shared, crate::compile::Entries::of(&self.shared.graph));
+        let claim = |unit: &&str| -> Result<Claim> {
+            let Some(lock) = shared.lock_of(unit) else { return Ok(Claim::Mine) };
+            if !shared.project.locks.try_take(&lock)? {
+                return Ok(Claim::Busy);
+            }
+            // Another build wrote there in this run, maybe after the engine looked.
+            let is_foreign =
+                shared.node(unit).is_some_and(|node| entries.has_foreign(&shared.project, &shared.graph, node));
+            Ok(if is_foreign { Claim::Again } else { Claim::Mine })
+        };
+        units.iter().map(claim).collect()
+    }
+
+    fn let_go(&mut self, units: &[&str]) -> Result<()> {
+        let (project, graph) = (&self.shared.project, &self.shared.graph);
+        let back: Vec<usize> = units
+            .iter()
+            .filter(|unit| self.came_back.remove(**unit))
+            .filter_map(|unit| self.shared.node(unit))
+            .collect();
+        if !back.is_empty() {
+            // What came back is in its place, and nothing holds it as this run's own yet.
+            crate::hold::at("a result came back");
+        }
+        // What the engine put back holds as it is now for the compiles here that import it, before another build may write it
+        // ([`crate::compile::Entries::put_back`]).
+        let entries = crate::compile::Entries::of(graph);
+        back.into_iter().for_each(|node| entries.put_back(project, graph, node));
+        for lock in units.iter().filter_map(|unit| self.shared.lock_of(unit)) {
+            project.locks.free(&lock);
         }
         Ok(())
     }
@@ -995,15 +1115,6 @@ impl Plugin for Lake {
     }
 
     fn ended_without_run(&mut self, units: Vec<incremental::plugin::WithoutRun>) -> Result<()> {
-        // What came back is in its place, and nothing holds it as this run's own yet.
-        if units.iter().any(|unit| !unit.restored.is_empty()) {
-            crate::hold::at("a result came back");
-        }
-        // What the engine put back holds as it is now, for the compiles that import it ([`crate::compile::Entries::put_back`]).
-        let (project, graph) = (&self.shared.project, &self.shared.graph);
-        let entries = crate::compile::Entries::of(graph);
-        let back = units.iter().filter(|unit| !unit.restored.is_empty());
-        back.filter_map(|unit| self.shared.node(&unit.unit)).for_each(|node| entries.put_back(project, graph, node));
         // What the compiles and steps on the build service are handed of these units: the result that the engine holds
         // ([`crate::known`]), never what lies at the places of its files. It is read when the next one starts, so a build with
         // nothing to do does nothing for it.

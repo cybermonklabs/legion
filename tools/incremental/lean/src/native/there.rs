@@ -165,12 +165,17 @@ pub(crate) fn request(
 pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<Linked> {
     let (part, kind) = step.made.names();
     let there = there_file(&step.output);
+    // No other build writes here until the engine lets the step go ([`crate::lock`]).
+    project.locks.wait(&crate::lock::of_native(project, &step.output))?;
     if let Some(dir) = there.parent() {
         std::fs::create_dir_all(dir).map_err(|error| on(dir, error))?;
     }
-    match std::fs::remove_file(&step.output) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(&step.output, error)),
-        _ => {}
+    // First clear, then put: the old note first, then the file that stays on the service now.
+    for file in [&there, &step.output] {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(on(file, error)),
+            _ => {}
+        }
     }
     let new = crate::ended::beside(project, &there, "new");
     std::fs::write(&new, format!("{part}\t{digest}\n")).map_err(|error| on(&new, error))?;

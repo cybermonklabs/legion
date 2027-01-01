@@ -272,6 +272,8 @@ pub struct Project {
     pub(crate) digests: Digests,
     /// The results that a build on the build service hands its compiles and steps ([`crate::known`]).
     pub(crate) known: crate::known::Known,
+    /// The locks of what this process writes in build directories ([`crate::lock`]).
+    pub(crate) locks: crate::lock::Locks,
     names: HashMap<String, usize>,
     side: Mutex<Option<Side>>,
     ending: Mutex<Option<Ending>>,
@@ -459,6 +461,7 @@ impl Project {
             modules: of.modules,
             digests: Digests::default(),
             known: crate::known::Known::default(),
+            locks: crate::lock::Locks::default(),
             names,
             loaded: loaded.collect(),
             side: Mutex::new(Some(side)),

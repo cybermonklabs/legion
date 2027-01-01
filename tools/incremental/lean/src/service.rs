@@ -719,6 +719,42 @@ impl Compiler for Service {
     fn bring(&self, project: &Project, graph: &Graph, unit: &str) -> Result<std::result::Result<usize, String>> {
         let step = project.steps_there.get(unit);
         let module = graph.node(unit).and_then(|node| Some(&project.modules[graph.nodes[node].module?]));
+        // The note is read, and the files come to their places, while no other build writes there: the files are those that
+        // the note names ([`crate::lock`]).
+        let lock = match (step, module) {
+            (Some(step), _) => Some(crate::lock::of_native(project, &step.output)),
+            (None, Some(module)) => Some(crate::lock::of_module(project.lib(module), &module.name)),
+            (None, None) => None,
+        };
+        if let Some(lock) = &lock {
+            project.locks.wait(lock)?;
+        }
+        let brought = self.bring_held(project, graph, unit, step, module);
+        if let Some(lock) = &lock {
+            project.locks.free(lock);
+        }
+        brought
+    }
+
+    fn unlike(&self) -> Vec<String> {
+        locked(&self.unlike).clone()
+    }
+
+    fn lost(&self, results: &[Vec<String>]) -> Result<HashSet<String>> {
+        self.lost_of(results)
+    }
+}
+
+impl Service {
+    /// [`Compiler::bring`], under the unit's lock.
+    fn bring_held(
+        &self,
+        project: &Project,
+        graph: &Graph,
+        unit: &str,
+        step: Option<&crate::native::Step>,
+        module: Option<&crate::project::Module>,
+    ) -> Result<std::result::Result<usize, String>> {
         let away = match (step, module) {
             (Some(step), _) => vec![(step.output.clone(), there::digest(&step.output)?)],
             (None, Some(module)) => compile::away(project.lib(module), module),
@@ -746,11 +782,8 @@ impl Compiler for Service {
         }
     }
 
-    fn unlike(&self) -> Vec<String> {
-        locked(&self.unlike).clone()
-    }
-
-    fn lost(&self, results: &[Vec<String>]) -> Result<HashSet<String>> {
+    /// [`Compiler::lost`].
+    fn lost_of(&self, results: &[Vec<String>]) -> Result<HashSet<String>> {
         let mut lost = HashSet::new();
         let (mut open, mut size): (Vec<Vec<&Vec<String>>>, usize) = (Vec::new(), HELD);
         for files in results {

@@ -19,6 +19,7 @@ pub mod hold;
 pub mod keys;
 mod known;
 pub mod lists;
+mod lock;
 pub mod native;
 pub mod opens;
 pub mod plug;

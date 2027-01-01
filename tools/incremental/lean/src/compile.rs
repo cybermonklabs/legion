@@ -54,6 +54,9 @@ pub struct Compiled {
     pub missing: Vec<String>,
     /// How long it took, all included.
     pub took_ms: u64,
+    /// Why it has to be decided once more, where an import was not there or another build wrote it while `lean` read it: it
+    /// put nothing in its place ([`incremental::message::Ended::Again`]).
+    pub again: Option<String>,
 }
 
 impl Compiled {
@@ -243,6 +246,90 @@ impl<'a> Ready<'a> {
         Compiled::failed(why, self.start)
     }
 
+    /// The lock of the module or the library whose file this is ([`crate::lock`]).
+    fn lock_of(&self, path: &str) -> Option<PathBuf> {
+        if let Some(load) = self.setup.libs.iter().find(|load| load.file.as_os_str() == path) {
+            return Some(crate::lock::of_native(self.project, &load.file));
+        }
+        let entry = self.setup.entries.iter().find(|entry| entry.paths().any(|one| one == path))?;
+        let module = &self.project.modules[self.graph.nodes[self.graph.node(&entry.name)?].module?];
+        Some(crate::lock::of_module(self.project.lib(module), &module.name))
+    }
+
+    /// A reason with the lock of the file that it names.
+    fn with_lock(&self, why: String, path: &str) -> String {
+        match self.lock_of(path) {
+            Some(lock) => format!("{why} (its lock: {})", self.project.name(&lock).display()),
+            None => why,
+        }
+    }
+
+    /// From its second try on ([`Compiled::again`]), shared holds of the locks of the modules that it imports from packages
+    /// outside the project, so that no other build writes one while `lean` reads it. Else why it has to be decided once more.
+    fn reading(&self) -> Result<std::result::Result<Option<crate::lock::Reading>, String>> {
+        if self.setup.shared.tries(self.node) == 0 {
+            return Ok(Ok(None));
+        }
+        let (project, graph) = (self.project, self.graph);
+        let outside = self.setup.entries.iter().filter_map(|entry| {
+            let module = &project.modules[graph.nodes[graph.node(&entry.name)?].module?];
+            let lib = project.lib(module);
+            (!lib.project).then(|| crate::lock::of_module(lib, &module.name))
+        });
+        let files: Vec<PathBuf> = outside.collect::<BTreeSet<_>>().into_iter().collect();
+        Ok(match crate::lock::Reading::try_take(&project.locks, &files)? {
+            Ok(reading) => Ok(Some(reading)),
+            Err(lock) => {
+                Err(format!("another build writes an import of it (its lock: {})", project.name(&lock).display()))
+            }
+        })
+    }
+
+    /// Why nothing of this compile may hold: a file that it was handed (`given`, the stamps that `lean` got) is not there now,
+    /// or not as it was, as another build wrote there while `lean` ran. Where `lean` failed, also an `.olean` that was not
+    /// there when it began.
+    fn moved(&self, given: &str, has_failed: bool) -> Option<String> {
+        let stamps: HashMap<&str, &str> =
+            given.lines().filter_map(|line| line.strip_prefix("lib\t").unwrap_or(line).split_once('\t')).collect();
+        let name = |path: &str| self.project.name(Path::new(path)).display().to_string();
+        for path in self.setup.paths() {
+            let now = std::fs::metadata(&path).ok();
+            let why = match (stamps.get(path.as_str()), now) {
+                (Some(was), Some(meta)) if *was == format!("{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta)) => {
+                    continue;
+                }
+                (Some(_), Some(_)) => format!("{} changed while it compiled", name(&path)),
+                (Some(_), None) => format!("{} went while it compiled", name(&path)),
+                (None, None) if has_failed && path.ends_with(".olean") => format!("{} was not there", name(&path)),
+                (None, _) => continue,
+            };
+            return Some(self.with_lock(why, &path));
+        }
+        None
+    }
+
+    /// The end of a compile that has to be decided once more ([`Compiled::again`]), or its failure after [`TRIES`] tries. The
+    /// next try looks at the files of its imports anew. The engine looks at each output that this run settled before it
+    /// decides once more, and puts back what is not as it holds it ([`incremental::engine::Engine::look_again`]). So a file that
+    /// another build wrote, and that is still as this look finds it, is accepted at the next try of this module alone
+    /// ([`Entries::accept`]). Each other module that is handed it comes back itself, and no compile of it waits for this one.
+    fn again(&self, why: String) -> Compiled {
+        let shared = &self.setup.shared;
+        let tries = shared.tried(self.node);
+        self.setup.entries.iter().for_each(|entry| entry.forget());
+        for path in self.setup.paths() {
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && shared.is_foreign(&look_of(&meta), meta.nlink())
+            {
+                shared.accept(self.node, path, look_of(&meta));
+            }
+        }
+        if tries >= TRIES {
+            return self.fails(format!("{why}, at each of {TRIES} tries"));
+        }
+        Compiled { again: Some(why), took_ms: millis(self.start), ..Compiled::default() }
+    }
+
     /// What the compile read, as its record says it with the paths of here, besides what it was handed.
     pub(crate) fn reads(&self, record: &Record, is_handed: impl Fn(&str) -> bool, began: &Began) -> Reads {
         reads_of(self.project, record, is_handed, &self.stage.dir, &self.setup_file, began)
@@ -297,13 +384,14 @@ impl<'a> Ready<'a> {
         let log = Log::of(ran, &self.module.source_name);
         std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
         parts.push("log");
+        if is_full {
+            parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
+        }
+        // The note comes last, so that no note stands beside files that are not all there
         if !self.away.is_empty() {
             let text: String = self.away.iter().map(|(part, digest)| format!("{part}\t{digest}\n")).collect();
             std::fs::write(staged(&files.part(THERE)), text).map_err(|error| on(&stage.dir, error))?;
             parts.push(THERE);
-        }
-        if is_full {
-            parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
         }
         let mut outputs = BTreeMap::new();
         for part in &parts {
@@ -311,6 +399,9 @@ impl<'a> Ready<'a> {
         }
         // All its files are in its directory, and none is in its place yet.
         crate::hold::at("files are staged");
+        // No other build writes these places until the engine lets the unit go, and what the store reads of them comes
+        // before that ([`crate::lock`]).
+        project.locks.wait(&crate::lock::of_module(lib, &self.module.name))?;
         files.clear()?;
         // Each file is read before it goes to its place, where others can write into it: the store keeps it only where it reads
         // these bytes there. It is looked at right after it came to its place, and the compiles that import it hold it against
@@ -345,7 +436,7 @@ impl<'a> Ready<'a> {
         incremental::clock::settle(&placed);
         self.setup.shared.forget(self.node);
         let took_ms = millis(self.start);
-        Ok(Compiled { failed: None, outputs, left, asked, touched, wrote_unsaid, keys, missing, took_ms })
+        Ok(Compiled { failed: None, outputs, left, asked, touched, wrote_unsaid, keys, missing, took_ms, again: None })
     }
 }
 
@@ -353,15 +444,41 @@ impl<'a> Ready<'a> {
 /// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
 /// places and the clock of their file system has moved past them.
 pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
+    let compiled = compile_once(project, graph, node, is_full)?;
+    if compiled.again.is_none() {
+        Entries::of(graph).untried(node);
+    }
+    Ok(compiled)
+}
+
+/// How many times a compile here is decided once more because another build wrote its imports ([`Compiled::again`]), before it
+/// fails.
+const TRIES: u32 = 8;
+
+fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
     // The engine started it, and nothing of its imports is looked at yet.
     crate::hold::at("a compile is started");
     let ready = match Ready::of(project, graph, node)? {
         Ok(ready) => ready,
         Err(why) => return Ok(why),
     };
+    // From the second try on, no other build writes an import outside the project while `lean` reads it. The holds go with
+    // the compile.
+    let _reading = match ready.reading()? {
+        Ok(reading) => reading,
+        Err(why) => return Ok(ready.again(why)),
+    };
     let stamps = ready.stage.dir.join("reads.stamps");
     let Stamped { text: given, foreign } = ready.setup.stamps();
-    *ready.foreign.lock().unwrap_or_else(PoisonError::into_inner) = foreign;
+    // A file that another build wrote sends the module back, but one that it accepted at its last try, as the engine looked at
+    // it since. Its record asks for the bytes of those.
+    let (accepted, foreign): (Vec<String>, Vec<String>) =
+        foreign.into_iter().partition(|path| ready.setup.shared.accepts(ready.node, path));
+    if let Some(path) = foreign.first() {
+        let why = format!("{} was written by another build", project.name(Path::new(path)).display());
+        return Ok(ready.again(ready.with_lock(why, path)));
+    }
+    *ready.foreign.lock().unwrap_or_else(PoisonError::into_inner) = accepted;
     std::fs::write(&stamps, &given).map_err(|error| on(&stamps, error))?;
     let file = |part: &str| ready.staged(part).display().to_string();
     // The flags of `Lake.Module.buildLean` and `compileLeanModule`, in their order.
@@ -388,7 +505,13 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
     // What `lean` is given is looked at, and it has not begun to read.
     crate::hold::at("lean starts");
     let ran = run(project, ready.lib, &args, ready.source.clone())?;
-    if let Some(failed) = ready.failed(&ran) {
+    // Lake's compile publishes nothing where an import changed meanwhile, and the module compiles once more
+    // (`Module.withHashedImports`): so here, also where `lean` failed, as it may have found no file there.
+    let failed = ready.failed(&ran);
+    if let Some(why) = ready.moved(&given, failed.is_some()) {
+        return Ok(ready.again(why));
+    }
+    if let Some(failed) = failed {
         return Ok(failed);
     }
     let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
@@ -415,6 +538,17 @@ pub fn away(lib: &Lib, module: &Module) -> Vec<(PathBuf, String)> {
     let text = std::fs::read_to_string(files.part(THERE)).unwrap_or_default();
     let of = |line: &str| line.split_once('\t').map(|(part, digest)| (files.part(part), digest.to_owned()));
     text.lines().filter_map(of).collect()
+}
+
+/// The file of a part of a module.
+pub(crate) fn part_file(lib: &Lib, module: &Module, part: &str) -> PathBuf {
+    Files::of(lib, module).part(part)
+}
+
+/// Takes away what lies at the places of the module's files and is no output of the result that comes back, the note first
+/// ([`Files::clear_but`]).
+pub(crate) fn clear_for(lib: &Lib, module: &Module, outputs: &[&str]) -> Result<()> {
+    Files::of(lib, module).clear_but(outputs)
 }
 
 /// The file that says which ones stayed there ([`THERE`]).
@@ -519,15 +653,27 @@ impl Files {
     /// and the times that Lake, or an earlier version of this program, left beside them go too: no compile here writes
     /// them any more, so they would describe another compile.
     fn clear(&self) -> Result<()> {
+        self.clear_but(&[])
+    }
+
+    /// The same, where a result with these outputs comes back: their files stay, as the engine puts back those that are not as
+    /// the result has them. The note goes first, so that no note stands beside files of another result.
+    pub(crate) fn clear_but(&self, outputs: &[&str]) -> Result<()> {
+        let goes = |part: &str| !outputs.contains(&part);
+        if goes(THERE) {
+            gone(&self.part(THERE))?;
+        }
         gone(&self.part("trace"))?;
         let hashed =
             ["ltar", "olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", "bc", "reads.json"];
         for part in hashed.into_iter().chain(["qcontrib"]) {
-            gone(&self.part(part))?;
+            if goes(part) {
+                gone(&self.part(part))?;
+            }
             gone(Path::new(&format!("{}.hash", self.part(part).display())))?;
         }
         gone(Path::new(&format!("{}.commit", self.part("ltar").display())))?;
-        for part in ["qkeys", "qtrace", "qtimes", THERE] {
+        for part in ["qkeys", "qtrace", "qtimes"].into_iter().filter(|part| goes(part)) {
             gone(&self.part(part))?;
         }
         gone(&self.setup)?;
@@ -1241,6 +1387,11 @@ pub(crate) struct Entries {
     /// What this run made of files, by their device and inode: what a look found right after a compile put one in its place,
     /// and what the store says of one after it gave it another name ([`Entries::named`]).
     ours: Mutex<HashMap<(u64, u64), Made>>,
+    /// How many times each module that compiles here was decided once more since it last ended ([`Compiled::again`]).
+    tries: Mutex<HashMap<usize, u32>>,
+    /// The files that somebody else wrote that each such module accepts at its next try, each as a look found it
+    /// ([`Entries::accept`]).
+    accepted: Mutex<HashMap<usize, Vec<(String, Look)>>>,
 }
 
 /// A file that this run made: what a look at it found, and how many names it had then, where that is known.
@@ -1262,7 +1413,48 @@ impl Entries {
         let mut rank = vec![0; nodes.len()];
         by_name.into_iter().enumerate().for_each(|(place, node)| rank[node] = place);
         let of = nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect();
-        Self { of, rank, began: Mutex::default(), ours: Mutex::default() }
+        Self {
+            of,
+            rank,
+            began: Mutex::default(),
+            ours: Mutex::default(),
+            tries: Mutex::default(),
+            accepted: Mutex::default(),
+        }
+    }
+
+    /// How many times the module at `node` was decided once more since it last ended.
+    fn tries(&self, node: usize) -> u32 {
+        self.tries.lock().unwrap_or_else(PoisonError::into_inner).get(&node).copied().unwrap_or(0)
+    }
+
+    /// It is decided once more: how many times now.
+    fn tried(&self, node: usize) -> u32 {
+        let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = tries.entry(node).or_default();
+        *count += 1;
+        *count
+    }
+
+    /// It ended.
+    fn untried(&self, node: usize) {
+        self.tries.lock().unwrap_or_else(PoisonError::into_inner).remove(&node);
+        self.accepted.lock().unwrap_or_else(PoisonError::into_inner).remove(&node);
+    }
+
+    /// The module at `node` is decided once more, and at its next try it accepts the file at `path`, which somebody else wrote,
+    /// while a look finds it as now: the engine looks at it before that try. It stays foreign for all others.
+    fn accept(&self, node: usize, path: String, look: Look) {
+        self.accepted.lock().unwrap_or_else(PoisonError::into_inner).entry(node).or_default().push((path, look));
+    }
+
+    /// Whether the module at `node` accepts the file at `path` as it is now ([`Entries::accept`]).
+    fn accepts(&self, node: usize, path: &str) -> bool {
+        let accepted = self.accepted.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(files) = accepted.get(&node) else { return false };
+        let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+        let now = look_of(&meta);
+        files.iter().any(|(file, look)| file == path && *look == now)
     }
 
     /// Takes the time of the kernel's clock from a file that it writes in its own directory, where the compiles write first,
@@ -1359,6 +1551,18 @@ impl Entries {
         }
     }
 
+    /// Whether somebody else wrote a file of the module at `node` in this run ([`Entries::is_foreign`]).
+    pub(crate) fn has_foreign(&self, project: &Project, graph: &Graph, node: usize) -> bool {
+        let Some(at) = graph.nodes[node].module else { return false };
+        let module = &project.modules[at];
+        let files = Files::of(project.lib(module), module);
+        let parts = ["olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", THERE];
+        let is_foreign = |part: &&str| {
+            std::fs::symlink_metadata(files.part(part)).is_ok_and(|meta| self.is_foreign(&look_of(&meta), meta.nlink()))
+        };
+        parts.iter().any(is_foreign)
+    }
+
     /// Forgets which files the module at `node` has, since it compiled, or its files come back from the store: they are
     /// other files then.
     pub(crate) fn forget(&self, node: usize) {
@@ -1402,6 +1606,12 @@ impl Entry {
 
     fn paths(&self) -> impl Iterator<Item = &String> {
         self.rows.iter().flatten()
+    }
+
+    /// Its lines in the stamps are looked at anew ([`Entry::stamps`]).
+    fn forget(&self) {
+        *self.there.lines.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.stamps.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// The lines of its files in the stamps of a compile. A module's files are made before anything imports it, so they are
@@ -2375,6 +2585,34 @@ mod tests {
         assert!(!linked);
         assert_eq!(named, [false, false]);
         assert!(written);
+    }
+
+    /// A file that somebody else wrote is accepted by the module that accepted it alone, and only while it is as the look
+    /// found it; once that module ended, by nobody.
+    #[test]
+    fn a_foreign_file_is_accepted_by_one_module_while_it_stays_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("leanplug-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("B.olean");
+        let path = file.display().to_string();
+        std::fs::write(&file, "theirs").unwrap();
+        let shared = Entries::new(&[]);
+        shared.accept(1, path.clone(), look_of(&std::fs::symlink_metadata(&file).unwrap()));
+        let first = [shared.accepts(1, &path), shared.accepts(2, &path)];
+        incremental::clock::settle(std::slice::from_ref(&file));
+        let other = dir.join("B.olean.other");
+        std::fs::write(&other, "theirs again").unwrap();
+        std::fs::rename(&other, &file).unwrap();
+        let written = shared.accepts(1, &path);
+        shared.accept(1, path.clone(), look_of(&std::fs::symlink_metadata(&file).unwrap()));
+        let again = shared.accepts(1, &path);
+        shared.untried(1);
+        let ended = shared.accepts(1, &path);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first, [true, false]);
+        assert!(!written);
+        assert!(again);
+        assert!(!ended);
     }
 
     #[test]

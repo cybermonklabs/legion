@@ -38,6 +38,10 @@ impl Compiler for Taken {
         let files = Files::of(lib, module);
         let theirs = |file: &PathBuf| self.from.join(project.name(file));
         let (mut outputs, mut left, mut placed) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
+        // No other build writes here until the engine lets the module go ([`crate::lock`]). What an earlier result left goes
+        // first, its note before all, as for a compile.
+        project.locks.wait(&crate::lock::of_module(lib, &module.name))?;
+        crate::compile::clear_for(lib, module, &[])?;
         for part in PARTS {
             let file = files.part(part);
             let from = theirs(&file);
@@ -63,6 +67,7 @@ impl Compiler for Taken {
             keys: std::fs::read(theirs(&files.part("qkeys"))).ok(),
             missing: Vec::new(),
             took_ms: u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX),
+            again: None,
         })
     }
 }
