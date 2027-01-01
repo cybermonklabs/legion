@@ -752,6 +752,9 @@ pg_textsearch 1.5.1 scores a row in an index's memory by its exact length, and a
 So a scan of the index can pass over a row that was saved last, although its text scores high enough.
 Statement triggers on `search_items` note each saved row in `search_items_unwritten`, in the transaction of the save, and the one keyword list scores every noted row by its text.
 The triggers note the saves of a server of an earlier release too.
+A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process writes the indexes out.
+Until the first of these passes has ended, the one keyword list can score such a row too low, as below after a key fill.
+The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every write of `search_items` would wait with it.
 Only the job below clears the notes, so while no server of this release or a later one runs, the table keeps a note for each item saved since, of deleted items too.
 An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted; where one row of the statement moves, all its rows are.
 The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.
@@ -789,14 +792,14 @@ A worker's statement that would take a count below zero lists its project for a 
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
 The worker's job walks before it fills the BM25 word counts, and a pass of that fill ends once a look, about one a minute, finds a project on the list, so the walk never waits for the fill.
-While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`relatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`RelatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
 That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
 It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
 So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
 When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
 Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
 So the near-copy check then refuses only a copy of an open issue with the same title and text, and it looks for that one first.
-Where there is none, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+Where there is none, it scores the project's issues for at most half a second (`DuplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
 The related-item check leaves such words out, and takes three of them where it has no other word.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
@@ -837,6 +840,9 @@ A document's name and slug stay out of its vector, because with them the vector 
 Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+The rule assumes that each line reaches the log, but a full log queue drops lines: `envoy_dispatch_diagnostic_lines_total{outcome="dropped"}` counts them, and the WARN `dispatch: a full queue dropped log writes` reports them.
+A write whose committed line was dropped has no answer.
+A write whose taken line was dropped pairs with another batch of its item, so its lag can read shorter or longer than it is, or it has no answer when there is no other batch.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
@@ -1242,7 +1248,7 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 ## Key fill
 
-One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
+One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
 
@@ -1341,7 +1347,7 @@ Nobody knows who wrote a text without such a receipt, so its delivery gets the p
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
 
-Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
+Session tuple marks have a worker of their own (`usecases.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
 While nobody is a limited member, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
@@ -1705,7 +1711,7 @@ Issues filtered by dates alone cost more than that, because no index holds an is
 A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
 A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
 
-Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
+Read a project's items by author or date with a range over the index's columns (`MeaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
 PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
 `keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
