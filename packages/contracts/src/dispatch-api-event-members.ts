@@ -52,6 +52,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "issue.pull_request_attribution_changed": true,
   "issue.pull_request_closed": true,
   "issue.released": true,
+  "issue.role_failed": true,
   "issue.role_holders_changed": true,
   "issue.stopped": true,
   "issue.updated": true,
