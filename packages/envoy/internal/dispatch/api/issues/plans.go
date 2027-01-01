@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -148,11 +149,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	}
 	graphWrite := false
 	if taskForm || textEdit {
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		var err error
+		if project, err = issues.ProjectOf(ctx, s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		var err error
 		writer, err = s.RequestWriter(r, input.Actor)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
@@ -257,8 +258,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				owners = append(owners, store.IssueOwner(issue))
 			}
 		}
-		err = store.LockOwnersAndRead(ctx, tx, owners,
-			`select project_key from issues where key = $1`, []any{key}, &project)
+		project, err = issues.LockedProjectOf(ctx, tx, key, owners...)
 		if err == nil {
 			var locked core.TaskPlanHolder
 			locked, err = core.ReadTaskPlanHolder(ctx, tx, key)
