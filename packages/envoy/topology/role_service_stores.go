@@ -16,15 +16,3 @@ const (
 	RoleGroupKeysMetadataKey = "envoy_group_keys"
 	RoleGroupKeysUnwritten   = "unwritten"
 )
-
-// RoleServiceStreams are the names of the streams that hold the role service's own records: the leases, the
-// succession, both stores of the groups, the outcomes, and the streams of role mail.
-func RoleServiceStreams() []string {
-	streams := []string{
-		"KV_" + RoleLeasesBucket, "KV_" + RoleSuccessionBucket, "KV_" + RoleGroupsBucket, "KV_" + RoleGroupsCopyBucket, "KV_" + RoleOutcomesBucket,
-	}
-	for n := range RoleMailStreams {
-		streams = append(streams, n.Name())
-	}
-	return streams
-}

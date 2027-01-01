@@ -214,14 +214,14 @@ func parseFragmentIntoInputReferring(markdown, parent string, footnotes []string
 	return uploadedInput(pmdoc.ParseFragmentIntoReferring(markdown, parent, footnotes, budget, live))
 }
 
-func opensDocument(tree *pmdoc.Node, position int) bool {
+func opensDocument(valid pmdoc.ValidDocument, position int) bool {
 	if position == 0 {
 		return true
 	}
 	if position != 1 {
 		return false
 	}
-	at, ok := pmdoc.ContainingTextblock(tree, position)
+	at, ok := valid.ContainingTextblock(position)
 	return ok && len(at.Ancestors) == 1
 }
 

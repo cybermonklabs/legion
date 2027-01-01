@@ -90,8 +90,8 @@ Move in this order, so that each program finds what it uses:
 1. The auth service, first with the new release and then with the new entries.
 
    Only from login level 2 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/2.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
-   The bucket `envoy_role_groups_copy` is denied to every other login only from login level 3 on (`packages/envoy/natslevel/records/3.json`).
-   A deployment that relies on these denies needs its hub's `loginLevel` at 3 or more.
+   The bucket `envoy_role_groups_copy` is denied to every other login only from login level 4 on (`packages/envoy/natslevel/records/4.json`).
+   A deployment that relies on these denies needs its hub's `loginLevel` at 4 or more.
    `packages/envoy/infra/docs/nats-hub.md`, "The login level", says how to raise it and what to check first.
 
 2. The listeners.

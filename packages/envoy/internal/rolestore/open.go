@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -42,11 +40,7 @@ func open(ctx context.Context, conn, calls *nats.Conn, seen *Seen, signals *role
 		return roleservice.Stores{}, nil, err
 	}
 	buckets := map[string]*Bucket{}
-	for _, stream := range topology.RoleServiceStreams() {
-		name, isBucket := strings.CutPrefix(stream, "KV_")
-		if !isBucket || slices.Contains(groupBuckets[:], name) {
-			continue
-		}
+	for _, name := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket} {
 		if buckets[name], err = openBucket(ctx, conn, name, signals, logger); err != nil {
 			return roleservice.Stores{}, nil, err
 		}

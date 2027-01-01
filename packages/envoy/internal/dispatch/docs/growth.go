@@ -13,6 +13,7 @@ import (
 
 type growth struct {
 	before, after string
+	measured      func() pmdoc.DocumentSize
 	unchanged     bool
 	margin        *marginWatch
 	anchors       anchorWatch
@@ -31,8 +32,12 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weighRendering(g.before, g.after); err != nil {
-			return err
+		after := renderingOf(g.after)
+		if g.measured != nil {
+			after.measured = g.measured
+		}
+		if err := weigh(renderingOf(g.before), after); err != nil {
+			return &renderingRefusal{err}
 		}
 	}
 	return nil

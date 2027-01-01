@@ -21,12 +21,10 @@ body: |-
 
   The service does not start while the metadata of the stream `KV_envoy_role_groups` holds
   `envoy_group_keys` with the value `unwritten` (`topology.RoleGroupKeysMetadataKey`).
-  `topology.RoleServiceStreams` lists the nine streams of the role service's own records.
 
-  The NATS auth service offers login level 3. From that level on, no login but the role service's own
-  `role-storage` can write `envoy_role_groups_copy`. A hub needs no new level for this release.
-  Below `loginLevel` 3, an auth service of an older release can still answer a sign-in without this deny, so
-  a deployment that relies on it sets its hub to level 3.
+  A hub needs no new login level for this release. Below `loginLevel` 4, an auth service of an older release can
+  still answer a sign-in without the deny of `envoy_role_groups_copy`, so a deployment that relies on that deny
+  sets its hub to level 4.
 time: 2026-12-31T06:20:00Z
 custom:
   Issue: INFRA-8535

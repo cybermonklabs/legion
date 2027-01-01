@@ -47,7 +47,7 @@ func engineNotices(t *testing.T) []string {
 func engineSubjects(t *testing.T) []string {
 	t.Helper()
 	var subjects []string
-	for _, stream := range append(topology.RoleServiceStreams(), "KV_"+native.PresenceBucket, "KV_"+bus.PrivateProjectsBucket) {
+	for _, stream := range append(natsgrant.RoleServiceStores(), "KV_"+native.PresenceBucket, "KV_"+bus.PrivateProjectsBucket) {
 		subjects = append(subjects, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.MSG.GET."+stream)
 	}
 	const leases = "KV_" + bus.RoleLeasesBucket
