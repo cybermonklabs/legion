@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -14,6 +15,7 @@ type Result struct {
 	PartTwoPassed bool             `json:"part_two_passed"`
 	Warm          map[Build][]Over `json:"over_while_it_warmed,omitempty"`
 	Broke         []string         `json:"broke,omitempty"`
+	Late          []string         `json:"loads_not_ready,omitempty"`
 
 	PartThree       string          `json:"part_three"`
 	PartThreePassed bool            `json:"part_three_passed"`
@@ -184,6 +186,9 @@ func (r *run) judgeTwo(h *Half) {
 		if strings.HasPrefix(name, string(head)+"-") {
 			result.Broke = append(result.Broke, name)
 		}
+	}
+	if result.Late = slices.Clone(h.Late); first != h {
+		result.Late = slices.Concat(first.Late, h.Late)
 	}
 	before, after := first.Items[aloneOf(Original)], h.Items[aloneOf(head)]
 	result.fetched(first.Answers[Original], h.Answers)
@@ -419,6 +424,13 @@ func (r *run) control(ctx context.Context, h *Half) error {
 					return err
 				}
 				hour, err := r.hour(ctx, h, serving, controlHour)
+				if hour.Late {
+					if kept := r.late(ctx, h, controlHour); kept != nil || try == retries {
+						return stop{error: errors.Join(err, kept)}
+					}
+					r.fresh, r.dropped = true, false
+					continue
+				}
 				if err != nil {
 					return err
 				}
@@ -530,6 +542,9 @@ func (r *run) sayPartTwo(result *Result) {
 	}
 	for _, name := range result.Broke {
 		r.log.Say("an hour of the head broke off, which counts as a failure until somebody shows a cause outside the head", Name("hour", Word(name)))
+	}
+	for _, name := range result.Late {
+		r.log.Say("a load was not ready in time and got a second try", Name("hour", Word(name)))
 	}
 	r.log.Say(processorsLater, Name("head", Word(r.head())), Name("original_half", r.originalHalf()))
 	r.log.Say("part 2 is judged by the numbers of this program", Name("processors", "not judged yet: each clone's file comes when the clone is gone"), Yes("pass", result.PartTwoPassed), Count("broken_hours", len(result.Broke)), Count("hours_left", r.allowed()-r.used()))

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -272,6 +273,7 @@ func (f Folder) Get(_ context.Context, name string) ([]byte, bool, error) {
 type Distant struct {
 	Files Files
 	Out   io.Writer
+	Every time.Duration
 
 	n int
 }
@@ -285,6 +287,22 @@ func (d *Distant) writes(ctx context.Context, n int) (bool, error) {
 		}
 		if err := pause(ctx, awaited); err != nil {
 			return false, err
+		}
+	}
+}
+
+func (d *Distant) failing(ctx context.Context, n int, end context.CancelFunc) {
+	for pause(ctx, d.Every) == nil {
+		raw, there, err := d.Files.Get(ctx, numbered(n, answered))
+		var answer Answered
+		if there {
+			err = json.Unmarshal(raw, &answer)
+		}
+		if err != nil || answer.Failed != "" {
+			end()
+		}
+		if err != nil || there {
+			return
 		}
 	}
 }
@@ -309,7 +327,14 @@ func (d *Distant) Ask(ctx context.Context, asking Asking, meanwhile func(context
 		}
 	}
 	if begins {
-		beside = meanwhile(ctx)
+		running, end := context.WithCancel(ctx)
+		var looks sync.WaitGroup
+		if asking.Do == DoHour {
+			looks.Go(func() { d.failing(running, n, end) })
+		}
+		beside = meanwhile(running)
+		end()
+		looks.Wait()
 		if err := d.Files.Put(context.WithoutCancel(ctx), numbered(n, over), nil); err != nil {
 			return Answered{}, errors.Join(beside, err)
 		}

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
@@ -182,6 +184,66 @@ echo '{"window_start": "`+from.Format(time.RFC3339Nano)+`", "window_end": "`+to.
 	case err := <-ended:
 		t.Errorf("a load that lasted its hour counts as ended early: %v", err)
 	default:
+	}
+}
+
+func TestALoadThatIsNotReadyInTimeNamesTheStatementThatRanLongest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	conn := connected(t)
+	mustExec(t, conn, `create table slow_list (id int); insert into slow_list values (1)`)
+	busy, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan error, 1)
+	go func() {
+		_, err := busy.Exec(ctx, `select pg_sleep(300) from slow_list`)
+		over <- err
+	}()
+	started := func(script string, within time.Duration, ctx context.Context) (onesource.Hour, error, string) {
+		var log, unread bytes.Buffer
+		load, _ := commands(t, &unread, `cd "$HOME"; `+script)
+		load.Ready = within
+		station := &onesource.Station{Database: conn.Config(), Log: onesource.NewLog(&log, time.Now), Now: time.Now}
+		ready, err := onesource.Begun(ctx, station, load, onesource.Pacing{Warm: time.Minute, Hour: time.Hour})
+		return ready, err, log.String()
+	}
+	for {
+		var runs bool
+		if err := conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and query like 'select pg_sleep(300)%' and state = 'active')`).Scan(&runs); err != nil {
+			t.Fatal(err)
+		}
+		if runs {
+			break
+		}
+	}
+	ready, err, said := started("exec sleep 60", 3*time.Second, ctx)
+	if err == nil || !ready.Late || !strings.Contains(said, `"tables":"slow_list"`) || !strings.Contains(said, "ran longest") || strings.Contains(said, "pg_sleep") {
+		t.Errorf("a load that is not ready in time gives %+v, %v and says %s", ready, err, said)
+	}
+	if ready, err, said := started("exit 1", time.Minute, ctx); err == nil || ready.Late || said != "" {
+		t.Errorf("a load that ends gives %+v, %v and says %s; want no word of a limit", ready, err, said)
+	}
+	ending, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if ready, err, said := started("exec sleep 60", time.Minute, ending); err == nil || ready.Late || said != "" {
+		t.Errorf("where the program itself ends: %+v, %v, %s; want no word of a limit", ready, err, said)
+	}
+	from := time.Now().Add(6 * time.Minute).UTC()
+	window := `echo '{"window_start": "` + from.Format(time.RFC3339Nano) + `", "window_end": "` + from.Add(time.Hour).Format(time.RFC3339Nano) + `"}' > one.json; exec sleep 60`
+	if ready, err, _ := started(window, time.Minute, ctx); err != nil || ready.Late || ready.Readied < 250 || ready.Readied > 300 {
+		t.Errorf("a load whose hour begins in six minutes, one of them to warm up, was ready after %+v, %v; want nearly 300 seconds", ready, err)
+	}
+
+	if ended, err := onesource.Freed(ctx, conn, time.Hour); err != nil || ended != 0 {
+		t.Errorf("%d statements of over an hour were ended, %v; want none", ended, err)
+	}
+	if ended, err := onesource.Freed(ctx, conn, 0); err != nil || ended != 1 {
+		t.Errorf("%d statements were ended, %v; want the one that still ran", ended, err)
+	}
+	if err := <-over; err == nil {
+		t.Error("the statement came to its own end")
 	}
 }
 

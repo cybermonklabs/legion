@@ -67,6 +67,9 @@ type world struct {
 	picks                                       *onesource.Picks
 	exit                                        int
 	lacks                                       map[onesource.Build]bool
+	late                                        map[string]int
+	readied                                     float64
+	left                                        int64
 }
 
 func newWorld() *world {
@@ -224,6 +227,10 @@ func (w *world) Alone(_ context.Context, build onesource.Build, only ...onesourc
 
 func (w *world) Hour(_ context.Context, build onesource.Build, name string) (onesource.Hour, error) {
 	from := w.now
+	if w.late[name] > 0 {
+		w.late[name]--
+		return onesource.Hour{Late: true}, errors.Join(errors.New("a-planted-word"), w.act("load "+string(build)+" "+name, time.Hour/2))
+	}
 	err := w.act("load "+string(build)+" "+name, time.Hour)
 	value, set := w.loads[strings.TrimSuffix(name, "-try1")]
 	if !set {
@@ -234,7 +241,7 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 		cost = 1
 	}
 	hour := onesource.Hour{
-		Build: string(build), From: from, To: w.now, Sent: 1000, Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value, Beside: w.beside}},
+		Build: string(build), From: from, To: w.now, Sent: 1000, Readied: w.readied, Numbers: []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value, Beside: w.beside}},
 		Every: map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: 10, ExecMs: 10 * cost, Pages: 1000 * cost}, Plans: []string{"Limit"}}},
 		Requests: map[string]onesource.Taken{
 			subject: {Calls: map[string]float64{"1": 1}}, onesource.ControlSubject: {Calls: map[string]float64{"1": 1}},
@@ -320,6 +327,8 @@ func (w *world) Drop(context.Context, []string) error {
 }
 
 func (w *world) Down(context.Context) error { return w.act("down", 0) }
+
+func (w *world) Free(context.Context) (int64, error) { return w.left, w.quiet("free") }
 
 func (w *world) Read(context.Context) (onesource.Record, error) { return w.kept, nil }
 
@@ -972,6 +981,50 @@ func TestTheResultOfAnotherCopyGetsAnotherNameAndDoesNotCount(t *testing.T) {
 	}
 }
 
+func TestALoadThatIsNotReadyInTimeGetsOneMoreTry(t *testing.T) {
+	t.Parallel()
+	const second = "-once-more"
+	w := newWorld()
+	w.late, w.left = map[string]int{"graph-2-try1": 1}, 2
+	out := w.passes(t, usual())
+	at := slices.Index(w.acts, "load graph graph-2-try1")
+	wantActs(t, w.acts[at:at+5], "load graph graph-2-try1", "down", "serve graph", "load graph graph-2-try1"+second, "load graph graph-3-try1")
+	if result := w.kept[1].Result; w.exit != 0 || !slices.Equal(result.Late, []string{"graph-2-try1"}) || !w.kept[1].Repeated || len(result.Broke) != 0 {
+		t.Errorf("with one slow start the run ends with %d and the result %+v", w.exit, result)
+	}
+	for _, want := range []string{`"what":"a load was not ready in time and got a second try","hour":"graph-2-try1"`, `"what":"statements of an earlier try still ran and are ended now","many":2`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log lacks %s", want)
+		}
+	}
+
+	w = newWorld()
+	w.late = map[string]int{"graph-2-try1": 1, "graph-2-try1" + second: 1}
+	out, err, _ := w.run(t, usual())
+	wantSteps(t, out, "1 started", "1 ended", "2 started", "2 failed")
+	if last := w.loadsRun("graph"); err == nil || last[len(last)-1] != "graph-2-try1"+second || !slices.Equal(w.kept[1].Late, []string{"graph-2-try1", "graph-2-try1" + second}) {
+		t.Errorf("after two slow starts the run ends with %v, the loads %q and %q named", err, last, w.kept[1].Late)
+	}
+
+	w = newWorld()
+	w.late = map[string]int{"original-3-try1": 1}
+	options := usual()
+	options.SecondBy = w.now.Add(6*time.Hour + 45*time.Minute)
+	out, _, _ = w.run(t, options)
+	if last := w.loadsRun("original"); !slices.Contains(steps(out), "1 failed") || len(last) < 4 || last[3] != "original-3-try1" || slices.Contains(last, "original-3-try1"+second) {
+		t.Errorf("where the hours do not allow a second try, the loads are %q and the lines %q", last, steps(out))
+	}
+
+	w = newWorld()
+	w.late, w.loads["control"], w.quick = map[string]int{"control": 1}, 301, true
+	w.passes(t, usual())
+	at = slices.Index(w.acts, "load deletes control")
+	if at < 0 || w.exit != 0 {
+		t.Fatalf("the run ends with %d and the control's load is at %d", w.exit, at)
+	}
+	wantActs(t, w.acts[at:at+5], "load deletes control", "down", "serve deletes", "drop", "load deletes control")
+}
+
 func TestAStepRunsOnlyIfTheRestFitsIntoTheHours(t *testing.T) {
 	t.Parallel()
 	expected := func(pairs ...any) map[onesource.Word]float64 {
@@ -992,6 +1045,8 @@ func TestAStepRunsOnlyIfTheRestFitsIntoTheHours(t *testing.T) {
 		{"part 3 does not fit", func(_ *world, o *onesource.Options) { o.Expected = expected("f", 10.3) }, []string{"1 started", "1 ended", "2 started", "2 ended"}, "the hours of the clones were not enough", ""},
 		{"an hour that began twice opens five hours more", func(w *world, o *onesource.Options) { o.Expected, w.broken["original-1-try1"] = expected("f", 10.3), 1 }, []string{"1 started", "1 ended", "2 started", "2 ended"}, "measured", ""},
 		{"no result of the first half opens them too", func(w *world, o *onesource.Options) { o.Expected, w.kept[0] = expected("f", 6.0), lostHalf(w.now) }, []string{"1 failed", "2 started", "2 ended"}, "measured", ""},
+		{"each load needs a quarter of an hour to get ready", func(w *world, o *onesource.Options) { o.Expected, w.readied = expected("h", 9.5), 900 }, []string{"1 started", "1 ended", "2 started", "2 failed"}, "", "the rest of part 2 does not fit into the hours of the clones"},
+		{"each load is ready at once", func(_ *world, o *onesource.Options) { o.Expected = expected("h", 9.5) }, []string{"1 started", "1 ended", "2 started", "2 ended"}, "measured", ""},
 		{"the head's hours do not fit", func(_ *world, o *onesource.Options) { o.Expected = expected("h", 11.0) }, []string{"1 started", "1 ended", "2 started", "2 failed"}, "", "the rest of part 2 does not fit into the hours of the clones"},
 		{"the original build's hours leave none for the head", func(_ *world, o *onesource.Options) { o.Expected = expected("b", 18.0) }, []string{"1 started", "1 failed", "2 started", "2 failed"}, "", "the rest of part 2 does not fit into the hours of the clones"},
 	} {

@@ -1012,6 +1012,13 @@ A build can also write the windows of the meanings again, once for its release.
 `one-source-lists` waits for the end of that too, at most `-index-within`, since it would work beside each measurement.
 `values-kept` does not wait: it compares no window, and says so.
 
+Before its first request, the load reads from the copy which items it may use, for each hour anew.
+That may take `-load-ready-within`, 30 minutes.
+Then the log names the statement that has run longest, by its id, its seconds and its tables.
+The servers and the load go, what still runs in the database ends, and the hour begins once more, if the hours of the clones allow it.
+A second load that is not ready in time ends the half as failed.
+The result holds how long each load took to get ready and which hour needed a second try, and the program counts that time for the hours to come.
+
 An hour breaks off where the load ends early, where too many requests miss their turn, or where the database forgot a counted statement because its `pg_stat_statements.max` is too low.
 The log then says why, and the hour runs again; a broken hour of the later build also fails part 2.
 

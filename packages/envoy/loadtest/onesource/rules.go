@@ -102,6 +102,8 @@ type Hour struct {
 	Worked    *float64          `json:"worked_seconds,omitempty"`
 	Recounts  float64           `json:"search_recounts,omitempty"`
 	Fixed     *[2]float64       `json:"fixed_ms,omitempty"`
+	Readied   float64           `json:"load_ready_seconds,omitempty"`
+	Late      bool              `json:"load_not_ready,omitempty"`
 
 	clone string
 	holes bool

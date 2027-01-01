@@ -33,7 +33,7 @@ func attended(t *testing.T, station *onesource.Station, out io.Writer) (*onesour
 			t.Errorf("the attendant ends with %v", err)
 		}
 	})
-	return &onesource.Distant{Files: onesource.Folder(dir), Out: out}, dir
+	return &onesource.Distant{Files: onesource.Folder(dir), Out: out, Every: time.Millisecond}, dir
 }
 
 func TestAnAskingThatFailsComesBackWithItsWordAndTheNextOneIsAnswered(t *testing.T) {
@@ -58,6 +58,62 @@ func TestAnAskingThatFailsComesBackWithItsWordAndTheNextOneIsAnswered(t *testing
 	}
 	if strings.Contains(out.String(), "planted") {
 		t.Errorf("the log holds a value: %s", out.String())
+	}
+}
+
+func TestALoadEndsWithTheMeasuringBesideItOnlyWhereThatHasFailed(t *testing.T) {
+	t.Parallel()
+	ctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stop()
+	for _, c := range []struct {
+		do     onesource.Deed
+		failed string
+		ends   bool
+	}{{onesource.DoHour, "starting the load", true}, {onesource.DoHour, "", false}, {onesource.DoBeside, "a write", false}} {
+		dir := onesource.Folder(t.TempDir())
+		distant := &onesource.Distant{Files: dir, Out: io.Discard, Every: time.Millisecond}
+		raw, err := json.Marshal(onesource.Answered{Failed: c.failed, Hour: &onesource.Hour{Late: true}})
+		if err = errors.Join(err, dir.Put(ctx, "1.writing", nil), dir.Put(ctx, "1.answered", raw)); err != nil {
+			t.Fatal(err)
+		}
+		ended := false
+		answer, err := distant.Ask(ctx, onesource.Asking{Do: c.do}, func(running context.Context) error {
+			limit := 200 * time.Millisecond
+			if c.ends {
+				limit = time.Minute
+			}
+			select {
+			case <-running.Done():
+				ended = true
+			case <-time.After(limit):
+			}
+			return nil
+		})
+		if ended != c.ends || answer.Hour == nil || !answer.Hour.Late || (err == nil) != (c.failed == "") {
+			t.Errorf("%s that says %q: what ran beside it was ended: %v, and the answer is %+v, %v", c.do, c.failed, ended, answer.Hour, err)
+		}
+	}
+}
+
+type nobodyThere struct{ onesource.Folder }
+
+func (nobodyThere) Get(context.Context, string) ([]byte, bool, error) {
+	return nil, false, errors.New("nobody measures")
+}
+
+func TestALoadEndsWhereNobodyMeasuresBesideIt(t *testing.T) {
+	t.Parallel()
+	distant := &onesource.Distant{Files: nobodyThere{onesource.Folder(t.TempDir())}, Out: io.Discard, Every: time.Millisecond}
+	ended := false
+	if _, err := distant.Ask(t.Context(), onesource.Asking{Do: onesource.DoHour}, func(running context.Context) error {
+		select {
+		case <-running.Done():
+			ended = true
+		case <-time.After(time.Minute):
+		}
+		return nil
+	}); err == nil || !ended {
+		t.Errorf("the load goes on alone: %v, %v", !ended, err)
 	}
 }
 

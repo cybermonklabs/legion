@@ -100,6 +100,7 @@ type Rig interface {
 	Indexes(ctx context.Context) ([]string, error)
 	Drop(ctx context.Context, indexes []string) error
 	Down(ctx context.Context) error
+	Free(ctx context.Context) (int64, error)
 }
 
 // Keeper keeps the record of a run outside its pod. Aside gives a half of another copy another name.
@@ -163,6 +164,7 @@ type Half struct {
 	Indexes map[string][]string `json:"indexes,omitempty"`
 	Waits   map[Build]Waits     `json:"waits,omitempty"`
 	Broke   []string            `json:"broke,omitempty"`
+	Late    []string            `json:"loads_not_ready,omitempty"`
 	Going   *int64              `json:"short_answers_of_the_copy,omitempty"`
 	Repairs []Repaired          `json:"repairs,omitempty"`
 	Faults  map[string]int64    `json:"faults,omitempty"`
@@ -267,6 +269,7 @@ const (
 	controlLoad = 10 * time.Minute
 	againHour   = "again"
 	againLoad   = 20 * time.Minute
+	secondTry   = "-once-more"
 )
 
 func longFor(name string, hour time.Duration) time.Duration {
@@ -715,6 +718,13 @@ func (r *run) serving(ctx context.Context, h *Half) error {
 	if err := r.rig.Down(ctx); err != nil {
 		return Fail("removing the servers", err)
 	}
+	ended, err := r.rig.Free(ctx)
+	if err != nil {
+		return err
+	}
+	if ended > 0 {
+		r.log.Say("statements of an earlier try still ran and are ended now", Count("many", ended))
+	}
 	if err := r.rig.Serve(ctx, h.Serving); err != nil {
 		return Fail("starting the build that served last", err)
 	}
@@ -809,7 +819,7 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 				if err := r.fits(n, build, left); err != nil {
 					return err
 				}
-				if _, err := r.hour(ctx, h, build, againHour+"-"+name); err != nil {
+				if _, err := r.loaded(ctx, n, h, build, againHour+"-"+name, left); err != nil {
 					return err
 				}
 			}
@@ -820,7 +830,7 @@ func (r *run) loads(ctx context.Context, n int, h *Half, letter Word, build Buil
 				if err := r.due(ctx, h, name); err != nil {
 					return err
 				}
-				hour, err := r.hour(ctx, h, build, fmt.Sprintf("%s-try%d", name, try))
+				hour, err := r.loaded(ctx, n, h, build, fmt.Sprintf("%s-try%d", name, try), left)
 				if err != nil {
 					return err
 				}
@@ -858,6 +868,35 @@ func (r *run) begins(ctx context.Context, h *Half, name string) error {
 	return r.save(ctx)
 }
 
+func (r *run) loaded(ctx context.Context, n int, h *Half, build Build, name string, left int) (Hour, error) {
+	hour, err := r.hour(ctx, h, build, name)
+	if !hour.Late {
+		return hour, err
+	}
+	if err := r.late(ctx, h, name); err != nil {
+		return hour, err
+	}
+	if err := r.fits(n, build, left); err != nil {
+		return hour, err
+	}
+	again := r.again
+	r.fresh = true
+	if err := r.serving(ctx, h); err != nil {
+		return Hour{}, err
+	}
+	r.again = again
+	if hour, err = r.hour(ctx, h, build, name+secondTry); hour.Late {
+		return hour, stop{error: errors.Join(err, r.late(ctx, h, name+secondTry))}
+	}
+	return hour, err
+}
+
+func (r *run) late(ctx context.Context, h *Half, name string) error {
+	h.Late, h.Repeated = append(h.Late, name), true
+	r.log.Say("this hour of the load was not ready in time", Name("hour", Word(name)), Yes("it_was_the_second_try", strings.HasSuffix(name, secondTry)))
+	return r.save(ctx)
+}
+
 func (r *run) hour(ctx context.Context, h *Half, build Build, name string) (Hour, error) {
 	hour, err := r.rig.Hour(ctx, build, name)
 	if err != nil {
@@ -867,7 +906,7 @@ func (r *run) hour(ctx context.Context, h *Half, build Build, name string) (Hour
 		hour.FromReady = hour.From.Sub(h.Clone.Ready).Hours()
 	}
 	r.log.Say("an hour of the load", Name("build", Word(build)), Name("hour", Word(name)), At("from", hour.From), At("to", hour.To), Yes("whole", hour.Broken == ""), Count("missed", len(hour.Missed())),
-		Count("hours_after_the_copy_was_ready", hour.FromReady), Name("processors", "not known yet: the clone's file comes when the clone is gone"))
+		Count("hours_after_the_copy_was_ready", hour.FromReady), Count("seconds_until_the_load_was_ready", hour.Readied), Name("processors", "not known yet: the clone's file comes when the clone is gone"))
 	if hour.Worked != nil {
 		r.log.Say("the time of PostgreSQL's own processes in this hour of the load", Name("build", Word(build)), Name("hour", Word(name)), Count("seconds", *hour.Worked))
 	}
@@ -906,10 +945,24 @@ func (r *run) allowed() float64 {
 	return hoursAtMost
 }
 
+func (r *run) loadHours() float64 {
+	var longest float64
+	for _, h := range r.record {
+		if h == nil {
+			continue
+		}
+		for _, hour := range h.Loads {
+			longest = max(longest, hour.Readied)
+		}
+	}
+	return r.options.LoadHours + longest/time.Hour.Seconds()
+}
+
 func (r *run) fits(n int, build Build, loads int) error {
-	rest := float64(loads)*r.options.LoadHours + r.options.Expected[stepControl]
+	each := r.loadHours()
+	rest := float64(loads)*each + r.options.Expected[stepControl]
 	if build == Original {
-		rest += float64(countedRuns+1) * r.options.LoadHours
+		rest += float64(countedRuns+1) * each
 		for _, step := range []Word{stepBefore, stepFill, stepGraph} {
 			rest += r.options.Expected[step]
 		}
@@ -918,7 +971,7 @@ func (r *run) fits(n int, build Build, loads int) error {
 		r.log.Say("the rest does not fit into the hours of the clones", Count("hours_left", left), Count("hours_needed", rest))
 		return stop{error: Refuse("the rest of part 2 does not fit into the hours of the clones")}
 	}
-	if by := r.options.SecondBy; n == 1 && !by.IsZero() && r.now().Add(hours(float64(loads)*r.options.LoadHours)).After(by.Add(-between)) {
+	if by := r.options.SecondBy; n == 1 && !by.IsZero() && r.now().Add(hours(float64(loads)*each)).After(by.Add(-between)) {
 		return stop{error: Refuse("the first half cannot end early enough for the second clone")}
 	}
 	return nil

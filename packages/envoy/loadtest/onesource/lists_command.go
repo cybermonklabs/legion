@@ -93,7 +93,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir}, {clone} (its -clone-id) and {copy} (its -copy-id) stand for those of the hour; without it nobody loads the servers but this program")
 	fs.StringVar(&in.cluster, "cluster-file", "", "a JSON file that says how the commands of cluster.sh start, move and stop the servers of a run in the cluster and send its load; then the clones come from Secrets, the record goes into a ConfigMap, and -clone-file, -server, -environment-file, -record and -load-file say nothing")
 	fs.StringVar(&in.attend, "attend", "", "measure what another process asks for by files in this directory, which is how a run with -cluster-file measures in the pod that sends the load; then it needs neither a clone nor a record")
-	fs.DurationVar(&in.ready, "load-ready-within", time.Hour, "how long the load may take before it has written its window")
+	fs.DurationVar(&in.ready, "load-ready-within", 30*time.Minute, "how long the load may take before it has written its window; it gets one second try")
 	fs.StringVar(&in.record, "record", "", "the file in which the result of each half stands, with -1 and -2 behind its name, and from which a later start goes on (required)")
 	fs.StringVar(&in.line, "line", "i10253-", "what the lines of the two halves name as their run, with 1 and 2 behind it")
 	fs.Var(&in.logs, "half-log", "judge the database's processors in the hours of part 2, which their own file brings later, and do nothing else: the log of the first half and that of the second, or the one log of both")

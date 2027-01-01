@@ -210,6 +210,13 @@ func (h *Here) Analyze(ctx context.Context, vacuum bool) error {
 	return h.on(ctx, func(db *pgx.Conn) error { return Freshen(ctx, db, vacuum) })
 }
 
+// Free ends each statement that an earlier try left behind. Nobody else works on the clone once its
+// servers are down, and PostgreSQL goes on for a client that is gone.
+func (h *Here) Free(ctx context.Context) (ended int64, err error) {
+	err = h.on(ctx, func(db *pgx.Conn) error { ended, err = freed(ctx, db, leftAfter); return err })
+	return ended, err
+}
+
 // Indexes lists the indexes of the tables that this issue changes.
 func (h *Here) Indexes(ctx context.Context) (all []string, err error) {
 	err = h.on(ctx, func(db *pgx.Conn) error { all, err = indexesOf(ctx, db); return err })

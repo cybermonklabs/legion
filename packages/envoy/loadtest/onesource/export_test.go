@@ -250,6 +250,17 @@ func WhileItGoes(ctx context.Context, n Newer, shop *Shop, direct *Direct, do fu
 	return (&opened{Bench: &Bench{Direct: direct}, shop: shop}).whileItGoes(ctx, n, do)
 }
 
+// Begun starts a load and says how long it took to get ready, or that it did not.
+func Begun(ctx context.Context, s *Station, load Load, pacing Pacing) (Hour, error) {
+	_, _, ready, err := s.begun(ctx, load, "one", "", pacing)
+	return ready, err
+}
+
+// Freed ends what runs for longer than after.
+func Freed(ctx context.Context, db *pgx.Conn, after time.Duration) (int64, error) {
+	return freed(ctx, db, after)
+}
+
 // WriteInTurn makes a write ready as it is beside the load.
 func WriteInTurn(ctx context.Context, shop *Shop, write Write) (Timed, error) {
 	return shop.beside(ctx, write)

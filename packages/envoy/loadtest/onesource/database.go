@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -28,6 +29,20 @@ func onDatabase(ctx context.Context, config *pgx.ConnConfig, do func(*pgx.Conn) 
 	}
 	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
 	return do(db)
+}
+
+const (
+	watchEvery = 5 * time.Second
+	leftAfter  = time.Minute
+	leftBehind = `select count(*) filter (where pg_terminate_backend(pid, 10000)) from pg_stat_activity where datname = current_database() and usename = current_user
+		and backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid() and query_start <= clock_timestamp() - $1::interval`
+)
+
+func freed(ctx context.Context, db *pgx.Conn, after time.Duration) (ended int64, err error) {
+	if err := db.QueryRow(ctx, leftBehind, after).Scan(&ended); err != nil {
+		return 0, Fail("the statements that an earlier try left behind", err)
+	}
+	return ended, nil
 }
 
 func indexesOf(ctx context.Context, db *pgx.Conn) ([]string, error) {

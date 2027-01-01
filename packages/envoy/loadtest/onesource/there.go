@@ -569,7 +569,7 @@ func (t *There) attend(ctx context.Context) error {
 	if _, err := t.inRunner(ctx, nil, `w=$1; shift; `+alive+`; alive "$w/attendant.pid" || { setsid "$@" >"$w/logs/attendant.log" 2>&1 </dev/null & echo $! >"$w/attendant.pid"; }`, append([]string{work}, args...)...); err != nil {
 		return Fail("starting the measuring", err)
 	}
-	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks"), path.Join(work, "attendant.pid")}, Out: t.Out}
+	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks"), path.Join(work, "attendant.pid")}, Out: t.Out, Every: t.lookEvery()}
 	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString(), Picks: t.picks}, nil)
 	return err
 }
@@ -992,6 +992,13 @@ func (t *There) Settle(ctx context.Context) error {
 // Analyze reads the statistics anew.
 func (t *There) Analyze(ctx context.Context, vacuum bool) error {
 	return t.on(ctx, func(db *pgx.Conn) error { return Freshen(ctx, db, vacuum) })
+}
+
+// Free ends each statement that an earlier try left behind. Nobody else works on the clone once its
+// servers are down, and PostgreSQL goes on for a client that is gone.
+func (t *There) Free(ctx context.Context) (ended int64, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { ended, err = freed(ctx, db, leftAfter); return err })
+	return ended, err
 }
 
 // Indexes lists the indexes of the tables that this issue changes.

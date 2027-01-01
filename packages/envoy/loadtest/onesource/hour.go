@@ -199,6 +199,54 @@ func leftOut(err error) error {
 	return err
 }
 
+const longestRunning = `select coalesce(a.query_id::text, ''), extract(epoch from clock_timestamp() - a.query_start)::float8,
+		coalesce((select string_agg(distinct c.relname::text, ' ' order by c.relname::text) from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = a.pid and l.locktype = 'relation' and l.database = (select oid from pg_database where datname = current_database()) and c.relkind in ('r', 'p', 'm')), '')
+	from pg_stat_activity a where a.datname = current_database() and a.backend_type = 'client backend' and a.state = 'active' and a.pid <> pg_backend_pid()
+	order by a.query_start limit 1`
+
+func (s *Station) watched(ctx context.Context) func() []Field {
+	looking, stop := context.WithCancel(ctx)
+	var last []Field
+	var looks sync.WaitGroup
+	looks.Go(func() {
+		for {
+			_ = onDatabase(looking, s.Database, func(db *pgx.Conn) error {
+				var id, tables string
+				var seconds float64
+				if err := db.QueryRow(looking, longestRunning).Scan(&id, &seconds, &tables); err != nil {
+					return err
+				}
+				last = []Field{ID("statement", id), Count("seconds", seconds), Name("tables", Word(tables))}
+				return nil
+			})
+			if pause(looking, watchEvery) != nil {
+				return
+			}
+		}
+	})
+	return func() []Field {
+		stop()
+		looks.Wait()
+		return last
+	}
+}
+
+func (s *Station) begun(ctx context.Context, load Load, name, base string, pacing Pacing) (Window, <-chan error, Hour, error) {
+	began := s.Now()
+	longest := s.watched(ctx)
+	window, cut, err := load.Start(ctx, name, base, pacing.Warm, pacing.Hour)
+	slow := longest()
+	if err != nil {
+		late := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		if late {
+			s.Log.Say("the load was not ready in time, and this statement ran longest", slow...)
+		}
+		return Window{}, nil, Hour{Late: late}, Fail("starting the load", err)
+	}
+	return window, cut, Hour{Readied: max(0, window.From.Add(-pacing.Warm).Sub(began)).Seconds()}, nil
+}
+
 // Hour runs the load on the servers at base and measures each list and each write beside it.
 func (s *Station) Hour(ctx context.Context, build Build, name, base string, load Load, pacing Pacing, journal io.Writer) (_ Hour, err error) {
 	k, err := s.learn(ctx, build)
@@ -234,9 +282,9 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 		return Hour{}, err
 	}
 
-	window, cut, err := load.Start(ctx, name, base, pacing.Warm, pacing.Hour)
+	window, cut, ready, err := s.begun(ctx, load, name, base, pacing)
 	if err != nil {
-		return Hour{}, Fail("starting the load", err)
+		return ready, err
 	}
 	beside := &Beside{
 		Log: s.Log, Database: s.Database, Paces: s.paces(k, client, shop, direct, streams, pacing), Statements: k.statements, Every: true,
@@ -255,7 +303,7 @@ func (s *Station) Hour(ctx context.Context, build Build, name, base string, load
 	hour, err := beside.Run(ctx, window.From, window.To)
 	adding.Wait()
 	err = errors.Join(err, Untaken(ctx, s.Log, db))
-	hour.Build = string(build)
+	hour.Build, hour.Readied = string(build), ready.Readied
 	hour.Requests = k.takes
 	judged, finished := load.Finish(ctx)
 	hour.With(s.Log, judged, s.Family)
