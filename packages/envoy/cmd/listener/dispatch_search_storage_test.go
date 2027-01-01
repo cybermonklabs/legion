@@ -280,9 +280,9 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, session, claim.HolderSessionID)
 			}
-			handover := func(t *testing.T, successor string, frame roleframe.Frame, source bus.StoredMessage) ([]bus.StoredMessage, error) {
+			handover := func(t *testing.T, successor string, source bus.StoredMessage) ([]bus.StoredMessage, error) {
 				t.Helper()
-				err := handOverDirectFrame(ctx, cfg, previous, successor, frame, source)
+				err := handOverDirectFrame(ctx, cfg, previous, successor, checkedStoredFrame(t, source.Subject, source.Data), source)
 				copies, readErr := readStoredFrom(ctx, reader, contracts.LegacyAgentSubject(successor), source.Sequence+1)
 				require.NoError(t, readErr)
 				return copies, err
@@ -293,7 +293,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, state.Controller)
 				require.False(t, state.Pending)
-				copies, err := handover(t, controller, automaticFrame, withoutEpoch)
+				copies, err := handover(t, controller, withoutEpoch)
 				if len(copies) > 0 {
 					t.Fatalf("automatic Search handover stored %d copies on %s, first at sequence %d with data %s; want zero (handover error %v)",
 						len(copies), copies[0].Subject, copies[0].Sequence, copies[0].Data, err)
@@ -309,7 +309,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				require.False(t, state.Controller)
 				require.False(t, state.Pending)
 				require.Greater(t, state.Epoch, previousState.Epoch, "the controller role transfer raised the ordinary successor's epoch")
-				copies, err := handover(t, ordinary, automaticFrame, withoutEpoch)
+				copies, err := handover(t, ordinary, withoutEpoch)
 				require.NoError(t, err)
 				require.Len(t, copies, 1)
 				copied := copies[0]
@@ -337,7 +337,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 			t.Run("deliberate", func(t *testing.T) {
 				manual, frame := send(t, "/api/v1/issues/"+issue+"/messages", model.IntentReasonDirect,
 					map[string]string{"target": "session:" + previous, "delivery": "aside", "body": deliberate}, stored.Sequence+1)
-				copies, err := handover(t, controller, frame, manual)
+				copies, err := handover(t, controller, manual)
 				require.NoError(t, err)
 				require.Len(t, copies, 1)
 				require.Equal(t, contracts.LegacyAgentSubject(controller), copies[0].Subject)
