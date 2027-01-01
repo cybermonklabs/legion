@@ -410,6 +410,7 @@ func TestSnapshotPersonTodoSupersedesAnApprovalTodo(t *testing.T) {
 					Cause: "backlog", By: backlogStopRoot, BySeq: stop.Seq, Actor: actor},
 				Resumed: &report.TaskLifecycleEvent{ID: 1000 + todo.Seq, Seq: todo.Seq, Status: "todo", Labeled: true,
 					By: backlogStopRoot, BySeq: stop.Seq, ClearsSeq: stop.Seq, Actor: actor},
+				Readmission: &report.TaskReadmission{},
 			}
 			if tc.refuseRanges {
 				rig.w.dispatch = &approvalTodoEvents{backlogStopDispatch: rig.client, todoID: 1000 + approvalTodo.Seq}

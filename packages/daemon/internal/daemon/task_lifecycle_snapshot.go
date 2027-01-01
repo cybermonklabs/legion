@@ -55,9 +55,13 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 	events := []*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed}
 	events = slices.DeleteFunc(events, func(event *report.TaskLifecycleEvent) bool { return event == nil })
 	slices.SortFunc(events, func(a, b *report.TaskLifecycleEvent) int { return cmp.Compare(a.Seq, b.Seq) })
+	root := claim.IsTreeRoot(local.Key, local.Tree)
 	var current *dispatch.Issue
 	for _, event := range events {
 		if event.Seq <= local.LastDispatchSeq || event.Seq > through || event.ID == applied {
+			continue
+		}
+		if root && !snapshot.Open && (event.Cause != string(record.StopLabelRemoved) || event.By != snapshot.Issue) {
 			continue
 		}
 		if event == lifecycle.Resumed && event.Seq < lifecycle.Last.Seq && local.StoppedBy == "" {
@@ -81,6 +85,12 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			stop := intake.StopReached{Issue: snapshot.Issue, By: event.By, BySeq: event.BySeq, Seq: event.Seq, Cause: record.StopCause(event.Cause)}
 			if stop.By == "" {
 				stop.By, stop.BySeq = record.HiddenAncestor, event.Seq
+			}
+			if root && !snapshot.Labeled {
+				if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, stop); err != nil {
+					return err
+				}
+				continue
 			}
 			waiting, err := q.takeStopNotice(ctx, event.ID, stop, snapshot.Labeled)
 			if err != nil {
@@ -148,6 +158,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	fact := intake.ObservedIssue(current)
 	fact.Observed, fact.Type, fact.Seq, fact.StatusMoveSeq = false, "issue.updated", event.Seq, event.Seq
 	fact.Status, fact.Parent, fact.HandedOver = event.Status, event.Parent, event.Labeled
+	root := claim.IsTreeRoot(local.Key, local.Tree)
 	if !event.Labeled {
 		fact.Labels = slices.DeleteFunc(slices.Clone(fact.Labels), func(label string) bool {
 			return strings.EqualFold(label, dispatch.LegionLabel)
@@ -179,7 +190,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 	case "label_removed":
 		change.RemovedLabel, fact.LabelSetter = true, event.WriterRole
 	case "":
-		if fact.ControllerStatusMove && claim.IsTreeRoot(local.Key, local.Tree) {
+		if fact.ControllerStatusMove && root {
 			return false, nil
 		}
 		fact.StatusChanged = true
@@ -187,7 +198,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 		change.SessionResume = !change.Resumed && record.SessionStop(change.Actor)
 	}
 	shown := missedEventSnapshot(snapshot, fact)
-	if event.Parent != "" && shown.Parent == nil {
+	if event.Parent != "" && shown.Parent == nil && !root {
 		shown.Parent = &dispatch.WorkflowTaskReference{Issue: event.Parent}
 	}
 	stop := change.Parked || change.RemovedLabel
@@ -201,7 +212,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}
 		if event == snapshot.Lifecycle.Resumed && event.Seq > snapshot.Lifecycle.Last.Seq &&
 			snapshot.Open && snapshot.Labeled && snapshot.Status == "todo" && fact.PersonActor != "" &&
-			local.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) && !local.VerifiedClosedRoot() {
+			local.Parent == nil && root && !local.VerifiedClosedRoot() {
 			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
 		}
 	}
