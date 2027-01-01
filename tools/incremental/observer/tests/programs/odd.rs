@@ -751,13 +751,28 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
     let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
     let held = std::cell::Cell::new(-1);
+    // Of a thread that only spins for longer nobody can say that the kernel is through with its last call, and that is a gap. So it sleeps
+    // then, until the other one wakes it.
+    let both: [std::sync::OnceLock<std::thread::Thread>; 2] = Default::default();
+    let until = |is_so: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !is_so() {
+            if began.elapsed() < std::time::Duration::from_millis(1) {
+                std::hint::spin_loop();
+            } else {
+                std::thread::park_timeout(std::time::Duration::from_millis(20));
+            }
+        }
+    };
+    let counts = |what: &AtomicU64| {
+        what.fetch_add(1, SeqCst);
+        both.iter().filter_map(|one| one.get()).for_each(std::thread::Thread::unpark);
+    };
     // One of them waits once both are there, for no longer than about what the other one takes. To make a file or a directory takes longest.
     let most = if matches!(shape, "lists" | "counts") { 1_000_000 } else { 150_000 };
     let meet = |round: u64, is_first: bool| {
-        came.fetch_add(1, SeqCst);
-        while came.load(SeqCst) < 2 * round + 2 {
-            std::hint::spin_loop();
-        }
+        counts(&came);
+        until(&|| came.load(SeqCst) >= 2 * round + 2);
         let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
         if chance % 2 == u64::from(is_first) {
             let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % most));
@@ -807,12 +822,14 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     };
     let place = |round: u64| move |name: &str| format!("{dir}/{round}/{name}");
     std::thread::scope(|threads| {
-        let (meet, done) = (&meet, &done);
+        let (meet, done, counts, both) = (&meet, &done, &counts, &both);
+        let _ = both[0].set(std::thread::current());
         threads.spawn(move || {
+            let _ = both[1].set(std::thread::current());
             for round in 0..rounds {
                 meet(round, false);
                 other(&place(round)).unwrap();
-                done.fetch_add(1, SeqCst);
+                counts(done);
             }
         });
         for round in 0..rounds {
@@ -824,9 +841,7 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
             }
             meet(round, true);
             first(&at);
-            while done.load(SeqCst) <= round {
-                std::hint::spin_loop();
-            }
+            until(&|| done.load(SeqCst) > round);
             let left = || ["one/f", "two/f", "one/g", "two/g", "b"].map(|name| read(&at(name))).join(" ");
             println!("{}", if matches!(shape, "removes" | "makes" | "moves") { left() } else { saw.take() });
         }

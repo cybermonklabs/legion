@@ -249,11 +249,26 @@ pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
 /// How long anybody waits for a call that the recorder let go on.
 pub const MADE_WITHIN: Duration = Duration::from_secs(5);
 
+/// What is known of a call that the recorder let go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Through {
+    /// The kernel can still be at it.
+    Not,
+    /// Its thread has run for so long since then that the kernel should be through with it. Nobody has seen that.
+    Likely,
+    Surely,
+}
+
+/// A thread that has run for so much longer should be through with a call that makes, takes or opens a file. The kernel says nothing of a
+/// thread that runs. On a busy machine one ran for more than 2 ms in `mkdir` and was still at it, and of the time that is counted for a
+/// thread up to 3 ms at once were not its own.
+const IS_LONG: Duration = Duration::from_millis(50);
+
 /// A call that the recorder let go on, since somebody first asked whether the kernel is through with it.
 pub struct Way {
     call: Call,
     /// How long the thread had run when somebody first asked or last saw it in the call.
-    had: Mutex<Option<Ran>>,
+    had: Mutex<Option<Duration>>,
 }
 
 impl Way {
@@ -261,31 +276,27 @@ impl Way {
         Self { call: *call, had: Mutex::new(has_run(call.tid)) }
     }
 
-    /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
-    /// through once it has run for a while: no call that makes a file takes a processor for so long. But an `open` that waits until another
-    /// process lets go of the file looks for that at each tick of the clock. So the while begins anew when it is seen in the call.
-    pub fn is_over(&self) -> bool {
+    /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor, and an `open` that
+    /// waits until another process lets go of the file looks for that at each tick of the clock. So only the time counts in which the thread
+    /// had a processor, and that begins anew when it is seen in the call.
+    pub fn is_through(&self) -> Through {
         let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
-        let is_in = is_in_call(&self.call);
-        if is_in == Some(true) {
-            *had = has_run(self.call.tid);
+        let (is_in, now) = (is_in_call(&self.call), has_run(self.call.tid));
+        match (is_in, *had, now) {
+            (Some(false), ..) => return Through::Surely,
+            (Some(true), ..) => *had = now,
+            (None, Some(had), Some(now)) if now >= had + IS_LONG => return Through::Likely,
+            // Where the kernel counts it nowhere, only a thread that is seen elsewhere is through.
+            _ => {}
         }
-        // Where the kernel counts it nowhere, only a thread that is seen elsewhere is through.
-        let has_run_on = || match (*had, has_run(self.call.tid)) {
-            // Or it is another thread by now. What came from two places says nothing.
-            (Some(had), Some(now)) if had.is_long == now.is_long => {
-                now.time >= had.time + now.is_long || now.time < had.time
-            }
-            _ => false,
-        };
-        !is_in.unwrap_or_else(|| !has_run_on())
+        if seems_through(self.call.tid) { Through::Likely } else { Through::Not }
     }
 }
 
 /// Waits until the kernel is through with a call that the recorder let go on.
 pub fn until_made(call: &Call) {
     let (way, began) = (Way::of(call), Instant::now());
-    while !way.is_over() && began.elapsed() < MADE_WITHIN {
+    while way.is_through() == Through::Not && began.elapsed() < MADE_WITHIN {
         std::thread::sleep(Duration::from_micros(200));
     }
 }
@@ -302,36 +313,32 @@ fn is_in_call(call: &Call) -> Option<bool> {
     Some(number == call.nr && args.eq(call.args.map(Some)))
 }
 
-/// How long a thread has had a processor until now.
-#[derive(Clone, Copy)]
-struct Ran {
-    time: Duration,
-    /// So much more of it is longer than any call that makes a file takes.
-    is_long: Duration,
-}
-
-/// A kernel without `schedstat` says it in ticks alone. One tick more can be the end of one that had nearly gone by, so there it takes two.
-fn has_run(tid: i32) -> Option<Ran> {
+/// How long a thread has had a processor until now. A kernel without `schedstat` says it in ticks alone. `/proc/<tid>/stat` gives those of all
+/// threads of the process together, so the thread is asked for below `task`.
+fn has_run(tid: i32) -> Option<Duration> {
     if is_counted(tid)
         && let Ok(text) = text_of(format!("/proc/{tid}/schedstat"))
     {
-        let time = text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)?;
-        return Some(Ran { time, is_long: Duration::from_millis(2) });
+        return text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos);
     }
-    let text = text_of(format!("/proc/{tid}/stat")).ok()?;
+    let text = text_of(format!("/proc/{tid}/task/{tid}/stat")).ok()?;
     // In the program, and in the kernel for it.
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(11);
     let ticks = words.next()?.parse::<u64>().ok()? + words.next()?.parse::<u64>().ok()?;
-    let tick = Duration::from_secs(1) / u32::try_from(unsafe { sysconf(_SC_CLK_TCK) }).ok().filter(|all| *all > 0)?;
-    Some(Ran { time: tick * u32::try_from(ticks).ok()?, is_long: 2 * tick })
+    let of_a_second = u32::try_from(unsafe { sysconf(_SC_CLK_TCK) }).ok().filter(|all| *all > 0)?;
+    Some(Duration::from_secs(1) / of_a_second * u32::try_from(ticks).ok()?)
 }
 
 #[cfg(not(test))]
 fn is_counted(_: i32) -> bool {
     true
 }
+#[cfg(not(test))]
+fn seems_through(_: i32) -> bool {
+    false
+}
 #[cfg(test)]
-use tests::is_counted;
+use tests::{is_counted, seems_through};
 
 /// The state of a thread that can be in the middle of a call. `None` where it has ended or is ending, and where it is stopped: then it waits
 /// for the tracer behind its call, or with one that nobody has read yet.
@@ -1405,6 +1412,14 @@ pub(crate) mod tests {
         NOT_COUNTED.load(SeqCst) != tid
     }
 
+    /// The first processes of works whose threads count as such that have run for long.
+    pub static LIKELY_BELOW: std::sync::Mutex<BTreeSet<i32>> = std::sync::Mutex::new(BTreeSet::new());
+
+    pub fn seems_through(tid: i32) -> bool {
+        let all = LIKELY_BELOW.lock().unwrap();
+        !all.is_empty() && parents(tid).iter().any(|(above, _)| all.contains(above))
+    }
+
     /// Somebody can ask of a call long before it goes on. Then its thread gets no processor for a while, since another one has it. Who takes
     /// the call for made looks at what was there before it.
     #[test]
@@ -1440,12 +1455,15 @@ pub(crate) mod tests {
         let (mut met, mut wrong) = (0, 0);
         std::thread::scope(|threads| {
             let _ends = Ends(&is_over, &pipe);
-            threads.spawn(|| {
-                pin();
-                while !is_over.load(SeqCst) {
-                    std::hint::spin_loop();
-                }
-            });
+            // With more of them the other thread waits longer. They are of its process, and what they run is not its own.
+            for _ in 0..4 {
+                threads.spawn(|| {
+                    pin();
+                    while !is_over.load(SeqCst) {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
             for _ in 0..200 {
                 is_made.store(false, SeqCst);
                 let late = threads.spawn(|| {
@@ -1467,10 +1485,10 @@ pub(crate) mod tests {
                 }
                 let way = Way::of(&call);
                 std::thread::sleep(Duration::from_millis(5));
-                wrong += usize::from(way.is_over());
+                wrong += usize::from(way.is_through() != Through::Not);
                 let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
-                std::thread::sleep(Duration::from_millis(5));
-                let is_over = way.is_over();
+                std::thread::sleep(Duration::from_micros(2500));
+                let is_over = way.is_through() != Through::Not;
                 // Only a thread that waits for the processor all the while says something, however long that is.
                 let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
                 if waits {
@@ -1487,6 +1505,55 @@ pub(crate) mod tests {
         std::fs::remove_file(pipe).unwrap();
         assert_eq!(wrong, 0, "a call counted for made that was not made yet, {met} times seen");
         assert!(met > 0, "UNKNOWN: no thread was seen while it waited for the processor");
+    }
+
+    /// The kernel says of one that runs in the middle of a call what it says of one that runs anywhere else.
+    #[test]
+    fn a_thread_that_ran_for_some_time_can_still_be_in_its_call() {
+        let (is_over, (say, said)) = (AtomicBool::new(false), std::sync::mpsc::channel());
+        let (mut early, mut late) = (0, false);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                say.send(crate::guard::gettid()).unwrap();
+                while !is_over.load(SeqCst) {
+                    std::hint::spin_loop();
+                }
+            });
+            let call = Call { tid: said.recv().unwrap(), nr: SYS_mkdir as i32, arch: 0, args: [0; 6] };
+            let (way, had, began) = (Way::of(&call), has_run(call.tid), Instant::now());
+            while !late && began.elapsed() < Duration::from_secs(60) {
+                let through = way.is_through();
+                let ran = has_run(call.tid).zip(had).map(|(now, had)| now - had);
+                // While it sleeps elsewhere, as in `send` at first, it is surely not in this one.
+                early += usize::from(through == Through::Likely && ran < Some(Duration::from_millis(40)));
+                late = through == Through::Likely;
+            }
+            is_over.store(true, SeqCst);
+        });
+        assert_eq!((early, late), (0, true));
+    }
+
+    #[test]
+    fn what_another_thread_of_the_process_runs_counts_for_none_but_that_one() {
+        if !is_alone("what_another_thread_of_the_process_runs_counts_for_none_but_that_one") {
+            return;
+        }
+        let ((say, said), (ends, end)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let sleeps = std::thread::spawn(move || {
+            say.send(crate::guard::gettid()).unwrap();
+            let _ = end.recv();
+        });
+        let (sleeper, me) = (said.recv().unwrap(), crate::guard::gettid());
+        for (tid, is_in_ticks) in [(sleeper, false), (sleeper, true), (me, false), (me, true)] {
+            NOT_COUNTED.store(if is_in_ticks { tid } else { 0 }, SeqCst);
+            let (had, began) = (has_run(tid).unwrap(), Instant::now());
+            let ran = || has_run(tid).unwrap() - had;
+            let mine = has_run(me).unwrap();
+            while has_run(me).unwrap() < mine + 3 * IS_LONG && began.elapsed() < Duration::from_secs(60) {}
+            assert_eq!(ran() >= IS_LONG, tid == me, "{is_in_ticks}: {:?} in {:?}", ran(), began.elapsed());
+        }
+        drop(ends);
+        sleeps.join().unwrap();
     }
 
     #[test]
@@ -1733,7 +1800,14 @@ pub(crate) mod tests {
         let me = std::process::id().cast_signed();
         let orphans = Orphans { first: -1, is_adopted: &|_, _| false, is_others: &|_| false };
         let left = started_below(me, before, &orphans).unwrap();
-        let open = held(&Holders { own: vec![pid], around: Vec::new(), others: Vec::new() });
+        // Until the second thread has got a processor and waits in its call, it can be opening something, so nobody can tell.
+        let began = Instant::now();
+        let open = loop {
+            let open = held(&Holders { own: vec![pid], around: Vec::new(), others: Vec::new() });
+            if open.is_some() || began.elapsed() > Duration::from_secs(60) {
+                break open;
+            }
+        };
         end(pid);
         assert_eq!(is_there, (false, false));
         assert!(left.iter().any(|(one, _)| *one == pid), "{left:?}");

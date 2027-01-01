@@ -20,7 +20,7 @@ use crate::fast::{Map, Set};
 use crate::filter::ARCH_X86_64;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
-use crate::mem::Whose;
+use crate::mem::{Through, Whose};
 use crate::name::{Place, There, Turn};
 use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
@@ -1026,11 +1026,21 @@ impl World {
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
             if places.meets(&own, [changes, one.changes()]).is_some_and(is_file) {
-                if !one.ends() {
-                    is_late(
-                        "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
-                    );
+                let (kind, why) = match one.ends() {
+                    Through::Surely => return true,
+                    Through::Likely => ("moved", "can still have been on its way"),
+                    Through::Not => ("process", "took too long"),
+                };
+                let what = format!(
+                    "an earlier call of the unit that meets this one here {why}, so nobody knows which one came first"
+                );
+                let mut state = self.state();
+                // The record of either one can be wrong then.
+                if let Some(other) = one.known_span().filter(|other| *other != target) {
+                    state.spans.gap(other, kind, path, what.clone());
                 }
+                state.spans.gap(target, kind, path, what);
+                state.late.insert(target);
                 return true;
             }
         }
@@ -2340,6 +2350,8 @@ impl World {
         tests::comes_before_it_counts(call, &texts);
         order::is_read();
         crate::span::stops(None);
+        #[cfg(test)]
+        tests::comes_before_it_goes(call, &texts);
         #[cfg(test)]
         tests::comes_between(call, &texts);
     }
@@ -4864,23 +4876,147 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// What happens right after the recorder has made its looks for a call and before that call counts as read: by the parent of the process
-    /// that makes it, its number and a path that it names.
-    type Before = (i32, &'static [c_long], &'static str, Box<dyn FnOnce() + Send>);
-    static BEFORE: Mutex<Vec<Before>> = Mutex::new(Vec::new());
+    /// What happens at one call of a work: a process above the one that makes it, the call's number, and a path that it names.
+    type Happens = (i32, &'static [c_long], &'static str, Box<dyn FnOnce() + Send>);
+    /// Right after the recorder has made its looks for the call, and before that call counts as read.
+    static BEFORE: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
+    /// Once it counts as read, and before the kernel makes it.
+    static BEFORE_IT_GOES: Mutex<Vec<Happens>> = Mutex::new(Vec::new());
 
-    pub fn comes_before_it_counts(call: &Call, texts: &[(u64, Vec<u8>)]) {
-        let mut all = BEFORE.lock().unwrap();
-        let is_it = |(of, numbers, path, _): &Before| {
+    fn happens(all: &Mutex<Vec<Happens>>, call: &Call, texts: &[(u64, Vec<u8>)]) {
+        let mut all = all.lock().unwrap();
+        let is_it = |(of, numbers, path, _): &Happens| {
             numbers.contains(&call.nr.into())
                 && texts.iter().any(|(_, text)| text == path.as_bytes())
-                && mem::status(call.tid, "PPid") == Some(*of)
+                && mem::parents(call.tid).iter().any(|(above, _)| above == of)
         };
         if let Some(at) = all.iter().position(is_it) {
             let (.., does) = all.remove(at);
             drop(all);
             does();
         }
+    }
+
+    pub fn comes_before_it_counts(call: &Call, texts: &[(u64, Vec<u8>)]) {
+        happens(&BEFORE, call, texts);
+    }
+
+    pub fn comes_before_it_goes(call: &Call, texts: &[(u64, Vec<u8>)]) {
+        happens(&BEFORE_IT_GOES, call, texts);
+    }
+
+    /// Two processes of one unit with a call each, and both calls come to one name.
+    struct Meeting {
+        /// What the first one runs, its call, and the path that the call names.
+        first: (&'static str, &'static [c_long], &'static str),
+        second: (&'static str, &'static [c_long], &'static str),
+        /// What the two say where the calls are made in this order.
+        says: &'static str,
+    }
+
+    const OPENS: &[c_long] = &[SYS_open, SYS_openat];
+    const ASKS: &[c_long] = &[SYS_open, SYS_openat, SYS_stat, SYS_newfstatat, SYS_statx, SYS_faccessat2];
+    /// Without those by which the other one makes the file.
+    const LOOKS: &[c_long] = &[SYS_stat, SYS_newfstatat, SYS_statx, SYS_access, SYS_faccessat, SYS_faccessat2];
+    const MOVES: &[c_long] = &[SYS_rename, SYS_renameat, SYS_renameat2];
+    const TAKES: &[c_long] = &[SYS_unlink, SYS_unlinkat];
+    const MAKES: &[c_long] = &[SYS_mkdir, SYS_mkdirat];
+    const LINKS: &[c_long] = &[SYS_symlink, SYS_symlinkat];
+
+    const MEETINGS: [Meeting; 10] = [
+        Meeting { first: ("cat l/f", OPENS, "l/f"), second: ("mv -T new l", MOVES, "new"), says: "1" },
+        Meeting { first: ("cat f", OPENS, "f"), second: ("mv g f", MOVES, "g"), says: "a" },
+        Meeting { first: ("cat f", OPENS, "f"), second: ("unlink f", TAKES, "f"), says: "a" },
+        Meeting { first: ("unlink f", TAKES, "f"), second: ("cat f", ASKS, "f"), says: "" },
+        Meeting { first: ("unlink l", TAKES, "l"), second: ("cat l/f", ASKS, "l/f"), says: "" },
+        Meeting { first: ("unlink one/f", TAKES, "one/f"), second: ("ls one", ASKS, "one"), says: "" },
+        Meeting { first: ("mkdir d", MAKES, "d"), second: ("test -d d && echo it is", ASKS, "d"), says: "it is" },
+        Meeting { first: ("touch n", OPENS, "n"), second: ("test -e n && echo it is", LOOKS, "n"), says: "it is" },
+        Meeting { first: ("mv -T new l", MOVES, "new"), second: ("cat l/f", ASKS, "l/f"), says: "2" },
+        Meeting { first: ("ln -s two k", LINKS, "two"), second: ("cat k/f", ASKS, "k/f"), says: "2" },
+    ];
+
+    /// Lets the second process of a meeting begin, and asks how far it is.
+    struct Second {
+        world: Arc<World>,
+        root: PathBuf,
+        call: (&'static [c_long], &'static str),
+        starts: std::fs::File,
+    }
+
+    fn within(millis: u64, is_so: &dyn Fn() -> bool) -> bool {
+        let began = std::time::Instant::now();
+        // What was so once counts. A call that was seen here can have made way for the next one a moment later.
+        while !is_so() {
+            if began.elapsed() >= std::time::Duration::from_millis(millis) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        true
+    }
+
+    impl Second {
+        fn begins(&mut self) {
+            self.starts.write_all(b"\n").unwrap();
+        }
+
+        /// It has made all its calls.
+        fn went(&self) -> bool {
+            self.root.join("went").exists()
+        }
+
+        fn is_heard(&self) -> bool {
+            self.world.order.reads_one(self.call.0, self.call.1).is_some() || self.went()
+        }
+
+        /// The recorder has looked for it and does not keep it back.
+        fn goes_on(&self) -> bool {
+            self.world.order.reads_one(self.call.0, self.call.1) == Some(true) || self.went()
+        }
+    }
+
+    /// Runs the two processes of a meeting as one unit, and gives what is wrong with what they got, with the gaps of the record. `at` is told
+    /// of the work before the first call comes.
+    fn meets(meeting: &Meeting, name: &str, at: impl FnOnce(i32, Second)) -> (Option<String>, Vec<String>) {
+        let Meeting { first: (first, ..), second: (second, second_nrs, second_path), says } = *meeting;
+        let root = std::env::temp_dir().join(format!("observer-heard-{}-{name}", std::process::id()));
+        for (name, what) in [("one/f", "1"), ("two/f", "2"), ("f", "a"), ("g", "b")] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), what).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        for (name, to) in [("l", "one"), ("new", "two")] {
+            std::os::unix::fs::symlink(to, root.join(name)).unwrap();
+        }
+        let of = |name: &str| {
+            let path = root.join(name).into_os_string().into_encoded_bytes();
+            answer::file(&path, &answer::stat(&path, true))
+        };
+        let contents = [("1", of("one/f")), ("2", of("two/f")), ("a", of("f")), ("b", of("g"))];
+        let variables = vec!["PATH".to_owned()];
+        let settings = Settings { root: root.clone(), way: Way::Notify, variables, ..Settings::default() };
+        let line = format!(
+            "read x; exec 3<&0; {{ read x; {second}; : > went; }} <&3 >> said 2> /dev/null & {first} >> said; : > made; wait"
+        );
+        let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
+        let mut watched =
+            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
+        let (starts, _from) = watched.pipes().unwrap();
+        let (world, mut goes_on) = (watched.world.clone(), starts.try_clone().unwrap());
+        at(watched.pid(), Second { world, root: root.clone(), call: (second_nrs, second_path), starts });
+        // Only now: on a busy machine the first call else comes before somebody waits for it.
+        goes_on.write_all(b"\n").unwrap();
+        watched.wait().unwrap();
+        let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
+        let seen = watched.whole(&[]);
+        let facts = || seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
+        let has = |content: &Got| facts().any(|(ask, got)| matches!(ask, Ask::File(_)) && got == content);
+        let not_named = contents.iter().any(|(text, content)| said.contains(text) && !has(content));
+        std::fs::remove_dir_all(&root).unwrap();
+        let named = if not_named { ", and its record does not name what it read" } else { "" };
+        let wrong = (said != says || not_named).then(|| format!("it got {said:?} and not {says:?}{named}"));
+        (wrong, seen.gaps)
     }
 
     /// Two processes of one unit make a call each, and both come to one name. The recorder hears the second call while it is at the first one,
@@ -4895,86 +5031,108 @@ mod tests {
             return;
         }
         let _alone = looks::tests::alone();
-        const OPENS: &[c_long] = &[SYS_open, SYS_openat];
-        const ASKS: &[c_long] = &[SYS_open, SYS_openat, SYS_stat, SYS_newfstatat, SYS_statx, SYS_faccessat2];
-        const MOVES: &[c_long] = &[SYS_rename, SYS_renameat, SYS_renameat2];
-        const TAKES: &[c_long] = &[SYS_unlink, SYS_unlinkat];
-        const MAKES: &[c_long] = &[SYS_mkdir, SYS_mkdirat];
-        // The first one with its call, the second one with its call, and what they say.
-        let cases = [
-            ("cat l/f", OPENS, "l/f", "mv -T new l", MOVES, "new", "1"),
-            ("cat f", OPENS, "f", "mv g f", MOVES, "g", "a"),
-            ("cat f", OPENS, "f", "unlink f", TAKES, "f", "a"),
-            ("unlink f", TAKES, "f", "cat f", ASKS, "f", ""),
-            ("unlink l", TAKES, "l", "cat l/f", ASKS, "l/f", ""),
-            ("unlink one/f", TAKES, "one/f", "ls one", ASKS, "one", ""),
-            ("mkdir d", MAKES, "d", "test -d d && echo it is", ASKS, "d", "it is"),
-            ("touch n", OPENS, "n", "test -e n && echo it is", ASKS, "n", "it is"),
-        ];
-        let mut wrong = Vec::new();
-        for (n, (first, first_nrs, first_path, second, second_nrs, second_path, says)) in cases.into_iter().enumerate()
+        let mut all = Vec::new();
+        // While a call that names two paths is read, every other one waits that comes to a path, so the second one is not even heard.
+        for (n, meeting) in
+            MEETINGS.iter().enumerate().filter(|(_, meeting)| ![MOVES, LINKS].contains(&meeting.first.1))
         {
-            let root = std::env::temp_dir().join(format!("observer-heard-{}-{n}", std::process::id()));
-            for (name, what) in [("one/f", "1"), ("two/f", "2"), ("f", "a"), ("g", "b")] {
-                std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
-                std::fs::write(root.join(name), what).unwrap();
-            }
-            let root = root.canonicalize().unwrap();
-            for (name, to) in [("l", "one"), ("new", "two")] {
-                std::os::unix::fs::symlink(to, root.join(name)).unwrap();
-            }
-            let of = |name: &str| {
-                let path = root.join(name).into_os_string().into_encoded_bytes();
-                answer::file(&path, &answer::stat(&path, true))
-            };
-            let contents = [("1", of("one/f")), ("2", of("two/f")), ("a", of("f")), ("b", of("g"))];
-            let variables = vec!["PATH".to_owned()];
-            let settings = Settings { root: root.clone(), way: Way::Notify, variables, ..Settings::default() };
-            let line = format!(
-                "exec 3<&0; {{ read x; {second}; : > went; }} <&3 >> said 2> /dev/null & {first} >> said; wait"
-            );
-            let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
-            let mut watched =
-                crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, true).unwrap();
-            let (mut to, _from) = watched.pipes().unwrap();
-            let (world, is_seen) = (watched.world.clone(), Arc::new(AtomicBool::new(false)));
-            let (seen, went) = (is_seen.clone(), root.join("went"));
-            let meanwhile = move || {
-                let _aside = crate::notify::stands_aside();
-                to.write_all(b"\n").unwrap();
-                let within = |millis: u64, is_so: &dyn Fn() -> bool| {
-                    let began = std::time::Instant::now();
-                    while !is_so() && began.elapsed() < std::time::Duration::from_millis(millis) {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
+            let (_, nrs, path) = meeting.first;
+            let is_heard = Arc::new(AtomicBool::new(false));
+            let heard = is_heard.clone();
+            let (wrong, gaps) = meets(meeting, &n.to_string(), |pid, mut second| {
+                let meanwhile = move || {
+                    let _aside = crate::notify::stands_aside();
+                    second.begins();
+                    heard.store(within(4000, &|| second.is_heard()), SeqCst);
+                    // It is to wait. If it goes on, it makes all its calls before the first one.
+                    if within(300, &|| second.goes_on()) {
+                        within(4000, &|| second.went());
                     }
-                    is_so()
                 };
-                let is_heard = || world.order.reads_one(second_nrs, second_path).is_some() || went.exists();
-                let goes_on = || world.order.reads_one(second_nrs, second_path) == Some(true) || went.exists();
-                seen.store(within(4000, &is_heard), SeqCst);
-                // It is to wait. If it goes on, it makes all its calls before the first one.
-                if within(300, &goes_on) {
-                    within(4000, &|| went.exists());
-                }
-            };
-            BEFORE.lock().unwrap().push((watched.pid(), first_nrs, first_path, Box::new(meanwhile)));
-            watched.wait().unwrap();
-            assert!(
-                is_seen.load(SeqCst),
-                "{first}, then {second}: the second one was not heard, so this shows nothing"
-            );
-            let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
-            let seen = watched.whole(&[]);
-            let facts = || seen.asked.iter().chain(seen.shared.iter().flat_map(|(_, facts)| facts));
-            let has = |content: &Got| facts().any(|(ask, got)| matches!(ask, Ask::File(_)) && got == content);
-            let not_named = contents.iter().any(|(text, content)| said.contains(text) && !has(content));
-            if said != says || not_named || !seen.gaps.is_empty() {
-                let named = if not_named { ", and its record does not name what it read" } else { "" };
-                wrong.push(format!("{first}, then {second}: it got {said:?} and not {says:?}{named} {:?}", seen.gaps));
+                BEFORE.lock().unwrap().push((pid, nrs, path, Box::new(meanwhile)));
+            });
+            let what = format!("{}, then {}", meeting.first.0, meeting.second.0);
+            assert!(is_heard.load(SeqCst), "{what}: the second one was not heard, so this shows nothing");
+            if wrong.is_some() || !gaps.is_empty() {
+                all.push(format!("{what}: {} {gaps:?}", wrong.unwrap_or_default()));
             }
-            std::fs::remove_dir_all(&root).unwrap();
         }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(all.is_empty(), "{}", all.join("\n"));
+    }
+
+    /// The same where the thread of the first call has run for so long that the kernel should be through with it, and is not. Then the second
+    /// call goes on. The kernel makes it before the first one, or the first one comes between the recorder's look for the second one and that.
+    /// In some of these cases nothing else in the record says that it is wrong.
+    #[test]
+    fn a_call_that_meets_one_that_nobody_saw_made_is_a_gap() {
+        if !crate::notify::works() {
+            return;
+        }
+        let _alone = looks::tests::alone();
+        let mut all = Vec::new();
+        for (n, meeting) in MEETINGS.iter().enumerate() {
+            for comes_first in [true, false] {
+                let (_, nrs, path) = meeting.first;
+                let is_met = Arc::new(AtomicBool::new(false));
+                let met = is_met.clone();
+                let (wrong, gaps) = meets(meeting, &format!("{n}-{comes_first}"), |pid, mut second| {
+                    mem::tests::LIKELY_BELOW.lock().unwrap().insert(pid);
+                    let (call, root) = (second.call, second.root.clone());
+                    let first_goes = move || {
+                        let _aside = crate::notify::stands_aside();
+                        second.begins();
+                        met.store(within(4000, &|| second.goes_on()), SeqCst);
+                        if comes_first {
+                            within(4000, &|| second.went());
+                        }
+                    };
+                    BEFORE_IT_GOES.lock().unwrap().push((pid, nrs, path, Box::new(first_goes)));
+                    if !comes_first {
+                        let second_goes = move || {
+                            let _aside = crate::notify::stands_aside();
+                            within(4000, &|| root.join("made").exists());
+                        };
+                        BEFORE_IT_GOES.lock().unwrap().push((pid, call.0, call.1, Box::new(second_goes)));
+                    }
+                });
+                let what = format!("{}, then {}", meeting.first.0, meeting.second.0);
+                let order =
+                    if comes_first { "the second one is made first" } else { "the first one is made in between" };
+                assert!(is_met.load(SeqCst), "{what}, and {order}: the second one waited, so this shows nothing");
+                if !gaps.iter().any(|gap| gap.contains("can still have been on its way")) {
+                    let wrong = wrong.unwrap_or_else(|| "it got what it was to get".to_owned());
+                    all.push(format!("{what}, and {order}: {wrong} {gaps:?}"));
+                }
+            }
+        }
+        mem::tests::LIKELY_BELOW.lock().unwrap().clear();
+        assert!(all.is_empty(), "{}", all.join("\n"));
+    }
+
+    /// A process that is gone or sleeps elsewhere is through with its last call, however short ago that was.
+    #[test]
+    fn a_unit_that_turns_its_links_in_turn_has_no_gap() {
+        let _alone = looks::tests::alone();
+        let root = std::env::temp_dir().join(format!("observer-in-turn-{}", std::process::id()));
+        for (name, what) in [("one/f", "1\n"), ("two/f", "2\n")] {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), what).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let line = "ln -s one l; cat l/f; ln -s two new; mv -T new l; cat l/f; ln -sfn one l; \
+                    { read x < l/f; echo $x; sleep 0.3; } & while ! test -s said; do sleep 0.01; done; sleep 0.1; \
+                    ln -s two new; mv -T new l; cat l/f; rm l; wait";
+        let variables = vec!["PATH".to_owned()];
+        let settings = Settings { root: root.clone(), variables, ..Settings::default() };
+        let env = [("PATH".to_owned(), "/usr/bin:/bin".into())];
+        let line = format!("{{ {line}; }} >> said");
+        let mut watched =
+            crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &env, &settings, false).unwrap();
+        watched.wait().unwrap();
+        let said = std::fs::read_to_string(root.join("said")).unwrap().replace('\n', "");
+        let gaps = watched.whole(&[]).gaps;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((&said[..], gaps), ("1212", Vec::new()));
     }
 
     /// What a stranger does right after the recorder has read a call and before the kernel makes it: by the parent of the process that
