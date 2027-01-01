@@ -30,6 +30,10 @@ const (
 	searchKeywordListAnswered   = "answered_kinds"
 	searchKeywordListPathPrefix = "one-"
 	searchKeywordListReadOrder  = "order by list, first, second, written_at desc, id, kind"
+
+	searchKeywordListFirstBatch      = `set local pg_textsearch.default_limit = 16000`
+	searchKeywordListLargeFirstBatch = `set local pg_textsearch.default_limit = 100000`
+	searchKeywordListFirstBatchReset = `set local pg_textsearch.default_limit to default`
 )
 
 type searchKeywordListDepths struct {
@@ -625,6 +629,18 @@ func (p SearchParameters) readPathName(path searchBM25Path) string {
 		return searchKeywordListPathPrefix + path.String()
 	}
 	return path.String()
+}
+
+func (p SearchParameters) keywordListFirstBatch() string {
+	switch withoutComments := p.Kinds.candidateKinds()&(1<<searchCommentKind) != 0; {
+	case p.lists != searchOneKeywordList:
+		return ""
+	case p.filtered() && withoutComments:
+		return searchKeywordListLargeFirstBatch
+	case p.filtered() || withoutComments:
+		return searchKeywordListFirstBatch
+	}
+	return ""
 }
 
 func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
