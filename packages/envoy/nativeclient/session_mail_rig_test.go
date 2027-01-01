@@ -36,6 +36,7 @@ type mailRequest struct {
 	mail      native.SessionMailRequest
 	receipt   native.SessionReceiptRequest
 	refuse    native.SessionRefuseRequest
+	one       native.SessionReadOneRequest
 	beat      native.HeartbeatRequest
 	id        string
 }
@@ -103,6 +104,7 @@ type readService struct {
 	again     *stretchGivenAgain
 	sees      []string
 	hides     bool
+	events    map[uint64]native.SessionReadOneResult
 }
 
 type stretchGivenAgain struct{ givenAt, next, to uint64 }
@@ -208,6 +210,9 @@ func (s *readService) read(verb string, body []byte) mailRequest {
 	case native.SessionCallVerbRefuse:
 		q.refuse, err = native.DecodeSessionRefuseRequest(body)
 		q.id = q.refuse.RequestID
+	case native.SessionCallVerbRead:
+		q.one, err = native.DecodeSessionReadOneRequest(body)
+		q.id = q.one.RequestID
 	default:
 		err = errors.New("no such call")
 	}
@@ -256,6 +261,8 @@ func refuses(code string, wait time.Duration) func(q mailRequest) []byte {
 			return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: q.id, Refusal: r}))
 		case native.SessionCallVerbRefuse:
 			return must(native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{RequestID: q.id, Refusal: r}))
+		case native.SessionCallVerbRead:
+			return must(native.EncodeSessionReadOneAnswer(native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: q.id, Refusal: r}))
 		}
 		if code != native.SessionCallRefusalUnavailable {
 			return must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{RequestID: q.id, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest}}))
@@ -279,7 +286,11 @@ func beatAnswer(q mailRequest, mail native.HeartbeatMail) []byte {
 }
 
 func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
-	if named := cmp.Or(q.mail.MailboxID, q.receipt.MailboxID, q.refuse.MailboxID); named != "" && named != s.store {
+	named := cmp.Or(q.mail.MailboxID, q.receipt.MailboxID, q.refuse.MailboxID)
+	if at := q.one.Copy; at != nil {
+		named = at.MailboxID
+	}
+	if named != "" && named != s.store {
 		return names(q, s.store)
 	}
 	s.sees = rights.Projects
@@ -317,6 +328,12 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: q.id, Result: &native.SessionPlaces{
 			MailboxID: s.store, LogID: s.log, Places: places,
 		}}))
+	case native.SessionCallVerbRead:
+		event, isOurs := s.events[q.one.LogSeq]
+		if !isOurs {
+			event.Status = native.SessionReadOneStatusNotForYou
+		}
+		return must(native.EncodeSessionReadOneAnswer(native.SessionCallAnswer[native.SessionReadOneResult]{RequestID: q.id, Result: &event}))
 	case native.SessionCallVerbRefuse:
 		for _, p := range s.parcels {
 			p.refused = p.refused || p.copy.Seq == q.refuse.Seq

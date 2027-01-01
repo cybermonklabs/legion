@@ -74,7 +74,7 @@ func itemOf(i *boxItem) *SessionItem {
 		}}
 	}
 	envelope, _ := listenerwire.DecodeEnvelope([]byte(i.copy.Body))
-	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope, GivenAt: i.givenAt}}
+	return &SessionItem{Message: &SessionMessage{Mail: *i.copy, Envelope: envelope, GivenAt: i.givenAt, CIEvent: i.event}}
 }
 
 func (m *ownMail) givesItem(g boxGive, item Item, isMail bool) {

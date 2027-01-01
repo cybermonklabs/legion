@@ -12,6 +12,7 @@ go_library(
     name = "nativeclient",
     srcs = [
         "call.go",
+        "cievents.go",
         "connection.go",
         "coverage.go",
         "delivery.go",
@@ -202,6 +203,7 @@ go_test(
         "searches_test.go",
         "service_test.go",
         "session_mail_cases_test.go",
+        "session_mail_ci_test.go",
         "session_mail_ending_test.go",
         "session_mail_gaps_test.go",
         "session_mail_given_again_test.go",

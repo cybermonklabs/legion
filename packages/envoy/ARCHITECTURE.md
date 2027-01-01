@@ -4154,6 +4154,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message that left the memory unfinished, as at a lost connection, goes on holding its stretch until the page of a later read brings it again or names a higher copy without it.
   The flag of a heartbeat starts a read only where nothing of it is known, and each answered receipt starts the next one: a flag alone would bring a read at every heartbeat while the host works.
 
+- A mailbox holds only a reference to a CI event, and a session of `nativeclient` fetches the text once the reference is the next message for the host (`cievents.go`).
+  So its order, its place and its receipt are those of each other message, and nothing of a CI event passes the mail before it or is passed by the mail behind it.
+  The lookup names the copy that holds the reference, since the event is owed also after the agent has ended the follow.
+  The store of the events must not hold up the other mail: after 30 seconds without an answer an event goes without its text, and from then on one lookup a minute may hold the mail for 5 seconds.
+  Only a definite answer ends that, and no new connection does, or a connection that breaks again and again would begin the 30 seconds anew.
+  An answer that names the lookup and cannot be read is a definite one, since a single event that no release can read would else look like a store that is silent.
+  An event that is not for the session is finished without a word, and no receipt names it as handled: a later session compares its conversation with the last message that the host was given.
+
 - Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
   The service knows only what receipts say, so without these ids the new session would show such a message once more.
   The new session counts them as finished and not as handled by itself: a later session of the same agent would else compare its conversation with a message that this one was never shown.

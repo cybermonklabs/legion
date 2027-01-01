@@ -32,6 +32,7 @@ type boxItem struct {
 	recordOnly bool
 	store      string
 	givenAt    uint64
+	event      *CIEvent
 }
 
 type boxCall struct {
@@ -67,6 +68,7 @@ const (
 	aRead callKind = iota
 	aReceipt
 	aRefusal
+	aLookup
 )
 
 type callTo struct {
@@ -107,6 +109,7 @@ type boxDue struct {
 	mail     *native.SessionMailRequest
 	receipt  *native.SessionReceiptRequest
 	refusals []native.SessionRefuseRequest
+	lookup   *native.SessionReadOneRequest
 	unsafe   bool
 }
 
@@ -181,6 +184,9 @@ type inbox struct {
 	links   uint64
 	kept    []*boxItem
 	regiven *givenMail
+
+	lookup ciLookup
+	asks   *native.SessionReadOneRequest
 
 	full        fullRecord
 	wantsRoom   bool
@@ -271,6 +277,10 @@ func (b *inbox) restart(now time.Time, sameConnection bool) {
 	for _, i := range b.items {
 		i.old = true
 	}
+	if !sameConnection {
+		b.lookup.connected(now)
+		b.lookup.tries, b.asks = nil, nil
+	}
 	for _, c := range []*boxCall{&b.read, &b.receipt} {
 		switch {
 		case !sameConnection:
@@ -360,7 +370,7 @@ func (b *inbox) put(c native.SessionMailCopy, page bool, now time.Time) {
 	if b.isOwnRemoval(c) {
 		return
 	}
-	item := &boxItem{key: c.MessageID, copy: &c, page: page}
+	item := &boxItem{key: c.MessageID, copy: &c, page: page, event: eventOf(c)}
 	if !b.refusesUnasked(item, now) {
 		b.items = append(b.items, item)
 	}
@@ -488,6 +498,7 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 		if due.gives = b.giveNext(now); len(due.gives) == 0 {
 			due.gives = b.givesAgain(now)
 		}
+		due.lookup, b.asks = b.asks, nil
 	}
 	if b.readDue(now) {
 		due.mail = b.nextRead(now)
@@ -667,6 +678,12 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 			b.items = slices.Delete(b.items, at, at+1)
 			continue
 		}
+		if i.fault == nil && i.event.lacksText() {
+			if b.asksForText(i.key, *i.copy, now) {
+				return nil
+			}
+			i.event = i.event.without(CIEventUnavailable)
+		}
 		delete(b.pauses, i.key)
 		i.state, i.store, i.link = open, b.store, b.links
 		b.countsCopy(i)
@@ -691,6 +708,12 @@ func (b *inbox) givesAgain(now time.Time) []boxGive {
 			b.finished = true
 			continue
 		}
+		if i.event.lacksText() {
+			if b.asksForText(i.key, i.copy.SessionMailCopy, now) {
+				return nil
+			}
+			i.event = i.event.without(CIEventUnavailable)
+		}
 		b.given++
 		i.state, i.isOld, i.given = open, false, b.given
 		b.handing, b.handingIn = b.givenItem(i), b.run
@@ -700,7 +723,7 @@ func (b *inbox) givesAgain(now time.Time) []boxGive {
 }
 
 func (b *inbox) givenItem(i *givenItem) *boxItem {
-	return &boxItem{key: i.key, copy: &i.copy.SessionMailCopy, state: open, given: i.given, store: b.store, givenAt: i.copy.GivenAt}
+	return &boxItem{key: i.key, copy: &i.copy.SessionMailCopy, state: open, given: i.given, store: b.store, givenAt: i.copy.GivenAt, event: i.event}
 }
 
 func (b *inbox) itemAt(key string) *boxItem {
@@ -901,7 +924,7 @@ func (b *inbox) keepsPage(p native.SessionMailPage) {
 		if isKept || len(b.kept) >= native.SessionMailPageMaxCopies || c.Kind == native.SessionMailCopyKindProjectRemoved || b.boxOf(c.Session) == nil || !b.isNew(c.MessageID, b.isHeld) {
 			continue
 		}
-		b.kept = append(b.kept, &boxItem{key: c.MessageID, copy: &c, state: waiting, page: true, link: b.links, store: b.store})
+		b.kept = append(b.kept, &boxItem{key: c.MessageID, copy: &c, state: waiting, page: true, link: b.links, store: b.store, event: eventOf(c)})
 	}
 }
 
@@ -1237,6 +1260,7 @@ func (b *inbox) freed(now time.Time) {
 	}
 	release(&b.read)
 	release(&b.receipt)
+	release(&b.lookup.boxCall)
 	for _, r := range b.refusals {
 		release(&r.boxCall)
 	}
@@ -1303,6 +1327,11 @@ func (b *inbox) wake(now time.Time) (at time.Time) {
 		}
 	}
 	soon(b.until)
+	if b.isAsked(b.lookup.key) {
+		soon(b.lookup.silenceIsOver)
+		soon(b.lookup.at)
+		soon(b.lookup.until)
+	}
 	if b.online {
 		soon(b.read.at)
 		soon(b.receipt.at)

@@ -30,6 +30,7 @@ type givenItem struct {
 	isOld  bool
 	given  uint64
 	until  time.Time
+	event  *CIEvent
 }
 
 type givenMail struct {
@@ -85,9 +86,9 @@ func (g *givenMail) takes(call uint64, page []native.SessionGivenCopy) {
 		case i != nil && !i.isGone:
 			i.isOld = false
 		case i != nil:
-			*i = givenItem{key: key, copy: c}
+			*i = givenItem{key: key, copy: c, event: eventOf(c.SessionMailCopy)}
 		case !isDone:
-			g.items = append(g.items, &givenItem{key: key, copy: c})
+			g.items = append(g.items, &givenItem{key: key, copy: c, event: eventOf(c.SessionMailCopy)})
 		}
 		brought[name] = append(brought[name], stretchCopy{c.Seq, key})
 	}

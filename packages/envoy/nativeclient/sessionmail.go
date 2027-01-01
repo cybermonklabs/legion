@@ -199,11 +199,33 @@ type SessionItem struct {
 // GivenAt is zero but for a message that an operator gives again, or that a server brought late. The host shows such a
 // message although it knows the id, once for each GivenAt, so its record keeps the two together. It stands in no order
 // with the other mail, a NotNow for it puts off nothing else, and a Never ends it without a word to its sender.
+//
+// CIEvent is nil but for a CI event whose text cannot be had. The mailbox holds only a reference to such an event, and
+// the session fetches the text before it gives the message. Without it the message comes all the same, and Mail and
+// Envelope are then those of the reference. A host that has shown the event so knows it by its id, like any message.
 type SessionMessage struct {
 	Mail     native.SessionMailCopy
 	Envelope listenerwire.Envelope
 	GivenAt  uint64
+	CIEvent  *CIEvent
 }
+
+// CIEvent is what a CI event is, and why its text cannot be had.
+type CIEvent struct {
+	native.CIReference
+	Reason CIEventReason
+}
+
+// CIEventReason is why the text of a CI event cannot be had.
+type CIEventReason string
+
+// The reasons. CIEventUnavailable says that the store of the events did not answer in time, CIEventEnded that it has
+// the text no more, and CIEventTooLarge that the text does not fit into an answer.
+const (
+	CIEventUnavailable CIEventReason = "unavailable"
+	CIEventEnded       CIEventReason = "ended"
+	CIEventTooLarge    CIEventReason = "too_large"
+)
 
 // UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
 // the number that the text names, 0 if it names none.

@@ -257,6 +257,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 		some = true
 		m.refuses(r)
 	}
+	if due.box.lookup != nil {
+		some = true
+		m.looksUp(*due.box.lookup)
+	}
 	for _, g := range due.box.gives {
 		some = true
 		m.gives(g, now)
@@ -441,6 +445,31 @@ func (m *ownMail) refuses(r native.SessionRefuseRequest) {
 			m.watched.moves(key)
 		}
 	}))
+}
+
+func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
+	b := m.core.box
+	number := b.lookup.number
+	r.RequestID = newRequestID()
+	body, err := native.EncodeSessionReadOneRequest(r)
+	body, err = m.paced(native.SessionCallVerbRead, body, err)
+	key := fmt.Sprint(native.SessionCallVerbRead, " ", number)
+	m.goes(key, calls(m, native.SessionCallVerbRead, r.RequestID, false, body, err, decodeLookup, func(a *native.SessionCallAnswer[native.SessionReadOneResult]) {
+		delete(m.calls, key)
+		if a == nil {
+			return
+		}
+		b.lookedUp(number, a, m.now())
+		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
+	}))
+}
+
+func decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
+	a, err := native.DecodeSessionReadOneAnswer(raw)
+	if err != nil && a.RequestID != "" {
+		a.Result, err = &native.SessionReadOneResult{Status: native.SessionReadOneStatusEnded}, nil
+	}
+	return a, err
 }
 
 func isAnswer(refusal *native.SessionCallRefusal, named string) bool {
