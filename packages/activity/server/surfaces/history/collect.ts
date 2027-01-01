@@ -3,7 +3,8 @@
  * tree, and keeps each answer in a cache directory: an issue's event log is read again only from
  * its last cached event, and a merged pull request is never read again.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -103,6 +104,12 @@ export type ReadOptions = {
 
 const pageSize = 200;
 
+/**
+ * A read failure whose words name no record: the deadline, the unset commands or a cache directory
+ * Activity refuses. The route's answer says them; any other failure's words stay in the service log.
+ */
+export class PlainReadError extends Error {}
+
 async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as T;
@@ -111,10 +118,35 @@ async function readJson<T>(path: string): Promise<T | null> {
   }
 }
 
+/**
+ * Writes `value` to a temporary file of its own, readable only by this account, and renames it to
+ * `path`, so that two reads that keep one file at once each put a whole file there. A failed write
+ * removes its temporary file and fails the read.
+ */
 async function writeJson(path: string, value: unknown) {
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporary, JSON.stringify(value));
-  await rename(temporary, path);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+    await rename(temporary, path);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Makes the cache directory, readable only by this account, and refuses one that is not this
+ * account's own directory or that other accounts can use: they could put records there that the
+ * rows serve, or read the records of projects a reader may not see.
+ */
+async function ownCacheDir(path: string) {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  const info = await lstat(path);
+  const uid = process.getuid?.();
+  if (!info.isDirectory() || (uid !== undefined && info.uid !== uid) || (info.mode & 0o077) !== 0)
+    throw new PlainReadError(
+      "The directory for the records of issue rows (ACTIVITY_ISSUE_ROWS_CACHE, else issue-rows-cache beside ACTIVITY_DB_PATH) must be a directory of the service's own account that no other account can use (mode 700)."
+    );
 }
 
 /** The fields of an issue read the history uses; the rest is dropped before the cache. */
@@ -434,7 +466,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     signal?.throwIfAborted();
     return options.rest(path, owner);
   };
-  await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+  await ownCacheDir(cacheDir);
   const raws = new Map<string, RawIssue>();
   // An issue is taken before its read starts, so a level's parallel reads keep to `maxIssues`.
   const taken = new Set<string>();

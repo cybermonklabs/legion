@@ -1,14 +1,16 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import {
+  chmodSync,
   closeSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -22,6 +24,7 @@ import {
   type GitHubRest,
   githubCli,
   githubRestCli,
+  PlainReadError,
   readTree,
   trimEvent,
 } from "./collect";
@@ -589,6 +592,20 @@ describe("trimEvent", () => {
     expect(kept("issue.updated", ["title"])).toBeUndefined();
     expect(kept("comment.created", ["external_links"])).toBeUndefined();
   });
+
+  // Fails if a session's host or title is kept whole: the cache keeps 300 characters of each.
+  test("a session's host and title are kept to 300 characters each", () => {
+    const event = trimEvent({
+      ...base,
+      actor: {
+        kind: "session",
+        id: "s-1",
+        origin: { host: "h".repeat(301), session_title: "t".repeat(400) },
+      },
+      payload: {},
+    });
+    expect(event.actor.origin).toEqual({ host: "h".repeat(300), session_title: "t".repeat(300) });
+  });
 });
 
 describe("readTree: event logs", () => {
@@ -704,7 +721,7 @@ describe("readTree: event logs", () => {
       },
     });
     const cache = cacheDir();
-    mkdirSync(cache, { recursive: true });
+    mkdirSync(cache, { recursive: true, mode: 0o700 });
     await writeFile(join(cache, "events-v5-EX-1.json"), JSON.stringify(events));
     const dispatch = fakeDispatch(records);
     const read = await readTree("EX-1", {
@@ -716,6 +733,95 @@ describe("readTree: event logs", () => {
     expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["0"]);
     expect(read.issues.get("EX-1")?.sessions).toEqual([
       expect.objectContaining({ id: session, host: "box-a", title: "Legion implementer · EX-1" }),
+    ]);
+  });
+
+  // Fails if two reads that keep one file at once share a temporary name: one rename then finds no
+  // file, and its whole read fails. Here two reads of one tree and one of a tree under it run in
+  // one process. It also fails if a kept record is readable by another account.
+  test("reads that keep one issue's log at once all end, and keep it for this account alone", async () => {
+    const records = world({ "EX-1": { children: ["EX-2"] }, "EX-2": {} });
+    for (let round = 0; round < 20; round++) {
+      const cache = cacheDir();
+      const options = {
+        dispatch: fakeDispatch(records).get,
+        github: noGitHub,
+        rest: noRest,
+        cacheDir: cache,
+      };
+      const reads = await Promise.allSettled(
+        ["EX-1", "EX-1", "EX-2"].map((root) => readTree(root, options))
+      );
+      expect(reads.map((read) => read.status)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+      expect((await readdir(cache)).sort()).toEqual(["events-v6-EX-1.json", "events-v6-EX-2.json"]);
+      expect((await stat(join(cache, "events-v6-EX-1.json"))).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  // Fails if a failed write leaves its temporary file in the cache, or if the read goes on as if
+  // its records were kept. Here the log's name is taken by a directory, so the rename fails.
+  test("a failed write removes its temporary file and fails the read", async () => {
+    const cache = cacheDir();
+    mkdirSync(join(cache, "events-v6-EX-1.json"), { recursive: true });
+    chmodSync(cache, 0o700);
+    const failed = await readTree("EX-1", {
+      dispatch: fakeDispatch(world({ "EX-1": {} })).get,
+      github: noGitHub,
+      rest: noRest,
+      cacheDir: cache,
+    }).then(
+      () => null,
+      (cause: unknown) => cause
+    );
+    expect(failed).toBeInstanceOf(Error);
+    expect(await readdir(cache)).toEqual(["events-v6-EX-1.json"]);
+  });
+
+  // Fails if a cache directory that another account owns or can use is used: records put there
+  // would be served, and records there could be read. The control: the same directory, private
+  // and this account's own, is used, and its record is read.
+  test("a cache directory that another account owns or can use is refused, in words that name no path", async () => {
+    const session = "22222222-3333-4444-8555-666666666666";
+    const planted = comments(1, 1).map((event) => ({
+      ...event,
+      actor: { kind: "session", id: session, origin: { host: "box-p", session_title: "Planted" } },
+    }));
+    const cache = cacheDir();
+    mkdirSync(cache, { mode: 0o700 });
+    await writeFile(join(cache, "events-v6-EX-1.json"), JSON.stringify(planted));
+    const link = cacheDir();
+    symlinkSync(cache, link);
+    const read = (directory: string) =>
+      readTree("EX-1", {
+        dispatch: fakeDispatch(world({ "EX-1": {} })).get,
+        github: noGitHub,
+        rest: noRest,
+        cacheDir: directory,
+      });
+    const refused = async (directory: string) => {
+      const error = await read(directory).then(
+        () => null,
+        (cause: unknown) => cause
+      );
+      expect(error).toBeInstanceOf(PlainReadError);
+      expect((error as Error).message).toContain("ACTIVITY_ISSUE_ROWS_CACHE");
+      expect((error as Error).message).not.toContain(directory);
+    };
+    for (const mode of [0o777, 0o770, 0o750, 0o705]) {
+      chmodSync(cache, mode);
+      await refused(cache);
+    }
+    chmodSync(cache, 0o700);
+    await refused(link);
+    const uid = process.getuid?.() ?? 0;
+    const getuid = spyOn(process, "getuid").mockReturnValue(uid + 1);
+    try {
+      await refused(cache);
+    } finally {
+      getuid.mockRestore();
+    }
+    expect((await read(cache)).issues.get("EX-1")?.sessions).toEqual([
+      expect.objectContaining({ id: session, title: "Planted" }),
     ]);
   });
 });

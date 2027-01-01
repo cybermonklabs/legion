@@ -10,20 +10,21 @@
  * nothing; later requests get the rows. Rows older than `maxAgeMs` are answered at once with
  * `refresh`: when a newer read started, or null when none could start. A failed read with no rows
  * answers 502 once; a failed refresh keeps the older rows, says so in `refresh`, and starts the
- * next read 60 s after it failed. A failure's answer names its cause only for the deadline and the
- * unset commands; other causes can name records Activity does not show, so the answer says a read
- * failed and the service log says why. At most 2 trees are read at once: a tree that needs a read
- * while 2 run answers 503 `busy`, or its older rows. At `readDeadlineMs` after a read started, the
- * read fails with an error that names the deadline and its signal aborts, which stops its commands;
- * it keeps its place among the 2 until it has ended. The route keeps at most 50 trees, and drops
- * the one asked for least recently that has no read running.
+ * next read 60 s after it failed. A failure's answer names its cause only for the deadline, the
+ * unset commands and a cache directory Activity refuses; other causes can name records Activity
+ * does not show, so the answer says a read failed and the service log says why. At most 2 trees
+ * are read at once: a tree that needs a read while 2 run answers 503 `busy`, or its older rows. At
+ * `readDeadlineMs` after a read started, the read fails with an error that names the deadline and
+ * its signal aborts, which stops its commands; it keeps its place among the 2 until it has ended.
+ * The route keeps at most 50 trees, and drops the one asked for least recently that has no read
+ * running.
  */
 import { dirname, join, resolve } from "node:path";
 import { type IssueRows, issueRowsSchema } from "../../../shared/issue-rows";
 import { defineRoute, HttpError, type Route } from "../../http";
 import { visibleRepositories } from "../../sources/visibility";
 import type { SurfaceDependencies } from "../../surface-modules";
-import { dispatchCli, githubCli, githubRestCli } from "./collect";
+import { dispatchCli, githubCli, githubRestCli, PlainReadError } from "./collect";
 import { type NoteSource, noteSource } from "./notes";
 import { readRecords, type SavedRecords, shownRows } from "./read";
 import { issueShown, namedRepositories, type Visibility } from "./visible";
@@ -64,11 +65,6 @@ type Job = {
   failure: string | null;
 };
 
-/**
- * A read failure whose words name no record: the deadline, or the unset commands. The answer says
- * them; any other failure's words stay in the service log.
- */
-export class PlainReadError extends Error {}
 const readFailed =
   "Dispatch or GitHub refused a read, or its records could not be kept; the service log says why.";
 
@@ -328,8 +324,9 @@ export function hostReader(
 /**
  * The directory of the records the route keeps: `ACTIVITY_ISSUE_ROWS_CACHE`, else
  * `issue-rows-cache` in the service's data directory, beside the read model that
- * `ACTIVITY_DB_PATH` names. Every read worker of a service shares it, and no other user can write
- * there. The first read makes it. Null when neither setting is there.
+ * `ACTIVITY_DB_PATH` names. Every read worker of a service shares it. The first read makes it, and
+ * each read refuses a directory that another account owns or can use. Null when neither setting is
+ * there.
  */
 export function issueRowsCache(env: NodeJS.ProcessEnv): string | null {
   if (env.ACTIVITY_ISSUE_ROWS_CACHE) return env.ACTIVITY_ISSUE_ROWS_CACHE;
