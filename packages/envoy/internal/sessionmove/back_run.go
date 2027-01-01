@@ -380,18 +380,14 @@ func entryOf(owed *native.TransferEndOwed) *native.LogPlace {
 	return &native.LogPlace{LogID: owed.LogID, LogSeq: owed.LogSeq}
 }
 
-func seqIn(log LogState, start native.TransferStart) uint64 {
-	if start.Log != log.stream() {
-		return log.beforeOldest()
-	}
-	return start.Seq
-}
-
 func fromOf(start native.TransferStart, log LogState) *native.LogPlace {
-	if start.Source == native.StartSourceEnd {
+	switch {
+	case start.Source == native.StartSourceEnd:
 		return nil
+	case start.Log != log.stream():
+		start.Seq = log.beforeOldest()
 	}
-	return &native.LogPlace{LogID: log.ID, LogSeq: max(seqIn(log, start), 1)}
+	return &native.LogPlace{LogID: log.ID, LogSeq: max(start.Seq, 1)}
 }
 
 func (b *back) askEnd(ctx context.Context) (native.MoveEndResult, LogState, error) {
@@ -467,22 +463,22 @@ func (b *back) endList(ctx context.Context) *Result {
 	b.waiting = time.Time{}
 	record := answered(b.record, result, nil, log)
 	subagents, more, err := b.subagents(ctx, record.Change.Start.Seq)
-	left, counted := b.counted(ctx, result.Left, subagents, more, err)
-	if !counted {
+	if err != nil {
+		b.waits(ctx, "the log", err, retry)
 		return nil
 	}
-	return b.close(ctx, answered(b.record, result, left, log))
+	if b.countWaits(ctx, result.Left) {
+		return nil
+	}
+	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log))
 }
 
-func (b *back) counted(ctx context.Context, left *native.MoveEndLeft, subagents []string, more uint64, unread error) (*native.TransferLeft, bool) {
-	if (unread != nil || left == nil || !left.Known) && !b.passed(&b.counting) {
-		b.pause(ctx, retry)
-		return nil, false
+func (b *back) countWaits(ctx context.Context, left *native.MoveEndLeft) bool {
+	if left != nil && left.Known || b.passed(&b.counting) {
+		return false
 	}
-	if unread != nil {
-		left = nil
-	}
-	return leftOf(left, subagents, more), true
+	b.pause(ctx, retry)
+	return true
 }
 
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
@@ -499,11 +495,15 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 		}
 		return end
 	}
+	subagents, more, unread := b.subagents(ctx, b.record.Change.Start.Seq)
+	if unread != nil {
+		b.waits(ctx, "the log", unread, retry)
+		return nil
+	}
 	b.refusedIt = isForGood(err)
 	b.say("owed", fmt.Sprintf("the end of its list on native: %v", err))
-	subagents, more, unread := b.subagents(ctx, b.record.Change.Start.Seq)
 	session, err := b.NewSide.Session(ctx, b.Session)
-	counted := &native.MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.ReplacedNone && entries.signedInOver() == 0 && b.record.Change.Start.Back.EndOwed.Stay > 0}
+	counted := &native.MoveEndLeft{Known: err == nil && session != nil && session.ReplacedNone && entries.signedInOver() == 0 && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	readable := log.Unread == nil || held || b.startStands(ctx, log)
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		back.Left = leftOf(counted, subagents, more)
@@ -672,20 +672,16 @@ func (b *back) settleEnd(ctx context.Context) *Result {
 		}
 		return end
 	}
-	start := *b.record.Change.Start
-	left := start.Back.Left
+	left := b.record.Change.Start.Back.Left
 	if result.Status == native.MoveEndStatusEnded {
-		stored := native.TransferLeft{Known: true}
+		if b.countWaits(ctx, result.Left) {
+			return nil
+		}
+		var stored native.TransferLeft
 		if left != nil {
 			stored = *left
 		}
-		if !stored.Known && len(stored.Subagents) == 0 && stored.MoreSubagents == 0 {
-			stored.Subagents, stored.MoreSubagents, err = b.subagents(ctx, seqIn(log, start))
-		}
-		var counted bool
-		if left, counted = b.counted(ctx, result.Left, stored.Subagents, stored.MoreSubagents, err); !counted {
-			return nil
-		}
+		left = leftOf(result.Left, stored.Subagents, stored.MoreSubagents)
 	}
 	b.say("end", "its list on native has ended")
 	return b.write(ctx, answered(b.record, result, left, log))

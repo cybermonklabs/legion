@@ -2,6 +2,7 @@ package sessionmove_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,24 +111,42 @@ func TestTheSameCommandDoesWhatIsOwed(t *testing.T) {
 	}
 }
 
-func TestSubagentsThatTheCloseCouldNotReadAreReadOnceMore(t *testing.T) {
+func TestTheCloseWaitsUntilItHasReadTheSubagents(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		later error
-		says  string
-	}{
-		"they can be read later": {nil, "mail for its subagents ses_moved.b\n"},
-		"they can never be read": {errDown, "nobody could count it, so unread mail of sessions that it replaced can be there\n"},
-	} {
-		n := onNative(t)
-		n.subagents = map[string]uint64{"ses_moved.b": 700}
-		n.on(n.step(native.TransferStepEnd), func() {
-			n.countIsDown()
-			n.subagentsErr = errDown
-		})
-		n.on(n.closes(), func() { n.answers, n.subagentsErr = nil, tc.later })
-		out := n.goBack()
-		requireText(t, name, out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread+"  stays behind: "+tc.says)
+	n := onNative(t)
+	n.subagents = map[string]uint64{"ses_moved.b": 700}
+	n.during(native.TransferStepEnd, 20*time.Minute, func() {
+		n.countIsDown()
+		n.subagentsErr = errDown
+	}, func() { n.subagentsErr = nil })
+	n.on(n.closes(), func() {
+		if left := n.start().Back.Left; left == nil || !slices.Equal(left.Subagents, []string{"ses_moved.b"}) {
+			t.Errorf("the record at the close is\n%s", n.raw)
+		}
+		n.answers = nil
+	})
+	out := n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:34:11")
+	requireText(t, "the result", out.Text, "handed back: legacy serves ses_moved after 610, change 2\n  "+ownUnread+"  stays behind: mail for its subagents ses_moved.b\n")
+	if waits := strings.Count(out.progress, "waits    for the log: "+errDown.Error()+"\n"); waits != 1 {
+		t.Errorf("the run says %d times that it waits for the log:\n%s", waits, out.progress)
+	}
+}
+
+func TestSubagentMailAfterTheCloseDoesNotStayBehind(t *testing.T) {
+	t.Parallel()
+	n := begunOnNative(t)
+	n.copies, n.finished, n.mine = nil, 0, nil
+	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+		return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalUnavailable}
+	}
+	n.on(n.closes(), func() {
+		n.answers = nil
+		n.subagents = map[string]uint64{"ses_moved.b": n.append()}
+	})
+	n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, WithoutStores: true})
+	if back := n.record().Change.Start.Back; back != nil && back.Left != nil {
+		t.Fatalf("the record says that this stays behind: %+v", *back.Left)
 	}
 }
 

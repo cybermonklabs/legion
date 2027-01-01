@@ -452,10 +452,10 @@ func TestTheRecordHoldsWhatStaysBehind(t *testing.T) {
 			n.countsAfter = 5 * time.Minute
 			n.left.Messages, n.left.OldestAt = 2, uint64(oldest.UnixMilli())
 		}, left: &native.TransferLeft{}, at: "10:15:11", says: "  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"},
-		{name: "subagents that nobody can look up", set: func(n *nativeSide) {
+		{name: "subagents that nobody can look up for five minutes", set: func(n *nativeSide) {
 			n.left.Messages, n.left.OldestAt = 2, uint64(oldest.UnixMilli())
-			n.on(n.step(native.TransferStepEnd), func() { n.subagentsErr = errDown })
-		}, left: &native.TransferLeft{}, at: "10:15:11"},
+			n.during(native.TransferStepEnd, 5*time.Minute, func() { n.subagentsErr = errDown }, func() { n.subagentsErr = nil })
+		}, left: &native.TransferLeft{Known: true, Messages: 2, OldestAt: oldest}, at: "10:19:11"},
 	} {
 		n := onNative(t)
 		n.finished = 4
