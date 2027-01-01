@@ -56,7 +56,7 @@ type baseAnswer struct {
 }
 
 func answeredBy(got comparison.Answer) baseAnswer {
-	kept := baseAnswer{Status: got.Status, Refused: got.Refused != ""}
+	kept := baseAnswer{Status: got.Status}
 	if got.Status < http.StatusBadRequest {
 		return kept
 	}
