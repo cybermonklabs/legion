@@ -1,0 +1,5 @@
+file places.sql 86a67018f16baeca46b8c9aa6d89789713cf015c8fec613ec99779464a727876
+step server full_page_writes=on
+step sql places.sql z_fill_a
+step sizes z_fill_a z_places.words
+step sizes z_fill_a z_places.parts

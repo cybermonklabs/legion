@@ -1,0 +1,2 @@
+file drop-before.sql df526fb79ae48e8ce3763e5ac6f95c3f051f3a4545547dc3d7fc9edea2a0fb8a
+step sql drop-before.sql postgres
