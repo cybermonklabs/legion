@@ -638,6 +638,7 @@ describe("what the agent reads on native", () => {
 
   test.each([
     [{ kind: "no-rights" }, "does not say what this session may see."],
+    [{ kind: "path-unknown", reason: "try_again" }, "on which path this session is (try_again)."],
     [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
   ] as const satisfies readonly (readonly [SessionMailNotice, string])[])(
     "%o is told once, and its end once mail arrives",

@@ -45,7 +45,11 @@ export type SessionMailNotice =
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
   | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
-  | { readonly kind: "project-gone"; readonly project: string };
+  | { readonly kind: "project-gone"; readonly project: string }
+  /** No connection opens while the sign-in gives this reason for naming no path. It is asked again. */
+  | { readonly kind: "path-unknown"; readonly reason: string }
+  /** The session's mail is on the old path, and this object opens no connection any more. None of the changes had an answer here. */
+  | { readonly kind: "old-path"; readonly changes: readonly TopicChange[] };
 
 export type SessionRequest =
   | {
@@ -78,6 +82,7 @@ export type SessionEvent =
         | "down"
         | "rights-ended"
         | "no-rights"
+        | "old-path"
         | "beat"
         | "presence-ended"
         | "roles-ended"
@@ -101,6 +106,7 @@ export type SessionEvent =
   | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
+  | { readonly kind: "path-unknown"; readonly reason: string }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
   | { readonly kind: "whole"; readonly words: readonly TopicChange[] | "not-known" }
   | { readonly kind: "whole-failed" }
@@ -205,7 +211,8 @@ export interface Session {
   readonly offSince?: number | undefined;
   readonly whole?: { readonly until?: number } | undefined;
   readonly saving?: { readonly id: number; readonly until?: number } | undefined;
-  readonly changeSince: ReadonlyMap<string, number>;
+  /** @internal A change that the session starts with gets its time with the first event. */
+  readonly changeSince: ReadonlyMap<string, number | undefined>;
   readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
