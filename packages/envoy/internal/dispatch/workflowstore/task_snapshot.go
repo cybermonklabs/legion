@@ -2492,6 +2492,9 @@ func (w *TaskWorkflow) classifyAttempt(attempt *TaskAttempt) (PlanTask, bool) {
 // and bars its possible author from passing or carrying a pass over that work.
 func TaskForLaunch(attempt *TaskAttempt, roleType string) (task PlanTask, ambiguous bool) {
 	task = PlanTask(attempt.Definition)
+	if isGeneratedMergeOrRetro(attempt.TaskKey) {
+		return task, false
+	}
 	task.Type = cmp.Or(task.Type, roleType)
 	ambiguous = len(task.Attests) != 0 && (report.IsProducerTask("", roleType, nil) ||
 		roleType == "" && report.IsProducerTask(task.Role, task.Type, nil))
@@ -2499,10 +2502,15 @@ func TaskForLaunch(attempt *TaskAttempt, roleType string) (task PlanTask, ambigu
 }
 
 func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {
-	if task.Type == "" && task.Role == attempt.Definition.Role {
+	if task.Type == "" && task.Role == attempt.Definition.Role && !isGeneratedMergeOrRetro(attempt.TaskKey) {
 		task.Type = attempt.RoleType
 	}
 	return task
+}
+
+func isGeneratedMergeOrRetro(key string) bool {
+	duty, generated := generatedTaskOf(key)
+	return generated && (duty.role == generatedMerger || duty.role == generatedRetro)
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
