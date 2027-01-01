@@ -341,6 +341,28 @@ test("Waiting on me draws every row at once while a thread's own record is still
   }
 });
 
+test.each([
+  ["are all refused", { "detail-ask": 404, "other-ask": 403 }, 404],
+  ["are refused and lost", { "detail-ask": 404, "other-ask": 503 }, 503],
+] as const)(
+  "where the records of threads %s, one that a second try can help names the failure",
+  async (_what, answers: Readonly<Record<string, number>>, named) => {
+    const asks = spyOn(api, "getAsk").mockImplementation(async (id) => {
+      throw new ApiError(answers[id] ?? 500, { error: "no" });
+    });
+    try {
+      const list = hookOf(
+        "waiting",
+        seededClient({ replies: [...UNREAD, unread("ask", "other-ask")] })
+      );
+      await waitFor(() => expect(asks).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(list.current.failure).toHaveProperty("status", named));
+    } finally {
+      asks.mockRestore();
+    }
+  }
+);
+
 test("a thread whose own record fails to load keeps every row of Waiting on me and says so in one line", async () => {
   const failed = spyOn(api, "getAsk").mockRejectedValue(new Error("server unavailable"));
   try {
@@ -729,6 +751,10 @@ function positionOf(id: string, minute: number): string {
 
 function absent(): ApiError {
   return new ApiError(404, { error: "not found" });
+}
+
+function unavailable(): ApiError {
+  return new ApiError(503, { error: "unavailable" });
 }
 
 test("one failed read of the list keeps the rows the other reads returned and says so in one line", async () => {
@@ -1145,7 +1171,7 @@ test("with every page read, Show more counts the threads left to draw", () => {
 
 test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
   const answer = Promise.withResolvers<CommentThreadPage>();
-  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
   try {
     const client = seededClient({});
     client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
@@ -2358,7 +2384,7 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
 
 test("a refresh of the cached list that fails keeps every row, says so with Retry, and Retry reads the list again and clears the line", async () => {
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
-  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
   try {
     const client = seededClient({ comments });
     readSeeds(client);
@@ -2483,7 +2509,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     });
     await waitFor(() => expect(firstReads()).toHaveLength(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(unavailable()));
     await rowDrawn("reply:c-2");
     await screen.findByRole("alert");
     left.unmount();
@@ -2499,7 +2525,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     expect(watchers(viewport, newest), "the stale newest row is watched for the read mark").toBe(
       watchers(viewport, older)
     );
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(unavailable()));
     const line = await screen.findByRole("alert");
     expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
 
@@ -2523,7 +2549,7 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
     handoff("handoff-5", "2026-11-26T12:05:00Z"),
     handoff("handoff-4", "2026-11-26T12:04:00Z"),
   ];
-  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(unavailable());
   try {
     const client = seededClient({ handoffs });
     readSeeds(client);

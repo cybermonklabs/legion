@@ -142,6 +142,7 @@ export function DeliverySettingsForm(): ReactNode {
     return (
       <div className="mt-6">
         <QueryError
+          error={settings.error}
           message={DELIVERY_SETTINGS_NOT_LOADED}
           onRetry={() => settings.refetch()}
           retrying={settings.isFetching}

@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { api, isMissingOrForbidden } from "../../api/client";
+import { api, errorWorthRetry, isMissingOrForbidden } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -152,6 +152,7 @@ export interface IssueThreadList {
   readonly detailFailed: boolean;
   readonly partFailed: boolean;
   readonly error: boolean;
+  readonly failure: unknown;
   readonly left: number | undefined;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
@@ -487,10 +488,16 @@ export function useIssueThreads(
   const olderUnread = streamReads.some((read) => read.hasNextPage);
   const drawnLeft = steady.length - paged.rows.length + (merged?.unreached ?? 0);
   const closed = useSteadyClosed(commentSources, closedRootKey, holding, open);
+  const failedReads = [
+    ...(section === "waiting" ? [replies, inbox, ...rootReads].filter((read) => read.isError) : []),
+    ...reads.filter((read) => read.isError || firstPageLost(read)),
+    ...(section === "agents" && handoffs.isError ? [handoffs] : []),
+  ];
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
+    failure: errorWorthRetry(failedReads.map((read) => read.error)),
     left: olderUnread ? undefined : drawnLeft,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
@@ -500,16 +507,7 @@ export function useIssueThreads(
     refreshFailed: !failed && lost === 0 && stale,
     handoffsWaiting,
     pending: merged === undefined && !failed,
-    retry: () =>
-      Promise.all(
-        [
-          ...(section === "waiting"
-            ? [replies, inbox, ...rootReads].filter((read) => read.isError)
-            : []),
-          ...reads.filter((read) => read.isError || firstPageLost(read)),
-          ...(section === "agents" && handoffs.isError ? [handoffs] : []),
-        ].map((read) => read.refetch())
-      ),
+    retry: () => Promise.all(failedReads.map((read) => read.refetch())),
     retrying,
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),

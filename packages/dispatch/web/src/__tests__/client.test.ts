@@ -10,6 +10,7 @@ import {
   askSnoozeRequest,
   commentBodyRequest,
   createApiClient,
+  errorWorthRetry,
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
@@ -23,6 +24,7 @@ import {
   isSearchTimeout,
   isUnauthorized,
   NetworkError,
+  notOfferedYetError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
   UnreadableAnswerError,
@@ -609,6 +611,17 @@ test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server
   const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
   expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
   expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("of several failed reads, one that a second try can help decides", () => {
+  const missing = new ApiError(404, { error: "no" });
+  const forbidden = new ApiError(403, { error: "no" });
+  const busy = new ApiError(503, { error: "no" });
+  expect(errorWorthRetry([missing, busy])).toBe(busy);
+  expect(errorWorthRetry([missing, forbidden])).toBe(missing);
+  const rolling = notOfferedYetError();
+  expect(errorWorthRetry([missing, rolling])).toBe(rolling);
+  expect(errorWorthRetry([])).toBeUndefined();
 });
 
 test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {

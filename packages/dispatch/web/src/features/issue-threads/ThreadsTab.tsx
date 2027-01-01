@@ -1212,6 +1212,7 @@ export default function ThreadsTab({
     loadingLine
   ) : list.error ? (
     <QueryError
+      error={list.failure}
       message="Couldn't load this issue's threads."
       onRetry={list.retry}
       retrying={list.retrying}
@@ -1221,6 +1222,7 @@ export default function ThreadsTab({
       {list.partFailed || list.refreshFailed || list.detailFailed ? (
         <div className="mb-3">
           <QueryError
+            error={list.failure}
             message={
               list.partFailed
                 ? "Couldn't load some of this issue's threads."

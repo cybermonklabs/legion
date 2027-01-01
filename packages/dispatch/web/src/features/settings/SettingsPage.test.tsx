@@ -379,7 +379,10 @@ test("a Members pager whose page could not be read again says so on both its ste
   answerRequests(
     http.get("/api/v2/members", () =>
       broken
-        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+        ? Response.json(
+            { code: "UNAVAILABLE", error: "the members are out of reach" },
+            { status: 503 }
+          )
         : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
     ),
     http.put("/api/v2/members/:email", () => {

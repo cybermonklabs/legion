@@ -424,7 +424,7 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentsError = useFailedRead(commentsQueryKey) !== undefined;
+  const commentsError = useFailedRead(commentsQueryKey)?.error;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -691,12 +691,9 @@ export function useMarginItems(
   const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
     useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => answeredAskError.refetch();
-
   return {
     actionFailures,
+    answeredAsksError: answeredAsks.failure?.error,
     answeredAsksPending: answeredAsks.pending,
     commentsError,
     commentsFetching: comments.isFetching,
@@ -716,7 +713,7 @@ export function useMarginItems(
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
+    retryAnsweredAsk: answeredAsks.failure?.retry,
     retryComments: () => comments.refetch(),
     retryItem,
     threads,

@@ -42,10 +42,11 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
+  answeredAsksError: Error | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
+  commentsError: Error | undefined;
   commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -257,6 +258,7 @@ export function CommentsTab({
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
   const {
+    answeredAsksError,
     commentsError,
     decisions,
     foldedAskCount,
@@ -308,6 +310,7 @@ export function CommentsTab({
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (
           <QueryError
+            error={answeredAsksError}
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
             retrying={answeredAsksPending}
@@ -315,6 +318,7 @@ export function CommentsTab({
         )}
         {commentsError ? (
           <QueryError
+            error={commentsError}
             message="Could not load this document's comments."
             onRetry={onRetryComments}
             retrying={commentsFetching}

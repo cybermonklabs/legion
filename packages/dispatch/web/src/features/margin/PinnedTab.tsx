@@ -35,6 +35,7 @@ export function PinnedTab({
     <div className="pt-3">
       {retryAsks !== undefined ? (
         <QueryError
+          error={asksStatus?.error}
           message="Could not load this issue's asks."
           onRetry={retryAsks}
           retrying={asksStatus?.retrying === true}

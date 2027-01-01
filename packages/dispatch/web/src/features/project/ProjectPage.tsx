@@ -125,6 +125,7 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   if (query.isError) {
     return (
       <QueryError
+        error={query.error}
         message="Could not load this project's finished issues."
         onRetry={() => void query.refetch()}
         retrying={query.isFetching}
@@ -225,6 +226,7 @@ function ProjectPageContent({
   }
   const sourceError = (
     <QueryError
+      error={sources.error}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}

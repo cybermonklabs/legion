@@ -94,7 +94,7 @@ import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
-import { useConversationTree } from "./useConversationTree";
+import { treeReadError, useConversationTree } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -1251,7 +1251,7 @@ function ReadersTree({
   if (read.error !== null && read.first === undefined) {
     return (
       <QueryError
-        error={read.error}
+        error={treeReadError(read.error)}
         message={TREE_WORDS.failed}
         onRetry={read.retry}
         retrying={read.retrying}
@@ -1351,7 +1351,7 @@ function ReadersTree({
                     />
                   )}
                   <TreeRefreshLine
-                    failed={read.refreshFailed}
+                    error={read.refreshError}
                     onRetry={read.retry}
                     retrying={read.retrying}
                   />

@@ -1166,6 +1166,33 @@ test("a first read of the tree that fails shows the error in the tree's place wi
   );
 });
 
+for (const [named, refusal, retries] of [
+  ["whose cursor was refused to the last", new ApiError(400, { code: "INVALID_QUERY" }), 1],
+  ["that Dispatch refuses the reader", new ApiError(403, { code: "FORBIDDEN" }), 0],
+] as const) {
+  test(`a read of the tree ${named} ${retries === 1 ? "offers Retry" : "offers no Retry"}, in the tree's place and above its rows`, async () => {
+    const given = server();
+    given.refuseRead = refusal;
+    await withTree(
+      given,
+      async () => {
+        await screen.findByText(TREE_WORDS.failed);
+        expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+      },
+      { waitForTree: false }
+    );
+    const later = server();
+    await withTree(later, async ({ client }) => {
+      later.refuseRead = refusal;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+      });
+      await screen.findByText(TREE_WORDS.refreshFailed);
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+    });
+  });
+}
+
 test("a later read of the tree that fails keeps every row and says so in one line with Retry above them; Retry reads the tree and the line leaves", async () => {
   const given = server();
   await withTree(given, async ({ client, row, user }) => {
