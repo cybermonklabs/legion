@@ -162,7 +162,7 @@ func (w LandWrites) CreateStack(ctx context.Context, repo string, numbers []int,
 	if notSent(err) {
 		return 0, &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
-	return stack, call.mergeFailure(err)
+	return stack, call.stackFailure(err)
 }
 
 // AddToStack puts numbers on top of GitHub stack stack with the land profile of the merge call it
@@ -176,7 +176,7 @@ func (w LandWrites) AddToStack(ctx context.Context, repo string, stack int, numb
 	if notSent(err) {
 		return &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
-	return call.mergeFailure(err)
+	return call.stackFailure(err)
 }
 
 type preparedMergeKey struct{}
@@ -258,6 +258,14 @@ func (c grantCall) mergeFailure(err error) error {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
 	return c.failure(err)
+}
+
+func (c grantCall) stackFailure(err error) error {
+	var status *githubapp.StatusError
+	if errors.As(err, &status) && status.Status == http.StatusConflict {
+		return c.failure(err)
+	}
+	return c.mergeFailure(err)
 }
 
 type grantCallError struct {

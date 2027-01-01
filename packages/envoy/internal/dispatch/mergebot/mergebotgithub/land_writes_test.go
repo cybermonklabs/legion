@@ -322,8 +322,9 @@ func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 
 // TestLandWritesMakeAndReadAPullRequestsStack reads the open stack that holds a pull request, with
 // its open layers that have not merged, bottom first, and none where GitHub lists no open stack;
-// makes a stack and adds layers to one with GitHub's pull request numbers, bottom first; and takes
-// GitHub's refusal of either call as a refusal.
+// makes a stack and adds layers to one with GitHub's pull request numbers, bottom first; takes
+// GitHub's refusal of either call as a refusal; and takes a 409 to either call as an outcome the
+// bot reads again, neither a refusal nor a call that never reached GitHub.
 func TestLandWritesMakeAndReadAPullRequestsStack(t *testing.T) {
 	var answer string
 	var bodies []string

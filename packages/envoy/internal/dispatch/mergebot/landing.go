@@ -652,6 +652,20 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", l.fail(ctx, fmt.Sprintf("#%d is held by merge %d, a stack merge GitHub may still run; the landing posts nothing and merges nothing on its heads", m.Number, merge))
 		}
 	}
+	if stack {
+		live, err := l.writes.StackOf(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, unit[0].Number)
+		if err != nil {
+			return false, "", fmt.Errorf("the merge bot could not read the GitHub stack of #%d before the merge: %w", unit[0].Number, err)
+		}
+		if live.Number == 0 {
+			l.b.log().Info("dispatch: merge bot: GitHub holds no stack of a unit the window read as one; the landing waits for the window to read it again",
+				"repo", l.s.Repo, "staging", l.s.ID, "number", unit[0].Number)
+			return false, "", nil
+		}
+		if reason := stackOutsideUnit(live, seen.snapshot.DefaultBranch, unit); reason != "" {
+			return false, "", l.fail(ctx, reason)
+		}
+	}
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
@@ -689,7 +703,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
 	}
 	if stack {
-		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+		return l.mergeStack(ctx, send, unit, id, mainAt, seen.snapshot.DefaultBranch, workflows)
 	}
 	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
 	if landRun(l.s) == "" {
@@ -832,8 +846,18 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	return now.Tree == base.Tree, nil
 }
 
-func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt, trunk string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
+	live, err := l.writes.StackOf(send, l.s.Repo, unit[0].Number)
+	if err != nil {
+		return false, "", l.revokeAfter(ctx, id, "the merge bot could not read the GitHub stack before the merge", err)
+	}
+	if live.Number == 0 {
+		return false, "", l.revokeAfter(ctx, id, fmt.Sprintf("GitHub holds no stack of #%d before the merge", unit[0].Number), nil)
+	}
+	if reason := stackOutsideUnit(live, trunk, unit); reason != "" {
+		return false, "", l.revokeAfter(ctx, id, reason, nil)
+	}
 	message := landMessage(l.s, false, unit...)
 	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
@@ -1021,6 +1045,20 @@ func stackOutsideChain(stack GitHubStack, trunk string, chain, numbers []int) st
 	}
 	if len(stack.Open) == 0 || !startsWith(stack.Open, numbers) && !startsWith(chain, stack.Open) {
 		return fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the chain %v from its bottom, so the bot makes no stack and merges none of it", stack.Number, chain[0], stack.Open, chain)
+	}
+	return ""
+}
+
+func stackOutsideUnit(stack GitHubStack, trunk string, unit []Member) string {
+	numbers := make([]int, len(unit))
+	for i, m := range unit {
+		numbers[i] = m.Number
+	}
+	if stack.Trunk != trunk {
+		return fmt.Sprintf("the GitHub stack %d of #%d targets %q instead of %q", stack.Number, numbers[0], stack.Trunk, trunk)
+	}
+	if !startsWith(stack.Open, numbers) {
+		return fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the unit %v from its bottom, so the bot merges none of it", stack.Number, numbers[0], stack.Open, numbers)
 	}
 	return ""
 }

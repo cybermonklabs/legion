@@ -809,7 +809,12 @@ each unit not merged yet it:
    context of its own bounded at 30 seconds, so the lease's one-minute limit cannot leave a success
    standing on a head that did not merge. When another process took the lease, such a success can
    stand until that process's next step takes it back.
-5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
+5. For a stack's unit, first reads `GET /repos/{owner}/{repo}/stacks?pull_request={bottom}`. Where
+   GitHub holds no stack of the unit, the bot posts nothing and waits for the window to read the
+   stack again, so a chain made by hand becomes a GitHub stack again in step 3. A stack on
+   another trunk, or one whose open layers do not start with the unit's, stops the landing. A read
+   that fails waits for the next step. Then the bot
+   takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each
    of the unit's heads, and records the post on the row. The merge uses the grant
@@ -847,7 +852,10 @@ each unit not merged yet it:
    after it lost the lease, so no later pass merges the next unit on that commit. A stack's unit
    merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer,
    squashed and pinned the same way, with no `merge_action`; a chain made by hand reaches it only
-   as a GitHub stack (step 3). The shared commit message
+   as a GitHub stack (step 3). Right before that call the bot reads the stack again as in step 5.
+   Where GitHub no longer holds a stack whose open layers start with the unit's, or the read
+   fails, it makes no call and resets the unit's `merge-bot` success; a later step starts the
+   unit again. The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order, and no
    `Release-Lane` line: every layer's squash takes that message, so a stack layer never takes the
    urgent release lane. GitHub lands one squash
