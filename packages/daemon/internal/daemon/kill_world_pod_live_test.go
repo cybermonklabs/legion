@@ -347,7 +347,7 @@ func (p *killWorldPod) endLocked(w *killWorld) {
 		p.space, _ = os.Readlink(fmt.Sprintf("/proc/%d/ns/pid", first))
 	}
 	w.t.Logf("%s the pod %s ends: %d processes below its first one, %d in its PID namespace %q, %d hold its output %q",
-		time.Now().UTC().Format(time.TimeOnly), p.uid, len(p.below), len(inSpace(p.space)), p.space, len(holders(p.pipe)), p.pipe)
+		time.Now().UTC().Format(time.TimeOnly), p.uid, len(p.below), len(killWorldInSpace(p.space)), p.space, len(killWorldHolders(p.pipe)), p.pipe)
 	p.killed = time.Now()
 	_ = p.launcher.Process.Kill()
 }
@@ -362,7 +362,7 @@ func (w *killWorld) tellWhatOutlived(p *killWorldPod, waited error) {
 		return
 	}
 	w.t.Logf("the launcher of pod %s ended %s after the kill: %v; alive of the %d below it: %q; in its PID namespace: %q; hold its output: %q",
-		p.uid, time.Since(killed), waited, len(below), described(living(below)), inSpace(space), holders(p.pipe))
+		p.uid, time.Since(killed), waited, len(below), killWorldDescribed(living(below)), killWorldInSpace(space), killWorldHolders(p.pipe))
 }
 
 // awaitLaunchers waits for the end of each pod's launcher, and names and ends those that nobody ended.
@@ -392,7 +392,7 @@ func (w *killWorld) awaitLaunchers() {
 	<-done
 }
 
-func describe(pid string) string {
+func killWorldDescribe(pid string) string {
 	command, _ := os.ReadFile("/proc/" + pid + "/cmdline")
 	status, _ := os.ReadFile("/proc/" + pid + "/status")
 	space, _ := os.Readlink("/proc/" + pid + "/ns/pid")
@@ -406,25 +406,25 @@ func describe(pid string) string {
 	return strings.Join(append(told, line[:min(len(line), 300)]), " | ")
 }
 
-func described(processes []string) []string {
+func killWorldDescribed(processes []string) []string {
 	var told []string
 	for _, process := range processes {
 		pid, _, _ := strings.Cut(process, "@")
-		told = append(told, describe(pid))
+		told = append(told, killWorldDescribe(pid))
 	}
 	return told
 }
 
-func inSpace(space string) []string {
-	return matching("/proc/[0-9]*/ns/pid", space)
+func killWorldInSpace(space string) []string {
+	return killWorldMatching("/proc/[0-9]*/ns/pid", space)
 }
 
-func holders(pipe string) []string {
-	return matching("/proc/[0-9]*/fd/*", pipe)
+func killWorldHolders(pipe string) []string {
+	return killWorldMatching("/proc/[0-9]*/fd/*", pipe)
 }
 
 // matching describes each other process with a link of that name that leads to target.
-func matching(links, target string) []string {
+func killWorldMatching(links, target string) []string {
 	var told []string
 	var last string
 	all, _ := filepath.Glob(links)
@@ -435,7 +435,7 @@ func matching(links, target string) []string {
 		}
 		if to, err := os.Readlink(link); err == nil && to == target {
 			last = pid
-			told = append(told, describe(pid))
+			told = append(told, killWorldDescribe(pid))
 		}
 	}
 	return told
