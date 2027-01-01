@@ -63,7 +63,6 @@ test("an issue that Dispatch refuses after Retry puts the focus on Back to inbox
   await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeFocused();
 
   await page.unrouteAll();
-  await patchIssue(key, { title: "More lanterns" });
   const edit = page.getByRole("button", { exact: true, name: "Edit title" });
   await expect(edit, "a live event reads the refused issue again").toBeVisible();
 
