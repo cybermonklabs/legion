@@ -1,3 +1,0 @@
-package zzdel
-
-func Help() {}
