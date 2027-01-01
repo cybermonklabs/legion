@@ -124,7 +124,11 @@ export function useQueriesOnScreen(
     [near]
   );
   const keysHash = hashKey(queryKeys);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `keysHash` stands in for `queryKeys`, which a caller may build anew on every render
-  useEffect(() => report(queryClient, queryKeys, onScreen), [keysHash, onScreen, queryClient]);
+  const [reported, setReported] = useState({ keysHash, queryKeys });
+  if (reported.keysHash !== keysHash) setReported({ keysHash, queryKeys });
+  useEffect(
+    () => report(queryClient, reported.queryKeys, onScreen),
+    [onScreen, queryClient, reported.queryKeys]
+  );
   return [onScreen, ref];
 }
