@@ -57,5 +57,5 @@ func readFromPlacement(row, node string) string {
 			then ` + row + `.source_event = (
 				select placed.source_event from graph_tuples placed
 				where placed.seq = public.dispatch_block_live_placement(` + row + `.from_id))
-			else false end)`
+			else ` + row + `.kind = '` + AttributeState + `' end)`
 }
