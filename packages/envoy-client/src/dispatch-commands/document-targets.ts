@@ -408,14 +408,11 @@ function documentReferenceProblem(
       owner.kind === "issue"
         ? `dispatch read --issue ${owner.issue}`
         : `dispatch read --project ${owner.project}`;
-    const counted = documents.every((document) => (document.kind ?? "doc") === "doc")
-      ? "documents"
-      : "documents and files";
-    return `document "${reference}" not found by slug; this ${scope}'s ${documents.length} ${counted} include: ${list}; ${read} lists them all`;
+    return `artifact "${reference}" not found by slug; this ${scope}'s ${documents.length} artifacts include: ${list}; ${read} lists them all`;
   }
   return ambiguous
-    ? `"${reference}" names ${documents.length} documents on this ${scope}; use a slug: ${list}`
-    : `document "${reference}" not found by slug; this ${scope}'s documents: ${list}`;
+    ? `"${reference}" names ${documents.length} artifacts on this ${scope}; use a slug: ${list}`
+    : `artifact "${reference}" not found by slug; this ${scope}'s artifacts: ${list}`;
 }
 
 function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(

@@ -308,10 +308,10 @@ describe("each read command with and without --as-of", () => {
       fields: ["the question of each ask whose wording a restore changed"],
     });
     expect(body(present.stdout)[0]).toBe(
-      "1 item people wrote to this session in the last 72 hours, newest first, word for word:"
+      "1 item people wrote to you in the last 72 hours, newest first, word for word:"
     );
     expect(body(past.stdout)[0]).toBe(
-      `1 item people wrote to this session in the 72 hours before ${CUT}, newest first, word for word:`
+      `1 item people wrote to you in the 72 hours before ${CUT}, newest first, word for word:`
     );
     expect(body(present.stdout)).toContain("Question: Which way should the release go?");
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
@@ -346,7 +346,7 @@ describe("each read command with and without --as-of", () => {
       }).toEqual({
         failed: [],
         calls: [],
-        head: `1 item people wrote to this session in the 72 hours before ${spelling}, newest first, word for word:`,
+        head: `1 item people wrote to you in the 72 hours before ${spelling}, newest first, word for word:`,
         recent: true,
         old: false,
       });

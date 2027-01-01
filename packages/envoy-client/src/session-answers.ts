@@ -24,7 +24,7 @@ export const SESSION_ANSWERS_READ_TIMEOUT_MS = 10_000;
 const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
 
 export const SESSION_ANSWERS_MARKER =
-  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+  "[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
@@ -249,9 +249,9 @@ export function renderSessionAnswersList(items: readonly SessionAnswer[], time: 
   const now = "asOf" in time ? time.at : time.now;
   const window = asOf === undefined ? "in the last 72 hours" : `in the 72 hours before ${asOf}`;
   const shown = sessionAnswersWithinWindow(items, now);
-  if (shown.length === 0) return `No person wrote to this session ${window}.`;
+  if (shown.length === 0) return `No person wrote to you ${window}.`;
   return [
-    `${shown.length} ${shown.length === 1 ? "item" : "items"} people wrote to this session ${window}, newest first, word for word:`,
+    `${shown.length} ${shown.length === 1 ? "item" : "items"} people wrote to you ${window}, newest first, word for word:`,
     ...shown.map((item) => renderSessionAnswerItemAt(item, asOf)),
   ].join("\n\n");
 }

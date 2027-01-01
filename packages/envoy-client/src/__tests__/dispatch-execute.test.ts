@@ -1558,7 +1558,7 @@ describe("executeDispatchTool", () => {
   test("send-to-agent says what each state of the first attempt means for the session", async () => {
     const said = async (attempt: Record<string, unknown>) =>
       (await sendToAgent({}, attempt)).result.text.replace(
-        /^Sent message message-1 to session \S+; (.*)\. dispatch .*$/,
+        /^Sent message message-1 to the agent of session \S+; (.*)\. dispatch .*$/,
         "$1"
       );
 
@@ -3826,7 +3826,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
-      "10 items people wrote to this session in the last 72 hours, newest first, word for word:"
+      "10 items people wrote to you in the last 72 hours, newest first, word for word:"
     );
     for (const item of items) expect(result.text).toContain(item.text);
     expect(result.details).toEqual({ session: "session-1", since, total: 10 });
@@ -10663,7 +10663,7 @@ describe("executeDispatchTool", () => {
         });
       } else {
         await expect(run).rejects.toThrow(
-          `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
+          `artifact "${id}" not found by slug; this project's artifacts: runbook-md (runbook.md)`
         );
         expect(requests).toEqual([
           `/api/v1/projects/DSP/artifacts/${id}`,
@@ -14632,7 +14632,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `"notes.md" names 2 documents on this project; use a slug: artifact-a (notes.md), artifact-b (notes.md)`
+      `"notes.md" names 2 artifacts on this project; use a slug: artifact-a (notes.md), artifact-b (notes.md)`
     );
   });
 
@@ -14887,7 +14887,7 @@ describe("executeDispatchTool", () => {
       await expect(
         readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, []))
       ).rejects.toThrow(
-        '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
+        '"notes.md" names 2 artifacts on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
       );
     }
   });
@@ -14904,7 +14904,7 @@ describe("executeDispatchTool", () => {
     await expect(
       readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, requests))
     ).rejects.toThrow(
-      '"notes.md" names 201 documents on this project; use a slug: notes-md (notes.md), notes-0 (notes.md), notes-1 (notes.md), notes-2 (notes.md), notes-3 (notes.md), notes-4 (notes.md), notes-5 (notes.md), notes-6 (notes.md)'
+      '"notes.md" names 201 artifacts on this project; use a slug: notes-md (notes.md), notes-0 (notes.md), notes-1 (notes.md), notes-2 (notes.md), notes-3 (notes.md), notes-4 (notes.md), notes-5 (notes.md), notes-6 (notes.md)'
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/notes.md",
@@ -14924,7 +14924,7 @@ describe("executeDispatchTool", () => {
     await expect(
       readDocument({ project: "GREF", artifact: "runbok" }, projectDispatch(documents, requests))
     ).rejects.toThrow(
-      "this project's 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
+      "this project's 201 artifacts include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/runbok",
@@ -15033,7 +15033,7 @@ describe("executeDispatchTool", () => {
     const result = await readDocument({ project: "GREF", artifact: notesId }, fetchImpl);
     expect(result.text).toBe(`# ${notesId}`);
     await expect(readDocument({ project: "GREF", artifact: "plan-v3" }, fetchImpl)).rejects.toThrow(
-      `document "plan-v3" not found by slug; this project's documents: notes (notes.md)`
+      `artifact "plan-v3" not found by slug; this project's artifacts: notes (notes.md)`
     );
   });
 
@@ -15635,7 +15635,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `document "primary" not found by slug; this issue's documents: spec (spec.md), notes (notes.md)`
+      `artifact "primary" not found by slug; this issue's artifacts: spec (spec.md), notes (notes.md)`
     );
   });
 
@@ -15681,7 +15681,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `document "prediction-P1-md" not found by slug; this issue's 12 documents and files include: ` +
+      `artifact "prediction-P1-md" not found by slug; this issue's 12 artifacts include: ` +
         `prediction-p1-md (prediction-P1.md), ${notes}; dispatch read --issue DSP-1234 lists them all`
     );
   });
@@ -15760,7 +15760,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `this issue's 9 documents include: ${shown.map((name) => `${slug(name)} (${name})`).join(", ")}; dispatch read`
+      `this issue's 9 artifacts include: ${shown.map((name) => `${slug(name)} (${name})`).join(", ")}; dispatch read`
     );
   });
 
@@ -25520,11 +25520,11 @@ for (const [name, reference, routeAnswer, named, absent] of [
       response(
         {
           code: "ARTIFACT_NOT_FOUND",
-          error: `document "runbook" not found by slug; this project's documents: none`,
+          error: `artifact "runbook" not found by slug; this project's artifacts: none`,
         },
         404
       ),
-    ['document "runbook" not found by slug'],
+    ['artifact "runbook" not found by slug'],
     "the read of CORE/runbook failed",
   ],
   [
@@ -25535,13 +25535,13 @@ for (const [name, reference, routeAnswer, named, absent] of [
         {
           code: "ARTIFACT_REFERENCE_AMBIGUOUS",
           error:
-            '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
+            '"notes.md" names 2 artifacts on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
         },
         400
       ),
     [
       "the read of CORE/notes.md failed",
-      'ARTIFACT_REFERENCE_AMBIGUOUS: "notes.md" names 2 documents',
+      'ARTIFACT_REFERENCE_AMBIGUOUS: "notes.md" names 2 artifacts',
     ],
     "CORE/notes.md holds no comment",
   ],
@@ -26767,7 +26767,7 @@ test("a reference that is one document's slug and another's filename is the slug
     expect(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(id);
   }
   await expect(resolveIssueDocumentId(client, "DSP-42", "draft.md")).rejects.toThrow(
-    '"draft.md" names 2 documents on this issue; use a slug: draft-md (draft.md), draft-md-2 (draft.md)'
+    '"draft.md" names 2 artifacts on this issue; use a slug: draft-md (draft.md), draft-md-2 (draft.md)'
   );
 });
 

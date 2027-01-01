@@ -33,7 +33,7 @@ export function dispatch_api() {
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
       "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses and a refused session move. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +
-      "\n\nWhen no session host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
+      "\n\nWhen no agent host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
       "For broker authentication, set DISPATCH_SESSION_ID or use AGENT_SECRETS_SESSION as the fallback.",
     arguments: (z) => ({
       path: z

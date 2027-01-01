@@ -102,7 +102,7 @@ export function dispatch_comment() {
           "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
             "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
             "List each target once. Body links dispatch://agent/<id> and dispatch://role/<name> in authored prose also send the comment. Links in quotes, code and footnote definitions remain citations. " +
-            "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
+            "The limit is 10 distinct role or agent targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
             "Dispatch uses steer to deliver comment cards, not typed input. " +
             "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
             "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in a quote or code."

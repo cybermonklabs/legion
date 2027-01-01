@@ -28,7 +28,7 @@ function countedFrom(argv: readonly string[], stdout: string): string[] {
   const hours = Math.floor((Date.parse(TOKEN_CUT) - opened) / 3_600_000);
   const expected: Record<string, readonly string[]> = {
     answers: [
-      `1 item people wrote to this session in the 72 hours before ${TOKEN_CUT}, newest first, word for word:`,
+      `1 item people wrote to you in the 72 hours before ${TOKEN_CUT}, newest first, word for word:`,
       "The words of an hour before.",
     ],
     "open-asks": [`- ${Math.floor(hours / 24)}d ${hours % 24}h · `],

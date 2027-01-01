@@ -1133,7 +1133,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       {
         type: "text",
         text: expect.stringContaining(
-          'register_plan could not look up document "notes" on LEGION-209 in Dispatch: document "notes" not found by slug'
+          'register_plan could not look up document "notes" on LEGION-209 in Dispatch: artifact "notes" not found by slug'
         ),
       },
     ],

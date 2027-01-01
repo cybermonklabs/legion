@@ -234,7 +234,7 @@ export const issueFieldWrites = ({
               "and prints Dispatch's answer: closed as cancelled, closed as verified, or the refusal with its code. " +
               "Dispatch refuses it with 409 CLOSE_CHILD_OPEN while a direct child of the issue is not done. When nothing blocks a verified close, Dispatch closes the issue as verified. " +
               "Otherwise it records a cancelled close with the request_id and the reason, never a pass, and keeps the check results. " +
-              "Dispatch counts a need for a cancelled issue as met, so work that needs the child can start after the close: before the close, move or remove the link of each issue that needs the child. " +
+              "An issue that needs a cancelled child can start after the close: before the close, move or remove the link of each issue that needs the child. " +
               "Give ended with status done, a reason and expected_sequence alone, and without folded_into."
           )
           .optional(),
@@ -394,7 +394,7 @@ export const issueFieldWrites = ({
       description:
         "Record that an issue needs the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all the issues it needs, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave the issue with more than ${MAX_ISSUE_BLOCKERS} needed issues that you can see. ` +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. An issue can need at most ${MAX_ISSUE_BLOCKERS} issues that you can see. ` +
         "On ISSUE_CYCLE, choose links that do not make the issue need itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +

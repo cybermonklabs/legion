@@ -607,12 +607,12 @@ describe("renderSessionAnswersList", () => {
     });
     expect(listed).toBe(
       [
-        "12 items people wrote to this session in the last 72 hours, newest first, word for word:",
+        "12 items people wrote to you in the last 72 hours, newest first, word for word:",
         ...items.map(renderSessionAnswerItem),
       ].join("\n\n")
     );
     expect(renderSessionAnswersList([], { now: NOW })).toBe(
-      "No person wrote to this session in the last 72 hours."
+      "No person wrote to you in the last 72 hours."
     );
   });
 });

@@ -314,7 +314,7 @@ describe("a command that names a deleted document", () => {
       "shared.md",
     ]);
     expect(code).not.toBe(0);
-    expect(stdout).toContain('"shared.md" names 201 documents on this project');
+    expect(stdout).toContain('"shared.md" names 201 artifacts on this project');
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/shared.md",
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared.md&limit=200&offset=0",
@@ -330,7 +330,7 @@ describe("a command that names a deleted document", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(
-      'document "notes-md" not found by slug; this issue\'s documents: spec (spec.md)'
+      'artifact "notes-md" not found by slug; this issue\'s artifacts: spec (spec.md)'
     );
     expect(stdout).not.toContain("ARTIFACT_DELETED");
   });
@@ -341,7 +341,7 @@ describe("a command that names a deleted document", () => {
     const read = await run(["doc-read", "--project", "DSP", "--artifact", "runbook-3"]);
     expect(read.code).not.toBe(0);
     expect(read.stdout).toContain(
-      'document "runbook-3" not found by slug; this project\'s documents: none'
+      'artifact "runbook-3" not found by slug; this project\'s artifacts: none'
     );
     expect(read.stdout).not.toContain("BAD_REQUEST");
     const removed = await run(["artifact-delete", "--project", "DSP", "--artifact", "runbook-3"]);
@@ -357,7 +357,7 @@ describe("a command that names a deleted document", () => {
     const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design-md"]);
 
     expect(read.code).not.toBe(0);
-    expect(read.stdout).toContain('document "design-md" not found by slug');
+    expect(read.stdout).toContain('artifact "design-md" not found by slug');
     expect(deleted.code).not.toBe(0);
     expect(deleted.stdout).toContain("BAD_REQUEST: the list failed");
   });

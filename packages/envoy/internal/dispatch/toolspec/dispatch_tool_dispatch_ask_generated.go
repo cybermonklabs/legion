@@ -27,7 +27,7 @@ var _ = declareTool(600, DispatchTool{
 		}}},
 		{Name: "multiple", Kind: ToolFieldBoolean, Description: "Whether multiple choices may be selected."},
 		{Name: "urgency", Kind: ToolFieldEnum, Description: "Use high when work on this issue stops until the person answers.", Values: pmdoc.AskUrgencyChoices},
-		{Name: "anchor", Kind: ToolFieldObject, Description: "Select the document passage this question concerns. Dispatch marks the quoted text.", Fields: []ToolField{
+		{Name: "anchor", Kind: ToolFieldObject, Description: "Select the document passage this ask concerns. Dispatch marks the quoted text.", Fields: []ToolField{
 			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "Artifact slug or id containing the quoted text."},
 			{Name: "quote", Kind: ToolFieldString, Required: true, Description: "Exact text the decision concerns."},
 			{Name: "occurrence", Kind: ToolFieldNumber, Description: "Zero-based occurrence of the quote.", Min: new(float64(0))},

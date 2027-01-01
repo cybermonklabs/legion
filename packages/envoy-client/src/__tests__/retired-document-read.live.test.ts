@@ -179,7 +179,7 @@ describe.skipIf(!dispatchStackEnabled)(
         "--ops-json",
         JSON.stringify([{ op: "insert", markdown: "One more line.", after: "end" }]),
       ]);
-      expect(edit).toContain(`document "${SLUG}" not found by slug`);
+      expect(edit).toContain(`artifact "${SLUG}" not found by slug`);
       const upload = await refused("artifact", [
         "--issue",
         retired.issue.key,
@@ -198,7 +198,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const other = await createIssue(PROJECT, "Another issue of the project");
 
       const printed = await refused("doc-read", ["--issue", other.key, "--artifact", retired.id]);
-      expect(printed).toContain(`document "${retired.id}" not found by slug`);
+      expect(printed).toContain(`artifact "${retired.id}" not found by slug`);
       expect(printed).not.toContain(VERDICT);
     }, 120_000);
 

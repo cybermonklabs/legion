@@ -105,7 +105,7 @@ export function dispatch_ask() {
             .optional(),
         })
         .describe(
-          "Select the document passage this question concerns. Dispatch marks the quoted text."
+          "Select the document passage this ask concerns. Dispatch marks the quoted text."
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),

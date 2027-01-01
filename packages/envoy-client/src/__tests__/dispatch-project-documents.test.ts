@@ -539,8 +539,8 @@ describe("dispatch doc-read against a server that does not declare reference=", 
     held = [...documents(201), document(202, deleted)];
     const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);
-    expect(stdout).toContain('document "absent.md" not found by slug');
-    expect(stdout).toContain("this project's 201 documents and files include: slug-201 (Name 201)");
+    expect(stdout).toContain('artifact "absent.md" not found by slug');
+    expect(stdout).toContain("this project's 201 artifacts include: slug-201 (Name 201)");
     expect(lists).toEqual([
       "issue=none&reference=absent.md&limit=200&offset=0",
       liveV1List,

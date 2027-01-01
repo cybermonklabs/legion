@@ -930,7 +930,7 @@ export async function sendToAgentCommand(context: CommandContext): Promise<Dispa
   const arrival = arrivalText(attempt);
   return withWriteRecipients(
     {
-      text: `Sent message ${message.id} to session ${session}; ${arrival}. ${readBack}`,
+      text: `Sent message ${message.id} to the agent of session ${session}; ${arrival}. ${readBack}`,
       details: {
         session,
         message: message.id,

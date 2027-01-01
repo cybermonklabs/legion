@@ -17,7 +17,7 @@ export function dispatch_read() {
     example: { issue: "DSP-1" },
     description:
       "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
-      "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
+      "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists the artifacts that no issue holds. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
       "Artifacts lists documents, pictures and files. Progress shows completed and total lines of the spec's checklist, including nested ones, and direct children. " +
@@ -119,7 +119,7 @@ export function dispatch_read() {
         .optional(),
       as_of: asOfArgument(
         z,
-        "Read the item or block at that time. A historical read omits References, Coverage, the reference graph and session liveness."
+        "Read the item or block at that time. A historical read omits References, Coverage, the reference graph and which agents are live."
       ),
     }),
     validation: readValidation,

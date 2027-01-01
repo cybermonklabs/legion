@@ -172,7 +172,7 @@
       ],
       "outcome": "result",
       "text": [
-        "No person wrote to this session in the last 72 hours."
+        "No person wrote to you in the last 72 hours."
       ]
     },
     {
@@ -3642,7 +3642,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Sent message 01234567-0000-4000-8000-000000000001 to session 01234567-0000-4000-8000-000000000001; it reached that agent as aside. dispatch read --message 01234567-0000-4000-8000-000000000001 reads the conversation back."
+        "Sent message 01234567-0000-4000-8000-000000000001 to the agent of session 01234567-0000-4000-8000-000000000001; it reached that agent as aside. dispatch read --message 01234567-0000-4000-8000-000000000001 reads the conversation back."
       ]
     },
     {

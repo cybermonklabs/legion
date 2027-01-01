@@ -63,7 +63,7 @@ export function dispatch_result() {
       "For live checks, Dispatch returns 409 CHECK_CANNOT_BE_CARRIED. " +
       "Dispatch records the earlier commit and your reason, and copies the run, surface and negative control. Dispatch does not compare the commits. " +
       "\n\nTo retract, pass only --retract and --reason. " +
-      "The recorder session, the session holding the recording issue's claim, or a caller with a person credential can retract. " +
+      "The agent that recorded it, the agent holding the recording issue's claim, or a caller with a person credential can retract. " +
       "They can retract any check's result, even on a closed issue. If Dispatch returns RESULT_RETRACTED, the result already stopped counting. " +
       "A retracted result stays readable and stops counting. Record a new result if the check still needs one. " +
       "\n\nFor a continuous integration (CI) job, set DISPATCH_URL to the Dispatch HTTPS address allowed by the grant. " +
@@ -143,7 +143,7 @@ export function dispatch_result() {
       screenshots: z
         .array(z.string())
         .describe(
-          "dispatch:// references to image documents of this issue or of the check's issue."
+          "dispatch:// references to pictures of this issue or of the check's issue."
         )
         .optional(),
       request_id: z
