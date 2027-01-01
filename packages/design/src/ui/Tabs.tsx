@@ -137,13 +137,15 @@ export type TabListProps = ComponentPropsWithRef<"div"> & {
   readonly oneLine?: boolean;
 };
 
-/** One line that scrolls sideways. It clips what stands outside it, so on a coarse pointer each
- *  tab is as tall as its 44 px target, and its underline lies on the line below the row. */
+/** Below md, one line that scrolls sideways. It clips what stands outside it, so on a coarse
+ *  pointer each tab is as tall as its 44 px target, and its underline lies on the line below the
+ *  row. From md on, the list wraps to a second line when it must, as a list without `oneLine`. */
 const ONE_LINE =
-  "flex-nowrap overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] any-pointer-coarse:[&>[role=tab]]:h-11";
+  "md:flex-wrap max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:[scrollbar-width:none] max-md:any-pointer-coarse:[&>[role=tab]]:h-11";
 
-/** Keeps the selected tab of a one-line list in sight: when it is selected, and when a tab
- *  joins or the tabs grow (a count, a late font), until the reader scrolls the row by hand. */
+/** Keeps the selected tab of a one-line list in sight while the list overflows: when it is
+ *  selected, and when a tab joins or the tabs grow (a count, a late font), until the reader
+ *  scrolls the row by hand. A list that wraps, or has room for every tab, is left alone. */
 function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boolean): void {
   const { selected, tabs } = useTabs();
   const byHand = useRef(false);
@@ -151,7 +153,7 @@ function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boo
   const bringIntoSight = useCallback(() => {
     const box = list.current;
     const tab = box?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (box == null || tab == null) return;
+    if (box == null || tab == null || box.scrollWidth <= box.clientWidth) return;
     const room = box.getBoundingClientRect();
     const at = tab.getBoundingClientRect();
     const by = at.left < room.left ? at.left - room.left : Math.max(0, at.right - room.right);

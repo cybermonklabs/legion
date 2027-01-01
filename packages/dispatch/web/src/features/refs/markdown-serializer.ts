@@ -10,6 +10,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
 import { timeTitle } from "../../components/list/age";
+import { withDrawnAddress } from "./file-address";
 import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import { reconcileMarkdown } from "./reconcile-markdown";
@@ -31,7 +32,8 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
   return new DOMSerializer(
     {
       ...base.nodes,
-      image: (node) => {
+      image: (stored) => {
+        const node = withDrawnAddress(stored);
         const pending = pendingPictureSpec(node.attrs);
         if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);

@@ -860,45 +860,6 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
   ]);
 });
 
-// SLOW(>=2s): fourteen questions five levels deep on a held clock, moved three minutes on.
-test("tree-time-height: a question's row keeps its height when its time reads minutes ago, whatever the length of its by line", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 800 });
-  const key = await newIssue("A time that ages");
-  let under = `dispatch://${key}`;
-  for (let level = 1; level <= 4; level += 1) {
-    under = `dispatch://${key}/comment/${await comment(key, under, `Level ${level}.`)}`;
-  }
-  const ids: string[] = [];
-  for (let length = 1; length <= 14; length += 1) {
-    const actor = { ...SESSION, origin: { session_title: `Session ${"title ".repeat(length)}` } };
-    const response = await send(
-      `/api/v2/issues/${key}/asks`,
-      { actor, options: [], question: `Question ${length}?`, under },
-      "session"
-    );
-    expect(response.status, `a session's ask: ${await response.clone().text()}`).toBe(201);
-    ids.push(((await response.json()) as { readonly id: string }).id);
-  }
-  await page.clock.install({ time: new Date() });
-  await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const rows = ids.map((id) => rowOf(page, `ask/${id}`));
-  for (const row of rows) await expect(row).toHaveAttribute("aria-level", "5");
-  const heights = () =>
-    Promise.all(
-      rows.map((row) => row.evaluate((element) => element.getBoundingClientRect().height))
-    );
-  const before = await heights();
-  await page.clock.fastForward("03:00");
-  for (const row of rows) {
-    await expect(row.locator('[data-tree-field="by"]')).toContainText("3 minutes ago");
-  }
-  await page.waitForTimeout(300);
-  expect(await heights(), "no row's height changed with its time").toEqual(before);
-  for (const row of rows) expect(await cutWords(row), "nothing in its lines is cut").toEqual([]);
-});
-
 const HEADER_SHAPES = [
   { login: PERSON, shape: "the status line already wraps" },
   { login: "a-person-with-a-name", shape: "the approval actions just fill the status line" },
@@ -1028,7 +989,7 @@ test.describe("signed in with a long login", () => {
         const pageRow = rowOf(page, nodeRow(onPage.address));
         await pageRow.getByRole("button", { exact: true, name: "Reject" }).click();
         await expect(pageRow).toHaveAttribute("data-tree-state", "rejected");
-        await expect(pageRow.locator('[data-tree-state="rejected"]')).toContainText(PERSON);
+        await expect(pageRow.locator('[data-tree-state="rejected"]')).toHaveText("rejected");
         const rows: Record<string, Locator> = {
           accepted: rowOf(page, nodeRow(accepted.address)),
           closed: rowOf(page, `ask/${closed}`),
@@ -1053,7 +1014,7 @@ test.describe("signed in with a long login", () => {
 });
 
 // SLOW(>=2s): one page load with no agent registry.
-test("tree-origin-title: a session's own title on its write names its row when no registry knows it", async ({
+test("tree-origin-title: a session's own title on its write names its row in the row's menu when no registry knows it", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -1077,11 +1038,12 @@ test("tree-origin-title: a session's own title on its write names its row when n
     title
   );
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
-  const by = rowOf(page, `comment/${reply}`).locator('[data-tree-field="by"]');
-  await expect(by, "the page names the session by the title its write carried").toContainText(
+  await rowOf(page, `comment/${reply}`).locator("[data-tree-bullet]").click();
+  const head = page.locator("[data-tree-menu-head]");
+  await expect(head, "the menu names the session by the title its write carried").toContainText(
     title
   );
-  await expect(by).not.toContainText("An agent");
+  await expect(head).not.toContainText("An agent");
 });
 
 // SLOW(>=2s): one page load at 1440 px with a mouse; the bullet menu of a post that holds a proposal.

@@ -789,7 +789,7 @@ test.describe("with a finger", () => {
   });
 });
 
-for (const { byline, height, line, touch, width } of FIELD_STATES) {
+for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
@@ -852,9 +852,10 @@ for (const { byline, height, line, touch, width } of FIELD_STATES) {
       await expect(saved).toHaveCount(1);
       expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
       expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
-      expect(await topOf(below), "the author and time under the words move the row below").toBe(
-        belowTop + line + byline
-      );
+      expect(
+        await topOf(below),
+        "the saved row is as high as the line it takes the place of: no name or time stands under its words"
+      ).toBe(belowTop + line);
     });
   });
 }
