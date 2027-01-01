@@ -973,7 +973,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/asks/suggestion_outcomes.go).
 //
-// The check states settler (api's RunCheckStates) is one caller too, with leases of a name per
+// The check states settler (delivery.(*Server).RunCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
 // shared pool, which a connection of the shared pool held that long could not do
@@ -1519,7 +1519,7 @@ type relayPoolKey struct{}
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
-// every statement of that transaction. The relay marks its own context (conversations.RelayIntent) and so
+// every statement of that transaction. The relay marks its own context (conversations.(*Server).RelayIntent) and so
 // do the intent pass and the renewal of the claims it holds (internal/dispatch/outbox), so a
 // statement of a relay runs there wherever it is written.
 //
