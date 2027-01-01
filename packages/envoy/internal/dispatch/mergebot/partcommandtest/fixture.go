@@ -28,9 +28,12 @@ const OtherLabel = "//pkg:other_test"
 // Bazel is a fake bazel for the part command. Its part is //:gazelle_test, and also OtherLabel
 // when SPECIMEN_OTHER is true. //:gazelle_test depends on //:tree where the checkout has the base
 // hook, and fails with the attempts of SPECIMEN_ATTEMPTS, or with the build failure
-// SPECIMEN_FAILURE.
+// SPECIMEN_FAILURE. When SPECIMEN_OOM_KILL is true, its test run raises the out-of-memory kill
+// count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1. Where SPECIMEN_BAZEL_LOG is set, it
+// appends each call's arguments there, one call to a line.
 const Bazel = `#!/usr/bin/env bash
 set -euo pipefail
+[[ -z ${SPECIMEN_BAZEL_LOG:-} ]] || printf '%s\n' "$*" >>"$SPECIMEN_BAZEL_LOG"
 labels=(//:gazelle_test)
 if [[ ${SPECIMEN_OTHER:-} == true ]]; then labels+=(//pkg:other_test); fi
 while [[ $1 == --* ]]; do shift; done
@@ -62,7 +65,7 @@ query)
 	*'//pkg:other_test'*'source file'*) printf '%s\n' '//pkg:BUILD.bazel' '//pkg:other.txt'; exit 0 ;;
 	*) echo "unexpected query: $expr" >&2; exit 2 ;;
 	esac ;;
-cquery) printf '@@%s\n' "${labels[@]}" ;;
+cquery) printf 'compatible <target @@%s>\n' "${labels[@]}" ;;
 info)
 	case ${*: -1} in
 	bazel-testlogs|output_base) printf '%s\n' "$SPECIMEN_LOGS" ;;
@@ -71,6 +74,9 @@ info)
 test)
 	if [[ -n ${SPECIMEN_BAZEL_ARGS:-} ]]; then
 		printf '%s\n' "$@" > "$SPECIMEN_BAZEL_ARGS"
+	fi
+	if [[ ${SPECIMEN_OOM_KILL:-} == true ]]; then
+		printf 'oom_kill 1\n' >"$MB_TEST_OOM_ROOT/proc/vmstat"
 	fi
 	[[ ${*: -${#labels[@]}} == "${labels[*]}" ]]
 	base='' metadata_base='' other=''
@@ -216,6 +222,20 @@ func Write(t *testing.T, dir, name, content string) {
 	}
 }
 
+// OOMRoot writes the files that the part command reads the kernel's out-of-memory kill counts
+// from, proc/vmstat, proc/self/cgroup and the job cgroup's memory.events, under a new directory,
+// each count at 0, and returns the directory. The part command reads them there when MB_TEST_OOM_ROOT
+// names it, so the counts do not come from the machine that runs the test: a gVisor sandbox has
+// none, and another process's kill would change them.
+func OOMRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	Write(t, root, "proc/vmstat", "nr_free_pages 1\noom_kill 0\n")
+	Write(t, root, "proc/self/cgroup", "0::/specimen\n")
+	Write(t, root, "sys/fs/cgroup/specimen/memory.events", "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n")
+	return root
+}
+
 // Run runs name with args in dir, git with GitEnv, and returns its trimmed output.
 func Run(t *testing.T, dir, name string, args ...string) string {
 	t.Helper()
@@ -231,9 +251,10 @@ func Run(t *testing.T, dir, name string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// GitEnv is the environment without GIT_ variables, and with no system or global Git
-// configuration and only the file protocol.
+// GitEnv is the environment without GIT_ variables, with no system or global Git configuration
+// and only the file protocol, and with a fixture pod identity for the part command's manifest.
 func GitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "GIT_") })
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file")
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file",
+		"PROOF_POD_NAME=fixture-pod", "PROOF_POD_UID=fixture-pod-uid", "PROOF_JOB_UID=fixture-job-uid")
 }

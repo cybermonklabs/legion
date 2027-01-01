@@ -25,13 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
+func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
-	const roomCap = 10
-	service.roomCap = roomCap
-	const written, read, opened = roomCap / 2, roomCap / 2, 2 * roomCap
+	const fit = 10
+	const written, read, opened = fit / 2, fit / 2, 2 * fit
 	ids := createDocuments(t, database, written+read+opened+1)
+	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
 	untouched := ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -45,7 +45,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 			t.Fatalf("read document %s: %v", id, err)
 		}
 	}
-	for batch := range slices.Chunk(openedIDs, roomCap/2) {
+	for batch := range slices.Chunk(openedIDs, fit/2) {
 		openInEditor(t, service, httpServer.URL, batch)
 		waitFor(t, 30*time.Second, "the rooms the editor opened to go idle", func() bool {
 			sweepIdleRoomsNow(service)
@@ -64,12 +64,12 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	waitForStateToFollowLiveRooms(t, service)
 }
 
-func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
+func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
-	const roomCap = 10
-	service.roomCap = roomCap
-	ids := createDocuments(t, database, 2*roomCap+1)
+	const fit = 10
+	ids := createDocuments(t, database, 2*fit+1)
+	service.roomSlots.limit = fit*roomCharge(storedBytes(t, service, ids[0])) + roomHeapFixed/2
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -84,7 +84,7 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 		}
 	}
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		sweepIdleRoomsNow(service)
+		service.closeIdleRooms(time.Now().Add(keptAfterEdit + time.Minute))
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
@@ -131,7 +131,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	waitFor(t, 30*time.Second, "the closed issue's rooms to close", func() bool {
 		return len(service.srv.Rooms()) == 0
 	})
-	waitForStateToFollowLiveRooms(t, service)
 	var owed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from doc_settlements_pending where artifact_id::text = any($1)
@@ -141,30 +140,11 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	if owed != len(ids) {
 		t.Fatalf("%d of %d closed documents still owe their settlement, want all", owed, len(ids))
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
-	t.Parallel()
-	service, id := newTestService(t)
-	var found *roomState
-	service.afterStateLookup = func(room string) {
-		if room != id || found != nil {
-			return
-		}
-		value, _ := service.rooms.Load(id)
-		found = value.(*roomState)
-		service.releaseIfUnused(room)
+	for _, id := range ids {
+		armSettlement(service, id)
+		waitForNoPendingSettlement(t, service, id, "the settlement after the close")
 	}
-	state := service.lockState(id)
-	defer service.unlockState(id, state)
-	if found == nil || !found.released {
-		t.Fatal("the state the lookup found was not released before the lookup locked it, so nothing here is tested")
-	}
-	if current, held := service.rooms.Load(id); state.released || !held || current != state {
-		t.Fatalf("the lookup answered a state with released=%t that the service holds=%t, want the one the service holds",
-			state.released, held && current == state)
-	}
+	waitForStateToFollowLiveRooms(t, service)
 }
 
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
@@ -188,7 +168,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 }
 
 func sweepIdleRoomsNow(service *Service) {
-	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	service.closeIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 }
 
 func createDocuments(t *testing.T, database *store.Store, n int) []string {
@@ -243,6 +223,11 @@ func createDocuments(t *testing.T, database *store.Store, n int) []string {
 
 func appendThroughAPI(t *testing.T, service *Service, id string) {
 	t.Helper()
+	appendAs(t, service, id, model.Actor{Kind: "session", ID: "agent"})
+}
+
+func appendAs(t *testing.T, service *Service, id string, actor model.Actor) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -252,7 +237,7 @@ func appendThroughAPI(t *testing.T, service *Service, id string) {
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Room cap probe."}}
-	if _, err := service.ApplyOps(joined, id, ops, model.Actor{Kind: "session", ID: "agent"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, id, ops, actor, nil); err != nil {
 		t.Fatalf("edit document %s: %v", id, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

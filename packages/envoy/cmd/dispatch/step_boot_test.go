@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,7 +59,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
+	row := releasePassFixtureFor(t, readiness.PassWorkflowStepOrderFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -101,7 +103,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
 	}
-	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
+	row := releasePassFixtureFor(t, readiness.PassWorkflowStepOrderFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -174,60 +176,18 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
-	releaseProcessExit(t, startForReleaseBuild(t, binary, env, "migrate"), 0)
-	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('SLSH', 'Slash', 'alice@d.example')`)
-	migrateSQL(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('SLSH-1', 'SLSH', 1, 'Write the spec for Dispatch/Legion/Envoy', '{"kind":"user","id":"alice"}', 'U')`)
-	timed := timeDDLCommands(t, db)
-	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
+	releaseResult(t, env, 0, "", "migrate")
+	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	started := logLine(announcerStartLine)
-	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
-	requeued := logLine(slashRequeueLine, "rows", "1")
 	p.awaitLoggedLine(t, started)
-	p.awaitLoggedLine(t, made)
-	p.awaitLoggedLine(t, requeued)
 	p.awaitLinesQueuedSoFar(t)
-	gate := p.logIndex(gateOpenedLine)
-	for _, want := range []lineWant{started, made, requeued} {
-		if at := p.logIndex(want); gate < 0 || at < gate {
-			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
-		}
+	if gate, at := p.logIndex(gateOpenedLine), p.logIndex(started); gate < 0 || at < gate {
+		t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", started, at, gate)
 	}
 	if n := len(p.linesMatching(started)); n != 1 {
 		t.Errorf("the announcer started %d times, want once", n)
 	}
-	if !timed {
-		return
-	}
-	const ofRankOrders = `from public.timed_ddl_commands
-		where tag = 'ALTER TABLE' and object = 'public.project_rank_orders'`
-	testwait.Until(t, "the delivery rank cutover's ALTER of project_rank_orders", func() (bool, bool) {
-		altered := migrateRead[bool](t, db, `select exists (select `+ofRankOrders+`)`)
-		return altered, altered
-	})
-	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
-	if opened := p.loggedLineAt(t, gateOpenedLine); altered.Before(opened) {
-		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
-	}
-}
-
-func timeDDLCommands(t *testing.T, db *store.Store) bool {
-	t.Helper()
-	if !migrateRead[bool](t, db, `select current_setting('is_superuser') = 'on'`) {
-		t.Log("DDL event trigger omitted: test login is not a superuser; checking the start line alone")
-		return false
-	}
-	migrateSQL(t, db, `
-		create table public.timed_ddl_commands (tag text not null, object text, at timestamptz not null);
-		create function public.time_ddl_command() returns event_trigger language plpgsql as $$
-		begin
-			insert into public.timed_ddl_commands
-			select command_tag, object_identity, clock_timestamp() from pg_event_trigger_ddl_commands();
-		end $$;
-		create event trigger time_ddl_command on ddl_command_end execute function public.time_ddl_command();`)
-	return true
 }
 
 var releaseWriteTables = []string{
@@ -302,6 +262,64 @@ func endServerConnectionsToReportStats(t *testing.T, db *store.Store) {
 	})
 }
 
+func stopToReportStats(t *testing.T, db *store.Store, p *dispatchProcess) {
+	t.Helper()
+	named := func() int {
+		return migrateRead[int](t, db, `select count(*) from pg_stat_activity where datname = current_database() and application_name <> ''`)
+	}
+	if named() == 0 {
+		t.Fatal("no named connection of the server, so none shows when it has reported what it read and wrote")
+	}
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+	testwait.Until(t, "each connection of the stopped server to report its statistics and go", func() (int, bool) {
+		left := named()
+		return left, left == 0
+	})
+}
+
+func releaseWork(t *testing.T, p *dispatchProcess) []string {
+	t.Helper()
+	running := p.goroutines(t)
+	return append(holding(running, functionName((*readinessGate).poll)), holding(running, functionName(releasePass.run))...)
+}
+
+func awaitNoReleaseWork(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	testwait.Until(t, "the ready server to hold no readiness poll and no release pass", func() (string, bool) {
+		running := releaseWork(t, p)
+		return strings.Join(running, "\n\n"), len(running) == 0
+	})
+}
+
+func stepProcessThatPolledUntilReady(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
+	t.Helper()
+	unlock := holdServingRegistry(t, db)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	if len(releaseWork(t, p)) == 0 {
+		t.Fatal("the goroutines of a server that waits for its registration name no readiness poll, so the same read of a ready server shows nothing")
+	}
+	unlock()
+	waitReadyz(t, p)
+	return p
+}
+
+func awaitReadinessChecks(t *testing.T, db *store.Store, checks int) {
+	t.Helper()
+	scans := func() int64 {
+		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, []string{"schema_migrations"})["schema_migrations"]
+	}
+	seen, last := 0, scans()
+	testwait.Until(t, fmt.Sprintf("%d more readiness checks of the recorded migrations", checks), func() (string, bool) {
+		if now := scans(); now != last {
+			last = now
+			seen++
+		}
+		return fmt.Sprintf("%d of them, the last at %d scans", seen, last), seen >= checks
+	})
+}
+
 func assertTableStatsUnchanged(t *testing.T, before, after map[string]int64) {
 	t.Helper()
 	for table, n := range before {
@@ -328,7 +346,7 @@ func readReleaseWrites(t *testing.T, db *store.Store, allTables bool) releaseWri
 	for _, table := range releaseWriteTables {
 		row := `to_jsonb(t)`
 		if !allTables && table == "dashboard_builds" {
-			row += ` - 'first_started_at' - 'last_started_at'`
+			row += ` - 'first_started_at' - 'last_started_at' - 'last_live_at'`
 		}
 		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(`+row+` order by to_jsonb(t))::text, '[]') from `+table+` t`)
 	}
@@ -352,7 +370,7 @@ func assertReleaseWritesUnchanged(t *testing.T, before, after releaseWrites) {
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second quiet window in which the waiting process must write nothing, then holds /readyz to requireReadyz's one second; load could slow its readiness polls so fewer of them fall inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -362,12 +380,12 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	assertNoDDL := installDDLWitness(t, db)
 	migrateSQL(t, db, `select pg_stat_force_next_flush()`)
 	before := readReleaseWrites(t, db, true)
+	nameServerConnections(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, missing)
-	testwait.Receive(t, "the missing migration to hold readiness for ten seconds", time.After(10*time.Second))
+	awaitReadinessChecks(t, db, 6)
 	requireReadyz(t, p.url(""), time.Second, missing)
-	p.Terminate(t)
-	releaseProcessExit(t, p.Process, 0)
+	stopToReportStats(t, db, p)
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, true))
 	assertNoDDL()
 	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
@@ -375,7 +393,7 @@ func TestAStepOnServerWritesNothingOverADatabaseMissingAMigration(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it holds a ten-second window in which the ready server must do no release work, then holds /readyz to requireReadyz's one second; load could slow the server's loops so fewer of them run inside the window, or break that bound.
+//nolint:paralleltest // it holds /readyz to requireReadyz's one second; load could break that bound.
 func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -392,18 +410,26 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	assertNoDDL := installDDLWitness(t, db)
 	before := readReleaseWrites(t, db, false)
 	nameServerConnections(t, env)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	env["DISPATCH_PPROF_PORT"] = "0"
+	p := stepProcessThatPolledUntilReady(t, db, env)
+	awaitNoReleaseWork(t, p)
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
-	testwait.Receive(t, "ten seconds of a ready server", time.After(10*time.Second))
 	requireReadyz(t, p.url(""), time.Second)
-	endServerConnectionsToReportStats(t, db)
-	before.tableStats["dashboard_builds"]++
-	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
-	assertNoDDL()
 	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
 		t.Errorf("server processes = %v, want only the registered instance %s", got, instance)
 	}
+	stopToReportStats(t, db, p)
+	const stampsOfItsRegistrationAndItsStop = 2
+	before.tableStats["dashboard_builds"] += stampsOfItsRegistrationAndItsStop
+	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
+	assertNoDDL()
+
+	coverageHold(t, db, "release_pass_receipts")
+	env["DISPATCH_MIGRATE_STEP"] = "off"
+	passing := stepProcess(t, db, env)
+	testwait.Until(t, "the goroutines of a server that runs its release passes at boot to name one, as the same read of the ready server looked for", func() (fmt.Stringer, bool) {
+		return passing.Output, len(releaseWork(t, passing)) != 0
+	})
 }
 
 func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
@@ -444,22 +470,21 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 				env["DISPATCH_MIGRATE_STEP"] = mode
 			}
 			seedReleaseFill(t, db, 1)
-			migrateSQL(t, db, `drop table release_pass_receipts;
-				delete from schema_migrations where version = 20261222175000;`)
+			migrateSQL(t, db, `update workflow_step_fill set done = false;
+				drop table pull_request_commit_read_heads;
+				delete from schema_migrations where version = 20261231073700;`)
 			p := stepProcess(t, db, env)
 			p.awaitLoggedLine(t, p.listeningWant())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
 			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
-			listening := p.logIndex(p.listeningWant())
-			for _, message := range []string{
-				"dispatch: filled artifact_version_counts for the artifacts stored before this release",
-				"dispatch: published dashboard assets",
-			} {
-				if at := p.logIndex(logLine(message)); at < 0 || at >= listening {
-					t.Errorf("%q did not precede listening:\n%s", message, p.Output.String())
-				}
+			if !migrateRead[bool](t, db, `select done from workflow_step_fill where singleton`) {
+				t.Error("the server listened before it ended the workflow step order fill")
+			}
+			const message = "dispatch: published dashboard assets"
+			if at := p.logIndex(logLine(message)); at < 0 || at >= p.logIndex(p.listeningWant()) {
+				t.Errorf("%q did not precede listening:\n%s", message, p.Output.String())
 			}
 			removeMiddleMigration(t, db)
 			requireReadyz(t, p.url(""), time.Second)
@@ -477,7 +502,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Rollback(context.Background()) }()
-		if _, err := lock.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
+		if _, err := lock.Exec(ctx, `lock table workflow_step_fill in access exclusive mode`); err != nil {
 			t.Fatal(err)
 		}
 		requireReadyz(t, p.url(""), 2*time.Second, "database")
@@ -491,86 +516,22 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	})
 }
 
-func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	env := stepEnvironment(t, db)
-	releaseResult(t, env, 0, "", "migrate")
-	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
-		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
-	})
-	seedReleaseFill(t, db, 1)
-	const doc = "00000000-0000-0000-0000-000000000001"
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
-	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
-	migrateSQL(t, db, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2)`, doc, task)
-	const stored = `
-		select jsonb_object_agg(v.number, f.task_run_starts)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`
-	const none = `{"1": null, "2": null}`
-
-	p := stepProcess(t, db, env)
-	p.awaitLoggedLine(t, p.listeningWant())
-	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
-		got := readReadyz(t, p.url(""), 2*time.Second)
-		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
-	})
-	if !readyz.Ready {
-		t.Errorf("/readyz with task run starts owed = %+v, want ready", readyz)
-	}
-	if got := migrateRead[string](t, db, stored, doc); got != none {
-		t.Errorf("task run starts by version once the server is ready = %s, want none stored", got)
-	}
-	releaseResult(t, env, 0, "", "migrate")
-	if got := migrateRead[string](t, db, stored, doc); got != none {
-		t.Errorf("task run starts by version after migrate = %s, want none stored", got)
-	}
-}
-
-func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	build, err := identifyReleaseExecutable(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		name     string
-		hold     bool
-		receipts []string
-	}{
-		{"normal", false, []string{build}}, {"held", true, []string{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			db := storetest.Open(t)
-			env := stepEnvironment(t, db)
-			if row.hold {
-				env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-			}
-			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
-				t.Fatalf("test database has %d asks", n)
-			}
-			releaseResult(t, env, 0, "", "migrate")
-			requireDecisionsReceipts(t, db, row.receipts...)
-		})
-	}
-}
-
-func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
+func requireParentStatusReceipts(t *testing.T, db *store.Store, builds ...string) {
 	t.Helper()
 	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build collate "C"), '{}')
-		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
+		from release_pass_receipts where pass = $1`, readiness.PassParentStatusRepair)
 	slices.Sort(builds)
 	if !slices.Equal(got, builds) {
-		t.Fatalf("decisions receipts = %v, want %v", got, builds)
+		t.Fatalf("parent status repair receipts = %v, want %v", got, builds)
 	}
 }
 
 //nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
-func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
+func TestAPassReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
+	facts.LetRowsDiffer(t, db.Pool)
 	env := stepEnvironment(t, db)
+	listRepairProject(t, db, env)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
 	aID, err := identifyReleaseExecutable(a)
@@ -582,18 +543,20 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 		t.Fatalf("build IDs: A %q, B %q (%v), want different release builds", aID, bID, err)
 	}
 	releaseResult(t, env, 0, aID, "migrate")
-	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill} {
-		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
-			t.Fatal(err)
-		}
+	requireParentStatusReceipts(t, db, aID)
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassMovedPostWritersCopy, bID); err != nil {
+		t.Fatal(err)
+	}
+	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassPersonNodesFill, bID); err != nil {
+		t.Fatal(err)
 	}
 
 	unlock := holdServingRegistry(t, db)
-	const waiterName = "decisions-build-b-waiter"
+	const waiterName = "receipt-build-b-waiter"
 	waitEnv := map[string]string{
-		"DATABASE_URL":      releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
-		"DISPATCH_WEB_DIST": env["DISPATCH_WEB_DIST"],
+		"DATABASE_URL":                         releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
+		"DISPATCH_WEB_DIST":                    env["DISPATCH_WEB_DIST"],
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"],
 	}
 	wait := startForReleaseBuild(t, b, waitEnv, "migrate", "wait", "--timeout", "45s")
 	testwait.Eventually(t, "build B's waiter to read its prerequisites", func() bool {
@@ -606,28 +569,17 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 			where datname = current_database() and application_name = $1 and query = 'rollback')`, waiterName)
 	})
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: b, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
-	waitReadyz(t, p, "pass decisions-phase-1")
+	waitReadyz(t, p, "pass "+readiness.PassParentStatusRepair)
 	select {
 	case <-wait.Exited:
 		t.Fatalf("build B's waiter exited using A's receipt:\n%s", wait.Output)
 	default:
 	}
 
-	migrateSQL(t, db, migrateProject+`
-		create function leave_old_ask() returns trigger language plpgsql as $$
-		begin
-			insert into asks (issue_key, author, question) values ('REL-1', '{"kind":"user","id":"operator@example.com"}', 'Still owed?');
-			return new;
-		end $$;
-		create trigger leave_old_ask after insert on release_pass_receipts for each row
-			when (new.pass = 'decisions-phase-1') execute function leave_old_ask();`)
 	step := startForReleaseBuild(t, b, env, "migrate")
 	releaseProcessExit(t, wait, 0)
-	requireDecisionsReceipts(t, db, aID, bID)
+	requireParentStatusReceipts(t, db, aID, bID)
 	waitReadyz(t, p, "registry")
-	if n := migrateRead[int](t, db, `select count(*) from asks where node_kind is null`); n != 1 {
-		t.Fatalf("unmarked legacy asks before the gate opens = %d, want one", n)
-	}
 	unlock()
 	releaseProcessExit(t, step, 0)
 	waitReadyz(t, p)

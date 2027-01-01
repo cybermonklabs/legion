@@ -495,6 +495,7 @@ export class Scenarios {
       "stale-owner",
       "The old real keeper remained a save authority after replacement"
     );
+    old.requireProofHook();
     const events = jsonl(await old.file("events"));
     const row = events.find((event) => event.operation === "after-confirmRow" && event.row)?.row;
     assert(row);

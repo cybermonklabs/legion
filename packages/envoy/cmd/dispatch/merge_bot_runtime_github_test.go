@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -286,6 +288,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	method := r.Method
 	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
 	switch {
+	case path == "/test-token" && method == http.MethodPost:
+		return encode(map[string]any{"access_token": "runtime-google-token", "token_type": "Bearer", "expires_in": 3600})
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
@@ -318,15 +322,26 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
 		}
 		return encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}})
-	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
-		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
-		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
-		command.Env = h.origin.Environment()
-		base, err := command.Output()
-		if err != nil {
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/"):
+		from, head, _ := strings.Cut(strings.TrimPrefix(path, runtimeRepoPath+"/compare/"), "...")
+		if from == "main" {
+			from = "refs/heads/main"
+		}
+		base, baseErr := h.bareGit("rev-parse", "--verify", "--quiet", from+"^{commit}")
+		shared, err := h.bareGit("merge-base", "--", from, head)
+		if baseErr != nil || err != nil {
 			return http.StatusNotFound, []byte(`{"message":"cannot compare commits"}`)
 		}
-		return encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(base))}})
+		comparison := "diverged"
+		switch {
+		case base == head:
+			comparison = "identical"
+		case shared == head:
+			comparison = "behind"
+		case shared == base:
+			comparison = "ahead"
+		}
+		return encode(map[string]any{"status": comparison, "merge_base_commit": map[string]string{"sha": shared}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		tree, err := h.bareGit("rev-parse", "--verify", "--quiet", sha+"^{tree}")
@@ -386,10 +401,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
-	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
-		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
-		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -432,6 +443,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, run := range h.runs {
 			aid, _, b := h.artifact(run)
 			if aid == id {
+				h.stagingArtifactRead = true
 				return 200, b
 			}
 		}
@@ -543,14 +555,14 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			if h.scenario.Failure == "stale" {
+			if h.scenario.Failure == "stale" && h.stagingArtifactRead {
 				head = strings.Repeat("f", 40)
 			}
 			state, mergeCommit, mergedAt := "open", any(nil), any(nil)
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
+			return encode(map[string]any{"id": number, "number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.headRef(number), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo}}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -594,7 +606,29 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		suite := map[string]any{"app": map[string]any{"databaseId": mergewindow.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		out := map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.headRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "reviewDecision": "APPROVED", "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		if base := h.pullBaseSHA(p); base != "" {
+			out["baseRef"] = map[string]any{"target": map[string]string{"oid": base}}
+			testMerge := fmt.Sprintf("%x", sha256.Sum256([]byte(base+p.Head)))[:40]
+			out["potentialMergeCommit"] = map[string]any{"oid": testMerge, "parents": map[string]any{
+				"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}, "readinessMerge": nil}
+			if strings.Contains(request.Query, "statusCheckRollup") {
+				contexts := []any{}
+				for _, at := range h.pulls {
+					if at.Head != p.Head {
+						continue
+					}
+					for i, name := range []string{"ci-ok", "pr-title"} {
+						contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
+							"databaseId": at.Number*10 + i, "status": "COMPLETED", "conclusion": "SUCCESS",
+							"checkSuite": map[string]any{"app": map[string]any{"databaseId": runtimeActionsApp}}})
+					}
+				}
+				out["readinessHead"] = map[string]any{"commit": map[string]string{"oid": p.Head},
+					"contexts": map[string]any{"pageInfo": page, "totalCount": len(contexts), "nodes": contexts}}
+			}
+		}
+		return out
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):
@@ -611,7 +645,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 				nodes = append(nodes, pull(p))
 			}
 		}
-		repository["pullRequests"] = map[string]any{"pageInfo": page, "nodes": nodes}
+		repository["pullRequests"] = map[string]any{"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
 	case strings.Contains(request.Query, "pullRequest("):
 		for key, value := range request.Variables {
 			number, ok := value.(float64)
@@ -631,6 +665,19 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"data": data})
 	return 200, b
+}
+
+func (h *mergeBotRuntime) pullBaseSHA(p runtimePull) string {
+	if p.BaseRef == "main" {
+		sha, _ := h.bareGit("rev-parse", "refs/heads/main")
+		return sha
+	}
+	for _, lower := range h.pulls {
+		if p.BaseRef == h.headRef(lower.Number) {
+			return lower.Head
+		}
+	}
+	return ""
 }
 
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {
@@ -729,6 +776,17 @@ func (h *mergeBotRuntime) squash(i int, message string) (string, int, string) {
 		return "", http.StatusInternalServerError, "move main: " + err.Error()
 	}
 	h.pulls[i].Merged, h.pulls[i].MergeCommit, h.pulls[i].MergedAt = true, commit, time.Now().UTC().Truncate(time.Second)
+	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	h.publish("pull_request", map[string]any{"action": "closed", "number": p.Number, "repository": repo,
+		"pull_request": map[string]any{"number": p.Number, "state": "closed", "merged": true,
+			"merge_commit_sha": commit, "merged_at": h.pulls[i].MergedAt, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", runtimeRepo, p.Number),
+			"head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo},
+			"base": map[string]any{"sha": h.pullBaseSHA(p), "ref": p.BaseRef, "repo": repo},
+		}})
+	h.publish("push", map[string]any{
+		"ref": "refs/heads/main", "before": main, "after": commit,
+		"repository": repo,
+	})
 	return commit, 0, ""
 }
 
@@ -817,12 +875,4 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
-}
-
-func runtimeCIResultsWorkflow(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
-}
-
-func runtimeCIResultsListing(file string) string {
-	return runtimeCIResultsWorkflow(file) + "/runs"
 }

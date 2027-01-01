@@ -10,16 +10,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
@@ -44,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (
@@ -62,6 +66,7 @@ const (
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
+	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
 	listenerMachine  = "example-hub"
@@ -72,49 +77,56 @@ const (
 )
 
 type programs struct {
-	dir      string
-	issuer   *oidctest.Issuer
-	key      *oidctest.Key
-	http     *http.Client
-	hub      string
-	admin    *nats.Conn
-	stream   nats.JetStreamContext
-	broker   string
-	listener *listenertest.Listener
-	roles    int
+	dir       string
+	cluster   *testnats.Cluster
+	issuer    *oidctest.Issuer
+	key       *oidctest.Key
+	http      *http.Client
+	hub       string
+	admin     *nats.Conn
+	adminSeed string
+	copies    int
+	stream    nats.JetStreamContext
+	broker    string
+	listener  *listenertest.Listener
+	roles     int
 
 	open, private    *session
 	dispatch, daemon sender
 }
 
+const hubServers = 3
+
 func startPrograms(t *testing.T) *programs {
+	t.Helper()
+	return startProgramsOn(t, 1, func(servers []string) string { return servers[0] })
+}
+
+// startProgramsOn starts the programs on a hub whose stores have that many copies. hub makes the addresses that
+// each program gets out of those of the servers.
+func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	// The auth service grants a daemon no send to a role. So a rule of the hub's own configuration,
-	// for a user with that send and its replies alone, stands in for the auth service here.
-	daemonSeed, daemonKey := testnats.User(t)
-	daemonSends, daemonReplies := roleSubjects(t, native.RoleCallerDaemon, daemonIdentity, "")
-	cluster := testnats.StartClusterWithCallout(t, 3, keys,
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-		testnats.StaticUser{NKey: daemonKey, Publish: []string{daemonSends}, Subscribe: []string{daemonReplies + ".>"}})
-	p.hub = cluster.Servers[0].URL()
-	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
+	cluster := testnats.StartClusterWithCallout(t, hubServers, keys,
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	servers := make([]string, hubServers)
+	for i, server := range cluster.Servers {
+		servers[i] = server.URL()
+	}
+	p.cluster, p.hub, p.adminSeed, p.copies = cluster, hub(servers), adminSeed, copies
+	admin, err := testnats.ConnectSeed(t, servers[0], adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	require.NoError(t, bustest.Provision(admin, 1))
+	require.NoError(t, bustest.Provision(admin, copies))
 	p.admin = admin
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
-	for name, config := range rolestoretest.Configs() {
-		if _, err := p.stream.StreamInfo(name); errors.Is(err, nats.ErrStreamNotFound) {
-			rolestoretest.Make(t, cluster, admin, config)
-		}
-	}
+	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
+	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
 
 	p.startAuthService(t, keys)
@@ -124,7 +136,7 @@ func startPrograms(t *testing.T) *programs {
 	require.NoError(t, err)
 	inOpenProject := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{openProject}, OnBehalfOf: "daemon:" + daemonIdentity}
 	p.dispatch = p.newSender(t, native.RoleCallerDispatch, dispatchIdentity, "", everywhere, p.serviceCredential(t, dispatchAccount))
-	p.daemon = p.newSender(t, native.RoleCallerDaemon, daemonIdentity, "", inOpenProject, testnats.SeedOption(t, daemonSeed))
+	p.daemon = p.newSender(t, native.RoleCallerDaemon, daemonIdentity, "", inOpenProject, p.serviceCredential(t, daemonAccount))
 	p.listPrivateProjects(t)
 	p.startRoleService(t)
 	p.startListener(t)
@@ -184,6 +196,8 @@ func (p *programs) startAuthService(t *testing.T, keys testnats.CalloutKeys) {
 			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
+			"dispatch-listener/" + dispatchIdentity + "/*=" + besideAccount,
+			"daemon/-/-=" + daemonAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
 		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
@@ -228,6 +242,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 			"ENVOY_AGENT_SECRETS_URL=" + p.broker,
 			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + p.tokenFile(t, listenerAccount, brokerAudience, ""),
 			"ENVOY_OIDC_ISSUER=" + p.issuer.URL(),
+			bus.ReplicasEnvVar + "=" + strconv.Itoa(p.copies),
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
@@ -235,6 +250,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
 	p.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
+	p.cluster.AwaitInterest(t, native.RolePassSubject)
 	p.awaitReady(t, "the listener", p.listener.URL)
 }
 
@@ -264,7 +280,7 @@ func (p *programs) awaitReady(t *testing.T, name, base string) {
 
 func (p *programs) listPrivateProjects(t *testing.T) {
 	t.Helper()
-	writer, err := bus.ConnectPrivateProjects([]string{p.hub}, bus.WithEnvironment(p.environment(t, dispatchAccount)))
+	writer, err := bus.ConnectPrivateProjects(strings.Split(p.hub, ","), bus.WithEnvironment(p.environment(t, dispatchAccount)))
 	require.NoError(t, err)
 	defer writer.Close()
 	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
@@ -365,7 +381,7 @@ func (s sender) send(t *testing.T, item contracts.Envelope) native.RoleSendAnswe
 	require.NoError(t, err)
 	defer func() { _ = answers.Unsubscribe() }()
 	require.NoError(t, s.conn.PublishRequest(s.subject, reply, body))
-	require.NoError(t, s.conn.FlushWithContext(ctx))
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
 	require.NoError(t, s.conn.LastError(), "the hub's grant for a send of %s %s", s.kind, s.identity)
 	message, err := answers.NextMsgWithContext(ctx)
 	require.NoError(t, err)
@@ -383,10 +399,11 @@ type relayed struct {
 
 type session struct {
 	sender
-	broker *cipherclient.Client
-	http   *http.Client
-	frames chan relayed
-	epoch  uint64
+	broker  *cipherclient.Client
+	http    *http.Client
+	frames  chan relayed
+	epoch   uint64
+	process string
 }
 
 func (p *programs) newSession(t *testing.T, sessionID, account, registrar string) *session {
@@ -464,6 +481,13 @@ func (p *programs) publish(t *testing.T, s *session, item contracts.Envelope) (i
 
 func (p *programs) hold(t *testing.T, role string) *session {
 	t.Helper()
+	s := p.register(t, "epoch-1")
+	s.epoch = p.claim(t, s, s.identity, role)
+	return s
+}
+
+func (p *programs) register(t *testing.T, epoch string) *session {
+	t.Helper()
 	p.roles++
 	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
 	_, err := s.conn.Subscribe(bus.DeliverSubject(s.identity), func(message *nats.Msg) {
@@ -477,37 +501,35 @@ func (p *programs) hold(t *testing.T, role string) *session {
 		_ = message.Respond([]byte(bus.RelayReplyDone))
 	})
 	require.NoError(t, err)
-	require.NoError(t, s.conn.FlushWithContext(testwait.Context(t)))
-	status, body := p.post(t, s, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
-		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
-	})
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
+	s.process = epoch
+	status, body := p.post(t, s, "/v1/interests/subscribe", registration(s))
 	require.Equal(t, http.StatusOK, status, "%s", body)
-	status, body = p.post(t, s, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: s.identity, Role: role})
+	return s
+}
+
+func registration(s *session) listenerwire.SubscribeRequest {
+	return listenerwire.SubscribeRequest{
+		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: s.process}, ClientInstanceID: s.process,
+	}
+}
+
+func (p *programs) claim(t *testing.T, caller *session, holder, role string) (epoch uint64) {
+	t.Helper()
+	status, body := p.post(t, caller, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: holder, Role: role})
 	require.Equal(t, http.StatusOK, status, "%s", body)
 	var claim struct {
 		HolderEpoch uint64 `json:"holder_epoch"`
 	}
 	require.NoError(t, json.Unmarshal(body, &claim))
 	require.NotZero(t, claim.HolderEpoch, "%s", body)
-	s.epoch = claim.HolderEpoch
-	return s
+	return claim.HolderEpoch
 }
 
-// silence ages the holder's stored registration, by which alone the listener judges its state.
 func (p *programs) silence(t *testing.T, holder *session, role string, age time.Duration, state string) {
 	t.Helper()
-	sessions, err := p.stream.KeyValue(bus.SessionBucket)
-	require.NoError(t, err)
-	entry, err := sessions.Get(holder.identity)
-	require.NoError(t, err)
-	var record map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(entry.Value(), &record))
-	record["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
-	aged, err := json.Marshal(record)
-	require.NoError(t, err)
-	_, err = sessions.Update(holder.identity, aged, entry.Revision())
-	require.NoError(t, err)
+	bustest.AgeRegistration(t, p.stream, holder.identity, age)
 	testwait.Until(t, "the listener to read "+holder.identity+" as "+state, func() (string, bool) {
 		status, body := p.call(t, p.open, http.MethodGet, "/v1/roles/"+role, nil)
 		var refusal listenerwire.RoleRefusal
@@ -634,6 +656,16 @@ func commentCreated(role, words string) model.Event {
 	}
 }
 
+func messageCreated(message, session, words string) model.Event {
+	target, person, now := "session:"+session, model.Actor{Kind: "user", ID: "ada@example.com"}, time.Now().UTC()
+	return model.Event{
+		ID: 4712, Seq: 1, Type: "message.created", Actor: person, Notify: true, CreatedAt: now,
+		Payload: model.MessageEventPayload{Message: model.Message{
+			ID: message, Author: person, Body: words, Target: &target, CreatedAt: now, Deliveries: []model.MessageDelivery{},
+		}},
+	}
+}
+
 func withPayload(t *testing.T, item contracts.Envelope, payload any) contracts.Envelope {
 	t.Helper()
 	data, err := json.Marshal(payload)
@@ -662,10 +694,12 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("sign-in-answer", p.signInAnswer)
 	t.Run("live-holder", p.liveHolder)
 	t.Run("no-holder", p.noHolder)
+	t.Run("who-holds-a-role", p.whoHoldsARole)
 	t.Run("same-id", p.sameID)
 	t.Run("both-routes", p.bothRoutes)
 	t.Run("private-project", p.privateProject)
 	t.Run("forged-hand-over", p.forgedHandOver)
+	t.Run("beside-dispatch", p.besideDispatch)
 	t.Run("daemon-without-a-live-holder", p.daemonWithoutALiveHolder)
 	t.Run("standby", p.standby)
 	t.Run("no-listener", p.noListener)
@@ -700,13 +734,13 @@ func (p *programs) signInAnswer(t *testing.T) {
 		subject, _ := roleSubjects(t, forger.kind, forger.identity, contextID)
 		conn := p.connect(t, forger.credential)
 		require.NoError(t, conn.Publish(subject, nil))
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 		require.ErrorContains(t, conn.LastError(), fmt.Sprintf("Permissions Violation for Publish to %q", subject))
 
 		handedOver, err := p.admin.SubscribeSync(native.RolePassSubject)
 		require.NoError(t, err)
 		defer func() { _ = handedOver.Unsubscribe() }()
-		require.NoError(t, p.admin.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, p.admin.FlushWithContext(testnats.Context(t)))
 		forged := messageOf(p.open)(t, p.role(openProject))
 		require.Equal(t, native.RoleSendAnswer{
 			PublicationID: forged.DedupeKey, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalForbiddenCaller,
@@ -856,7 +890,7 @@ func (p *programs) privateProject(t *testing.T) {
 func (p *programs) forgedHandOver(t *testing.T) {
 	refused := func(t *testing.T, conn *nats.Conn, what string) {
 		t.Helper()
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 		require.ErrorContains(t, conn.LastError(), fmt.Sprintf("Permissions Violation for %s to %q", what, native.RolePassSubject))
 	}
 	for _, row := range []struct {
@@ -969,6 +1003,160 @@ func (p *programs) standby(t *testing.T) {
 	active.Terminate(t)
 	active.WaitExit(t, "SIGTERM")
 	stored()
+}
+
+func (s sender) asks(t *testing.T, role string) native.RoleLeaseRead {
+	t.Helper()
+	contextID := ""
+	if s.kind == native.RoleCallerSession {
+		var err error
+		contextID, err = s.scope.ContextID(s.identity)
+		require.NoError(t, err)
+	}
+	subject, err := native.RoleServiceSubject(native.RoleCallVerbRead, s.kind, s.identity, contextID)
+	require.NoError(t, err)
+	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &s.scope})
+	require.NoError(t, err)
+	question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: role, Project: openProject})
+	require.NoError(t, err)
+	reply := s.replies + "." + id.New()
+	answers, err := s.conn.SubscribeSync(reply)
+	require.NoError(t, err)
+	defer func() { _ = answers.Unsubscribe() }()
+	require.NoError(t, s.conn.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Data: question, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}}))
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, s.conn.LastError(), "the hub's grant for a question of %s %s", s.kind, s.identity)
+	message, err := answers.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	answer, err := native.DecodeRoleLeaseRead(message.Data)
+	require.NoError(t, err, "%s", message.Data)
+	return answer
+}
+
+func (p *programs) whoHoldsARole(t *testing.T) {
+	for _, from := range []sender{p.open.sender, p.dispatch, p.daemon} {
+		t.Run(from.kind, func(t *testing.T) {
+			role := p.role(openProject)
+			require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, from.asks(t, role))
+			holder := p.hold(t, role)
+			answer := from.asks(t, role)
+			require.Equal(t, native.LeaseResultLease, answer.Result, "%+v", answer)
+			require.Equal(t, holder.epoch, answer.HolderEpoch)
+			require.Equal(t, holder.identity, answer.Holder.Session)
+			require.Equal(t, native.HolderLive, answer.Holder.HolderState)
+			p.silence(t, holder, role, 2*contracts.SessionLiveWindow, string(native.HolderUnresponsive))
+			silent := from.asks(t, role)
+			require.Equal(t, native.LeaseResultLease, silent.Result, "%+v", silent)
+			require.Equal(t, []any{holder.identity, holder.epoch, native.HolderUnresponsive}, []any{silent.Holder.Session, silent.HolderEpoch, silent.Holder.HolderState})
+		})
+	}
+}
+
+// besideDispatch starts a listener with the settings that gcp:Dispatch gives its own (infra/gcp,
+// dispatchListenerEnv) and has Dispatch send through it. Sessions register at the stack's other listener,
+// as this one's grant holds no call on a session's consumer. Its two reapers run all the while, so that
+// a call of theirs that the hub refuses fails the test too.
+func (p *programs) besideDispatch(t *testing.T) {
+	beside := *p
+	beside.listener = listenertest.Start(t, listenertest.Options{
+		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: dispatchIdentity, Unprovisioned: true,
+		Env: []string{
+			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, besideAccount, hubAudience, ""),
+			bus.NoSessionConsumerGrantEnvVar + "=true",
+			"ENVOY_OIDC_ISSUER=" + p.issuer.URL(),
+			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
+			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
+			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
+			"ENVOY_SESSION_REAP_INTERVAL=100ms",
+			"ENVOY_ROLE_CLAIM_REAP_INTERVAL=100ms",
+			"ENVOY_DISPATCH_ENDPOINTS=on",
+		},
+	})
+	showWhenFailed(t, "the listener beside Dispatch", beside.listener.Process)
+	p.awaitReady(t, "the listener beside Dispatch", beside.listener.URL)
+	receipts := bus.FirstHandlingEpochPrefix + uuid.NewString() + "." + uuid.NewString()
+
+	t.Run("a-post-to-a-role", func(t *testing.T) {
+		role := p.role(openProject)
+		holder := p.hold(t, role)
+		post := comment(t, role)
+		status, body := beside.publish(t, nil, post)
+		require.Equal(t, http.StatusOK, status, "%s", body)
+		p.receivesOnce(t, holder, post.PayloadSummary)
+	})
+	t.Run("a-message-to-an-agent", func(t *testing.T) {
+		agent, message, words := p.register(t, receipts), uuid.NewString(), "words "+id.New()
+		payload := withPayload(t, contracts.Envelope{}, struct {
+			Event    model.Event    `json:"event"`
+			Delivery map[string]any `json:"delivery"`
+		}{messageCreated(message, agent.identity, words), map[string]any{"attempt": 1, "mode": "steer"}}).Payload
+		status, body := beside.post(t, nil, "/v1/messages/send", listenerwire.SendRequest{
+			MessageBody:   listenerwire.MessageBody{Source: "dispatch", Message: words, Payload: &payload, IdempotencyKey: id.New()},
+			TargetSession: agent.identity, DirectSend: &listenerwire.DirectSend{MessageID: message, Attempt: 1},
+		})
+		require.Equal(t, http.StatusOK, status, "%s", body)
+		p.receivesOnce(t, agent, words)
+		_, err := p.stream.GetLastMsg(bus.Stream, "envoy.private.direct_send.origin."+agent.identity+"."+message+".1")
+		require.NoError(t, err, "the origin of Dispatch's direct send")
+	})
+	t.Run("a-post-that-waits-for-a-holder", func(t *testing.T) {
+		role := p.role(openProject)
+		post := comment(t, role)
+		status, body := beside.publish(t, nil, post)
+		require.Equal(t, http.StatusAccepted, status, "%s", body)
+		require.Len(t, p.stored(t, post.PayloadSummary, role), 1, "the messages kept for the role")
+		holder := p.register(t, "epoch-1")
+		beside.claim(t, nil, holder.identity, role)
+		p.receivesOnce(t, holder, post.PayloadSummary)
+	})
+	t.Run("each-request-of-dispatch", func(t *testing.T) {
+		agent, topic := p.register(t, receipts), "notifications.team.deploy"
+		direct := contracts.AgentSendEnvelope(agent.identity, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
+		conn, err := nats.Connect(p.hub, p.serviceCredential(t, dispatchAccount), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(dispatchIdentity)), nats.NoReconnect())
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		for endpoint, row := range map[string]struct {
+			fields  map[string]any
+			outcome string
+		}{
+			native.DispatchEndpointInterestsList:     {map[string]any{"subject": topic}, listenerwire.DispatchOutcomeInterests},
+			native.DispatchEndpointInterestsUnfollow: {map[string]any{"session_id": agent.identity, "topics": []string{topic}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson}}, listenerwire.DispatchOutcomeRemoved},
+			native.DispatchEndpointSendsResolve: {map[string]any{
+				"read_only": false, "session_id": agent.identity, "subject": direct.Topic, "envelope": direct,
+				"project": nil, "handoff": true, "connected_only": false, "direct_send": nil,
+			}, listenerwire.DispatchOutcomeConnected},
+			native.DispatchEndpointSessionsSuccessors: {map[string]any{"session_id": agent.identity}, listenerwire.DispatchOutcomeSuccessors},
+			native.DispatchEndpointSessionsRoles:      {nil, listenerwire.DispatchOutcomeRoles},
+		} {
+			request := map[string]any{"request_id": id.New()}
+			maps.Copy(request, row.fields)
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(dispatchIdentity))
+			require.NoError(t, err)
+			answer, err := conn.RequestWithContext(testwait.Context(t), subject, body)
+			require.NoError(t, err, "Dispatch asks %s", subject)
+			var got struct {
+				RequestID string `json:"request_id"`
+				Outcome   string `json:"outcome"`
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
+			require.Equal(t, []any{request["request_id"], row.outcome}, []any{got.RequestID, got.Outcome}, "%s: %s", endpoint, answer.Data)
+		}
+	})
+	t.Run("no-publish-on-another-programs-lane", func(t *testing.T) {
+		for _, topic := range []string{"notifications.dispatch.issue.INFRA-1.comment", "notifications.github.acme.widgets.ci.repair", "notifications.ci.acme.widgets"} {
+			status, body := beside.post(t, nil, "/v1/messages/publish", listenerwire.PublishRequest{Topic: topic, MessageBody: listenerwire.MessageBody{Message: "words"}})
+			require.Equal(t, http.StatusBadRequest, status, "%s", body)
+			require.Contains(t, string(body), "this route takes no caller's message for it", topic)
+		}
+	})
+	beside.listener.Terminate(t)
+	beside.listener.WaitExit(t, "SIGTERM")
+	refused := slices.DeleteFunc(strings.Split(beside.listener.Output.String(), "\n"), func(line string) bool {
+		return !strings.Contains(strings.ToLower(line), "permissions violation")
+	})
+	require.Empty(t, refused, "the calls that the hub refused the listener")
 }
 
 func (p *programs) noListener(t *testing.T) {

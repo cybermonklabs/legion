@@ -39,7 +39,6 @@ type PlaywrightEngine = (typeof playwrightEngines)[number];
 
 const namedProjectEngines: Readonly<Record<string, PlaywrightEngine>> = {
   iphone: "chromium",
-  "iphone-alone": "chromium",
   stub: "chromium",
   "stub-phone": "chromium",
 };
@@ -200,7 +199,7 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
         ]),
       ]
     : await (await import("./harness-pool")).startStacks(count, {
-        bus: bus || githubEventsRun,
+        bus,
         databaseTemplate,
       });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));

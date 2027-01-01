@@ -313,18 +313,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.KeptRoleForLaneSubjects",
-    "Helper": "RequestOnConnection",
-    "Calls": 1,
-    "RecoversIn": "cmd/listener.keptRoleLanes; lets the role's guard go, waits for Reconnected within roleKeepDrainWindow and reads again",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestAKeptLaneDiscoveryUnderTheGuardLetsItGoWhileTheConnectionIsDown",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "Client.LastStoredSequence",
     "Helper": "requestConfirmed",
     "Calls": 1,
@@ -345,18 +333,6 @@
     "OnLoss": "answers-loss",
     "Holds": "none",
     "Test": "internal/bus.TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "Client.TakeoverRecords",
-    "Helper": "RequestOnConnection",
-    "Calls": 1,
-    "RecoversIn": "cmd/listener.runTakenRolePasses; holds no role guard, waits for Reconnected and reads the records again",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect",
     "Source": "main"
   },
   {
@@ -1288,7 +1264,7 @@
     "Function": "SessionReaper.streamState",
     "Helper": "bus.namedRequests",
     "Calls": 1,
-    "RecoversIn": "ReapSessions; zero state omits the stored-message count for this pass",
+    "RecoversIn": "ReapSessions; logs the loss and marks the stored-message count of this pass as partial",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",

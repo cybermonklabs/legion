@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The check of each sign-in's rights at the NATS hub takes less of the secrets broker's processor time.
+  It worked out the whole rights of four services at every sign-in, and needs them only where a login names a subject of the system account.
+time: 2027-01-01T11:45:00.000000000Z
+custom:
+    Issue: INFRA-9351

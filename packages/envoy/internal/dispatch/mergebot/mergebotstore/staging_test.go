@@ -1,15 +1,18 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func stagingFixture(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
@@ -57,6 +60,35 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 		if scanErr := p.QueryRow(t.Context(), `select started_mode from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&stored); err != nil || scanErr != nil || !found || got.StartedMode != mode || (stored == nil) != (mode == "") {
 			t.Fatalf("started under %q: read %q (found %t, %v), stored %v (%v)", mode, got.StartedMode, found, err, stored, scanErr)
 		}
+	}
+}
+
+type stagingDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d stagingDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func TestStartStagingChecksItsDeadlineAtTheInsert(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	var now time.Time
+	if err := pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	g := mergebot.Staging{
+		Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base",
+		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand,
+	}
+	if ok, err := s.StartStaging(stagingDeadline{t.Context(), now.Add(-time.Second)}, g, nil); err != nil || ok {
+		t.Fatalf("staging inserted past its deadline: started=%t, err=%v", ok, err)
+	}
+	if _, _, found, err := s.InFlightStaging(t.Context(), g.Repo); err != nil || found {
+		t.Fatalf("expired start left an in-flight staging: found=%t, err=%v", found, err)
+	}
+	if ok, err := s.StartStaging(stagingDeadline{t.Context(), now.Add(time.Minute)}, g, nil); err != nil || !ok {
+		t.Fatalf("live deadline did not allow the staging: started=%t, err=%v", ok, err)
 	}
 }
 func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {
@@ -424,14 +456,14 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 			switch tc.verdict {
 			case mergebot.StagingUnknown:
 				left = nil
-				ok, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the unit failed for no named cause", true, mergebot.ModeStage)
+				ok, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "the unit failed for no named cause", true, mergebot.ModeStage, nil)
 			case mergebot.StagingStalled:
 				left = nil
 				before, _, _, readErr := s.InFlightStaging(t.Context(), g.Repo)
 				if readErr != nil {
 					t.Fatal(readErr)
 				}
-				ok, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "stalled", mergebot.ModeStage)
+				ok, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "stalled", mergebot.ModeStage, nil)
 			default:
 				ok, err = s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, tc.verdict, left, nil, mergebot.ModeStage)
 			}
@@ -520,6 +552,30 @@ func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
 	}
 }
 
+// The members of a staging that passed count GitHub's facts only at the head they land on, so the
+// verdict wakes the readiness repair, which reads again those that are behind it.
+func TestAPassingVerdictWakesTheReadinessRepair(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	conn, err := p.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.ReleaseAsNew(t.Context(), conn)
+	if _, err := conn.Exec(t.Context(), "listen "+delivery.MergeWindowRefreshChannel); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("passing verdict = %t %v", ok, err)
+	}
+	if _, err := p.Exec(t.Context(), `select pg_notify($1, 'marker')`, delivery.MergeWindowRefreshChannel); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := conn.Conn().WaitForNotification(testwait.Context(t)); err != nil || got.Payload != "" {
+		t.Fatalf("the verdict notified %+v, %v; want a wake of the readiness repair that names no repository", got, err)
+	}
+}
+
 // A pass that ends in land keeps the staging in flight to land only when land started it. One
 // that stage started, or that started before the start mode was recorded, ends with no landing.
 func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
@@ -600,9 +656,9 @@ func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
 				}
 				var ended bool
 				if ending == "unknown" {
-					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", true, mergebot.ModeLand)
+					ended, err = s.EndUnknownStaging(t.Context(), g.Repo, g.ID, 1, 101, "late unknown ending", true, mergebot.ModeLand, nil)
 				} else {
-					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand)
+					ended, err = s.EndStalledStaging(t.Context(), g.Repo, g.ID, before.Progress(), "late stall", mergebot.ModeLand, nil)
 				}
 				if err != nil || ended == passed {
 					t.Fatalf("%s ending of a staging with passed=%t = %t %v", ending, passed, ended, err)
@@ -725,7 +781,8 @@ func TestStagingRefCleanupUsesItsPendingHistoryIndex(t *testing.T) {
 
 // A departure that the landing records, of a member that leaves after its staging passed, keeps
 // the log line it carries, as a staging's departure does, and UntoldLeft reads it back for R8's
-// comment. One with no log line keeps the column's empty default.
+// comment. One with no log line keeps the column's empty default. PostgreSQL's text holds no NUL,
+// so a NUL in a log line is kept as U+FFFD, and the departure is still written.
 func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)
@@ -733,20 +790,21 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	for _, l := range []mergebot.StagingLeft{
 		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
 		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
+		{Repo: g.Repo, Staging: g.ID, Number: 3, Head: "head-3", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:z_test", Log: "FAIL\x00 here"},
 	} {
 		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
-			t.Fatal(err)
+			t.Fatalf("record #%d's departure, with log line %q: %v", l.Number, l.Log, err)
 		}
 	}
 	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
-	if err != nil || len(untold) != 2 {
-		t.Fatalf("untold = %+v %v; want the two departures", untold, err)
+	if err != nil || len(untold) != 3 {
+		t.Fatalf("untold = %+v %v; want the three departures", untold, err)
 	}
 	logs := map[int]string{}
 	for _, l := range untold {
 		logs[l.Number] = l.Log
 	}
-	if logs[1] != line || logs[2] != "" {
-		t.Fatalf("departure log lines %v; want #1's %q and none for #2", logs, line)
+	if logs[1] != line || logs[2] != "" || logs[3] != "FAIL\uFFFD here" {
+		t.Fatalf("departure log lines %v; want #1's %q, none for #2, and #3's with U+FFFD for the NUL", logs, line)
 	}
 }

@@ -1,0 +1,4 @@
+DEPLOY_COMMIT_UNKNOWN deploy commit absent from its repository
+DEPLOY_INPUT deploy input invalid
+DEPLOY_RECEIPT_CONFLICT deploy receipt key stored with other facts
+DEPLOY_RECEIPT_INVALID deploy receipt unprovable

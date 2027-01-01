@@ -100,11 +100,11 @@ type refusingCopiesWindow struct {
 	key string
 }
 
-func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if strings.Contains(item.DedupeKey, w.key) {
 		return answered(envoybustest.ErrRefused)
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
@@ -259,6 +259,42 @@ func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) 
 	}
 }
 
+func TestATakeoversCopyUnderAMentionsKeyIsKeptAgainAndEndsInOneComment(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, holder = "expiry-mention-taken-over", "ses_expiry_mention_taken_over"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	recv := rig.receiver(t, holder)
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+	taken := handedNow(t, recv, "the event for the role's holder")
+	rig.release(t, role, holder)
+
+	const frame = 7
+	const key = envoybustest.PublishDedupePrefix + "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c:role:" + role + ":steer"
+	taken.DedupeKey = envoybustest.TakenFrameDedupeKey(key, "dispatch", frame)
+	identity := envoybustest.KeptCopyIdentity{Key: key, Role: role, Frame: frame}
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, identity.LogicalID()); err != nil {
+		t.Fatalf("store the takeover's copy: %v", err)
+	}
+	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps)
+
+	lane := keptLane(t, rig.client, role)
+	if len(lane) != maxRoleKeeps {
+		t.Fatalf("role %s's kept lane holds %d copies of the event, want %d", role, len(lane), maxRoleKeeps)
+	}
+	for _, stored := range lane {
+		if got := envelopeOf(t, stored); got.DedupeKey != taken.DedupeKey {
+			t.Errorf("the copy at %d is kept under %q, want the takeover's key %q", stored.Sequence, got.DedupeKey, taken.DedupeKey)
+		}
+	}
+	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 1 {
+		t.Fatalf("T-1 holds the undelivered comments %+v after the third keep ended, want one", comments)
+	}
+}
+
 func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "expiry-full-pass", "ses_expiry_full_pass"
@@ -268,7 +304,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	for index, event := range written {
 		owedExpiry(t, rig.database, event.ID, role, 1, uint64(900_000+index), nil)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now()`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now()`); err != nil {
 		t.Fatalf("mark the events published: %v", err)
 	}
 	outbox := New(rig.deps())

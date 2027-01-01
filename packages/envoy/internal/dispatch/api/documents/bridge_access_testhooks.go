@@ -9,12 +9,6 @@ import (
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-func DocumentSocketReaderActorForTest(v *DocumentSocketReader) model.Actor { return v.Actor }
-
-type DocumentSocketReaderForTest = DocumentSocketReader
-
-type DocumentSocketReaderKeyForTest = DocumentSocketReaderKey
-
 type PremortemCheckForTest = premortemCheck
 
 func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.node }

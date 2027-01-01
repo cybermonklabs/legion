@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    `model_key_command` works for a role in `acp_roles`, whose Claude Code the pod's launcher runs.
+    Before, the daemon refused a configuration with both. Claude Code gets its model credential from the
+    command, and runs it again when the credential has expired. The launcher checks the command as the
+    role before each start and never holds the credential. A command that fails or prints nothing
+    refuses the start and says so. A pod made by an earlier release needs a replacement first.
+time: 2026-12-31T03:29:39Z
+custom:
+    Issue: INFRA-8609

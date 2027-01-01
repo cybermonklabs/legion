@@ -236,11 +236,11 @@ func (s *lostWorkStoredFirst) EndStaging(ctx context.Context, repo string, id uu
 	return s.StagingStore.EndStaging(ctx, repo, id, expectPush, expectRun, verdict, left, halves, mode)
 }
 
-func (s *lostWorkStoredFirst) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
+func (s *lostWorkStoredFirst) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error) {
 	if err := s.storeFirst(ctx, repo, id, expectPush, expectRun); err != nil {
 		return false, err
 	}
-	return s.StagingStore.EndUnknownStaging(ctx, repo, id, expectPush, expectRun, reason, namesOnlyMembers, mode)
+	return s.StagingStore.EndUnknownStaging(ctx, repo, id, expectPush, expectRun, reason, namesOnlyMembers, mode, issues)
 }
 
 // requireAStaleVerdictWaits checks that the bot's end from a run read before another pod stored
@@ -317,6 +317,54 @@ func TestMergeBotStagingResumesARecoveryBesideAnEarlierBuildsLostWork(t *testing
 	}
 }
 
+// A pod of the release before this one reads no stored timeout before its insert, so it can store
+// lost work for a push whose timeout a pod of this release stored, and then stop before its next
+// push. The bot goes on with that lost work and sends the next push.
+func TestMergeBotStagingGoesOnWhereAnEarlierBuildStoresLostWorkBesideATimeout(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.ended = map[int64]string{100: "cancelled"}
+	r.g.jobs[100] = timedOutPushJobs()
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	storeATimeoutAndDefer(t, r)
+	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, r.first(t).ID, 1, 100, []string{"start"}); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("the bot did not go on with an earlier build's lost work beside a timeout: verdict %q, pushes %+v; %s", s.Verdict, s.Pushes, r.logs.String())
+	}
+}
+
+// The lost work that a pod of the release before stored beside a stored timeout counts as a run
+// with no result: the bot steps on from it to a next push, and the third lost run ends the staging
+// cancelled three times, with a departure of each member.
+func TestMergeBotStagingEndsThriceCancelledFromAnEarlierBuildsLostWorkBesideATimeout(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	r.g.jobs[200] = pushJobs("cancelled")
+	r.g.jobs[300] = pushJobs("cancelled")
+	storeATimeoutAndDefer(t, r)
+	if _, err := r.p.Exec(t.Context(), earlierBuildLostWork, stagingRepo, r.first(t).ID, 1, 100, []string{"start"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4 && r.first(t).Verdict == ""; i++ {
+		r.step(t)
+	}
+	s := r.first(t)
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) != 3 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || len(left) != len(s.Members) {
+		t.Fatalf("the third lost run did not end the staging cancelled three times: verdict %q, pushes %+v, departures %+v; %s", s.Verdict, s.Pushes, left, r.logs.String())
+	}
+	for _, row := range left {
+		if row.Reason != mergebot.LeftCancelledThrice {
+			t.Fatalf("departure %+v, want cancelled three times", row)
+		}
+	}
+}
+
 // A confirmed timeout stored with a cancelled run's end is a result, whatever a later jobs list
 // shows beside a cancelled sibling: the timed-out job missing, an ordinary job or private-names, a
 // passing job under its name, or no verdict job. The group splits, and is not run again.
@@ -329,7 +377,7 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 		later          []mergebot.RunJob
 	}{
 		{"omitted", "slow test", []mergebot.RunJob{ciOK, sibling}},
-		{"private_names", mergebot.PrivateNamesCheck, []mergebot.RunJob{ciOK, sibling}},
+		{"private_names", "private-names", []mergebot.RunJob{ciOK, sibling}},
 		{"passing_namesake", "slow test", []mergebot.RunJob{ciOK, {Name: "slow test", Status: "completed", Conclusion: "success"}, sibling}},
 		{"no_verdict_job", "slow test", []mergebot.RunJob{sibling}},
 	} {

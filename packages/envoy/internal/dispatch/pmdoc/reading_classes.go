@@ -4,7 +4,7 @@ import "slices"
 
 func (s *readingSearch) readCopies() bool {
 	s.copies, s.copyClass = s.copies[:0], s.copyClass[:0]
-	if s.order == nil || s.order.edits || s.r.exhaustive {
+	if s.order == nil || s.order.edits || s.r.searchesWhole() {
 		return true
 	}
 	live, free := s.r.live, s.part.live

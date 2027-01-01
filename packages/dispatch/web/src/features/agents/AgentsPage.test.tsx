@@ -31,7 +31,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -514,6 +514,32 @@ test("an agent card sends a plain message in the mode the session takes", async 
     const silent = card(region, "Deaf");
     await expand(user, silent, "Deaf");
     expect(within(silent).getByText("Takes no messages")).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("an agent card of a session known by its record alone, with no capabilities, lists every delivery mode", async () => {
+  const user = userEvent.setup();
+  const recorded: Agent = {
+    ...agents[1],
+    capabilities: [],
+    from_record: true,
+    session_id: "recorded-session",
+    state: "unresponsive",
+    title: "Recorded",
+  };
+  const page = renderAgents({ listedAgents: [...agents, recorded] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const shown = card(region, "Recorded");
+    await expand(user, shown, "Recorded");
+    for (const mode of ["Aside", "BTW", "Send"]) {
+      expect(within(shown).getAllByText(mode).length).toBeGreaterThan(0);
+    }
+    expect(within(shown).queryByText("Takes no messages")).not.toBeInTheDocument();
   } finally {
     page.view.unmount();
     page.restore();
@@ -1260,12 +1286,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
 
   try {
     const pin = await screen.findByRole("button", { name: "Pin Planner" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
     const releaseReads = first.holdAgentStateReads();
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-    expect(unpin).toHaveAttribute("aria-pressed", "true");
     await waitFor(() =>
       expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
     );
@@ -1285,8 +1309,7 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
       agentState: { "planner-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
     });
     try {
-      const elsewhere = await screen.findByRole("button", { name: "Unpin Planner" });
-      expect(elsewhere).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
     } finally {
       second.view.unmount();
       second.restore();
@@ -1769,9 +1792,9 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry).not.toHaveAttribute("disabled");
+    expect(retry).not.toHaveAttribute("aria-disabled");
     const sameMode = within(planner).getByRole("button", { name: "Retry" });
-    expect(sameMode).not.toHaveAttribute("disabled");
+    expect(sameMode).not.toHaveAttribute("aria-disabled");
     await user.click(retry);
     await waitFor(() =>
       expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
@@ -1936,7 +1959,7 @@ test.each([
   }
 );
 
-test("Use Send instead is disabled when the target does not advertise steer", async () => {
+test("Use Send instead is refused when the target does not advertise steer", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     deliveries: [failedAttempt("message-1", "btw")],
@@ -1946,11 +1969,17 @@ test("Use Send instead is disabled when the target does not advertise steer", as
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry.hasAttribute("disabled")).toBe(true);
-    expect(retry).not.toHaveAttribute("title");
-    await within(planner).findByText(wholeText("Planner does not support Send — use BTW."));
-    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute("disabled");
+    const retry = await within(planner).findByRole<HTMLButtonElement>("button", {
+      name: "Use Send instead",
+    });
+    const reason = "Planner does not support Send — use BTW.";
+    expect(heldNotDisabled(retry, "Use Send instead")).toBe(true);
+    expect(retry).toHaveAccessibleDescription(reason);
+    expect(retry).toHaveAttribute("title", reason);
+    await within(planner).findByText(wholeText(reason));
+    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     page.view.unmount();
     page.restore();
@@ -2026,7 +2055,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
+    `Accepted as a turn of the live conversation. The attempt failed: ${RECEIPT_TIMEOUT_CAUSE}`,
     0,
   ],
   [
@@ -2044,7 +2073,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Failed: The session refused the turn",
+    "The session answered: The session refused the turn",
     0,
   ],
   [
@@ -2214,6 +2243,29 @@ test("an agent's unread reply shows on its row until its conversation is opened,
   }
 });
 
+test("an Enter held down on an agent's row or on a group's heading presses it once", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({});
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const row = card(region, "Planner").querySelector<HTMLElement>("[data-agent-toggle]");
+    if (row === null) throw new Error("the Planner row has no toggle");
+    const group = groupToggle(region, "needs-you");
+    for (const [toggle, before, after] of [
+      [row, "false", "true"],
+      [group, "true", "false"],
+    ] as const) {
+      expect(toggle).toHaveAttribute("aria-expanded", before);
+      act(() => toggle.focus());
+      await user.keyboard("{Enter>2/}");
+      expect(toggle).toHaveAttribute("aria-expanded", after);
+    }
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("the New replies pill is held while its row is open, and a press on it then changes nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2237,6 +2289,8 @@ test("the New replies pill is held while its row is open, and a press on it then
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     const toggle = planner.querySelector("[data-agent-toggle]");
     const pill = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(pill).toHaveAttribute("data-design-focus");
+    expect(pill).toHaveAccessibleDescription("Replies from Planner you have not read");
     expect(pill).not.toHaveAttribute("aria-disabled");
     act(() => pill.focus());
     await user.keyboard("{Enter}");
@@ -2244,6 +2298,7 @@ test("the New replies pill is held while its row is open, and a press on it then
     await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(pill).toHaveAttribute("aria-disabled", "true");
+    expect(pill).toHaveAccessibleDescription("This conversation is open.");
 
     await user.keyboard("{Enter}");
     expect(pill).toHaveFocus();
@@ -2909,11 +2964,13 @@ test("a root targeted-message retry on the Agents page checks the role's current
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();
@@ -2987,11 +3044,13 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();
@@ -3267,7 +3326,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.clear(message());
     expect(restore).toHaveAttribute("aria-disabled", "true");
     await user.click(restore);
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(message()).toHaveProperty("value", "");
 
     await user.click(planner);
@@ -3275,7 +3334,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
     page.view.unmount();
@@ -3582,6 +3641,28 @@ test("a restored send names a selected session it leaves out by the reason an ed
     restored.input
   );
   expect(composedBroadcast(composition, currentList([planner, reviewer])).key).toBe("refused-key");
+});
+
+test("a selected session that the listener knows by its record alone is left out only for a mode that its record lists and lacks", () => {
+  const [, reviewer] = agents;
+  const plan = (session: Agent) =>
+    broadcastPlan(new Set([session.session_id]), currentList([session]), "btw");
+  const bare: Agent = { ...reviewer, capabilities: [], state: "unresponsive" };
+  const recorded: Agent = { ...bare, from_record: true };
+  const sent = { excluded: [], recipients: [reviewer.session_id], unchecked: [] };
+  const leftOut = (session: Agent) => ({
+    excluded: [
+      { agent: session, reason: "does not advertise BTW", sessionID: reviewer.session_id },
+    ],
+    recipients: [],
+    unchecked: [],
+  });
+
+  expect(plan(recorded)).toEqual(sent);
+  expect(plan({ ...recorded, capabilities: null })).toEqual(sent);
+  const asides: Agent = { ...recorded, capabilities: ["aside"] };
+  expect(plan(asides)).toEqual(leftOut(asides));
+  expect(plan(bare)).toEqual(leftOut(bare));
 });
 
 test("a selected session missing from an agent list that is not current is unknown and still sent to, never excluded as gone", () => {
@@ -3896,13 +3977,13 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
   page.createBroadcast
-    .mockRejectedValueOnce(new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch")))
-    .mockRejectedValueOnce(new RequestTimeoutError("/api/v1/broadcasts", KEYED_SEND_ATTEMPT_MS))
+    .mockRejectedValueOnce(new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch")))
+    .mockRejectedValueOnce(new RequestTimeoutError("/api/v2/broadcasts", KEYED_SEND_ATTEMPT_MS))
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
     .mockRejectedValueOnce(new ApiError(504, { error: "gateway timeout" }))
     .mockRejectedValueOnce(new ApiError(502, { error: "bad gateway" }))
     .mockRejectedValueOnce(
-      new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch"))
     );
   jest.useFakeTimers();
 
@@ -4180,9 +4261,7 @@ test("the header checkbox follows the filters and its count never hides a select
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     expect(within(region).queryByRole("button", { name: /^Select all/ })).not.toBeInTheDocument();
-    const header = within(region).getByRole("checkbox", {
-      name: "Select all matching agents",
-    }) as HTMLInputElement;
+    const header = within(region).getByRole("checkbox", { name: "Select all matching agents" });
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(within(region).getByText("2 matching")).toBeTruthy();
 
@@ -4202,7 +4281,7 @@ test("the header checkbox follows the filters and its count never hides a select
     expect(
       within(region).getByText("1 of 1 matching selected · 1 more selected outside the filter")
     ).toBeTruthy();
-    expect(header.checked).toBe(true);
+    expect(header).toBeChecked();
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
     expect(
       within(broadcast).getByRole("heading", { name: "Broadcast to 1 of 2 selected" })
@@ -4210,8 +4289,8 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.click(header);
     expect(within(region).getByText("1 matching · 1 selected outside the filter")).toBeTruthy();
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     const chips = within(broadcast).getByRole("list", { name: "Selected agents" });
     expect(
       within(chips)
@@ -4221,13 +4300,12 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(true);
+    expect(header).toBePartiallyChecked();
 
     await user.click(within(region).getByRole("button", { name: "Clear selection" }));
     expect(within(region).getByText("2 matching")).toBeTruthy();
-    expect(header.indeterminate).toBe(false);
-    expect(header.checked).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     expect(within(region).queryByRole("region", { name: "Broadcast" })).not.toBeInTheDocument();
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
@@ -4268,9 +4346,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
     ).not.toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus()
-    );
+    await waitFor(() => expect(within(region).getByRole("button", { name: "View" })).toHaveFocus());
     expect(search).not.toHaveFocus();
   } finally {
     page.view.unmount();
@@ -4911,7 +4987,7 @@ test("the role filter reads the page's address, so a role reference opens the se
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const role = await filterTrigger(user, region, "role");
-    expect(role.textContent).toContain("1");
+    expect(role.textContent).toBe("Roleplanner");
     expect(screen.getByTestId("location-search").textContent).toBe("?role=planner");
     await within(region).findByRole("heading", { level: 2, name: "Planner" });
     expect(
@@ -4954,16 +5030,13 @@ test("a link naming a machine opens the page filtered to it, and the filter can 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     expect(within(region).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
-    expect(
-      within(region).getByRole("button", { name: "Remove Machine: deploy-host filter" })
-    ).toBeTruthy();
     expect(screen.getByTestId("location-search").textContent).toBe("?machine=deploy-host");
     expect(
       within(region).queryByRole("heading", { level: 2, name: "Planner" })
     ).not.toBeInTheDocument();
 
     const machine = await filterTrigger(user, region, "machine");
-    expect(machine.textContent).toContain("1");
+    expect(machine.textContent).toBe("Machinedeploy-host");
 
     await user.click(machine);
     const picked = await screen.findByRole("option", { name: /deploy-host/u });
@@ -5027,7 +5100,7 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");
-    expect(machine.textContent).toBe("Machine");
+    expect(machine.textContent).toBe("MachineAny");
     await user.click(machine);
     expect(optionTexts("machine")).toEqual(["build-host", "deploy-host", "review-host"]);
 
@@ -5038,11 +5111,11 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
 
     await user.click(filterOption("machine", "build-host"));
     await user.click(filterOption("machine", "deploy-host"));
-    expect(machine.textContent).toBe("Machine · 2");
+    expect(machine.textContent).toBe("Machinebuild-host +1");
     expect(titles()).toEqual(["Planner", "Deployer"]);
 
     await user.click(screen.getByRole("button", { name: "Clear machine" }));
-    expect(machine.textContent).toBe("Machine");
+    expect(machine.textContent).toBe("MachineAny");
     expect(titles()).toEqual(["Planner", "Deployer", "Reviewer"]);
   } finally {
     page.view.unmount();
@@ -5067,7 +5140,7 @@ test("the group and role filters are searchable multi-selects of their own", asy
     await type(user, screen.getByRole("combobox", { name: "Search groups" }), "act");
     expect(optionTexts("group")).toEqual(["Active"]);
     await user.click(filterOption("group", "Active"));
-    expect(group.textContent).toBe("Group · 1");
+    expect(group.textContent).toBe("GroupActive");
     expect(titles()).toEqual(["Deployer"]);
     expect(groupCount(region, "needs-you")).toBe("(0)");
     expect(groupCount(region, "active")).toBe("(1)");
@@ -5081,7 +5154,7 @@ test("the group and role filters are searchable multi-selects of their own", asy
     await type(user, screen.getByRole("combobox", { name: "Search roles" }), "plan");
     expect(optionTexts("role")).toEqual(["planner"]);
     await user.click(filterOption("role", "planner"));
-    expect(role.textContent).toBe("Role · 1");
+    expect(role.textContent).toBe("Roleplanner");
     expect(titles()).toEqual(["Planner"]);
   } finally {
     page.view.unmount();
@@ -5144,18 +5217,78 @@ test("a machine pick that would take the list past 1,000 characters is refused, 
     await waitFor(() => expect(machineList()).toBe(kept));
 
     await user.click(filterOption("machine", "deploy-host"));
-    await waitFor(() =>
-      expect(within(panelOf(machine)).queryByText(words)?.textContent).toBe(words)
-    );
+    await waitFor(() => expect(screen.queryByText(words)?.textContent).toBe(words));
     expect(machineList()).toBe(kept);
-    expect(machine.textContent).toBe("Machine · 100");
+    expect(within(region).getByRole("button", { name: "Filter · 100" })).toBeTruthy();
+
+    await type(user, screen.getByRole("combobox", { name: "Search machines" }), "host");
+    expect(screen.queryByText(words)).toBeNull();
   } finally {
     page.view.unmount();
     page.restore();
   }
 });
 
-test("a link naming a group and a role opens the page narrowed to them, and its chips take them off", async () => {
+test("a refused machine pick's words go once a Group pick is written", async () => {
+  const user = userEvent.setup();
+  const hosts = Array.from({ length: 99 }, (_, index) => `host-${String(index).padStart(4, "0")}`);
+  const page = renderAgents({
+    initialEntry: `/agents?machine=${[...hosts, "build-host"].join(",")}`,
+    listedAgents: [...agents, deployerAgent()],
+  });
+  const words =
+    "Not added: the address keeps at most 1,000 characters of machines, and this pick would make 1,012.";
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(await filterTrigger(user, region, "machine"));
+    await user.click(filterOption("machine", "deploy-host"));
+    await waitFor(() => expect(screen.queryByText(words)?.textContent).toBe(words));
+
+    await user.click(screen.getByRole("button", { name: "Filter by group" }));
+    await user.click(filterOption("group", "Active"));
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(screen.getByTestId("location-search").textContent ?? "").get("group")
+      ).toBe("active")
+    );
+    await user.click(screen.getByRole("button", { name: "Filter by machine" }));
+    expect(screen.getByRole("listbox", { name: "Machine options" })).toBeTruthy();
+    expect(screen.queryByText(words)).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a letter typed on the closed machine row opens its search with the letter in it, and Down walks to the next row", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ listedAgents: [...agents, deployerAgent()] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const group = await filterTrigger(user, region, "group");
+    expect(group).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    const machine = screen.getByRole("button", { name: "Filter by machine" });
+    expect(machine).toHaveFocus();
+    expect(machine).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard("d");
+    const search = screen.getByRole("combobox", { name: "Search machines" });
+    expect(machine).toHaveAttribute("aria-expanded", "true");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("d");
+    await user.keyboard("e");
+    expect(search).toHaveValue("de");
+    expect(optionTexts("machine")).toEqual(["deploy-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a link naming a group and a role opens the page narrowed to them, and unticking each in its Filter row takes it off", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     initialEntry: "/agents?group=active&role=deployer",
@@ -5171,13 +5304,15 @@ test("a link naming a group and a role opens the page narrowed to them, and its 
     expect(titles()).toEqual(["Deployer"]);
     expect(within(region).getByRole("button", { name: "Filter · 2" })).toBeTruthy();
 
-    await user.click(within(region).getByRole("button", { name: "Remove Group: Active filter" }));
+    await user.click(await filterTrigger(user, region, "group"));
+    await user.click(filterOption("group", "Active"));
     await waitFor(() =>
       expect(screen.getByTestId("location-search").textContent).toBe("?role=deployer")
     );
     expect(titles()).toEqual(["Deployer"]);
 
-    await user.click(within(region).getByRole("button", { name: "Remove Role: deployer filter" }));
+    await user.click(await filterTrigger(user, region, "role"));
+    await user.click(filterOption("role", "deployer"));
     await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(""));
     expect(titles()).toEqual(["Planner", "Deployer", "Reviewer"]);
   } finally {

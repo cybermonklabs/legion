@@ -1,9 +1,10 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { ApiError } from "../../api/client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { rangeOf } from "./selection-range";
@@ -19,25 +20,38 @@ function snoozeRefusalText(failed: readonly AskSnoozeFailure[], of: number): str
   const refused = failed.filter(
     (failure): failure is Extract<AskSnoozeFailure, { stopped: false }> => !failure.stopped
   );
-  const unconfirmed = snoozeStoppedText(failed.length - refused.length, of);
+  const unconfirmed = snoozeDoubt(
+    failed.flatMap((failure) => (failure.stopped ? [failure.refusal] : [])),
+    of
+  );
   const first = refused[0];
   if (first === undefined) return unconfirmed;
-  const reasons = new Set(refused.map(({ reason }) => reason));
+  const others = otherThanFirst(refused.map(({ reason }) => reason));
   const head = `Could not snooze ${refused.length} of ${of}: ${first.reason}`;
-  const others = reasons.size - 1;
   const said =
     others === 0 ? `${head}.` : `${head}, and ${others} other reason${others === 1 ? "" : "s"}.`;
   return unconfirmed === undefined ? said : `${said} ${unconfirmed}`;
 }
 
-function snoozeStoppedText(stopped: number, of: number): string | undefined {
-  if (stopped === 0) return undefined;
-  return stoppedWriteNote(`the snooze of ${stopped} of ${of}`, "saved", {
-    anew:
-      stopped === 1
-        ? "It stays marked, and the next pick snoozes it as a new write."
-        : "They stay marked, and the next pick snoozes them as a new write.",
-  });
+function otherThanFirst(said: readonly string[]): number {
+  return Math.max(0, new Set(said).size - 1);
+}
+
+function snoozeDoubt(refusals: readonly Error[], of: number): string | undefined {
+  const answers = refusals.filter((refusal) => refusal instanceof ApiError);
+  const others = otherThanFirst(answers.map(({ message }) => message));
+  const next =
+    refusals.length === 1
+      ? "It stays marked, and the next pick snoozes it as a new write."
+      : "They stay marked, and the next pick snoozes them as a new write.";
+  return doubtedNote(
+    answers[0] ?? refusals[0],
+    `the snooze of ${refusals.length} of ${of}`,
+    "saved",
+    others === 0
+      ? next
+      : `Dispatch gave ${others} other answer${others === 1 ? "" : "s"} too. ${next}`
+  );
 }
 
 interface RangeStart {
@@ -105,6 +119,7 @@ export interface InboxSelection {
   readonly lastMarked: () => string | null;
   readonly marked: ReadonlySet<string>;
   readonly markRange: (id: string, startsAnchor: boolean) => void;
+  readonly noteBarShown: () => void;
   readonly onMark: (id: string) => void;
   readonly selectAll: () => void;
   readonly selectedAsks: readonly string[];
@@ -267,15 +282,6 @@ export function useInboxSelection({
   };
 
   const barShown = selected.length > 0 || snoozing.size !== 0 || snoozeRefusal !== undefined;
-  useLayoutEffect(() => {
-    const record = readerBar.current;
-    if (record.pending) {
-      record.pending = false;
-      record.shown = barShown;
-    } else if (record.shown !== barShown) {
-      record.shown = null;
-    }
-  });
 
   return {
     allRows,
@@ -297,6 +303,15 @@ export function useInboxSelection({
     lastMarked: () => lastMarkedId.current,
     markRange,
     marked,
+    noteBarShown: () => {
+      const record = readerBar.current;
+      if (record.pending) {
+        record.pending = false;
+        record.shown = barShown;
+      } else if (record.shown !== barShown) {
+        record.shown = null;
+      }
+    },
     onMark,
     selectAll: () => {
       changedByReader();

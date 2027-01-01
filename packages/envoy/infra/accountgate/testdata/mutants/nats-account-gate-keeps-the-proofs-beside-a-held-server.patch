@@ -1,0 +1,14 @@
+# nats-account-gate-keeps-the-proofs-beside-a-held-server: where nothing is due, the proofs stand though a server that the setting holds came back with the older pod template.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -180,7 +180,7 @@
+ 		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
+ 	}
+ 	why := "a server lacked the pod template of " + g.name()
+-	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.onlyIfDue() }) {
++	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.onlyIfDue() && s.place >= g.request.RollPartition }) {
+ 		if why, err = g.due(ctx, held, last, hub); err != nil {
+ 			return Passed{}, err
+ 		}

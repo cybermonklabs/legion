@@ -30,7 +30,7 @@ func Build(in Input) Group {
 	size := in.Size
 	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, Judgement: in.Evaluation.Judgement, BaseSHA: in.Snapshot.BaseSHA,
 		Size: size, Mode: in.Mode}
-	if in.Mode == ModeLand && !rulesetCutOver(in.Snapshot) {
+	if in.Mode == ModeLand && !rulesetCutOver(in.Snapshot.Rules) {
 		group.Waits = WaitsRulesetNotCutOver
 	}
 	prs := make(map[int]mergewindow.PullRequest, len(in.Snapshot.PullRequests))
@@ -44,6 +44,7 @@ func Build(in Input) Group {
 	}
 	lowers := lowerLayers(in.Evaluation)
 	trunks := mergewindow.Trunks(in.Snapshot)
+	bases := mergewindow.BaseHeads(in.Snapshot)
 	uppers := upperLayers(trunks, admitted)
 	ready := make(map[int]bool, len(ordered))
 	decided := make(map[int]bool, len(ordered))
@@ -70,7 +71,7 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef], in.Snapshot.Producer.DispatchApp)
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
@@ -185,9 +186,7 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 		}
 		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
 		t := trunks[p.Number]
-		if p.Draft && !p.Queued {
-			v.Fact = WindowFactDraft
-		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
+		if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
 			v.Fact, v.Trunk, v.DefaultBranch = WindowFactOtherTrunk, t.Branch, in.Snapshot.DefaultBranch
 		}
 		out = append(out, v)

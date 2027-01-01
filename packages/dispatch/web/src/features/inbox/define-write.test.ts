@@ -1,11 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
-
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
-import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { plainWrite, Writes, writesOf } from "../writes/write-store";
@@ -54,7 +54,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease");
   expect(get).toHaveBeenCalledTimes(1);
 });
 
@@ -84,6 +84,37 @@ test("a silent draft stream cannot hide a definition another server finished", a
     } finally {
       writesOf(client).signedOut("alice");
       await settle();
+    }
+  });
+});
+
+test("a Define stream silent for 15 seconds is given up and asked for again a second later", async () => {
+  await onFakeClock(async () => {
+    const pending = { ...definitionOf(), definitions: [], state: "defining" as const };
+    const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+    const stream = spyOn(api, "readStream").mockImplementation(
+      async () => new Response(new ReadableStream())
+    );
+    const get = spyOn(api, "getDefinition").mockResolvedValue(pending);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const result = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    try {
+      await settle();
+      await tick(14_500);
+      expect(get).toHaveBeenCalled();
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(false);
+      await tick(500);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+      expect(stream).toHaveBeenCalledTimes(1);
+      await tick(1_000);
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(stream.mock.calls[1]?.[1].aborted).toBe(false);
+    } finally {
+      writesOf(client).signedOut("alice");
+      expect(await result).toBeInstanceOf(DefineFailedError);
     }
   });
 });
@@ -232,6 +263,23 @@ test("a second press of the same words in the same place joins the running Defin
   answer.resolve(definition);
   expect(await first.definition).toBe(definition);
   expect(await second.definition).toBe(definition);
+});
+
+test("a running Define is not kept over a reload, and its row does not say that it is", async () => {
+  const answer = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(answer.promise));
+  const client = signedIn();
+  const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(
+    writesOf(client)
+      .rows()
+      .map(({ label, stored }) => ({ label, stored }))
+  ).toEqual([{ label: "Definition of “lease”", stored: false }]);
+  expect(Object.keys(sessionStorage).filter((name) => name.startsWith("dispatch.write:"))).toEqual(
+    []
+  );
+  answer.resolve(definitionOf());
+  await run.definition;
 });
 
 test("other words start their own Define while the first is running", async () => {
@@ -418,7 +466,7 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
   });
 });
 
-test("a reload sends no kept Define again", async () => {
+test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
     bounds.sent?.({ body: input, method: "POST", path: "/api/v2/definitions" });
@@ -428,6 +476,9 @@ test("a reload sends no kept Define again", async () => {
   restores.push(send, replay);
   const client = signedIn();
   const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(keptWrites()).toEqual([]);
   const reloaded = new Writes(client);
   reloaded.resume("alice");
   await settle();
@@ -436,6 +487,46 @@ test("a reload sends no kept Define again", async () => {
   expect(reloaded.rows()).toEqual([]);
   held.resolve(definitionOf());
   await first.definition;
+});
+
+test("a Define that an older build kept is dropped at a reload, where another change it kept is sent", async () => {
+  const send = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
+  restores.push(send);
+  const keptByOlderBuild = (key: string, kind: string) =>
+    sessionStorage.setItem(
+      `dispatch.write:${key}`,
+      JSON.stringify({
+        carried: "POST",
+        detail: null,
+        issue: null,
+        key,
+        keyed: true,
+        kind,
+        label: "Definition of “lease”",
+        login: "alice",
+        made: "saved",
+        presentation: "quiet",
+        pressedAt: Date.now(),
+        request: {
+          body: { ask_id: "ask-1", words: ["lease"] },
+          method: "POST",
+          path: "/api/v1/definitions",
+        },
+        sent: true,
+        state: { status: "sending" },
+        subject: JSON.stringify(["alice", { ask: "ask-1" }, null, "lease"]),
+        target: null,
+        version: 1,
+      })
+    );
+  keptByOlderBuild("kept-define", "define");
+  keptByOlderBuild("kept-plain", plainWrite.name);
+  const reloaded = new Writes(signedIn());
+  reloaded.resume("alice");
+  await settle();
+  expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual(["kept-plain"]);
+  expect(sessionStorage.getItem("dispatch.write:kept-define")).toBeNull();
+  expect(reloaded.rows()).toEqual([]);
 });
 
 test("sign-out drops the running Define and the next press starts anew", async () => {

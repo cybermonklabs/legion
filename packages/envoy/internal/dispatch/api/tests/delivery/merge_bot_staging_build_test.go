@@ -71,14 +71,14 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 				{Kind: mergebot.BuildJobIntent, Job: "mbb-x-2-b-plan", Token: "t2", Role: mergebot.BuildRolePlan, Arch: "amd64"},
 				{Kind: mergebot.BuildJobCreated, Job: "mbb-x-2-b-plan", Name: "mbb-x-2-b-plan-q7x2k", UID: "uid-m2"},
 				{Kind: mergebot.BuildJobAdmitted, Job: "mbb-x-2-b-plan", Worker: "dispatch"},
-				{Kind: mergebot.BuildJobWorker, Job: "mbb-x-2-b-plan", UID: "uid-w"},
-				{Kind: mergebot.BuildPodSeen, Job: "mbb-x-2-b-plan", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Running"}},
-				{Kind: mergebot.BuildPodEnd, Job: "mbb-x-2-b-plan", Pod: pod, RecordedAt: at},
+				{Kind: mergebot.BuildJobWorker, Job: "mbb-x-2-b-plan", Worker: "dispatch", Name: "mbb-x-2-b-plan-q7x2k", UID: "uid-w"},
+				{Kind: mergebot.BuildPodSeen, Job: "mbb-x-2-b-plan", Worker: "dispatch", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Running"}},
+				{Kind: mergebot.BuildPodEnd, Job: "mbb-x-2-b-plan", Worker: "dispatch", Pod: pod, RecordedAt: at},
 				{Kind: mergebot.BuildEvidence, Job: "mbb-x-2-b-plan", Digest: strings.Repeat("a", 64), Objects: []mergebot.BuildObjectRef{{Name: "plan.json", Generation: 5, SHA256: "s"}}},
 			},
 		},
 	}
-	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,49 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	}
 }
 
+func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
+	t.Parallel()
+	const reason = `the manager placed the Job on cluster "elsewhere", which is not one of the workers Dispatch reads (dispatch)`
+	events := []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
+		{Kind: mergebot.BuildJobRefused, Job: "plan", Reason: reason},
+	}
+	if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason != reason {
+		t.Fatalf("a refused Job projects as %+v; want it lost with the refusal's reason", job)
+	}
+}
+
+func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	ended := &mergebot.BuildPod{Name: "bound-pod", UID: "bound-pod-uid", OwnerUID: "admitted-job-uid", Phase: "Succeeded",
+		Ended: []mergebot.BuildContainerEnd{{Name: "test", Message: "termination evidence"}}}
+	running := &mergebot.BuildPod{Name: ended.Name, UID: ended.UID, OwnerUID: ended.OwnerUID, Phase: "Running"}
+	events := []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: "plan"},
+		{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-created", UID: "manager-job-uid"},
+		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "admitted", Name: "plan-created", UID: ended.OwnerUID},
+		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "other", Name: "plan-created", UID: "other-job-uid"},
+		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "admitted", Pod: running},
+		{Kind: mergebot.BuildJobAdmitted, Job: "plan", Worker: "admitted"},
+		{Kind: mergebot.BuildPodEnd, Job: "plan", Worker: "admitted", Pod: ended, RecordedAt: at},
+		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "admitted", Pod: running},
+		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "admitted", Name: "wrong-name", UID: "wrong-job-uid"},
+		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "admitted", Pod: &mergebot.BuildPod{UID: "wrong-owner-pod", OwnerUID: "wrong-job-uid"}},
+		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "other", Pod: &mergebot.BuildPod{UID: "other-pod", OwnerUID: ended.OwnerUID}},
+		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "other", Name: "plan-created", UID: "other-job-uid"},
+	}
+	projected := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
+	if projected.Worker != "admitted" || projected.WorkerUID != ended.OwnerUID || len(projected.Pods) != 1 {
+		t.Fatalf("projected Job %+v, want the admitted worker Job and its sole owned pod", projected)
+	}
+	pod := projected.Pods[0]
+	if pod.UID != ended.UID || pod.Phase != ended.Phase || pod.EndedAt == nil || !pod.EndedAt.Equal(at) || !slices.Equal(pod.Ended, ended.Ended) {
+		t.Fatalf("projected pod %+v, want the saved end of %+v at %v", pod, ended, at)
+	}
+}
+
 func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
@@ -124,7 +167,7 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 			{Kind: mergebot.BuildEvidence, Cause: &cause},
 		}},
 	}
-	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), reads, model.Viewer{}, "acme/widgets", at, false)
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +299,7 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "main-part", Name: "main-part-created", UID: "main-manager-uid"})
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "main-part", Objects: []mergebot.BuildObjectRef{{Name: "bep.json", Generation: 23}}})
-	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed",
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed", Bound: true,
 		MainCommit: landedCommit, MainBase: landedBase, MainTree: landedTree, Cause: &mergebot.Cause{Complete: true}})
 	accepted, err := records.MainBuildRunsAt(t.Context(), repo, landedCommit)
 	if err != nil || !slices.Equal(accepted, []mergebot.BuildRunRef{{Staging: staging, Push: 5}}) {
@@ -328,7 +371,7 @@ func TestMergeBotStagingDoesNotAcceptAnUnboundMainResult(t *testing.T) {
 				events:      map[int][]mergebot.BuildEvent{2: tc.journal},
 				mainIntents: []mergebot.BuildEvent{subject},
 			}
-			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), reads, model.Viewer{}, repo, at, false)
+			answer, err := delivery.MergeBotStagingDayForTest(t.Context(), nil, reads, model.Viewer{All: true}, repo, at, false)
 			if err != nil {
 				t.Fatal(err)
 			}

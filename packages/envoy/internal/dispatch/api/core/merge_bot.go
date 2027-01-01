@@ -9,7 +9,6 @@ import (
 type MergeBotRecords interface {
 	MergeBotShadowReads
 	MergeBotStagingReads
-	MergeBotTreeCheckReads
-	mergeBotJournalReads
+	MergeBotJournalReads
 	TargetReportBatches(context.Context, string, string) ([]mergebot.BuildTargetReportBatch, error)
 }

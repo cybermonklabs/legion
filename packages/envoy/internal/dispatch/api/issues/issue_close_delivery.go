@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -19,7 +21,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
-	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	if err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		return err
@@ -31,6 +33,7 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	}
 	sought := make(map[workflowstore.MergeInclusion]bool)
 	answers := make(map[workflowstore.MergeInclusion]bool)
+	reads := delivery.NewStoreReads(ctx, s.Deps.ConflictWorker)
 	for i := range workflow.Tasks {
 		slot := &workflow.Tasks[i]
 		attempt := workflow.TaskResultAttempt(slot)
@@ -39,10 +42,10 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 			continue
 		}
 		sought[inclusion] = true
-		included, err := askMergeInclusion(ctx, client, workflow.DeliveryPull(attempt).Repository, inclusion)
+		included, err := askMergeInclusion(ctx, client, reads, workflow.DeliveryPull(attempt).Repository, inclusion)
 		if err != nil {
 			slog.WarnContext(ctx, "dispatch: could not read a reported commit's inclusion in its merge",
-				"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge, "error", githubapp.ShownErr(err))
+				append([]any{"issue", issue, "repository", inclusion.Repository, "reported", inclusion.Reported, "merge", inclusion.Merge}, apirefusal.LogFields(err)...)...)
 			continue
 		}
 		answers[inclusion] = included
@@ -50,7 +53,10 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	return answers, nil
 }
 
-func askMergeInclusion(ctx context.Context, client *githubapp.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+func askMergeInclusion(ctx context.Context, client *githubapp.Client, reads *delivery.StoreReads, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
+	if included, known := reads.Holds(ctx, repository, inclusion.Reported, inclusion.Head); known {
+		return included, nil
+	}
 	owner, repo, err := refs.SplitGitHubRepo(repository)
 	if err != nil {
 		return false, err

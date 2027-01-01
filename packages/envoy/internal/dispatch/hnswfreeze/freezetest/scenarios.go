@@ -12,12 +12,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+)
+
+const (
+	// productionLockWait is what a deployment's freeze waits behind another session's lock on a
+	// heap. This proof holds its own figure rather than reading hnswfreeze.LockTimeout, so that a
+	// change of the product's constant cannot move the wait this proof judges.
+	productionLockWait = 30 * time.Second
+	// testLockWaitCap bounds the wait a case may set for itself (Harness.LockWait). A case exists
+	// to judge the freeze's behaviour behind a lock, not to wait out production's timer.
+	testLockWaitCap = 7 * time.Second
 )
 
 type Process struct {
@@ -37,6 +48,11 @@ type Harness struct {
 	// before its server starts: the window in which a timed or WAL-triggered checkpoint, or another
 	// session's CHECKPOINT on a shared server, can run. Only a test sets it.
 	CheckpointBeforePass bool
+	// LockWait, when positive, is the freeze's lock timeout in the servers the cases start
+	// (DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT), and case d judges its lock_not_taken wait against
+	// it; it must be at most testLockWaitCap. Zero leaves the servers production's wait, which case
+	// d then judges against productionLockWait. Only a test sets it.
+	LockWait time.Duration
 }
 
 type Failure struct{ Predicate, Detail string }
@@ -101,6 +117,9 @@ func (h Harness) start(ctx context.Context, label string, threshold int64, every
 	if threshold > 0 {
 		env["DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"] = strconv.FormatInt(threshold, 10)
 	}
+	if h.LockWait > 0 {
+		env["DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT"] = h.LockWait.String()
+	}
 	atStart, err := h.hnswHeaps(ctx)
 	if err != nil {
 		return Process{}, err
@@ -143,6 +162,11 @@ func lines(raw, message, table string) []string {
 const runMessage = "dispatch: HNSW freeze"
 const inventoryMessage = "dispatch: HNSW freeze inventory"
 
+// run waits for the freeze to log outcome for table name after the first after bytes of p's logs,
+// and judges the lock_timeout of every pass line for that table on the way (lockWaitOf), not
+// only the line it waits for: a wrong wait can keep that line from being logged within a case's
+// time. With a 1s wait in a deployment's wiring, case c's freeze logged no done line within its
+// target's 120 seconds, and only reached it on its own minutes later.
 func (h Harness) run(ctx context.Context, p Process, name, outcome string, after int) (string, error) {
 	var result string
 	err := h.wait(ctx, name+" to log "+outcome, func() (bool, error) {
@@ -150,6 +174,9 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 		for _, line := range lines(raw[min(after, len(raw)):], runMessage, name) {
 			if field(line, "outcome") == "error" {
 				return false, fmt.Errorf("server reported %s", line)
+			}
+			if err := h.lockWaitOf(line); err != nil {
+				return false, err
 			}
 			if field(line, "outcome") == outcome {
 				result = line
@@ -159,6 +186,36 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 		return false, nil
 	})
 	return result, err
+}
+
+// expectedLockWait is the wait the freeze's VACUUM gets in the servers these cases start: the
+// case's own wait where it set one, else what a deployment waits.
+func (h Harness) expectedLockWait() time.Duration {
+	if h.LockWait > 0 {
+		return h.LockWait
+	}
+	return productionLockWait
+}
+
+// lockWaitOf refuses a freeze pass whose own session read a lock_timeout other than the wait this
+// harness gave its server. The field is the server's rendering of the lock_timeout the freeze set
+// immediately before its VACUUM, so a case reads the wait a deployment's whole wiring gives the
+// pass (cmd/dispatch's startup call site, its boot config and hnswfreeze.LockTimeout) without
+// waiting that wait out. Every case that starts its servers with no
+// DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT therefore refuses a wiring that sends anything other
+// than productionLockWait, whatever the case is named for.
+func (h Harness) lockWaitOf(line string) error {
+	want := h.expectedLockWait()
+	raw := field(line, "lock_timeout")
+	if raw == "" {
+		return failed("lock_timeout", "the freeze logged no lock_timeout, so nothing here reads the wait its server was given: %s", line)
+	}
+	read, parse := time.ParseDuration(raw)
+	if parse != nil || read != want {
+		return failed("lock_timeout", "the freeze's session set lock_timeout to %q (%v) for its VACUUM, want %s: %s",
+			raw, parse, want, line)
+	}
+	return nil
 }
 
 func (h Harness) inventory(ctx context.Context, p Process) error {
@@ -221,7 +278,11 @@ func (h Harness) makeTable(ctx context.Context, name string, indexed bool, rows 
 }
 
 func (h Harness) age(ctx context.Context, count int64) error {
-	return h.exec(ctx, fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into freeze_proof.xids values (i); raise exception 'age fixture'; exception when raise_exception then null; end; end loop; end $$`, count))
+	block := fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into freeze_proof.xids values (i); raise exception 'age fixture'; exception when raise_exception then null; end; end loop; end $$`, count)
+	return h.DB.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, block)
+		return err
+	})
 }
 func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	var value string
@@ -632,20 +693,25 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}
 	if err = h.wait(ctx, "the freeze backend queued behind wraparound autovacuum", func() (bool, error) {
 		var queued bool
-		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and a.application_name=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
+		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a join pg_locks l on l.pid=a.pid where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1 and l.relation='freeze_proof.first'::regclass and not l.granted and $2=any(pg_blocking_pids(a.pid)))`, hnswfreeze.ApplicationName, pid).Scan(&queued)
 		return queued, err
 	}); err != nil {
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, 35*time.Second)
+	if h.LockWait > testLockWaitCap {
+		return failed("lock_timeout", "the case sets a lock wait of %s, above %s: a case judges the freeze behind a lock, it does not wait out production's %s timer",
+			h.LockWait, testLockWaitCap, productionLockWait)
+	}
+	wait := h.expectedLockWait()
+	bounded, cancel := context.WithTimeout(ctx, wait+5*time.Second)
 	line, runErr := h.run(bounded, p, "freeze_proof.first", "lock_not_taken", 0)
 	cancel()
 	if runErr != nil {
 		return failed("lock_timeout", "%v; logs: %s", runErr, p.Logs())
 	}
 	duration, parse := time.ParseDuration(field(line, "duration"))
-	if parse != nil || duration < 30*time.Second || duration > 32*time.Second {
-		return failed("lock_timeout", "duration %q outside real 30s wait plus scheduling/roundtrip allowance: %s", field(line, "duration"), line)
+	if parse != nil || duration < wait || duration > wait+2*time.Second {
+		return failed("lock_timeout", "duration %q outside the real %s wait plus scheduling/roundtrip allowance: %s", field(line, "duration"), wait, line)
 	}
 	var alive bool
 	if err = h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1)`, pid).Scan(&alive); err != nil {
@@ -731,7 +797,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	if err = h.wait(ctx, "one vacuum queued on the fixture lock", func() (bool, error) {
 		var count int
 		err := h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity a join pg_locks l on l.pid=a.pid
-			where a.datname=current_database() and a.application_name=$1
+			where a.datname=current_database() and split_part(a.application_name, ' ', 1)=$1
 			and l.relation='freeze_proof.first'::regclass and not l.granted`, hnswfreeze.ApplicationName).Scan(&count)
 		return count == 1, err
 	}); err != nil {
@@ -751,7 +817,7 @@ func (h Harness) two(ctx context.Context) (err error) {
 	}
 	var count int
 	if err = h.DB.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database()
-		and application_name=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
+		and split_part(application_name, ' ', 1)=$1 and state='active' and query like 'VACUUM %'`, hnswfreeze.ApplicationName).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {

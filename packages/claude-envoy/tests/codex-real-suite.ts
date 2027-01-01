@@ -335,7 +335,7 @@ function codexTests(group: "exec" | "terminal"): void {
   )
 
   execTest?.(
-    "a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone",
+    "a side question runs in an ephemeral fork with the plugin and the question tool off and leaves the session's transcript alone",
     async () => {
       const files = [...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]
       const recordFiles = [...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]
@@ -343,6 +343,10 @@ function codexTests(group: "exec" | "terminal"): void {
       expect(record).toBeDefined()
       if (record === undefined) return
       const transcript = readFileSync(record.transcript_path ?? "", "utf8")
+      const before = requests.length
+      const offersQuestions = (request: ModelRequest | undefined): boolean =>
+        JSON.stringify(request?.tools).includes('"request_user_input"')
+      expect(offersQuestions(requests[0])).toBe(true)
       const answerText = await askSideQuestion(
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
@@ -350,6 +354,8 @@ function codexTests(group: "exec" | "terminal"): void {
         WAIT_MS,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)
+      expect(requests.length).toBeGreaterThan(before)
+      expect(requests.slice(before).filter(offersQuestions)).toEqual([])
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toBe(transcript)
       expect([...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]).toEqual(files)
       expect([...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]).toEqual(recordFiles)
@@ -1190,11 +1196,12 @@ function codexTests(group: "exec" | "terminal"): void {
         const type = typist(session)
         const source = setup.session
 
+        const drawnSince = (shown: number) => session.screen().slice(shown).replace(/\s/g, "")
         const forked = async (except?: string) => {
           const shown = session.screen().length
           return type("/fork", `the rollout of a /fork of ${source}`, async () => {
             const fork = await forkRollout(source, except)
-            return session.screen().slice(shown).includes("Fork created") ? fork : undefined
+            return drawnSince(shown).includes("Forkcreated") ? fork : undefined
           })
         }
         const handedOver = async ({ id, path, payload }: Awaited<ReturnType<typeof forked>>) => {
@@ -1218,10 +1225,13 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await handedOver(fork)).toEqual([source])
 
         const shown = session.screen().length
-        await type(`/resume ${source}`, "the source's own chat on the screen", async () => {
-          const [, ...chats] = session.screen().slice(shown).split("OpenAI Codex")
-          const chat = chats.at(-1)
-          return chat?.includes(words) && !/Thread\s*forked/.test(chat) ? true : undefined
+        await type(`/resume ${source}`, "the source's own view above an empty input", async () => {
+          const view = drawnSince(shown).split(">_OpenAICodex").slice(1).at(-1) ?? ""
+          const [, ...below] = view.split(words)
+          return below.join().includes("AskCodextodoanything") &&
+            !/Forkcreated|Threadforked/.test(view)
+            ? true
+            : undefined
         })
         expect(await handedOver(await forked(fork.id))).toEqual([])
       },

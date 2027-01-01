@@ -163,7 +163,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		started := r.first(t)
 		finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 		if err := finishFailureRecords(t, r); err != nil {
 			t.Fatal(err)
@@ -231,7 +231,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		started := r.first(t)
 		finish(started, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
 		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 		_, events := testerBuildResult(t, r, records, started, "failed", testerReachedTarget)
 		requireTesterBuildBase(t, events, base)
@@ -241,6 +241,20 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		if len(records.writes) != 0 {
 			t.Fatalf("the base's known failure was reported as new: %+v", records.writes)
 		}
+	})
+
+	t.Run("build_base_match_with_a_nul_lands", func(t *testing.T) {
+		withNUL := func() *mergebot.FailedTargetsFile {
+			file := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+			file.Targets[0].Records = []string{testerFailureRecord + "\x00 at a NUL"}
+			return file
+		}
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, withNUL())
+		r.step(t)
+		finish(r.first(t), withNUL())
+		r.landSteps(t, g, 6)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
 
 	t.Run("build_named_leaves", func(t *testing.T) {
@@ -288,7 +302,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		started := r.first(t)
 		finish(started, nil)
 		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
 		testerBuildResult(t, r, records, started, "passed", "")
 		if err := finishFailureRecords(t, r); err != nil {
@@ -326,11 +340,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
-		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
-			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt,
-			PublishTargetReports: tester.PublishTargetReports,
-		}
+		r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, tester)
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
 		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
 			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
@@ -441,7 +451,7 @@ func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
 	first := r.first(t)
 	finish(first, nil)
 	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	intent := requireActualMainIntent(t, r, g, g.main)
 	events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
 	if err != nil {
@@ -496,7 +506,7 @@ func TestMergeBotRedGroupRetriesTheFailureRecordAfterMerging(t *testing.T) {
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	_ = finishFailureRecords(t, r)
 	if records.attempts == 0 || len(records.writes) != 0 {
@@ -519,7 +529,7 @@ func TestMergeBotRedGroupKeepsTheFailureRecordAfterMainMoves(t *testing.T) {
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
-	r.step(t)
+	r.landSteps(t, g, 4)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	landed := g.main
 	g.pushMain()
@@ -552,7 +562,7 @@ func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *t
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
-	r.step(t)
+	r.landSteps(t, g, len(started.Members))
 	if len(g.merges()) != len(started.Members) || landed == "" || g.main != landed || !r.first(t).EndedAt.IsZero() {
 		t.Fatalf("control did not interrupt the last confirmation: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
 	}
@@ -564,7 +574,7 @@ func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *t
 		t.Fatalf("the reporter handled an unsettled landing: records=%+v writes=%v", records.writes, g.calls)
 	}
 	posts, merges := g.posts(), g.merges()
-	r.step(t)
+	r.landSteps(t, g, 4)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	if !slices.Equal(g.posts(), posts) || !slices.Equal(g.merges(), merges) {
 		t.Fatalf("confirming the last squash repeated a GitHub write: posts=%v merges=%v", g.posts(), g.merges())
@@ -597,7 +607,7 @@ func TestMergeBotRedGroupRecoversTheLastSquashInStageMode(t *testing.T) {
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
-	r.step(t)
+	r.landSteps(t, g, len(started.Members))
 	if len(g.merges()) != len(started.Members) || landed == "" || g.main == landed {
 		t.Fatalf("control did not interrupt confirmation after the last merge: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
 	}
@@ -631,7 +641,7 @@ func TestMergeBotStageRecoveryRejectsAnInvalidFinalSquashTrailer(t *testing.T) {
 	r.step(t)
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
-	r.step(t)
+	r.landSteps(t, g, len(started.Members))
 	if landed == "" || landed != g.main || len(g.merges()) != len(started.Members) {
 		t.Fatalf("the last squash did not reach the confirmation boundary: main=%s last=%s calls=%v", g.main, landed, g.calls)
 	}
@@ -724,7 +734,7 @@ func TestMergeBotRedGroupKeepsTheAcceptedEvidenceLocation(t *testing.T) {
 	r.b.BuildTester.Settings.Prefix = "other-prefix/"
 	r.b.WindowLease = lease
 	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	if err := finishFailureRecords(t, r); err != nil {
 		t.Fatal(err)
@@ -741,7 +751,7 @@ func TestMergeBotRedGroupLandingDoesNotWriteTheDocument(t *testing.T) {
 	started := r.first(t)
 	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
 	r.step(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	if records.attempts != 0 {
 		t.Fatalf("the staging step tried %d private document writes before the record worker ran", records.attempts)
@@ -871,8 +881,13 @@ func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, lay
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
-	r := newStagingRig(t)
-	g := wireLandingGitHub(r)
+	return testerBuildStagingOn(t, newStagingRig(t))
+}
+
+// testerBuildStagingOn wires r, whose group may hold the stacks given, to land by the build tester.
+func testerBuildStagingOn(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	g := wireLandingGitHub(r, stacks...)
 	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
 	r.b.Stagings = records
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -929,7 +944,7 @@ func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedT
 		t.Fatal(err)
 	}
 	result := intent
-	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.Kind, result.Result, result.Bound = mergebot.BuildResult, "failed", true
 	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
 	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
 		t.Fatal(err)

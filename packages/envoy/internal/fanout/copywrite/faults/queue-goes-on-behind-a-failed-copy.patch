@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -300,7 +300,7 @@
+ 	for len(s.queue) > 0 {
+ 		req := s.queue[0]
+ 		result := Result{Copy: req.copy, Cause: SessionHeld, Err: errHeld}
+-		if !s.held {
++		if !s.held || len(s.queue) > 1 {
+ 			pos := s.position
+ 			s.writing = true
+ 			w.mu.Unlock()

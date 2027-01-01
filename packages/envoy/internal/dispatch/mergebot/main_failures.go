@@ -46,8 +46,11 @@ func mainFailureEvidence(ctx context.Context, tester *BuildTester, events []Buil
 	}
 	parts := map[string]BuildEvent{}
 	for _, event := range events {
-		if event.Kind == BuildResult {
+		if event.ReplayableResult() {
 			break
+		}
+		if event.Kind == BuildResult {
+			clear(parts)
 		}
 		if event.Kind == BuildEvidence && event.Job != "" {
 			parts[event.Job] = event

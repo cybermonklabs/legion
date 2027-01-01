@@ -1,0 +1,14 @@
+# nats-closer-long-pause-at-once: the closer pauses for half a minute as soon as its first tries are over, so a broker that reached some servers at its start works for that long over those alone.
+# package: ./internal/cipher/closer/
+# must fail: TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -111,7 +111,7 @@
+ // time until the next look two at most: together less than ten.
+ func (c *Closer) Run(ctx context.Context) {
+ 	defer c.end()
+-	pause := redialWait
++	pause := redialPause
+ 	for {
+ 		for range triesPerServer * len(c.o.Servers) {
+ 			if ctx.Err() != nil || len(c.unheld()) == 0 {

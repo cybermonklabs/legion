@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/handoffs"),
 		Description: fmt.Sprintf("List an issue's handoffs, a "+
 			"closed issue's too, each with check_states_serial only where a handoff another release wrote stores one: this "+
@@ -26,11 +28,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND for an issue that does not exist.",
 			contracts.HandoffPhasePattern, core.IncludedPageLimitText(v2HandoffList, issueHandoffsV2Query{})),
 		Handler:  (&Server{Server: s}).listIssueHandoffsV2,
-		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "handoffs", Kind: routing.KindCollection, Key: "{id}",
 		Query:       issueHandoffsV2Query{},
 		List:        v2HandoffList,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal, handoffInputRefusal),
-		RefusalForm: core.RefusalProblem,
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal, handoffInputRefusal),
+		RefusalForm: routing.RefusalProblem,
 	}
 })

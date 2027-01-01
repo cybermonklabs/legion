@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type projectDefaultAssignee struct {
@@ -43,7 +43,7 @@ func (s *Server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, defaults)
+	routing.WriteJSON(w, http.StatusOK, defaults)
 }
 
 type projectDefaultAssigneeInput struct {
@@ -66,7 +66,7 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,7 +82,7 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
+	routing.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
 }
 
 func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {
@@ -102,9 +102,9 @@ func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, actor model.Actor, key, assignee string) (model.Event, error) {
 	var previous string
-	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(key), `
+	if err := tx.QueryRow(ctx, `
 		select default_assignee from projects where key = $1
-	`, []any{key}, &previous); err != nil {
+	`, key).Scan(&previous); err != nil {
 		return model.Event{}, err
 	}
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {

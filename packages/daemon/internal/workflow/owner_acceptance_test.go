@@ -343,8 +343,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 0 {
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want none: a root architect's failure stays on its issue", n, controller, err)
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}

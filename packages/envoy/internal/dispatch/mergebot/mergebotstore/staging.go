@@ -8,18 +8,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
-
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
 // runVerdicts are the ends that a run's result gives a staging.
 var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits, mergebot.StagingUnknown}
@@ -102,6 +100,16 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[[]memberRow])
+	return membersOf(slices.Concat(members...)), err
+}
+
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
@@ -121,13 +129,40 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
+	members := memberRowsOf(staging.Members)
+	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
+	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
+	// read whose rules read failed. Nor does a member whose facts row holds no GitHub facts at all
+	// (github_readiness SQL null, or JSON that is not an object): bool_or skips a SQL null, so the
+	// check answers false for it, never null. The judgment the bot holds read them under rules that
+	// may have changed, so no staging starts until the window judges the member again. Nor does one
+	// start where a member's facts of the judged rules' branch were read again under rules of another
+	// Version (HeldRulesVersion) since the judgment: the judgment chose the group by other facts.
+	// Facts that hold no rules key are read. The members' facts rows stay locked shared, in key order
+	// as the wake locks them, until the start commits: a wake that commits first is read here, and
+	// one that commits after waits for the start.
+	var unread bool
+	if err = tx.QueryRow(ctx, `with held as (
+			select coalesce(jsonb_typeof(f.github_readiness), 'null') <> 'object'
+				or coalesce(f.github_readiness->'rules' = 'null'::jsonb
+					or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
+						and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4, false) as unread
+			from pull_request_window_facts f
+			where f.repo = lower($1) and f.number in (select (m->>'number')::int from jsonb_array_elements($2::jsonb) m)
+			order by f.number for share of f)
+		select coalesce(bool_or(unread), false) from held`,
+		staging.Repo, members, staging.HeldRulesRef, staging.HeldRulesVersion).Scan(&unread); err != nil || unread {
+		return false, err
+	}
 	if staging.RequireCurrentGroup {
+		// The group must be the current judgment's, and the starting bot must hold that judgment:
+		// it compared the rules of the judgment it holds with the rules GitHub applies now.
 		var current bool
-		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement
+		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
-			join merge_bot_judgements j on j.repo=d.repo
-			where d.repo=$1 for share of d,p,j`, staging.Repo).Scan(&current)
+			join merge_bot_marks j on j.repo=d.repo and j.kind='judgement'
+			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -165,13 +200,22 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	members := memberRowsOf(staging.Members)
+	if landed, err := holdsLandedHead(ctx, tx, staging); err != nil || landed {
+		return false, err
+	}
+	var deadline any
+	if at, ok := ctx.Deadline(); ok {
+		deadline = at
+	}
+	// The latest staging that ended on a result stands for the same contents at the same base,
+	// except for land, which lands only a staging it started and that ended in land: land tests
+	// again what another mode tested, and what passed in drain, which landed nothing.
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode,tester)
- select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where not exists (
+ select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,''),$8 where ($9::timestamptz is null or clock_timestamp() < $9) and not exists (
  select 1 from (select s.base_sha,s.members,s.started_mode,s.ended_mode,s.tester from merge_bot_stagings s where s.repo=$1 and `+stagingResult+` order by s.ended_at desc,s.id desc limit 1) e
  where e.base_sha=$5 and e.tester=$8 and ($7<>'land' or (e.started_mode='land' and e.ended_mode='land')) and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester))
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode, stagingTester(staging.Tester), deadline)
 	if err != nil {
 		return false, err
 	}
@@ -298,7 +342,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // The reason and names are the push's own, stored once with that first lost work. Lost work that
 // an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
 // not known.
-// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false,
+// unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
+// goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
@@ -310,7 +356,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
  from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
 		}
-		if timedOut {
+		if timedOut && len(stored) == 0 {
 			return false, nil
 		}
 		slices.Sort(stored)
@@ -370,12 +416,21 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 			return false, err
 		}
 		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+				return false, err
+			}
+		}
+		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, delivery.MergeWindowRefreshChannel); err != nil {
 				return false, err
 			}
 		}
 		return true, nil
 	})
+}
+
+func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []any {
+	return []any{repo, staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, text.StorableReplacement(l.Log), l.Named}
 }
 
 // runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored
@@ -401,6 +456,5 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	return err
 }
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	return s.claimStep(ctx, repo, "staging", interval)
 }

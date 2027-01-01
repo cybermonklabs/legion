@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,15 +32,15 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 	relayed := forwardToSocket(t, rig.relayRig, reader, socket)
 
 	referenceSubject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
-	references := routed(t, issueEvent("INFRA", "comment.created", map[string]any{
+	references := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{
 		"id": commentID, "body": "Two files", "references_changed_truncated_projects": map[string]map[string]int{"ask": {"PRIV": 101}},
 		"references_changed": []contracts.DispatchReference{
 			{Kind: "ask", ID: "ask-of-infra", Project: new("INFRA")}, {Kind: "artifact", ID: "file-of-priv", Project: new("PRIV")},
 		},
-	}), referenceSubject, "")
+	}, referenceSubject, "")
 	stateSubject, state := checkStateFrame(t, []contracts.DispatchCheckResultSource{{Project: "INFRA", Role: "tester"}, {Project: "PRIV", Role: "reviewer"}})
-	noticeSubject, ofBoth := undeliveredFrame(t, "INFRA", "PRIV")
-	_, ofInfra := undeliveredFrame(t, "INFRA")
+	noticeSubject, ofBoth := undeliveredFrame(t, "INFRA", "INFRA", "PRIV")
+	_, ofInfra := undeliveredFrame(t, "INFRA", "INFRA")
 	for _, step := range []struct {
 		name, subject  string
 		stored         []byte
@@ -52,7 +51,7 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 		{"a comment that names items of both projects", referenceSubject, references, `project`, true, "ask-of-infra", "file-of-priv"},
 		{"a check's state that both projects decide", stateSubject, state, contracts.CheckResultSourcesField, true, "r-seen", "r-other"},
 		{"a notice of an event of both projects", noticeSubject, ofBoth, contracts.UndeliveredProjectsField, false, "", ""},
-		{"a notice of an event of the socket's project", noticeSubject, ofInfra, contracts.UndeliveredProjectsField, true, model.RoleUndeliveredEventType, "PRIV"},
+		{"a notice of an event of the socket's project", noticeSubject, ofInfra, contracts.UndeliveredProjectsField, true, "role.undelivered", "PRIV"},
 	} {
 		if _, err := rig.harness.client.JS().Publish(step.subject, step.stored); err != nil {
 			t.Fatal(err)
@@ -87,13 +86,39 @@ func TestAnEdgeSocketOfANarrowerTokenJudgesTheEventAsItIsStored(t *testing.T) {
 	}
 }
 
+func TestNoSessionGetsACopyWhoseListOfProtectingProjectsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
+	readable := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{"body": "readable"}, subject, "")
+	for list, want := range map[string]frameVerdict{`["INFRA"]`: framePasses(), `{"projects":["INFRA"]}`: frameDrops(withheldFrameUnread)} {
+		msg := bus.SessionMessage{Subject: subject, Data: protectedBy(t, readable, list)}
+		for name, relays := range map[string]*sessionRelays{
+			"no project is private":              {sessions: rig.deps.sessions, private: listedCopy()},
+			"a listener that reads no such list": {sessions: rig.deps.sessions},
+		} {
+			live := lastFrameStep(relays.privateWithholds(payloadSession, msg), msg.Data, true, payloadSession, rig.harness.config.logger)
+			if live.action != want.action || live.reason != want.reason {
+				t.Errorf("%s: the copy with the list %s is judged {action %d, reason %q}, want {action %d, reason %q}", name, list, live.action, live.reason, want.action, want.reason)
+			}
+			facts := relays.expiryCheckedAccessFacts(payloadSession, subject, checkedStoredFrame(t, subject, msg.Data))
+			if recorded := relays.expiryVerdict(payloadSession, facts); recorded.action != want.action || recorded.reason != want.reason {
+				t.Errorf("%s: the record of the copy with the list %s is judged {action %d, reason %q}, want {action %d, reason %q}", name, list, recorded.action, recorded.reason, want.action, want.reason)
+			}
+		}
+		if handed := listedCopy().handOffVerdict(messageScope(payloadSession, msg)); handed.action != want.action || handed.reason != want.reason {
+			t.Errorf("a daemon gets the copy with the list %s {action %d, reason %q}, want {action %d, reason %q}", list, handed.action, handed.reason, want.action, want.reason)
+		}
+	}
+}
+
 func TestACutThatFailsCostsThatEventAlone(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
-	data := routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "readable")), subject, "")
+	data := dispatchComment(t, "INFRA", "readable", subject, "")
 	failing := frameprojects.Reader{Sees: func(string) bool { return true }, SeesUnplaced: func() bool { panic("a shape that nobody expected") }}
-	stored := routed(t, issueEvent("INFRA", "comment.created", map[string]any{"body": "readable", "ask_sessions": []string{"ses_other"}}), subject, "")
+	stored := dispatchEventFrame(t, "INFRA", "comment.created", map[string]any{"body": "readable", "ask_sessions": []string{"ses_other"}}, subject, "")
 	verdict := lastFrameStep(cutFrame(frameprojects.Read(stored), failing), stored, true, payloadSession, rig.harness.config.logger)
 	if verdict.action != frameDrop || verdict.reason != withheldFrameUnread {
 		t.Errorf("the event whose cut fails: action %d (%q), want it withheld as unread", verdict.action, verdict.reason)

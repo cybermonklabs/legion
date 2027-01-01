@@ -359,6 +359,7 @@ describe("a subagent start's line", () => {
     const press = within(screen.getByTestId("agent-subagent-line")).getByRole("button", {
       name: /Read the notes/,
     });
+    expect(press).toHaveAttribute("data-design-focus");
     await userEvent.setup().click(press);
     expect(opened).toEqual([["reader", "cursor-reader", press]]);
   });

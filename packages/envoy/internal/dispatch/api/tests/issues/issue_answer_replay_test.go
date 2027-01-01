@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -391,9 +393,13 @@ func TestAKeptProblemShowsItsStepsAndNoIssueThatItsCallerMayNotSee(t *testing.T)
 		return string(problem)
 	}
 	const named = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"%s stays todo.","invocation_steps":[{"key":"note"}]}`
+	withoutStatus := func(problem string) string {
+		return strings.TrimSpace(strings.Replace(problem, `"status":409,`, "", 1))
+	}
 	for _, row := range []struct{ name, kept, want string }{
 		{"its text names a hidden issue", fmt.Sprintf(named, hidden), noReason},
 		{"its text names a hidden issue, stored as a whole problem", whole(fmt.Sprintf(named, hidden)), whole(noReason)},
+		{"its text names a hidden issue, stored as a problem with no status", withoutStatus(whole(fmt.Sprintf(named, hidden))), withoutStatus(whole(noReason))},
 		{"the steps of the refused write name a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","steps":[{"detail":"` + hidden + ` stays todo."}],"invocation_steps":[{"key":"note"}]}`, noReason},
 		{"the key of a step of its invocation names a hidden issue", fmt.Sprintf(wrote, hidden), fmt.Sprintf(wrote, hidden)},
 	} {
@@ -414,85 +420,64 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 	apitest.SetIssueStatus(t, rig.Handler, child, "in_progress")
 	rig.MakePrivate(t)
 
-	routes := api.ServerRoutesForTest(rig.Served)
-	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}"
-	})
-	if index < 0 {
-		t.Fatal("the route table holds no PATCH /api/v2/issues/{key}")
-	}
-	route, plainRoute := routes[index], routes[index]
-	route.RefusalForm, plainRoute.RefusalForm = core.RefusalProblem, core.RefusalPlain
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract, err := testserver.TourContractOf("https://dispatch.test/problem-issue-refusal.json", rendered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := func(route core.ApiRouteForTest) http.Handler {
-		mux := http.NewServeMux()
-		mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
-		return mux
-	}
-
-	send := func(handler http.Handler, token, method, path, key string, body any) *httptest.ResponseRecorder {
+	send := func(token, method, path, key string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		request := rig.Caller.Presenting(t, method, path, token, body)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set(contracts.DispatchInvocationIDHeader, "forms")
 		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
+		return rig.Serve(request)
 	}
-	if noted := send(rig.Handler, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", "note", map[string]any{"body": "An earlier step."}); noted.Code != http.StatusCreated {
+	if noted := send(apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", "note", map[string]any{"body": "An earlier step."}); noted.Code != http.StatusCreated {
 		t.Fatalf("the earlier step: %d %s", noted.Code, noted.Body)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 
-	forms := []struct {
-		name    string
-		handler http.Handler
-		problem bool
-	}{{"plain", served(plainRoute), false}, {"problem", served(route), true}}
-	for at := range 2 * len(forms) * len(forms) {
-		kept, repeated, keepsSteps := forms[at%2], forms[at/2%2], at < len(forms)*len(forms)
-		key := fmt.Sprintf("kept-%s-steps-%t-repeated-%s", kept.name, keepsSteps, repeated.name)
-		t.Run(key, func(t *testing.T) {
-			patch := func(handler http.Handler, token string) *httptest.ResponseRecorder {
-				return send(handler, token, http.MethodPatch, "/api/v2/issues/"+parent, key, map[string]any{"status": "done", "include_children": true})
+	for _, row := range []struct {
+		key               string
+		plain, keepsSteps bool
+	}{
+		{"kept-problem-with-steps", false, true},
+		{"kept-problem-without-steps", false, false},
+		{"kept-plain-with-steps", true, true},
+		{"kept-plain-without-steps", true, false},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			patch := func(token string) *httptest.ResponseRecorder {
+				return send(token, http.MethodPatch, "/api/v2/issues/"+parent, row.key, map[string]any{"status": "done", "include_children": true})
 			}
-			first := patch(kept.handler, apitest.NamingToken)
-			if !keepsSteps {
+			first := patch(apitest.NamingToken)
+			if !row.keepsSteps {
 				apitest.SeedExec(t, rig.Database, "take the steps out of the kept refusal", `
-					update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'steps' - 'invocation_steps')::text, 'UTF8')
-					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`, key)
+					update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'invocation_steps')::text, 'UTF8')
+					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`, row.key)
+			}
+			if row.plain {
+				apitest.SeedExec(t, rig.Database, "keep the refusal in the plain form, as an earlier build did", `
+					update request_keys k set
+						response = convert_to(replace(convert_from(k.response, 'UTF8'), '"invocation_steps":', '"steps":'), 'UTF8'),
+						headers = (k.headers - $2::text[]) || '{"Content-Type":["application/json"]}'::jsonb
+					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`,
+					row.key, []string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 			}
 			for _, answer := range []struct {
-				name             string
-				response         *httptest.ResponseRecorder
-				problem, replays bool
-				seesChild        bool
+				name               string
+				response           *httptest.ResponseRecorder
+				replays, seesChild bool
 			}{
-				{"the first answer", first, kept.problem, false, true},
-				{"the first caller's repeat", patch(repeated.handler, apitest.NamingToken), kept.problem || repeated.problem, true, true},
-				{"the repeat of a caller who may not see the child", patch(repeated.handler, apitest.ScopedToken), kept.problem || repeated.problem, true, false},
+				{"the first answer", first, false, true},
+				{"the first caller's repeat", patch(apitest.NamingToken), true, true},
+				{"the repeat of a caller who may not see the child", patch(apitest.ScopedToken), true, false},
 			} {
-				named, absent, media := "steps", "invocation_steps", "application/json"
-				if answer.problem {
-					named, absent, media = absent, named, apirefusal.ProblemContentType
-				}
-				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != media || apitest.Replayed(answer.response) != answer.replays {
-					t.Errorf("%s: %d %s, replayed %t, want a 403 of %s", answer.name, answer.response.Code, answer.response.Header().Get("Content-Type"), apitest.Replayed(answer.response), media)
+				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer.response) != answer.replays {
+					t.Errorf("%s: %d %s, replayed %t, want a 403 problem", answer.name, answer.response.Code, answer.response.Header().Get("Content-Type"), apitest.Replayed(answer.response))
 				}
 				members := apitest.DecodeBody[map[string]json.RawMessage](t, answer.response)
-				if got := string(members[named]); got != `[{"key":"note","state":"answered","status":201}]` {
-					t.Errorf("%s: %s = %s, want the earlier step: %s", answer.name, named, got, answer.response.Body)
+				if got := string(members["invocation_steps"]); got != `[{"key":"note","state":"answered","status":201}]` {
+					t.Errorf("%s: invocation_steps = %s, want the earlier step: %s", answer.name, got, answer.response.Body)
 				}
-				if member, held := members[absent]; held {
-					t.Errorf("%s holds %s too: %s", answer.name, absent, member)
+				if member, held := members["steps"]; held {
+					t.Errorf("%s holds steps too: %s", answer.name, member)
 				}
 				if tells := strings.Contains(answer.response.Body.String(), child); tells != answer.seesChild {
 					t.Errorf("%s names %s: %t, want %t: %s", answer.name, child, tells, answer.seesChild, answer.response.Body)
@@ -500,27 +485,19 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 			}
 		})
 	}
-	if named := send(rig.Handler, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", child, map[string]any{"body": "A step whose key reads as a hidden issue."}); named.Code != http.StatusCreated {
+	if named := send(apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", child, map[string]any{"body": "A step whose key reads as a hidden issue."}); named.Code != http.StatusCreated {
 		t.Fatalf("the step with the key %s: %d %s", child, named.Code, named.Body)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
-	for _, form := range forms {
-		t.Run("the key of an earlier step reads as a hidden issue, "+form.name, func(t *testing.T) {
-			refuse := func(token string) *httptest.ResponseRecorder {
-				return send(form.handler, token, http.MethodPatch, "/api/v2/issues/"+parent, "unknown-status-"+form.name, map[string]any{"status": "unknown"})
-			}
-			first, repeat := refuse(apitest.NamingToken), refuse(apitest.ScopedToken)
-			if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), `{"key":"`+child+`"`) || strings.Contains(first.Body.String(), core.KeptRefusalTextForTest) {
-				t.Fatalf("the first answer: %d %s, want a 400 with its reason and the step %s", first.Code, first.Body, child)
-			}
-			if !apitest.Replayed(repeat) || repeat.Code != first.Code || repeat.Body.String() != first.Body.String() {
-				t.Errorf("the repeat of a caller who may not see %s: %d %s, replayed %t, want the first answer: %s", child, repeat.Code, repeat.Body, apitest.Replayed(repeat), first.Body)
-			}
-		})
+	refuse := func(token string) *httptest.ResponseRecorder {
+		return send(token, http.MethodPatch, "/api/v2/issues/"+parent, "unknown-status", map[string]any{"status": "unknown"})
 	}
-	report, failed := testserver.HeldV2Report(testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern), func() (*testserver.TourContract, error) { return contract, nil })
-	if failed {
-		t.Errorf("a problem holds to no schema that its route's document declares:\n%s", report)
+	first, repeat := refuse(apitest.NamingToken), refuse(apitest.ScopedToken)
+	if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), `{"key":"`+child+`"`) || strings.Contains(first.Body.String(), core.KeptRefusalTextForTest) {
+		t.Fatalf("the first answer: %d %s, want a 400 with its reason and the step %s", first.Code, first.Body, child)
+	}
+	if !apitest.Replayed(repeat) || repeat.Code != first.Code || repeat.Body.String() != first.Body.String() {
+		t.Errorf("the repeat of a caller who may not see %s: %d %s, replayed %t, want the first answer: %s", child, repeat.Code, repeat.Body, apitest.Replayed(repeat), first.Body)
 	}
 }
 
@@ -571,7 +548,7 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	rig.MakePrivate(t)
 	const public = "PUB"
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
-		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
+		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
 	path := "/api/v2/issues/" + issue
 	for _, row := range []struct{ name, member, code, absent string }{
 		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
@@ -718,7 +695,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				if tc.code == "FOREIGN_CHILD_OPEN" {
 					visibleProject = "OPEN"
 					apitest.RequireTaken(t, "create the other public project",
-						rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+						rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
 				}
 				parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 				visible := rig.Issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
@@ -744,17 +721,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				}
 				checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
 					t.Helper()
-					apitest.RequireTaken(t, "parent status conflict", response, http.StatusConflict)
-					answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-					if answer.Code != tc.code || len(answer.Issues) != len(keys) {
-						t.Errorf("wrong conflict shape: %s", response.Body)
-					}
-					for _, key := range keys {
-						if !slices.ContainsFunc(answer.Issues, func(issue core.ParentStatusConflictIssueForTest) bool { return issue.Key == key }) ||
-							!strings.Contains(answer.Error, key) {
-							t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
-						}
-					}
+					requireConflict(t, "the conflict", response, tc.code, keys...)
 					if kept.v2 {
 						requireConflictProblem(t, "the conflict", response)
 					}
@@ -805,23 +772,10 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 	end := func(key string) *httptest.ResponseRecorder {
 		return send(key, map[string]any{"action": "end", "item": 1, "effect": 2})
 	}
-	requireConflict := func(what string, response *httptest.ResponseRecorder, keys ...string) {
+	checkConflict := func(what string, response *httptest.ResponseRecorder, keys ...string) {
 		t.Helper()
-		apitest.RequireTaken(t, what, response, http.StatusConflict)
+		requireConflict(t, what, response, "PARENT_STATUS_CONFLICT", keys...)
 		requireConflictProblem(t, what, response)
-		answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
-		named := make([]string, 0, len(answer.Issues))
-		for _, issue := range answer.Issues {
-			named = append(named, issue.Key)
-			if !strings.Contains(answer.Error, issue.Key) {
-				t.Errorf("%s does not name %s in its text: %s", what, issue.Key, response.Body)
-			}
-		}
-		slices.Sort(named)
-		slices.Sort(keys)
-		if answer.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(named, keys) {
-			t.Errorf("%s = %s over %q, want PARENT_STATUS_CONFLICT over %q", what, answer.Code, named, keys)
-		}
 	}
 
 	opened := send("join", apitest.OutageJoin(1, 1, "dispatch", "start failed"))
@@ -833,54 +787,77 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 	closed := rig.Issue(t, apitest.PrivateTestProject, "Closed child whose project closes", map[string]any{"parent": outage})
 	below := rig.Issue(t, apitest.BrokerTestProject, "Visible issue below the closed child", map[string]any{"parent": closed})
 	apitest.SetIssueStatus(t, rig.Handler, closed, "done")
-	requireConflict("the refused end", end("end"), visible, hidden, below)
+	checkConflict("the refused end", end("end"), visible, hidden, below)
 
 	rig.MakePrivate(t)
-	requireConflict("a new end", end("new-end"), visible, below)
+	checkConflict("a new end", end("new-end"), visible, below)
 	repeat := end("end")
 	if repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("the end did not replay its kept refusal: %s", repeat.Body)
 	}
-	requireConflict("the repeat", repeat, visible, below)
+	checkConflict("the repeat", repeat, visible, below)
 	requireNoneOf(t, repeat, hidden, hiddenTitle, closed)
 }
 
-func TestEachKeptRefusalThatListsIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
+func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
-	kept := []byte(`{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`)
-	listsIssues := func(body any) bool {
+	kept := map[string]string{
+		"issues":  `{"code":"PARENT_STATUS_CONFLICT","error":"` + hidden + ` is open.","issues":[{"key":"` + hidden + `","title":"Private issue","status":"todo","relation":"child"}]}`,
+		"changed": `{"code":"ISSUE_CHANGED","error":"The issue changed.","changed":[{"key":"` + hidden + `","status":"todo","parent":null,"previous_last_seq":1}]}`,
+	}
+	namesIssuesIn := func(body any, member string) bool {
 		declared := reflect.TypeOf(body)
 		if declared == nil || declared.Kind() != reflect.Struct {
 			return false
 		}
 		return slices.ContainsFunc(reflect.VisibleFields(declared), func(field reflect.StructField) bool {
-			return field.Tag.Get("json") == "issues"
+			return field.Tag.Get("json") == member
 		})
 	}
-	checked := 0
+	checked := map[string]int{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.NoRequestKey || route.Method == http.MethodGet {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
 		ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, mounted),
 			model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
 		for _, refusal := range slices.Concat(route.Shape.Refusals, route.Shape.Also) {
-			if refusal.Status < http.StatusBadRequest || !listsIssues(refusal.Body) {
-				continue
-			}
-			checked++
-			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, kept, apirefusal.V2)
-			if err != nil || strings.Contains(string(got), hidden) {
-				t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+			for member, body := range kept {
+				if refusal.Status < http.StatusBadRequest || !namesIssuesIn(refusal.Body, member) {
+					continue
+				}
+				checked[member]++
+				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), apirefusal.V2)
+				if err != nil || strings.Contains(string(got), hidden) {
+					t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
+				}
 			}
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no route declares a refusal that lists issues")
+	if len(checked) != len(kept) {
+		t.Fatalf("the refusals that name issues, by member: %v, want some for each of %d members", checked, len(kept))
+	}
+}
+
+func requireConflict(t *testing.T, what string, response *httptest.ResponseRecorder, code string, keys ...string) {
+	t.Helper()
+	apitest.RequireTaken(t, what, response, http.StatusConflict)
+	answer := apitest.DecodeBody[core.ParentStatusConflictBodyForTest](t, response)
+	named := make([]string, 0, len(answer.Issues))
+	for _, issue := range answer.Issues {
+		named = append(named, issue.Key)
+		if !strings.Contains(answer.Error, issue.Key) {
+			t.Errorf("%s does not name %s in its text: %s", what, issue.Key, response.Body)
+		}
+	}
+	slices.Sort(named)
+	slices.Sort(keys)
+	if answer.Code != code || !slices.Equal(named, keys) {
+		t.Errorf("%s = %s over %q, want %s over %q", what, answer.Code, named, code, keys)
 	}
 }
 

@@ -156,7 +156,7 @@ async function startMod() {
     await until("the start of the next turn", () =>
       events.some((event) => event.kind === "turn-start" && event.turnId === "after"),
     )
-    return events.filter((event) => event.kind !== "hello" && event.kind !== "model")
+    return events.filter(({ kind }) => !["session-id", "hello", "model"].includes(kind))
   }
   return { posted, refused, step, toolResult, turnOf }
 }
@@ -222,6 +222,19 @@ test("a row with a picture too large to post arrives without its bytes, and the 
     bytes: 3_375_000,
   })
   expect(refused).toEqual([])
+})
+
+test("the size of a picture too large to post leaves out the line breaks of its base64", async () => {
+  const { toolResult, turnOf } = await startMod()
+  const data = Buffer.alloc(3_720_000, 1).toString("base64").replace(/.{76}/g, "$&\n")
+
+  const arrived = await turnOf("wrapped", async () => {
+    await toolResult("wrapped", [
+      { type: "image", source: { type: "base64", media_type: "image/png", data } },
+    ])
+  })
+
+  expect(pictureSource(arrived[1], 0)).toMatchObject({ bytes: 3_720_000 })
 })
 
 test("rows that Claude Code posts one at a time but not together arrive whole, in order", async () => {

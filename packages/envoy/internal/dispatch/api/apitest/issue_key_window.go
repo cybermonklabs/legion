@@ -37,7 +37,7 @@ func HoldKeyOwner(t *testing.T, database *store.Store, key string) *lockstep.Hol
 	return lockstep.HoldOwner(t, database, &lockstep.Hold{Name: key + "'s owner lock"}, store.IssueOwner(key))
 }
 
-func AnsweredAtOnce(t *testing.T, hold *lockstep.Hold, handler http.Handler, pid uint32, request *http.Request, what string) *httptest.ResponseRecorder {
+func AnsweredAtOnce[B storetest.BackendPID](t *testing.T, hold *lockstep.Hold, handler http.Handler, pid B, request *http.Request, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, StartResultRequest(handler, request))
 	if !early {

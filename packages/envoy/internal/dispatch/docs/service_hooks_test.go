@@ -7,12 +7,17 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,4 +125,183 @@ func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) 
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
+}
+
+// The settlement an eviction cut short is owed, and the next write's load of the room arms it
+// (onLoadDocument), the settle delay out: it can run before that write commits. Here the write's
+// commit is held until the owed settlement has versioned the document. No edit is lost, and the
+// versions come in that order: the owed settlement's version holds the evicted room's edit, "after",
+// and the next version, the write's own settlement's, holds the write, "later".
+func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testing.T) {
+	t.Parallel()
+	service, artifactID := evictMidSettle(t)
+	var owed int
+	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		testwait.Until(t, `the owed settlement's version to read "after\n"`, func() (string, bool) {
+			markdown := latestVersionMarkdown(t, service, artifactID)
+			return markdown, markdown == "after\n"
+		})
+		owed = latestVersionNumber(t, service, artifactID)
+		fragment := doc.GetXmlFragment(fragmentName)
+		tree, err := pmdoc.Read(fragment)
+		if err != nil {
+			t.Fatalf("read live tree: %v", err)
+		}
+		want := replaceRun("after", "later")(tree)
+		transact(func(txn *crdt.Transaction) {
+			if err := pmdoc.Update(txn, fragment, want); err != nil {
+				t.Errorf("update live tree: %v", err)
+			}
+		})
+	})
+	if err != nil {
+		t.Fatalf("apply the write after the owed settlement: %v", err)
+	}
+	testwait.Until(t, `the document's latest version to read "later\n"`, func() (string, bool) {
+		markdown := latestVersionMarkdown(t, service, artifactID)
+		return markdown, markdown == "later\n"
+	})
+	if latest := latestVersionNumber(t, service, artifactID); latest != owed+1 {
+		t.Errorf("the write's version is version %d, want %d, the one after the owed settlement's version %d", latest, owed+1, owed)
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "later\n" {
+		t.Errorf("the document reads %q (%v), want the write, %q", text, err, "later\n")
+	}
+}
+
+func evictMidSettle(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "before")
+	ctx := context.Background()
+	var evicted atomic.Int32
+	reached := make(chan struct{})
+	service.afterSettleWarm = func(room string) {
+		if room != artifactID || !evicted.CompareAndSwap(0, 1) {
+			return
+		}
+		if err := service.Evict(ctx, room); err != nil {
+			t.Errorf("evict mid-settle: %v", err)
+		}
+		close(reached)
+	}
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	testwait.Receive(t, "the settlement to reach the hook", reached)
+	waitForNoLiveDocument(t, service, artifactID)
+	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
+		t.Fatalf("text after mid-settle eviction = %q (%v), want the persisted live text", got, err)
+	}
+	return service, artifactID
+}
+
+// A settlement whose room a close retires between its warm-up and its read of the room, a close
+// that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
+// repeated close of a record that already reads closed; the test closes the room through ygo
+// (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
+// to arm its settlement again: the timer that ran it was its only arming. It stops short
+// (errRoomReplaced), and its retry warms the room again and settles the document. It counts as no
+// failure of the document, so its room does not fail though two settlements failed before. An eviction
+// moves the generation, so its settlement is not retried and the document is left to the reload
+// (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
+// If this test fails because it is brittle, delete it.
+func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
+	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForLandedAppends(t, service, artifactID)
+	var closed atomic.Bool
+	service.afterSettleWarm = func(room string) {
+		if room != artifactID || !closed.CompareAndSwap(false, true) {
+			return
+		}
+		setSettleFailures(service, room, maxSettleFailures-1)
+		if err := service.srv.closeRoom(context.Background(), room, true); err != nil {
+			t.Errorf("close the room between the settlement's warm-up and its read: %v", err)
+		}
+	}
+	service.settle = 20 * time.Millisecond
+	service.scheduleSettle(artifactID)
+	waitFor(t, roomWait(t), "the document whose room closed under its settlement to settle", func() bool {
+		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
+		return err == nil && !owed
+	})
+	if !closed.Load() {
+		t.Fatal("no settlement reached the window between its warm-up and its read of the room")
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != versions+1 {
+		t.Fatalf("latest version = %d, want %d: the retried settlement wrote no version", latest, versions+1)
+	}
+	requireLatestVersionMarkdown(t, service, artifactID, "after\n")
+	if err := service.roomFailure(artifactID); err != nil {
+		t.Fatalf("the document's room failed: %v", err)
+	}
+}
+
+// A read that loads its room and then reads it takes what it reads from the room it holds: a
+// version's capture (POST /versions, captureLiveTextAndAuthors) and a mark's verification
+// (VerifyMark) read inside the Apply that holds the room, so an eviction once the room is warm
+// - the last peer leaving, a settlement's forced eviction - does not leave them a room that is no
+// longer there, which they answered `warm live document did not retain room`, a 500.
+func TestAWarmedReadSurvivesItsRoomsEviction(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, test := range []struct {
+		name string
+		read func(t *testing.T, service *Service, artifactID string)
+	}{
+		{"a version's capture", func(t *testing.T, service *Service, artifactID string) {
+			ctx := context.Background()
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			result, err := service.NamedVersion(joined, artifactID, "named", alice)
+			if err != nil {
+				t.Fatalf("name a version of a room evicted once warm: %v", err)
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatalf("commit the named version: %v", err)
+			}
+			var markdown string
+			if err := service.store.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = $2`, artifactID, result.Version.Number).Scan(&markdown); err != nil {
+				t.Fatal(err)
+			}
+			if markdown != "The quick brown fox\n" {
+				t.Fatalf("named version markdown = %q, want the document's text", markdown)
+			}
+		}},
+		{"a mark's verification", func(t *testing.T, service *Service, artifactID string) {
+			anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "b1")
+			if err != nil || anchored.Quote != "brown" {
+				t.Fatalf("verify a mark in a room evicted once warm = %q, %v, want brown", anchored.Quote, err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox")
+			browserMark(t, service, artifactID, "proofComment", "b1", "brown")
+			var evicted atomic.Int32
+			service.afterReadWarm = func(room string) {
+				if room != artifactID || !evicted.CompareAndSwap(0, 1) {
+					return
+				}
+				if err := service.Evict(context.Background(), room); err != nil {
+					t.Errorf("evict the warm room: %v", err)
+				}
+			}
+			test.read(t, service, artifactID)
+			if evicted.Load() == 0 {
+				t.Fatal("the read never reached the hook")
+			}
+		})
+	}
 }

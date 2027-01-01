@@ -101,6 +101,34 @@ func TestReplacedSessionsGoWithEachTradeUntilAnAdmission(t *testing.T) {
 	require.Len(t, broker.Requests(), 3)
 }
 
+func TestAProgramThatNamesItsPathsAsksForTheWord(t *testing.T) {
+	t.Parallel()
+	words := []string{"full", "limited"}
+	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
+		authority := map[string]any{
+			"scope": "projects", "read_only": false, "approve_only": false, "projects": []string{"INFRA"},
+			"binding_generation": 0, "on_behalf_of": "person:ada@example.com",
+		}
+		if form.Has("envoy_member") {
+			authority["member"] = words[n]
+		}
+		return 200, pathAnswer(n, map[string]any{"envoy_path": "native", "authority": authority})
+	})
+	now := outageStart
+	client := pathClient(t, broker, func(cfg *Config) {
+		cfg.Paths, cfg.Now = []string{"native"}, func() time.Time { return now }
+	})
+	for n, word := range words {
+		token, err := client.Token(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"true"}, broker.Requests()[n].Form["envoy_member"])
+		authority, err := token.Authority()
+		require.NoError(t, err)
+		require.Equal(t, word, authority.Member)
+		now = now.Add(10 * time.Minute)
+	}
+}
+
 func TestOnlyTheNewestSixteenReplacedSessionsAreNamed(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) { return 200, pathAnswer(n, nil) })
@@ -277,6 +305,7 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 		{name: "a path that is no text", extra: `,"envoy_path":1`, malformed: true},
 		{name: "a problem that is no text", extra: `,"envoy_path_problem":["try_again"]`, malformed: true},
 		{name: "a place that is no number", extra: `,"envoy_path":"native","envoy_path_place":"1"`, malformed: true},
+		{name: "a place below 0", extra: `,"envoy_path":"native","envoy_path_place":-1`, malformed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,11 +323,11 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 	}
 }
 
-func TestAnAnswerWhosePathIsNoTextIsNoToken(t *testing.T) {
+func TestAnAnswerWithAMalformedPathIsNoToken(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"envoy_path", "envoy_path_problem", "envoy_list_differs"} {
+	for name, value := range map[string]any{"envoy_path": 7, "envoy_path_problem": 7, "envoy_list_differs": 7, "envoy_path_place": -1} {
 		broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
-			return 200, pathAnswer(n, map[string]any{name: 7})
+			return 200, pathAnswer(n, map[string]any{name: value})
 		})
 		token, err := pathClient(t, broker, func(*Config) {}).Token(t.Context())
 		require.Error(t, err, name)

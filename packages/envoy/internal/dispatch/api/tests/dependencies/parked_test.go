@@ -4,9 +4,9 @@ package dependencies_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,36 +23,7 @@ type parkedMark struct{}
 
 type stoppedMark struct{}
 
-var waitsForLock = regexp.MustCompile(`(?i)\bpg_advisory_(xact_)?lock(_shared)?\(|\bfor (no key )?update\b|\bfor (key )?share\b`)
-
-type lockWait struct {
-	sql   string
-	noted bool
-}
-
-type lockWaits struct {
-	mu          sync.Mutex
-	open        map[uint32][]lockWait
-	beforeTrees []lockWait
-}
-
-func (waits *lockWaits) add(ctx context.Context, pid uint32, sql string) {
-	waits.mu.Lock()
-	defer waits.mu.Unlock()
-	if strings.HasPrefix(sql, "begin") {
-		waits.open[pid] = nil
-	}
-	if waitsForLock.MatchString(sql) {
-		waits.open[pid] = append(waits.open[pid], lockWait{strings.Join(strings.Fields(sql), " "), core.IsDependencyWriteForTest(ctx)})
-	}
-	if takesATree(sql) {
-		waits.beforeTrees = append(waits.beforeTrees, waits.open[pid]...)
-		waits.open[pid] = nil
-	}
-}
-
 type writing struct {
-	waits   lockWaits
 	stops   func(sql string, args []any) bool
 	stopped atomic.Bool
 	backend atomic.Uint32
@@ -65,7 +36,8 @@ type writing struct {
 func appendsEvent(sql string, _ []any) bool { return strings.Contains(sql, "insert into events") }
 
 func takesATree(sql string) bool {
-	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock")
+	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock") ||
+		strings.Contains(sql, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
 }
 
 func holdsItsTrees() func(string, []any) bool {
@@ -78,7 +50,7 @@ func holdsItsTrees() func(string, []any) bool {
 
 func start(t *testing.T, handler http.Handler, request *http.Request, stops func(string, []any) bool) *writing {
 	t.Helper()
-	w := &writing{waits: lockWaits{open: map[uint32][]lockWait{}}, stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
+	w := &writing{stops: stops, arrived: make(chan uint32, 1), resumed: make(chan struct{}), answer: make(chan *httptest.ResponseRecorder, 1)}
 	w.resume = sync.OnceFunc(func() { close(w.resumed) })
 	t.Cleanup(w.resume)
 	request = request.WithContext(context.WithValue(request.Context(), parkedMark{}, w))
@@ -147,7 +119,7 @@ func hold(t *testing.T, database *store.Store, take func(context.Context, pgx.Tx
 	if err := take(t.Context(), tx); err != nil {
 		t.Fatalf("take the lock that the test holds: %v", err)
 	}
-	return holder{tx: tx, backend: tx.Conn().PgConn().PID()}
+	return holder{tx: tx, backend: store.BackendPID(tx)}
 }
 
 func holdTree(t *testing.T, database *store.Store, root string) holder {
@@ -163,7 +135,6 @@ func (parkingTracer) mark(ctx context.Context, conn *pgx.Conn, sql string, args 
 		return ctx
 	}
 	pid := conn.PgConn().PID()
-	w.waits.add(ctx, pid, sql)
 	if strings.HasPrefix(sql, "begin") {
 		w.backend.Store(pid)
 	}

@@ -255,19 +255,7 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 		t.Fatalf("control: while #1 and #2 wait the group holds %v and leaves out\n%s\nwant #3 and #4", botMembers(g), leftOutText(g.LeftOut))
 	}
 	const head = "head-2-new"
-	for i, pr := range r.readiness.Snapshot.PullRequests {
-		if pr.Number == 2 {
-			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
-			pr.Approvals[0].Commit = head
-			r.readiness.Snapshot.PullRequests[i] = pr
-		}
-	}
-	for i, a := range r.readiness.Evaluation.Admissions {
-		if a.Number == 2 {
-			a.Head = head
-			r.readiness.Evaluation.Admissions[i] = a
-		}
-	}
+	movePullRequestHead(r, 2, head)
 	r.g.pull[2] = mergebot.PullRequestState{Head: head, Base: botBranch}
 	deliverStagingPass(t, r)
 	for range 3 {
@@ -374,6 +362,8 @@ func TestStagingAHalfStackedOnAWaitingLayerWaitsForThatLayer(t *testing.T) {
 		}
 		if pr.Number == 2 {
 			pr.BaseRef = "branch-1"
+			setStagingGitHubInputs(&pr, "head-1")
+			pr.GitHubReadiness.Rules.Ref = botBranch
 		}
 		r.readiness.Snapshot.PullRequests[i] = pr
 	}
@@ -516,7 +506,7 @@ func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not start: %t %v", stagedNumbers(s), ok, err)
 		}
-		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage, nil); err != nil || !ok {
 			t.Fatalf("control: the half %v did not end unknown: %t %v", stagedNumbers(s), ok, err)
 		}
 	}

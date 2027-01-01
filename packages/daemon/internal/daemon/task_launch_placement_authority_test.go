@@ -533,6 +533,7 @@ done
 type nativeTaskPlacementClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
+	dispatch.RunReports
 	placements map[string]report.Placement
 	mismatch   string
 }

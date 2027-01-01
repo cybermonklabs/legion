@@ -1,26 +1,28 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
-import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
   Agent,
-  ArchitectureTree,
   ArtifactWithTrees,
   DisplayTree,
   GraphReferences,
   IssueCollaborators,
-  SearchResponse,
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
   SearchResult,
-} from "../../api/types";
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useRef, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { displayTree } from "../../__tests__/display-trees";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
+import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import * as readersPlace from "../doc/readers-place";
+import * as readersScroll from "../doc/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -125,7 +127,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1,
     snippet: "The relay drops a reply",
   },
@@ -133,7 +135,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2/comments/comment-1",
     id: "comment-1",
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.09,
     snippet: "I saw the <mark>relay</mark> drop one",
   },
@@ -199,6 +201,7 @@ function Host({
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
+  const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
@@ -218,14 +221,15 @@ function Host({
           event.preventDefault();
           if (result.action === "took") write(result.insertion);
         }}
+        ref={box}
         value={draft.text}
       />
-      <RefPickerList onTake={write} picker={picker} />
+      <RefPickerList field={box} onTake={write} picker={picker} />
     </>
   );
 }
 
-const answerSearch = async (query: string): Promise<SearchResponse> =>
+const answerSearch = async (query: string): Promise<SearchResultsV2> =>
   searchResponse(
     hitRows.filter((hit) => hit.snippet.toLowerCase().includes(query.toLowerCase())),
     { took_ms: 2 }
@@ -435,7 +439,7 @@ const notesDocumentHit: SearchResult = {
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
   id: "document-1",
   kind: "document",
-  owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+  owner: RELAY_OWNER,
   rank: 0.08,
   snippet: "The <mark>notes</mark> say warm the cache",
 };
@@ -444,7 +448,7 @@ const notesIssueHit: SearchResult = {
   href: "/issues/CORE-3",
   id: "CORE-3",
   kind: "issue",
-  owner: { key: "CORE-3", kind: "issue", status: "open", title: "Notes" },
+  owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Notes" },
   rank: 0.1,
   snippet: "<mark>Notes</mark>",
 };
@@ -527,7 +531,7 @@ test("the matched part of a document-backed ask links to the part, not the docum
     href: "/issues/CORE-2/artifacts/notes-md#b-question",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 1,
     snippet: "Retry after the relay returns",
   };
@@ -600,7 +604,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     snippet: "Notes on the <mark>relay</mark>",
   },
@@ -608,7 +612,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/asks/ask-1",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     snippet: "Should the <mark>relay</mark> retry?",
   },
@@ -616,7 +620,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.06,
     snippet: "The <mark>relay</mark> is back",
   },
@@ -643,21 +647,9 @@ function drawnIcons(): DrawnIcon[] {
     .getAllByRole("option")
     .map((option) => {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const icon = Array.from(option.children).find(
-        (child) => child.tagName.toLowerCase() === "svg"
-      );
-      const parts = Array.from(icon?.children ?? []);
-      const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
-      const glyph = parts
-        .filter((part) => part.tagName.toLowerCase() !== "title")
-        .map((shape) => {
-          const attributes = shape
-            .getAttributeNames()
-            .sort()
-            .map((name) => `${name}=${shape.getAttribute(name)}`);
-          return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
-        })
-        .join(" ");
+      const icon = option.querySelector("svg");
+      const glyph = icon?.querySelector("path")?.getAttribute("d") ?? "";
+      const label = icon?.parentElement?.getAttribute("title") ?? "";
       return { glyph, kind, label };
     });
 }
@@ -918,6 +910,106 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
+    placed.mockRestore();
+  }
+});
+
+test("the first row of a search does not scroll the page once the reader has scrolled away from the empty list", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard("#relay");
+    await screen.findByRole("listbox", { name: "References" });
+    expect(drawnRows()).toEqual([]);
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("a row that comes above the highlighted one does not scroll the page once the reader has scrolled away, and an arrow key does", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  try {
+    const page = renderHost();
+    await user.click(await field());
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    const observer = {
+      ...worker,
+      last_seen: planner.last_seen + 1_000,
+      session_id: "observer-session",
+      title: "Observer",
+    };
+    page.listAgents.mockResolvedValue([planner, worker, observer]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Observer"));
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowUp}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(screen.getByRole("option", { selected: true }), {
+      block: "nearest",
+    });
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("an answer that comes late and takes the highlight to another row does not scroll the page once the reader has scrolled away", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        if (query === "relay") await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard(`${BRACKETS}rela`);
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard("y");
+    const chosen = () => screen.getByRole("option", { selected: true });
+    expect(chosen()).toHaveTextContent("The relay");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(chosen()).toHaveTextContent("Relay drops a reply"));
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(chosen(), { block: "nearest" });
+  } finally {
+    scrolling.mockRestore();
     placed.mockRestore();
   }
 });
@@ -1223,7 +1315,7 @@ test("a box with no issue offers everyone who has signed in", async () => {
 
 test("the list says it is loading, that nothing matches, and that Dispatch is unreachable", async () => {
   const user = userOnFakeClock();
-  const slow = Promise.withResolvers<SearchResponse>();
+  const slow = Promise.withResolvers<SearchResultsV2>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
   page.getArchitecture.mockRejectedValue(new ApiError(404, { code: "SOURCE_NOT_FOUND" }));
@@ -1399,7 +1491,7 @@ function commentHit(index: number, snippet: string, snippetTree?: DisplayTree): 
     href: `/issues/CORE-2/comments/comment-${index}`,
     id: `comment-${index}`,
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1 - index / 100,
     snippet,
     ...(snippetTree === undefined ? {} : { snippet_tree: snippetTree }),
@@ -1516,7 +1608,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     ...fixtureHit("a-document-with-a-footer", "snippet"),
   };
@@ -1524,7 +1616,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     ...fixtureHit("body-a-message-with-a-footer", "body_snippet"),
   };
@@ -1691,7 +1783,7 @@ test("an ask hit's row reads as nothing only the comments the server names as th
       href: `/issues/CORE-2/asks/ask-${index + 1}`,
       id: `ask-${index + 1}`,
       kind: "ask",
-      owner: { key: "CORE-2", kind: "issue", status: "open", title: "Relay drops a reply" },
+      owner: RELAY_OWNER,
       rank: 0.1 - index / 100,
       snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
     })
@@ -1759,7 +1851,7 @@ test("the rows of the tree the writer is in stand before what search finds", asy
       href: "/issues/CORE-2#comment-stuck",
       id: "comment-stuck",
       kind: "comment",
-      owner: { key: "CORE-2", kind: "issue", status: "open", title: "A reader that is stuck" },
+      owner: { key: "CORE-2", kind: "issue", status: "todo", title: "A reader that is stuck" },
       rank: 0.9,
       snippet: "the reader was <mark>stuck</mark> behind the",
     },
@@ -1767,7 +1859,7 @@ test("the rows of the tree the writer is in stand before what search finds", asy
       href: "/issues/CORE-3",
       id: "issue-stuck",
       kind: "issue",
-      owner: { key: "CORE-3", kind: "issue", status: "open", title: "Stuck" },
+      owner: { key: "CORE-3", kind: "issue", status: "todo", title: "Stuck" },
       rank: 0.8,
       snippet: "a <mark>stuck</mark> reader",
     },

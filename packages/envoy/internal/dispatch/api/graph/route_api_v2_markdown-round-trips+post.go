@@ -7,18 +7,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightDeploymentForAPI,
+		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
-			"as its content: the checks, the parse and the render an upload of a markdown document makes of the text "+
+			"as its content, or for file, base64, the bytes of a file an upload sends as its file part: the checks, the "+
+			"parse and the render an upload of a markdown document makes of the text "+
 			"alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer "+
-			"with the text it holds, and refuses its own write where the two differ. A body naming no markdown asks "+
-			"about the empty text. Text every upload of a markdown document refuses for the text alone, a replacement "+
-			"included, is refused as that upload refuses it, with its status, code and words: 400 NUL_CHARACTER for "+
+			"with the text it holds, and refuses its own write where the two differ. A body naming both, or "+
+			"neither, is 400 INVALID_INPUT; markdown \"\" and an empty file ask about the empty text. Text every upload "+
+			"of a markdown document refuses for the text alone, a replacement included, is refused as that upload "+
+			"refuses it, with its status, code and words: 400 NUL_CHARACTER for "+
 			"text holding U+0000, in the words the upload refuses its content with, 413 REQUEST_TOO_LARGE for text "+
 			"past the bytes one document holds or making more elements than one write may, 400 INVALID_MARKDOWN for "+
 			"markdown the parser refuses or whose rendering no reader reads back, 400 INVALID_ASK_BLOCK for an ask "+
@@ -39,16 +42,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the text, whatever its status, carries the response header %s, valued %s; a caller reads only that the "+
 			"header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past %d "+
 			"bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that "+
-			"none of these refuses is answered with the empty markdown.",
-			contracts.TextRefusalHeader, core.TextRefusalMark, core.MarkdownRoundTripLimit),
+			"none of these refuses is answered with the empty markdown. All of this holds for a file too, except that its "+
+			"bytes are checked as a file's, in the words the upload refuses its file with: 400 NUL_CHARACTER for a file "+
+			"holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8.",
+			contracts.TextRefusalHeader, TextRefusalMark, MarkdownRoundTripLimit),
 		Handler:  (&Server{Server: s}).postMarkdownRoundTripV2,
-		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI,
-		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
-		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
-		Scope:     core.ScopeNoWriteForAPI,
-		BodyLimit: core.MarkdownRoundTripBodyLimit,
-		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
-			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-		RefusalForm: core.RefusalProblem,
+		Resource: "markdown-round-trips", Kind: routing.KindComputation, DelegationRead: true,
+		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: markdownRoundTripV2Input{}, TextChecked: true},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: MarkdownRoundTripResponse{}},
+		Scope:     routing.ScopeNoWrite,
+		BodyLimit: MarkdownRoundTripBodyLimit,
+		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal, core.ValueInvalidRefusal,
+			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
+			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
 	}
 })

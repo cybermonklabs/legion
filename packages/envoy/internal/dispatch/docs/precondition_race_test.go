@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,10 +25,15 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 	for _, test := range []struct {
 		name         string
 		precondition bool
+		opensLate    bool
+		behind       bool
+		types        string
 		want         string
 	}{
-		{name: "conditional", precondition: true, want: "HUMAN WRITE"},
-		{name: "unconditional", want: "HUMAN WRITE"},
+		{name: "conditional", precondition: true, types: "keep", want: "HUMAN WRITE"},
+		{name: "conditional, on a document that the browser opens during the check", precondition: true, opensLate: true, types: "keep", want: "HUMAN WRITE"},
+		{name: "conditional, on an open document that takes another server's write during the check", precondition: true, behind: true, types: "row", want: "HUMAN WRITE"},
+		{name: "unconditional", types: "keep", want: "HUMAN WRITE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -78,8 +86,34 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			if tableID == "" {
 				t.Fatalf("blocks = %#v, want table", blocks)
 			}
-			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
+			open := func() {
+				t.Helper()
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			}
+			if test.opensLate {
+				closeDocumentRoom(t, service, artifactID)
+			} else {
+				open()
+			}
+			editor, free := service, func() {}
+			if test.behind {
+				editor = lockOrderServiceFor(t, storetest.SecondProcess(t, database))
+				editAsBrowserPeer(t, editor, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes on the other server.\n"))
+				waitForLandedAppends(t, editor, artifactID)
+				if !roomBehind(t, service, artifactID) {
+					t.Fatal("the open document has the other server's write before the edit, so nothing here is tested")
+				}
+				if markdown, _, err = editor.TextWithBlocks(context.Background(), artifactID); err != nil {
+					t.Fatalf("read the document with the other server's write: %v", err)
+				}
+				instance := service.instanceOf(service.srv.GetDoc(artifactID))
+				if err := lockCatchUp(testwait.Context(t), instance.catchUp); err != nil {
+					t.Fatalf("keep the open document busy: %v", err)
+				}
+				free = sync.OnceFunc(func() { instance.catchUp.Release(1) })
+				testcleanup.Add(t, free)
 			}
 
 			gate, err := database.Pool.Begin(context.Background())
@@ -95,13 +129,13 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				t.Fatalf("begin edit transaction: %v", err)
 			}
 			defer conditionalTx.Rollback(context.Background())
-			editBackend := conditionalTx.Conn().PgConn().PID()
+			editBackend := store.BackendPID(conditionalTx)
 			joined, ledger := service.Join(context.Background(), conditionalTx)
 			defer ledger.Discard()
 			result := make(chan error, 1)
 			var precondition *model.EditPrecondition
 			if test.precondition {
-				precondition = &model.EditPrecondition{Document: documentTokenForTest(t, service, artifactID, markdown)}
+				precondition = &model.EditPrecondition{Document: documentTokenForTest(t, editor, artifactID, markdown)}
 			}
 			go func() {
 				_, err := service.ApplyOps(joined, artifactID, []model.EditOp{{
@@ -112,10 +146,22 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			if err, early := storetest.WaitForQueuedBehind(t, gate, editBackend, result); early {
 				t.Fatalf("the edit returned (%v) before it reached the table-anchor query lock behind the asks gate", err)
 			}
+			if test.opensLate {
+				if service.srv.GetDoc(artifactID) != nil {
+					t.Fatal("the document is open before the browser opens it")
+				}
+				open()
+			}
+			if test.behind {
+				free()
+				if outcome, err := service.catchUpRoom(context.Background(), database.Pool, artifactID, service.srv.GetDoc(artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("give the open document the other server's write = %v, %v, want catchUpApplied", outcome, err)
+				}
+			}
 			browserMutated := make(chan struct{})
 			browserResult := make(chan error, 1)
 			go func() {
-				err := browserStyleWrite(service, artifactID, replaceRun("keep", "HUMAN WRITE"), browserMutated)
+				err := browserStyleWrite(service, artifactID, replaceRun(test.types, test.types+" HUMAN WRITE"), browserMutated)
 				if err != nil {
 					close(browserMutated)
 				}

@@ -158,7 +158,7 @@ func readPastFront(t *testing.T, end func(r *listenerRun, mail runMail)) (read f
 		read.Exists = append(read.Exists, exists)
 	}
 	read.Consumer = r.readConsumer(stream.Messages)
-	relayed, err := r.rig.deps.consumers.consumers.Pull(ctx, expirySession, name)
+	relayed, err := r.rig.deps.consumers.consumers.Pull(ctx, expirySession, name, nil)
 	if err != nil {
 		t.Fatalf("pull as a relay does: %v", err)
 	}

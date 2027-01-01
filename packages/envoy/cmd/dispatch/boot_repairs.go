@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,6 +25,12 @@ const bootRepairRetry = time.Minute
 const bootRepairRetryMaxMultiplier = 64
 
 const bootRepairPassTimeout = 30 * time.Second
+
+const (
+	deliverySeedPause     = 10 * time.Millisecond
+	deliverySeedBusyPause = 250 * time.Millisecond
+	deliverySeedBusyTries = 40
+)
 
 type bootRepairDeps struct {
 	core.Deps
@@ -37,32 +46,72 @@ type bootRepairJob struct {
 	name     string
 	periodic bool
 	skip     func(*bootRepairDeps) bool
-	run      func(context.Context, *bootRepairDeps) bool
+	run      func(context.Context, *bootRepairDeps) bootRepairOutcome
 }
+
+type bootRepairOutcome struct{ finished, progressed bool }
 
 var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
 		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
-	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	}, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {
 			slog.Error("dispatch: run the parent status repair once the readiness gate opened", "error", err)
 		}
-		return err == nil
+		return bootRepairOutcome{finished: err == nil}
 	}},
-	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
-		return err == nil && (failed == 0 || !deps.canRevoke)
+		return bootRepairOutcome{finished: err == nil && (failed == 0 || !deps.canRevoke)}
 	}},
-	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
-		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
-			err, "filled", result.Filled, "unhashable", result.Unhashable)
+	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
+		horizon := events.NewHorizon(deps.Store.Pool)
+		return runDeliverySeed(ctx, clock.Real(), func(ctx context.Context) (bool, error) {
+			return events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
+		})
 	}},
-	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bootRepairOutcome {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
-		return true
+		return bootRepairOutcome{finished: true}
 	}},
+}
+
+func runDeliverySeed(ctx context.Context, clk clock.Clock, page func(context.Context) (bool, error)) bootRepairOutcome {
+	var outcome bootRepairOutcome
+	var held int64
+	tries := 0
+	for ctx.Err() == nil {
+		done, err := page(ctx)
+		if err == nil {
+			outcome.progressed = true
+		}
+		if done {
+			outcome.finished = true
+			return outcome
+		}
+		pause := deliverySeedPause
+		if busy, ok := errors.AsType[*store.DeliverySeedBusyError](err); ok {
+			if busy.EventID != held {
+				// A page names the first held event past the cursor, so another one shows that the cursor passed the last.
+				outcome.progressed = outcome.progressed || held != 0
+				held, tries = busy.EventID, 0
+			}
+			if tries++; tries < deliverySeedBusyTries {
+				err, pause = nil, deliverySeedBusyPause
+			}
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
+			}
+			return outcome
+		}
+		if clk.Sleep(ctx, pause) != nil {
+			return outcome
+		}
+	}
+	return outcome
 }
 
 func oneShotBootRepairLeases() []string {
@@ -88,26 +137,31 @@ func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobR
 		return
 	}
 	workers.Go(func() {
-		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {
+		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bootRepairOutcome {
 			if job.skip != nil && job.skip(deps) {
-				return true
+				return bootRepairOutcome{finished: true}
 			}
 			return tryBootRepair(ctx, leases, job, deps)
 		})
 	})
 }
 
-func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bool) {
+func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, try func(bootRepairJob) bootRepairOutcome) {
 	var finished [len(bootRepairJobs)]bool
 	backoff := duty.Backoff{First: retry, Max: bootRepairRetryMaxMultiplier * retry}
 	for ctx.Err() == nil {
-		allDone := true
+		allDone, progressed := true, false
 		for i, job := range bootRepairJobs[:] {
 			if job.periodic || finished[i] || ctx.Err() != nil {
 				continue
 			}
-			finished[i] = try(job)
-			allDone = allDone && finished[i]
+			outcome := try(job)
+			finished[i] = outcome.finished
+			allDone = allDone && outcome.finished
+			progressed = progressed || outcome.progressed
+		}
+		if progressed {
+			backoff.Reset()
 		}
 		if allDone || clk.Sleep(ctx, duty.Jittered(backoff.Next())) != nil {
 			return
@@ -115,15 +169,15 @@ func runBootRepairs(ctx context.Context, clk clock.Clock, retry time.Duration, t
 	}
 }
 
-func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, deps *bootRepairDeps) bool {
-	var done bool
+func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, deps *bootRepairDeps) bootRepairOutcome {
+	var outcome bootRepairOutcome
 	duty.Exclusive(ctx, nil, leases, job.name, time.Time{}, 0, func(ctx context.Context) {
-		done = runBootRepairPass(ctx, clock.Real(), job, deps)
+		outcome = runBootRepairPass(ctx, clock.Real(), job, deps)
 	})
-	return done
+	return outcome
 }
 
-func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bool {
+func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bootRepairOutcome {
 	passCtx, cancel := clk.WithTimeout(ctx, bootRepairPassTimeout)
 	defer cancel()
 	return job.run(passCtx, deps)

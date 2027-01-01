@@ -9,11 +9,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +30,7 @@ func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 	for _, source := range sources {
 		core.SuccessorValue(r, "key", source.Project)
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
@@ -37,12 +41,12 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -54,14 +58,14 @@ func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(sources) == 0 {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sources[0])
+	routing.WriteJSON(w, http.StatusOK, sources[0])
 }
 
 func querySources(ctx context.Context, q core.Queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
@@ -71,8 +75,7 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) {
 		source, err := architecture.ScanSource(row)
-		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
-		return source, err
+		return shownSource(ctx, source), err
 	})
 }
 
@@ -106,7 +109,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	if err := access.RequireProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -117,7 +120,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if len(stored) == 1 && unchanged(stored[0], input) {
-			core.WriteJSON(w, http.StatusOK, stored[0])
+			routing.WriteJSON(w, http.StatusOK, stored[0])
 			return
 		}
 	}
@@ -133,7 +136,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, owner+"/"+name)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -169,7 +172,17 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
+}
+
+func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
+			return err
+		}
+		_, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 and repo = $2 for update`, project, repo)
+		return err
+	})
 }
 
 func (s *Server) CheckSourceAccess(ctx context.Context, owner, name, branch string) (int64, error) {
@@ -225,7 +238,7 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginSourceWrite(r.Context(), key, repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -271,9 +284,10 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	}
 	repo := owner + "/" + name
 	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
+	source = shownSource(r.Context(), source)
 	switch {
 	case err == nil:
-		core.WriteJSON(w, http.StatusOK, source)
+		routing.WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
 		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
@@ -282,7 +296,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		s.LogSourceAccess(r.Context(), err)
 		core.WriteError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
 	default:
-		core.WriteJSON(w, http.StatusOK, source)
+		routing.WriteJSON(w, http.StatusOK, source)
 	}
 }
 
@@ -291,7 +305,7 @@ func (s *Server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +321,7 @@ func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 			break
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
@@ -327,9 +341,14 @@ func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 			s.WriteHandlerError(w, r, result.Err)
 			return nil, false
 		}
-		sources = append(sources, result.Source)
+		sources = append(sources, shownSource(r.Context(), result.Source))
 	}
 	return sources, true
+}
+
+func shownSource(ctx context.Context, source model.ArchitectureSource) model.ArchitectureSource {
+	source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+	return source
 }
 
 func ProjectSourceMissingError(key string) *apicode.Refused {
@@ -341,5 +360,5 @@ func sourceNotFoundError(key, repo string) *apicode.Refused {
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
-	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
+	return checkkit.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
 }
