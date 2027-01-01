@@ -83,6 +83,7 @@ type outbox struct {
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
+	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
 	owed                  map[int64]roleNotice
@@ -236,24 +237,23 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	}
 	var published notify.Published
 	var err error
+	if session != "" {
+		topic = notify.RoleTopicPrefix + target.Role
+		holder, err := r.notices.RoleHolder(ctx, target.Role)
+		if err != nil {
+			return notify.Published{}, err
+		}
+		if holder.Session != "" && holder.Session != session {
+			live, err := r.pinnedNoticeSessionExists(ctx, target)
+			if err != nil {
+				return notify.Published{}, err
+			}
+			if live {
+				return notify.Published{}, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to hold %s again", row.Issue, session, target.Role))
+			}
+		}
+	}
 	switch {
-	case session != "":
-		if r.reportSender == nil {
-			return notify.Published{}, errors.New("role message executor has no Envoy session sender")
-		}
-		key := first.DedupeKey
-		if first.Launch != 0 {
-			key = "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+session)).String()
-		}
-		message := notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-			Text: first.Message, Payload: first.Payload, IdempotencyKey: key, ConnectedOnly: true}
-		if target.ReplayRolePublish {
-			message.RolePublishKey, message.IdempotencyKey = first.DedupeKey, ""
-		}
-		err = r.reportSender(ctx, message)
-		if err == nil {
-			published.Holder = session
-		}
 	case keep:
 		published, err = r.notices.PublishKept(ctx, topic, first.Message, payload, first.DedupeKey)
 	default:
@@ -2753,7 +2753,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	originalRole := payload.Role
 	check := row.TaskCheckFailure
 	legacy := check == nil
-	replayRolePublish := legacy && row.FirstPublish != nil && row.FirstPublish.Launch == 0
+	if row.FirstPublish != nil {
+		originalRole = cmp.Or(row.FirstPublish.QueuedRole, originalRole)
+	}
 	if legacy {
 		if parsed, ok := workflow.ReadTaskCheckFailureMessage(row.Issue, payload.Body); ok {
 			check = &parsed
@@ -2778,10 +2780,10 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if _, _, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check); err != nil {
 				return err
 			}
-			_, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+target.Role, first.Message,
-				json.RawMessage(first.Payload), false, nil, first.Launch, target, nil)
+			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
+				json.RawMessage(first.Payload), false, nil)
 			if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused) {
-				return wait.Routine(wait.Errorf("the CI notice for %s waits to choose a recipient after %s refused it: %w", row.Issue, target.Session, err))
+				return wait.Routine(wait.Errorf("the CI notice for %s waits for its holder: %w", row.Issue, err))
 			}
 			if err != nil {
 				return fmt.Errorf("retry CI notice to %s: %w", target.Session, err)
@@ -2860,7 +2862,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if launch.Session != "" {
 		target = record.TaskNoticeTarget{
 			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
-			Session: launch.Session, Role: payload.Role, ReplayRolePublish: replayRolePublish,
+			Session: launch.Session, Role: payload.Role,
 		}
 		if check != nil {
 			told, err := r.taskCheckInLaunchBrief(ctx, launch, *check)
@@ -2926,6 +2928,14 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
+func (r *outbox) pinnedNoticeSessionExists(ctx context.Context, target record.TaskNoticeTarget) (bool, error) {
+	if target.Attempt != "" || r.readNoticeSession == nil {
+		return true, nil
+	}
+	registration, err := r.readNoticeSession(ctx, target.Session)
+	return registration.Registered && !registration.Gone, err
+}
+
 var errTaskBriefUnread = errors.New("waits for its task brief to be read")
 
 func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedTaskLaunch, check record.TaskCheckFailure) (bool, error) {
@@ -2934,8 +2944,7 @@ func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedT
 	}
 	worker, found, err := r.supervisor.store.ClaimOfProject(ctx, r.project, launch.Claim)
 	if err != nil {
-		r.logger().Warn("could not read the addressed task's brief for its CI notice", "claim", launch.Claim, "error", err)
-		return false, nil
+		return false, fmt.Errorf("read the claim of %s for its CI notice: %w", launch.Claim, err)
 	}
 	if !found || worker.Session != launch.Session || worker.Generation != launch.ProcessGeneration {
 		return false, nil
@@ -2964,17 +2973,16 @@ func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedT
 	if !word.Eligible || brief == nil || brief.BoundAt == nil {
 		return false, nil
 	}
-	told := briefNamesTaskCheck(launch.Issue, brief.Text, check)
-	if brief.Text == "" {
-		told, err = store.ReadOnly(ctx, r.pool, "read the known check in the task brief", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return r.records.Processed(ctx, tx, taskBriefCheckSource, taskBriefCheckKey(launch, *brief.BoundAt, check))
+	text := brief.Text
+	if text == "" {
+		text, err = store.ReadOnly(ctx, r.pool, "read the reserved task brief", func(ctx context.Context, tx pgx.Tx) (string, error) {
+			return r.records.PreparedTaskBrief(ctx, tx, launch.BindingID)
 		})
 		if err != nil {
-			r.logger().Warn("could not read the checks in the saved task brief", "task", launch.Task, "issue", launch.Issue, "error", err)
-			return false, nil
+			return false, err
 		}
 	}
-	if !told {
+	if !briefNamesTaskCheck(launch.Issue, text, check) {
 		return false, nil
 	}
 	if brief.ReadAt == nil || brief.ReadAt.IsZero() {

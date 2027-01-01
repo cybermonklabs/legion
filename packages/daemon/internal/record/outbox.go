@@ -282,6 +282,7 @@ type FirstPublish struct {
 	DedupeKey        string           `json:"dedupe_key"`
 	Launch           uint64           `json:"launch,omitempty"`
 	Topic            string           `json:"topic,omitempty"`
+	QueuedRole       string           `json:"queued_role,omitempty"`
 	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
 }
 
@@ -291,7 +292,6 @@ type TaskNoticeTarget struct {
 	BindingID         string `json:"binding_id"`
 	Session           string `json:"session"`
 	Role              string `json:"role"`
-	ReplayRolePublish bool   `json:"replay_role_publish,omitempty"`
 	WaitingForFailure bool   `json:"waiting_for_failure,omitempty"`
 }
 

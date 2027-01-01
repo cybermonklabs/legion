@@ -333,6 +333,7 @@ type SessionDeleted struct {
 
 type SessionRegistration struct {
 	Registered       bool
+	Gone             bool
 	ClientInstanceID string
 	LastSeen         int64
 }
@@ -363,7 +364,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		if err := json.Unmarshal(body, &entry); err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
-		return SessionRegistration{Registered: true, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
+		return SessionRegistration{Registered: true, Gone: entry.State == listenerwire.SessionGone, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
 	}
 	if failure.Class == fault.Gone {
 		return SessionRegistration{}, nil
@@ -515,7 +516,6 @@ type Message struct {
 	Payload        string
 	InReplyTo      string
 	IdempotencyKey string
-	RolePublishKey string
 	LiveOnly       bool
 	ConnectedOnly  bool
 }
@@ -540,10 +540,6 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		send.Handoff = new(false)
 	}
 	route := p.baseURL + "/v1/messages/send"
-	if m.RolePublishKey != "" {
-		route = p.baseURL + listenerwire.ReplayRolePublishPath
-		send.DedupeKey = m.RolePublishKey
-	}
 	body, err := json.Marshal(send)
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)

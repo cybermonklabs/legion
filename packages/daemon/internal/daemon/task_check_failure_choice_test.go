@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,9 +28,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+type ciRolePublisher struct {
+	*notify.HTTPPublisher
+	publish func(context.Context, string, string, any, string) (notify.Published, error)
+}
+
+func (p ciRolePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.publish(ctx, topic, message, payload, key)
+}
+
+type ciBriefReadFailsOnce struct {
+	record.Store
+	err error
+}
+
+func (s *ciBriefReadFailsOnce) PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error) {
+	if s.err != nil {
+		err := s.err
+		s.err = nil
+		return "", err
+	}
+	return s.Store.PreparedTaskBrief(ctx, tx, binding)
+}
+
 type ciFailureChoiceCase struct {
 	vacant, genericOnly, lost, storeFault, olderDispatch, oldPublish bool
 	cancelTester, crash, gone, runningRetro                          bool
+	briefMarkFault, briefWriteFault, briefWithoutCheck               bool
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -70,6 +95,19 @@ func TestACIFailureRollsBackItsChosenRecipientWhenPublicationCannotBeStored(t *t
 
 func TestACIFailureChosenBeforePublicationWaitsForOlderDispatchBriefReadback(t *testing.T) {
 	testCIFailureChoice(t, ciFailureChoiceCase{olderDispatch: true})
+}
+
+func TestACIFailureWaitsForTheSavedBriefMarkOnOlderDispatch(t *testing.T) {
+	testCIFailureChoice(t, ciFailureChoiceCase{olderDispatch: true, briefMarkFault: true})
+}
+
+func TestACIFailureReservesTheBriefBeforeOlderDispatchConfirms(t *testing.T) {
+	t.Run("worker reads the failure in the reserved brief", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{olderDispatch: true, briefWriteFault: true})
+	})
+	t.Run("worker reads a reserved brief without the failure", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{olderDispatch: true, briefWriteFault: true, briefWithoutCheck: true})
+	})
 }
 
 func TestACIFailureWithAnOldUnpinnedPublicationKeepsItsGenericRole(t *testing.T) {
@@ -180,13 +218,14 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	}
 	now := time.Now().UTC()
 	runner := &outbox{pool: st.Pool(), records: record.NewStore(), supervisor: r.sup, dispatch: board, project: r.project,
-		dispatchProject: "LEGION", notices: sender, reportSender: sender.Send, log: quietLogger(), now: func() time.Time { return now }}
-	var sends []notify.Message
+		dispatchProject: "LEGION", notices: sender, log: quietLogger(), now: func() time.Time { return now },
+		readNoticeSession: publisher.ReadSessionRegistration}
+	var sends []outboxPublish
 	if tc.lost {
-		runner.reportSender = func(ctx context.Context, message notify.Message) error {
-			sends = append(sends, message)
-			return sender.Send(ctx, message)
-		}
+		runner.notices = ciRolePublisher{sender, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+			sends = append(sends, outboxPublish{topic: topic, key: key})
+			return sender.Publish(ctx, topic, message, payload, key)
+		}}
 	}
 	w := &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, dispatch: board, outbox: runner, log: quietLogger(), now: runner.now}
 	if err := w.tellTaskCheckFailures(ctx, board.snapshot); err != nil {
@@ -254,18 +293,18 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			t.Fatal(err)
 		}
 		register(namedSession, architect)
-		runner.reportSender = func(ctx context.Context, message notify.Message) error {
-			var original, picked string
-			if err := st.Pool().QueryRow(ctx, `select payload->>'role', first_publish->'task_notice_target'->>'role'
-				from outbox where id = $1`, rowID).Scan(&original, &picked); err != nil {
-				return err
+		runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+			var original, saved, picked string
+			if err := st.Pool().QueryRow(ctx, `select first_publish->>'queued_role', payload->>'role', first_publish->'task_notice_target'->>'role'
+				from outbox where id = $1`, rowID).Scan(&original, &saved, &picked); err != nil {
+				return notify.Published{}, err
 			}
-			t.Logf("queued role=%s, selected role=%s", original, picked)
-			if original != string(generic) || message.Target == namedSession.session && picked != string(architect) {
-				return fmt.Errorf("stored queued role=%q, selected role=%q", original, picked)
+			t.Logf("queued role=%s, saved role=%s, selected role=%s", original, saved, picked)
+			if original != string(generic) || saved != string(architect) || picked != saved || topic != notify.RoleTopicPrefix+saved {
+				return notify.Published{}, fmt.Errorf("stored queued role=%q, selected role=%q, topic=%q", original, picked, topic)
 			}
-			return publisher.Send(ctx, message)
-		}
+			return publisher.Publish(ctx, topic, message, payload, key)
+		}}
 		row := claimedRow(t, runner, rowID)
 		runner.settle(ctx, row, runner.execute(ctx, row))
 		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{0, 1})
@@ -274,18 +313,18 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if tc.crash {
 		crashed := errors.New("daemon stopped after saving the recipient and before making the request")
 		var savedKey string
-		runner.reportSender = func(ctx context.Context, message notify.Message) error {
-			var pinned, key string
+		runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+			var pinned, saved string
 			if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
-				first_publish->>'dedupe_key' from outbox where id = $1`, rowID).Scan(&pinned, &key); err != nil {
-				return err
+				first_publish->>'dedupe_key' from outbox where id = $1`, rowID).Scan(&pinned, &saved); err != nil {
+				return notify.Published{}, err
 			}
-			if pinned != genericSession.session || key == "" || message.Target != pinned || message.IdempotencyKey != key {
-				return fmt.Errorf("before request: stored session=%q stored key=%q message=%+v", pinned, key, message)
+			if pinned != genericSession.session || saved == "" || topic != notify.RoleTopicPrefix+string(generic) || key != saved {
+				return notify.Published{}, fmt.Errorf("before request: stored session=%q stored key=%q topic=%q key=%q", pinned, saved, topic, key)
 			}
 			savedKey = key
-			return crashed
-		}
+			return notify.Published{}, crashed
+		}}
 		row := claimedRow(t, runner, rowID)
 		if answer := runner.execute(ctx, row); !errors.Is(answer, crashed) {
 			t.Fatalf("first execution did not stop before the request: %v", answer)
@@ -304,13 +343,14 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		}
 		now = now.Add(time.Hour)
 		after := &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
-			dispatchProject: "LEGION", notices: publisher, log: quietLogger(), now: runner.now,
-			reportSender: func(ctx context.Context, message notify.Message) error {
-				if message.IdempotencyKey != savedKey {
-					return fmt.Errorf("retry changed the message key to %q from %q", message.IdempotencyKey, savedKey)
+			dispatchProject: "LEGION", log: quietLogger(), now: runner.now,
+			readNoticeSession: publisher.ReadSessionRegistration,
+			notices: ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+				if message == body && key != savedKey {
+					return notify.Published{}, fmt.Errorf("retry changed the message key to %q from %q", key, savedKey)
 				}
-				return publisher.Send(ctx, message)
-			}}
+				return publisher.Publish(ctx, topic, message, payload, key)
+			}}}
 		following := "A later message for the same role."
 		enqueueOutbox(t, st.Pool(), runner.records, mustOutboxRow(t, issue, record.RoleMessage{Role: string(generic), Body: following}, now))
 		var followingID int64
@@ -413,7 +453,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		Launches: []dispatch.WorkflowLaunch{{Number: key.Launch, Session: namedSession.session, Placement: placement}}}
 	board.snapshot.Attempts, board.snapshot.Tasks[0].Attempt = []dispatch.WorkflowAttempt{attempt}, key.Attempt
 	briefSnapshot := board.snapshot
-	if tc.storeFault {
+	if tc.storeFault || tc.briefWithoutCheck {
 		briefSnapshot.Checks = nil
 	}
 	brief, err := renderTaskLaunchBrief(briefSnapshot, attempt, launch, report.Confirmation{Placement: placement},
@@ -424,16 +464,39 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	namedBrief := strings.Count(brief, summary)
 	if tc.olderDispatch {
 		r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == named }
-		saved := report.SavedTaskText{Text: brief, BoundAt: new(now), ReadAt: new(now)}
+		binder := &ciFailureBriefBinding{text: report.SavedTaskText{BoundAt: new(now)}}
 		binding := report.Binding{BindingID: launch.BindingID, TeamRun: launch.TeamRun}
-		if _, err := w.bindTaskText(ctx, &ciFailureBriefBinding{text: saved}, launch, binding, board.snapshot, report.Confirmation{}, brief); err != nil {
+		if tc.briefWriteFault {
+			if _, err := st.Pool().Exec(ctx, `create sequence brief_write_attempt;
+				create function reject_first_brief_write() returns trigger language plpgsql as $$
+				begin
+					if nextval('brief_write_attempt') = 1 then raise exception 'brief write unavailable'; end if;
+					return new;
+				end $$;
+				create trigger reject_first_brief_write before update of prepared_task_brief on task_agent_launches
+					for each row execute function reject_first_brief_write()`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief)
+			if err == nil || !strings.Contains(err.Error(), "brief write unavailable") || binder.confirmations != 0 {
+				t.Fatalf("failed reservation returned %v after %d confirmations", err, binder.confirmations)
+			}
+			w = &workflowRuntime{bootStore: st}
+		}
+		if _, err := w.bindTaskText(ctx, binder, launch, binding, board.snapshot, report.Confirmation{}, brief); err != nil {
 			t.Fatal(err)
 		}
 		board.launch, board.proof, board.session = key, launch.TaskLaunchProof, namedSession.session
-		saved.Text = ""
+		saved := binder.text
+		namedBrief = strings.Count(saved.Text, summary)
+		saved.Text, saved.ReadAt = "", new(now)
 		board.text = saved
 		down := errors.New("brief read unavailable")
-		board.err = down
+		if tc.briefMarkFault {
+			runner.records = &ciBriefReadFailsOnce{Store: runner.records, err: down}
+		} else {
+			board.err = down
+		}
 		row := claimedRow(t, runner, rowID)
 		answer := runner.execute(ctx, row)
 		if !errors.Is(answer, down) {
@@ -478,22 +541,34 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{0, 0})
 		t.Log("first publication write failed: generic role retained, empty attempt, no first publication and no receipts")
 		now = now.Add(time.Hour)
-		runner.reportSender = func(ctx context.Context, message notify.Message) error {
-			var savedTask, target, targetRole string
+		runner.notices = ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, sentKey string) (notify.Published, error) {
+			var savedTask, target, targetRole, savedKey string
 			if err := st.Pool().QueryRow(ctx, `select payload->>'role', task_check_failure->>'task', task_check_failure->>'attempt',
-				first_publish->'task_notice_target'->>'session', first_publish->'task_notice_target'->>'role',
+				first_publish->'task_notice_target'->>'session', first_publish->'task_notice_target'->>'role', first_publish->>'dedupe_key',
 				payload = jsonb_build_object('role', $2::text, 'body', $3::text)
-				from outbox where id = $1`, rowID, string(generic), body).Scan(&role, &savedTask, &pickedAttempt, &target, &targetRole, &legacyPayload); err != nil {
-				return err
+				from outbox where id = $1`, rowID, string(named), body).Scan(&role, &savedTask, &pickedAttempt, &target, &targetRole, &savedKey, &legacyPayload); err != nil {
+				return notify.Published{}, err
 			}
-			if !legacyPayload || role != string(generic) || targetRole != string(named) || savedTask != key.Task ||
-				pickedAttempt != key.Attempt || target != namedSession.session || message.Target != target {
-				return fmt.Errorf("at send: legacy payload=%t role=%q task=%q attempt=%q session=%q target role=%q request target=%q",
-					legacyPayload, role, savedTask, pickedAttempt, target, targetRole, message.Target)
+			if !legacyPayload || role != string(named) || targetRole != role || savedTask != key.Task ||
+				pickedAttempt != key.Attempt || target != namedSession.session || topic != notify.RoleTopicPrefix+role || sentKey != savedKey {
+				return notify.Published{}, fmt.Errorf("at send: compatible payload=%t role=%q task=%q attempt=%q session=%q topic=%q key=%q",
+					legacyPayload, role, savedTask, pickedAttempt, target, topic, sentKey)
 			}
-			t.Log("retry kept the named role, attempt and exact launch session before send")
-			return publisher.Send(ctx, message)
+			t.Log("retry saved the named role, attempt, session and publication key before sending")
+			return publisher.Publish(ctx, topic, message, payload, sentKey)
+		}}
+	}
+	if tc.lost {
+		row := claimedRow(t, runner, rowID)
+		answer := runner.execute(ctx, row)
+		runner.settle(ctx, row, answer)
+		if _, pending := outboxRowOf(t, st.Pool(), rowID); !pending || !wait.OnlyRoutine(answer) || len(sends) != 1 {
+			t.Fatalf("the uncertain notice did not wait for its pinned holder: pending=%t sends=%d error=%v", pending, len(sends), answer)
 		}
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, replacement}, []int{1, 0})
+		releaseCIFailureClaim(t, sessions, replacement)
+		register(genericSession, generic)
+		now = now.Add(time.Hour)
 	}
 	row := claimedRow(t, runner, rowID)
 	runner.settle(ctx, row, runner.execute(ctx, row))
@@ -506,15 +581,15 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if tc.lost {
 		receivers = append(receivers, replacement)
 		want = []int{1, 0, 0}
-		if len(sends) != 2 || sends[0].Target != genericSession.session || sends[1].Target != sends[0].Target ||
-			sends[0].IdempotencyKey == "" || sends[1].IdempotencyKey != sends[0].IdempotencyKey {
+		if len(sends) != 2 || sends[0].topic != notify.RoleTopicPrefix+string(generic) || sends[1].topic != sends[0].topic ||
+			sends[0].key == "" || sends[1].key != sends[0].key {
 			t.Errorf("the uncertain send was retried with a different recipient or identity: %+v", sends)
 		}
 	}
 	if tc.oldPublish {
 		want[0] = 1
 	}
-	if tc.storeFault {
+	if tc.storeFault || tc.briefWithoutCheck {
 		want[1], wantBrief = 1, 0
 	}
 	t.Logf("named brief=%d", namedBrief)

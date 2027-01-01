@@ -25,6 +25,7 @@ type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
+	PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
 	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)

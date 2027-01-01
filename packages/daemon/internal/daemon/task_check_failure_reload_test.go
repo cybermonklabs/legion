@@ -738,7 +738,7 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 	var firstSend, firstFinish atomic.Bool
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
 			forward.ServeHTTP(w, req)
 			return
 		}
@@ -753,13 +753,13 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 			return
 		}
 		var message struct {
-			Target string `json:"target_session"`
+			Topic string `json:"topic"`
 		}
 		if err := json.Unmarshal(body, &message); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		reached <- message.Target
+		reached <- message.Topic
 		select {
 		case <-release:
 		case <-req.Context().Done():
@@ -787,8 +787,8 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 	})
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
-	if session := testwait.Receive(t, "the first CI send addressed to A", reached); session != a.session {
-		t.Fatalf("first CI send targeted %s, want %s", session, a.session)
+	if topic := testwait.Receive(t, "the first CI publish addressed to A's role", reached); topic != notify.RoleTopicPrefix+string(role) {
+		t.Fatalf("first CI publish targeted %s, want %s", topic, role)
 	}
 	endA := func() {
 		a.end()
@@ -801,12 +801,13 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 		reported.Store(true)
 	}
 	if endBeforeSend {
+		releaseCIFailureClaim(t, sessions, a)
 		endA()
 	}
 	resume()
 	wantStatus := http.StatusOK
 	if endBeforeSend {
-		wantStatus = http.StatusConflict
+		wantStatus = http.StatusNotFound
 	}
 	if code := testwait.Receive(t, "the listener's answer for A", status); code != wantStatus {
 		t.Fatalf("A's send status = %d, want %d", code, wantStatus)
@@ -1012,21 +1013,35 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 	defer resume.Do(func() { close(release) })
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && (req.URL.Path == "/v1/messages/publish" || req.URL.Path == "/v1/messages/send") {
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish" {
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
 			req.Body = io.NopCloser(strings.NewReader(string(body)))
+			first := false
 			if strings.Contains(string(body), "The CI job for check") {
-				pause.Do(func() {
-					close(reached)
-					select {
-					case <-release:
-					case <-req.Context().Done():
-					}
-				})
+				pause.Do(func() { first = true })
+			}
+			if first {
+				reply := httptest.NewRecorder()
+				forward.ServeHTTP(reply, req)
+				if reply.Code != http.StatusOK {
+					t.Errorf("the first CI publication was not accepted: %d %s", reply.Code, reply.Body.String())
+				}
+				close(reached)
+				select {
+				case <-release:
+				case <-req.Context().Done():
+					return
+				}
+				for name, values := range reply.Header() {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(reply.Code)
+				_, _ = w.Write(reply.Body.Bytes())
+				return
 			}
 		}
 		forward.ServeHTTP(w, req)
@@ -1453,6 +1468,15 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 				releaseCIFailureClaim(t, sessions, checker)
 				registerCheckFailureSession(t, sessions.listener, other, string(role))
 			})
+			if fresh {
+				testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the legacy row to wait for A's role", func() bool {
+					return ciFailureReceiptRows(t, r, issue, " and lease_token = '' and last_error like '%to hold % again%'") == 1
+				})
+				requireCIFailureReceiptCount(t, r, sessions, checker, 0)
+				requireCIFailureReceiptCount(t, r, sessions, other, 0)
+				releaseCIFailureClaim(t, sessions, other)
+				registerCheckFailureSession(t, sessions.listener, checker, string(role))
+			}
 			testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the legacy row to settle", func() bool {
 				var exists bool
 				if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox where id = $1)`, legacyID).Scan(&exists); err != nil {
@@ -1653,15 +1677,19 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			}
 			board.snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: pull.Head,
 				Checks: []dispatch.WorkflowCheck{{ID: "build", State: "no", Reason: "fail", CI: "failure"}}}}
-			var sent []notify.Message
+			var sent []outboxPublish
 			oldSession := c.Session
 			uncertain := errors.New("the notice was sent but its reply was lost")
 			listener := newListenerStandIn(t, http.StatusOK, fmt.Sprintf(`{"holder":%q}`, c.Session))
 			runner := &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: board, project: r.project,
-				dispatchProject: "LEGION", supervisor: r.sup, notices: listener.publisher,
-				log: quietLogger(), now: func() time.Time { return at }, reportSender: func(ctx context.Context, m notify.Message) error {
-					if tc.replay == "session" && m.Target == oldSession {
-						return uncertain
+				dispatchProject: "LEGION", supervisor: r.sup,
+				log: quietLogger(), now: func() time.Time { return at },
+				notices: ciRolePublisher{listener.publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+					if !strings.HasPrefix(message, "The CI job for check ") {
+						return listener.publisher.Publish(ctx, topic, message, payload, key)
+					}
+					if tc.replay == "session" && c.Session == oldSession {
+						return notify.Published{}, uncertain
 					}
 					if tc.whileUnread == "successor" {
 						var pinned string
@@ -1669,15 +1697,15 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 						if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
 							coalesce(send_fault ? 'waiting_for_brief', false) from outbox
 							where issue = $1 and task_check_failure->>'check' = 'build'`, custodyTestIssue).Scan(&pinned, &waiting); err != nil {
-							return err
+							return notify.Published{}, err
 						}
-						if pinned != m.Target || waiting {
-							return fmt.Errorf("send to %s: stored target is %s and brief wait is %t", m.Target, pinned, waiting)
+						if pinned != c.Session || waiting {
+							return notify.Published{}, fmt.Errorf("publish to %s: stored target is %s and brief wait is %t", topic, pinned, waiting)
 						}
 					}
-					sent = append(sent, m)
-					return nil
-				}}
+					sent = append(sent, outboxPublish{topic: topic, message: message, key: key})
+					return notify.Published{Holder: c.Session}, nil
+				}}}
 			queue := func(check string) bool {
 				t.Helper()
 				var queued bool
@@ -1804,7 +1832,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 					later := claimedRow(t, runner, key)
 					got := runner.execute(ctx, later)
 					var finished *finishedWith
-					if !errors.As(got, &finished) || len(sent) != 1 || !strings.Contains(sent[0].Text, `check "lint"`) {
+					if !errors.As(got, &finished) || len(sent) != 1 || !strings.Contains(sent[0].message, `check "lint"`) {
 						t.Fatalf("lint sent %d notices, want 1 immediately: %v", len(sent), got)
 					}
 					runner.settle(ctx, later, got)
@@ -1854,7 +1882,7 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			if len(sent) != tc.wantNotices {
 				t.Fatalf("sent %d notices, want %d", len(sent), tc.wantNotices)
 			}
-			if len(sent) != 0 && (sent[0].Target != c.Session || sent[0].IdempotencyKey == "") {
+			if len(sent) != 0 && (sent[0].topic != notify.RoleTopicPrefix+string(c.Token) || sent[0].key == "") {
 				t.Fatalf("sent without the addressed session or delivery key: %+v", sent[0])
 			}
 			if tc.replay != "" {
@@ -1869,10 +1897,15 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 
 type ciFailureBriefBinding struct {
 	dispatch.TaskWorkflowClient
-	text report.SavedTaskText
+	text          report.SavedTaskText
+	confirmations int
 }
 
-func (b *ciFailureBriefBinding) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+func (b *ciFailureBriefBinding) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	b.confirmations++
+	if b.text.Text == "" && binding.TaskText != nil {
+		b.text.Text = binding.TaskText.Text
+	}
 	return report.Confirmation{TaskText: &b.text}, nil
 }
 
@@ -2009,9 +2042,9 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		t.Fatal(err)
 	}
 	type observation struct {
-		target, key string
-		status      int
-		duplicate   bool
+		topic, target, key string
+		status             int
+		duplicate          bool
 	}
 	sends := make(chan observation, 8)
 	releaseFirst := make(chan struct{})
@@ -2020,7 +2053,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	var firstSend, holdRetry atomic.Bool
 	forward := httputil.NewSingleHostReverseProxy(target)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
 			forward.ServeHTTP(w, req)
 			return
 		}
@@ -2032,8 +2065,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		req.Body = io.NopCloser(strings.NewReader(string(raw)))
 		var send struct {
 			Message string `json:"message"`
-			Key     string `json:"idempotency_key"`
-			Target  string `json:"target_session"`
+			Key     string `json:"dedupe_key"`
+			Topic   string `json:"topic"`
 		}
 		if json.Unmarshal(raw, &send) != nil || !strings.HasPrefix(send.Message, "The CI job for check") ||
 			tc.nextHead != "" && strings.HasPrefix(send.Message, ciFailureSummary(tc.nextHead)) {
@@ -2041,15 +2074,17 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			return
 		}
 		initial := firstSend.CompareAndSwap(false, true)
-		got := observation{target: send.Target, key: send.Key}
+		got := observation{topic: send.Topic, key: send.Key}
 		response := httptest.NewRecorder()
 		if !initial || forwarded {
 			forward.ServeHTTP(response, req)
 			got.status = response.Code
 			var body struct {
-				Duplicate bool `json:"duplicate"`
+				Holder    string `json:"holder"`
+				Duplicate bool   `json:"duplicate"`
 			}
 			_ = json.Unmarshal(response.Body.Bytes(), &body)
+			got.target = body.Holder
 			got.duplicate = body.Duplicate
 		}
 		sends <- got
@@ -2089,7 +2124,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if forwarded {
 		wantStatus = http.StatusOK
 	}
-	if first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
+	if first.topic != notify.RoleTopicPrefix+string(role) || forwarded && first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
 		t.Fatalf("first send = %+v, want A with a key, status %d, and a new copy if forwarded", first, wantStatus)
 	}
 	if tc.launchBrief {
@@ -2194,6 +2229,22 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		changed.Store(false)
 		publishCIFailureReceipt(r, issue, reloadFailureHead)
 	}
+	if !end && tc.nextHead == "" && tc.amend == nil {
+		testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the pinned CI notice to wait while B holds A's role", func() bool {
+			return ciFailureReceiptRows(t, r, issue, " and lease_token = '' and last_error like '%to hold % again%'") == 1
+		})
+		wantA := 0
+		if forwarded {
+			wantA = 1
+		}
+		requireCIFailureReceiptCount(t, r, sessions, checker, wantA)
+		requireCIFailureReceiptCount(t, r, sessions, other, 0)
+		if len(sends) != 0 {
+			t.Fatal("the pinned CI notice was published while B held A's role")
+		}
+		releaseCIFailureClaim(t, sessions, other)
+		registerCheckFailureSession(t, sessions.listener, checker, string(role))
+	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	if tc.launchBrief {
 		buildInBrief, lintInBrief := strings.Count(brief, ciFailureSummary(reloadFailureHead)), strings.Count(brief, otherSummary)
@@ -2236,12 +2287,12 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	replay := testwait.Receive(t, "the send that settles the row", sends)
 	t.Logf("first send %+v, retry %+v", first, replay)
 	if end {
-		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.duplicate {
+		if replay.target != other.session || replay.key == "" || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate {
 			t.Errorf("send after A ended = %+v, want a new accepted copy for B", replay)
 		}
 		requireCIFailureReceiptCount(t, r, sessions, other, 1)
 	} else {
-		if replay.target != first.target || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
+		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
 			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)
 		}
 		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
@@ -2377,7 +2428,7 @@ func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T
 	defer release()
 	var cut atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
 			forward.ServeHTTP(w, req)
 			return
 		}
@@ -2388,7 +2439,7 @@ func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T
 		}
 		req.Body = io.NopCloser(strings.NewReader(string(body)))
 		var send struct {
-			Target  string `json:"target_session"`
+			Topic   string `json:"topic"`
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(body, &send) != nil || !strings.HasPrefix(send.Message, ciFailureSummary(reloadFailureHead)) ||
@@ -2396,7 +2447,7 @@ func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T
 			forward.ServeHTTP(w, req)
 			return
 		}
-		first <- send.Target
+		first <- send.Topic
 		select {
 		case <-unblock:
 		case <-req.Context().Done():
@@ -2415,8 +2466,8 @@ func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T
 	r.boot()
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
-	if got := testwait.Receive(t, "the first request before it reaches Envoy", first); got != original.session {
-		t.Fatalf("first request targeted %s, want %s", got, original.session)
+	if got := testwait.Receive(t, "the first request before it reaches Envoy", first); got != notify.RoleTopicPrefix+string(role) {
+		t.Fatalf("first request targeted %s, want %s", got, role)
 	}
 	releaseCIFailureClaim(t, sessions, original)
 	original.end()

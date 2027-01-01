@@ -526,20 +526,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		aliasSource := isTaskSubagentAddress(sourceSession)
 		aliasTarget := isTaskSubagentAddress(targetSession)
 		aliasSend := aliasSource || aliasTarget
-		replayRolePublish := r.URL.Path == listenerwire.ReplayRolePublishPath
-		if replayRolePublish {
-			if !request.ConnectedOnly || request.Role != "" || request.Project != "" || request.KeepFor != "" ||
-				request.DirectSend != nil || aliasSend || body.Source != "agent" || body.IdempotencyKey != "" ||
-				!contracts.IsLegionOutboxKey(body.DedupeKey) || strings.HasPrefix(body.DedupeKey, roleForwardDedupePrefix) {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "a role publish replay requires a Legion outbox key and one connected session")
-				return
-			}
-			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
-			if record.legionKey.refuses() {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
-				return
-			}
-		}
 		if caller, ok := brokerCaller(r); ok && caller.Delegated &&
 			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "" || aliasSend) {
 			record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, delegationOnlyRefusal())
@@ -604,14 +590,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
-		var placed sessionCopy
-		if replayRolePublish {
-			item.DedupeKey = roleForwardDedupePrefix + body.DedupeKey
-			placed.subject = contracts.LegacyAgentSubject(targetSession)
-			placed.msgID = bus.KeyedMsgID(item, placed.subject)
-		} else {
-			placed = placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
-		}
+		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
 		var ofCaller error
 		if aliasSend {
@@ -4314,7 +4293,6 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
-	v1.HandleFunc(listenerwire.ReplayRolePublishPath, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")

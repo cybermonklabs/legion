@@ -480,19 +480,13 @@ func TestAnUnreadableHolderDoesNotDelayOtherCheckFailures(t *testing.T) {
 	snapshot.CIFailures = []dispatch.WorkflowCIFailure{{Check: "a-build", Repository: liveRepo, Head: pull.Head,
 		Round: "round", Source: source.ID, Fix: fix.ID}}
 	runner.dispatch = nativeScopeSnapshotClient{snapshot: &snapshot}
-	runner.reportSender = func(ctx context.Context, message notify.Message) error {
-		if message.Target != "session-fix" {
-			return fmt.Errorf("send to %s, want session-fix", message.Target)
-		}
-		_, err := holders.Publish(ctx, notify.RoleTopicPrefix+string(token), message.Text, message.Payload, message.IdempotencyKey)
-		return err
-	}
 
 	ctx := t.Context()
 	err := w.tellTaskCheckFailures(ctx, snapshot)
 	if err == nil || !strings.Contains(err.Error(), "the holder of this role cannot be read") {
 		t.Fatalf("failed holder lookup should still be returned, got %v", err)
 	}
+	runner.notices = holders
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -506,9 +500,8 @@ func TestAnUnreadableHolderDoesNotDelayOtherCheckFailures(t *testing.T) {
 	first := workflow.CheckFailureMessage(snapshot.Issue, liveRepo, pull.Number, "a-build", pull.Head)
 	second := workflow.CheckFailureMessage(snapshot.Issue, liveRepo, pull.Number, "b-test", pull.Head)
 	if got := sent(); !slices.Equal(got, []string{second}) {
-		t.Fatalf("while a-build's holder cannot be read, sent %q, want only b-test", got)
+		t.Fatalf("before rechecking a-build after the unreadable lookup, sent %q, want only b-test", got)
 	}
-	runner.notices = holders
 	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
 		t.Fatal(err)
 	}

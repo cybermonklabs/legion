@@ -331,9 +331,6 @@ const (
 	ReadsKeyTaken = "key-taken"
 )
 
-// ReplayRolePublishPath preserves a Legion outbox role publish's dedupe key when replaying to a named session.
-const ReplayRolePublishPath = "/v1/messages/replay-role-publish"
-
 type EdgeRefusal struct {
 	Code     string   `json:"code,omitempty"`
 	Error    string   `json:"error"`

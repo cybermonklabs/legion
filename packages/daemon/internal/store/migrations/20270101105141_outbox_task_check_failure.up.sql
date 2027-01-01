@@ -12,6 +12,7 @@
 --
 -- begin;
 -- alter table outbox drop column if exists task_check_failure;
+-- alter table task_agent_launches drop column if exists prepared_task_brief;
 -- alter table if exists task_branch_rows_removed drop column if exists task_check_failure;
 -- alter table if exists daemon_task_writes_removed drop column if exists task_check_failure;
 -- delete from schema_version where version = 20270101105141;
@@ -19,3 +20,4 @@
 alter table outbox add column task_check_failure jsonb;
 alter table if exists task_branch_rows_removed add column if not exists task_check_failure jsonb;
 alter table if exists daemon_task_writes_removed add column if not exists task_check_failure jsonb;
+alter table task_agent_launches add column if not exists prepared_task_brief jsonb;
