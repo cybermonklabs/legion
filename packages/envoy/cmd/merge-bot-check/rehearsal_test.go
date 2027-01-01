@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,6 +78,8 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"tree-stack-row-upper-untimed", 1, []string{"FAIL: tree:", "#202's merge", "tested tree", "\n", "UNKNOWN: tree:", "#203", "no merge time"}},
 		{"tree-rename-both-sides", 3, []string{"UNKNOWN: tree:", "#303", "README.md", "renames"}},
 		{"tree-merge-confirmed-after-window", 1, []string{"FAIL: tree:", "#303", "change/303.txt"}},
+		{"tree-merge-in-until-second", 3, []string{"UNKNOWN: tree:", "#303", "holds only part of that second"}},
+		{"tree-differs-staging-start-days-differ", 3, []string{"UNKNOWN: tree:", "differs between two days"}},
 		{"planted-stayed", 1, []string{"FAIL: planted:", "#201 stayed"}},
 		{"planted-merged", 1, []string{"FAIL: planted:", "#201 merged"}},
 		{"planted-no-reason", 1, []string{"FAIL: planted:", "#201 left with no reason", "pull request"}},
@@ -136,6 +139,7 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"second-call-merged-outside-posted", 3, []string{"UNKNOWN: merge-405:", "journal row 5", "outside the landing"}},
 		{"merge405-later-refusal-untimed", 1, []string{"FAIL: merge-405:", "third merge call (journal row 6)"}},
 		{"third-call", 1, []string{"FAIL: merge-405:", "third merge call"}},
+		{"merge405-third-call-next-day-journal-unread", 1, []string{"FAIL: merge-405:", "third merge call"}},
 		{"silent-stayed", 3, []string{"UNKNOWN: silent:", "#301", "20m0s"}},
 		{"silent-warn-waited-past-slack", 3, []string{"UNKNOWN: silent:", "#301", "12m50s"}},
 		{"silent-warn-before-pass", 1, []string{"FAIL: silent:", "#301", "before run 9301 attempt 1 passed"}},
@@ -194,6 +198,9 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"restart-merged-twice-old-pod-no-stop", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-merged-twice-pass-unlogged", 1, []string{"FAIL: restart:", "#101 merged twice"}},
 		{"restart-other-head", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
+		{"restart-other-head-next-day-journal-unread", 1, []string{"FAIL: restart:", "#103 merged at another head"}},
+		{"restart-merge-in-restart-second", 3, []string{"UNKNOWN: restart:", "#101", "in that second"}},
+		{"land-found-done", 3, []string{"UNKNOWN: land:", "#101", "found the merge done"}},
 		{"restart-other-container", 3, []string{"UNKNOWN: restart:", "pod dispatch-1", "no start"}},
 		{"restart-start-not-completed", 1, []string{"FAIL: restart:", "lacks a restart", "no process of the bot's container"}},
 		{"restart-window-on-other-repo", 1, []string{"FAIL: restart:", "lacks a restart during a landing", "merge window on"}},
@@ -217,8 +224,6 @@ func TestRehearsalRecordedCases(t *testing.T) {
 		{"missing-restart-staging-unlisted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7d9e-bd7c-7cd4-8c4a-43c385f2cf8d"}},
 		{"missing-restart-staging-unlisted-failure-posted", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b7432-fd3c-76c3-898f-e936d684406a"}},
 		{"missing-restart-staging-unlisted-landed", 3, []string{"UNKNOWN: restart:", "lacks a restart", "019b786b-b2ff-70cc-88f6-bace2fe048a3"}},
-		{"read-error-tree-merge-not-on-main", 1, []string{"FAIL: tree:", "#102", "not on main"}},
-		{"read-error-good", 3, []string{"UNKNOWN:", "after 64 rounds"}},
 		{"unreadable-journal", 3, []string{"UNKNOWN:", "Dispatch merge-bot/journal: HTTP 502"}},
 		{"unreadable-log", 3, []string{"UNKNOWN:", "Cloud Logging entries:list: HTTP 403"}},
 		{"unreadable-commit", 3, []string{"UNKNOWN: tree:", "HTTP 502"}},
@@ -629,28 +634,7 @@ func TestRehearsalReplayFlagsMustNameTheRecord(t *testing.T) {
 	path := filepath.Join("testdata", "rehearsal", "missing-405.json")
 	r := readRehearsalCase(t, "missing-405")
 	since, until := r.Since.Format(time.RFC3339), r.Until.Format(time.RFC3339)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record, source map[string]json.RawMessage
-	if err := json.Unmarshal(b, &record); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(record["log"], &source); err != nil || source["app"] == nil {
-		t.Fatalf("UNKNOWN: missing-405's log source names no app to remove (%v): %s", err, record["log"])
-	}
-	delete(source, "app")
-	if record["log"], err = json.Marshal(source); err != nil {
-		t.Fatal(err)
-	}
-	noApp := filepath.Join(t.TempDir(), "no-app.json")
-	if b, err = json.Marshal(record); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(noApp, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	noApp := rehearsalCaseWithoutApp(t, "missing-405", "")
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -683,6 +667,79 @@ func TestRehearsalReplayFlagsMustNameTheRecord(t *testing.T) {
 			}
 			if tc.code != 1 && strings.Contains(stderr.String(), "FAIL:") {
 				t.Errorf("a replay that does not judge the record prints a failure:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+func rehearsalCaseWithoutApp(t *testing.T, name, readError string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "rehearsal", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record, source map[string]json.RawMessage
+	if err := json.Unmarshal(b, &record); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(record["log"], &source); err != nil || source["app"] == nil {
+		t.Fatalf("UNKNOWN: %s's log source names no app to remove (%v): %s", name, err, record["log"])
+	}
+	delete(source, "app")
+	if record["log"], err = json.Marshal(source); err != nil {
+		t.Fatal(err)
+	}
+	if readError != "" {
+		if record["read_error"], err = json.Marshal(readError); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), name+"-no-app.json")
+	if b, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func recordedLogSource(t *testing.T, path string) json.RawMessage {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(b, &record); err != nil || record["log"] == nil {
+		t.Fatalf("%s holds no log source (%v)", path, err)
+	}
+	return record["log"]
+}
+
+func TestRehearsalReplayRecordsTheRecordNotItsFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, readError string
+		args            []string
+		code            int
+		want            string
+	}{
+		{"another repository", "", []string{"--log-app", "dispatch", "--repo", "acme/other"}, 3, `UNKNOWN: --repo="acme/other" differs from recorded`},
+		{"its app", "", []string{"--log-app", "dispatch-worker"}, 1, "FAIL: merge-405:"},
+		{"its app beside a read error", "context canceled", []string{"--log-app", "dispatch-worker"}, 1, "UNKNOWN: context canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := rehearsalCaseWithoutApp(t, "missing-405", tc.readError)
+			copyPath := filepath.Join(t.TempDir(), "copy.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"rehearsal", "--from-file", path, "--record", copyPath}, tc.args...), &stdout, &stderr)
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit %d, want %d with %q:\n%s%s", code, tc.code, tc.want, stdout.String(), stderr.String())
+			}
+			if original, copied := recordedLogSource(t, path), recordedLogSource(t, copyPath); !sameJSON(t, original, copied) {
+				t.Errorf("the copy holds log source %s, and the record it replays holds %s: a flag is no recorded value", copied, original)
 			}
 		})
 	}
@@ -757,7 +814,7 @@ func TestRehearsalLostReadsFindsAMissingRead(t *testing.T) {
 	}
 }
 
-func TestRehearsalRecordedCasesStopWhereTheCollectorStops(t *testing.T) {
+func TestRehearsalRecordedCasesHoldEveryReadTheStepsAsk(t *testing.T) {
 	t.Parallel()
 	good := readRehearsalCase(t, "good")
 	delete(good.Reads, rehearsalLogKey)
@@ -777,14 +834,161 @@ func TestRehearsalRecordedCasesStopWhereTheCollectorStops(t *testing.T) {
 		if len(g) > 0 {
 			t.Fatal(gapError(g))
 		}
-		_, wanted := judgeRehearsal(&record.rehearsalRecord)
-		want := ""
-		if len(wanted) > 0 {
-			want = fmt.Sprintf("the steps still ask for %d reads after %d rounds, the first %s", len(wanted), rehearsalRounds, wanted[0])
+		if _, wanted := judgeRehearsal(&record.rehearsalRecord); len(wanted) > 0 || record.ReadError != "" {
+			t.Errorf("%s holds read_error %q, and its steps still ask for %q: the collector reads or fails each key the steps ask for before it asks again", filepath.Base(file), record.ReadError, wanted)
 		}
-		if record.ReadError != want {
-			t.Errorf("%s holds read_error %q, and its steps ask for %q, so the live read would stop with %q", filepath.Base(file), record.ReadError, wanted, want)
+	}
+}
+
+func collectorRounds(t *testing.T, r rehearsalRecord) [][]string {
+	t.Helper()
+	sim := r
+	sim.Reads = map[string]rehearsalRead{}
+	var rounds [][]string
+	for len(rounds) < rehearsalRounds {
+		_, wanted := judgeRehearsal(&sim)
+		if len(wanted) == 0 {
+			return rounds
 		}
+		rounds = append(rounds, wanted)
+		for _, key := range wanted {
+			read, ok := r.Reads[key]
+			if !ok {
+				t.Fatalf("round %d asks for %q, which the case does not hold", len(rounds), key)
+			}
+			sim.Reads[key] = read
+		}
+	}
+	t.Fatalf("the steps still ask for reads after %d rounds", rehearsalRounds)
+	return nil
+}
+
+func stopKeyKeepingVerdict(t *testing.T, r rehearsalRecord, rounds [][]string, code int) (string, []string) {
+	t.Helper()
+	last := rounds[len(rounds)-1]
+	for i := len(last) - 1; i >= 0; i-- {
+		stopped := r
+		stopped.Reads = map[string]rehearsalRead{}
+		for _, round := range rounds {
+			for _, key := range round {
+				stopped.Reads[key] = r.Reads[key]
+			}
+		}
+		for _, key := range last[i:] {
+			stopped.Reads[key] = rehearsalRead{Error: "stand-in: context canceled"}
+		}
+		out, _ := judgeRehearsal(&stopped)
+		if (code == 1) == (len(out.failures) > 0) {
+			return last[i], last[i:]
+		}
+	}
+	t.Fatalf("UNKNOWN: no read of the last round %q can end the live run and keep exit %d", last, code)
+	return "", nil
+}
+
+func TestRehearsalLiveReadStopsWhenItsContextEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		want string
+	}{
+		{"good", 3, ""},
+		{"tree-merge-not-on-main", 1, "FAIL: tree:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := readRehearsalCase(t, tc.name)
+			rounds := collectorRounds(t, want)
+			stopKey, failed := stopKeyKeepingVerdict(t, want, rounds, tc.code)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var mu sync.Mutex
+			stops := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				key := standInKey(t, want, req)
+				if key == stopKey {
+					mu.Lock()
+					stops++
+					mu.Unlock()
+					cancel()
+					select {
+					case <-req.Context().Done():
+					case <-time.After(10 * time.Second):
+					}
+					return
+				}
+				read, recorded := want.Reads[key]
+				if key == "" || !recorded {
+					http.NotFound(w, req)
+					return
+				}
+				if read.Error != "" {
+					status, _ := strconv.Atoi(recordedStatus.FindStringSubmatch(read.Error)[1])
+					w.WriteHeader(status)
+					return
+				}
+				body := standInBody(t, key, read.Answer)
+				if key == rehearsalLogKey {
+					body = standInLogPage(t, req, read.Answer)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			t.Setenv("DISPATCH_TOKEN", "stand-in")
+			t.Setenv("GH_TOKEN", "stand-in")
+			recordPath := filepath.Join(t.TempDir(), "rehearsal.json")
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, []string{"rehearsal", "--repo", want.Repo, "--since", want.Since.Format(time.RFC3339), "--until", want.Until.Format(time.RFC3339),
+				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App,
+				"--github-api", server.URL, "--logging-api", server.URL, "--monitoring-api", server.URL,
+				"--google-token-command", "echo 'stand-in token'", "--record", recordPath}, &stdout, &stderr)
+			live, liveErr := stdout.String(), stderr.String()
+			mu.Lock()
+			asked := stops
+			mu.Unlock()
+			if asked == 0 {
+				t.Fatalf("UNKNOWN: the live run never read %q, so its context did not end there:\n%s%s", stopKey, live, liveErr)
+			}
+			if code != tc.code || !strings.Contains(liveErr, "UNKNOWN: context canceled\n") {
+				t.Fatalf("live exit %d, want %d with the read error:\n%s%s", code, tc.code, live, liveErr)
+			}
+			if tc.want == "" && strings.Contains(liveErr, "FAIL:") || tc.want != "" && !strings.Contains(liveErr, tc.want) {
+				t.Errorf("want %q in the failures:\n%s", tc.want, liveErr)
+			}
+			b, err := os.ReadFile(recordPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, g := decodeStrict[rehearsalFile](recordPath, b, true)
+			if len(g) > 0 {
+				t.Fatal(gapError(g))
+			}
+			if got.ReadError != "context canceled" {
+				t.Errorf("the record holds read_error %q, want the context's end", got.ReadError)
+			}
+			for _, round := range rounds {
+				for _, key := range round {
+					read, ok := got.Reads[key]
+					switch {
+					case !ok:
+						t.Errorf("the record lacks %q, which the collector asked for before it stopped", key)
+					case slices.Contains(failed, key) && read.Error == "":
+						t.Errorf("the record holds %q as read, after the context ended", key)
+					case !slices.Contains(failed, key) && read.Error != want.Reads[key].Error:
+						t.Errorf("the record holds %q with error %q, and the case holds it with error %q", key, read.Error, want.Reads[key].Error)
+					}
+				}
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if replay := run(t.Context(), []string{"rehearsal", "--from-file", recordPath}, &stdout, &stderr); replay != tc.code {
+				t.Fatalf("the replay of the stopped record exits %d, want %d:\n%s%s", replay, tc.code, stdout.String(), stderr.String())
+			}
+			if stdout.String() != live || stderr.String() != liveErr {
+				t.Errorf("the replay of the stopped record prints:\n%s%s\nand the live run printed:\n%s%s", stdout.String(), stderr.String(), live, liveErr)
+			}
+		})
 	}
 }
 
