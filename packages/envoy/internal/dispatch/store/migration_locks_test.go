@@ -280,6 +280,34 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270101054100_graph_supertags_work_records": {},
+		"20270101054200_graph_nodes_plan_attributes": {
+			"graph_nodes": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054300_graph_tuples_priority_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054400_graph_tuples_advances": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054500_graph_tuples_moved_links": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101054600_graph_work_record_trigger_functions": {},
+		"20270101054700_graph_tuples_work_record_triggers": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20270101054800_graph_nodes_work_record_triggers": {
+			"graph_nodes": {"ShareRowExclusiveLock"},
+		},
+		"20270101054900_graph_tuples_numbers":       {},
+		"20270101055000_graph_store_copy_functions": {},
+		"20270101055100_graph_store_copy": {
+			"priority_nodes":  {"ShareRowExclusiveLock"},
+			"priority_tuples": {"ShareRowExclusiveLock"},
+			"workflow_nodes":  {"ShareRowExclusiveLock"},
+			"workflow_tuples": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

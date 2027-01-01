@@ -42,6 +42,8 @@ var ownerRunFunctions = []string{
 	"embedding_windows_enqueue",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
+	"graph_copy_store_node",
+	"graph_copy_store_tuples",
 	"issue_sessions_session_projects_inserted",
 	"meaning_vectors_document_marked",
 	"meaning_vectors_document_unmarked",
