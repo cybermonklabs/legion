@@ -365,6 +365,16 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+start_event_bus() {
+  local log=$evidence/logs/nats.log bus_address
+  start_process nats "$1" -envoy-stream -p -1 -store_dir "$2"
+  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$log"
+  bus_address=$(report_address "$log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $log"
+  nats_url=nats://$bus_address
+}
+
 provision_fixture_buckets() {
   if [ -n "${3:-}" ]; then
     "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"

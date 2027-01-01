@@ -17,6 +17,7 @@ type memoryRecord struct {
 	attempt   uint64
 	at        time.Time
 	forwards  []Forward
+	intended  []Forward
 }
 
 // Memory is the delivery ledger of a listener that cannot open the listener state bucket (its
@@ -39,8 +40,8 @@ func NewMemory(takeoverAfter time.Duration) *Memory {
 
 // Attempt is Delivered for a pair delivered within DeliveredAge, and InFlight for one whose attempt
 // nothing has settled within the takeover age or that Keep kept within AttemptedAge; otherwise it
-// records the attempt and is Proceed.
-func (m *Memory) Attempt(dedupeKey, sessionID string) (Attempt, error) {
+// records the attempt with its intended forwards and is Proceed, InDoubt those of an attempt it replaced.
+func (m *Memory) Attempt(dedupeKey, sessionID string, intended ...Forward) (Attempt, error) {
 	pair := Key{DedupeKey: dedupeKey, SessionID: sessionID}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -49,9 +50,13 @@ func (m *Memory) Attempt(dedupeKey, sessionID string) (Attempt, error) {
 		return attempt, nil
 	}
 	m.sweepLocked(now)
+	var inDoubt []Forward
+	if earlier, ok := m.records[pair]; ok && !earlier.delivered {
+		inDoubt = earlier.intended
+	}
 	m.attempts++
-	m.records[pair] = memoryRecord{attempt: m.attempts, at: now}
-	return Attempt{Verdict: Proceed, pair: pair, revision: m.attempts}, nil
+	m.records[pair] = memoryRecord{attempt: m.attempts, at: now, intended: withIntended(inDoubt, intended...)}
+	return Attempt{Verdict: Proceed, InDoubt: inDoubt, pair: pair, revision: m.attempts}, nil
 }
 
 func (m *Memory) held(pair Key) (Attempt, bool) {
@@ -110,16 +115,22 @@ func withForward(forwards []Forward, added ...Forward) []Forward {
 	return forwards[max(0, len(forwards)-forwardsKept):]
 }
 
-// Clear drops the attempt's pair unless it has since been recorded delivered or another attempt
-// has taken the pair over (the record holds another attempt number), which a take-over past the
-// takeover age leaves, as KV's Clear is fenced by the revision its attempt wrote.
+// Clear drops the attempt's pair, or leaves it to the next Attempt at once when the attempt took forwards over in doubt, unless
+// it has since been recorded delivered or another attempt has taken the pair over (the record holds another attempt number),
+// which a take-over past the takeover age leaves, as KV's Clear is fenced by the revision its attempt wrote.
 func (m *Memory) Clear(attempt Attempt) error {
 	if attempt.Verdict != Proceed {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if record, ok := m.records[attempt.pair]; ok && !record.delivered && record.attempt == attempt.revision {
+	record, ok := m.records[attempt.pair]
+	switch {
+	case !ok || record.delivered || record.attempt != attempt.revision:
+	case len(attempt.InDoubt) > 0:
+		record.at, record.kept = m.now().Add(-m.takeoverAfter), false
+		m.records[attempt.pair] = record
+	default:
 		delete(m.records, attempt.pair)
 	}
 	return nil

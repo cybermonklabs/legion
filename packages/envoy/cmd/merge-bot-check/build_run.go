@@ -79,6 +79,7 @@ func buildRunCommand() subcommand {
 		fs.StringVar(&o.cacheSecond, "cache-second", "", "BEP of the second run from a fresh output base")
 		fs.StringVar(&o.cacheTarget, "cache-target", "", "the planted commit's fresh test target")
 	}
+	command.liveOnlyFlags = []string{"query-file", "query-run", "cache-first", "cache-second"}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if err := buildRunArguments(*o); err != nil {
 			return err
@@ -94,7 +95,32 @@ func buildRunCommand() subcommand {
 		}
 		return nil
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateBuildEvidenceReplay(o, fs, "run"); err != nil {
+			return err
+		}
+		if err := validateReplayArguments(fs,
+			replayArgument{"ref-prefix", validStagingPrefix(o.refPrefix), "name the build tester branch prefix, without refs/heads/, and end in /"},
+			replayArgument{"cache-target", strings.TrimSpace(o.cacheTarget) != "", "name the planted test target"},
+		); err != nil {
+			return err
+		}
+		return validateBuildManagerReplay(o, fs)
+	}
 	command.decodeReplay = decodeBuildReplay[buildRunRecord]
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*buildRunRecord)
+		selectors := map[string]*string{
+			"repo": &r.Repo, "run": &r.Run, "objects": &r.Objects, "ref-prefix": &r.RefPrefix,
+			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
+		}
+		if r.Cache != nil {
+			selectors["cache-target"] = &r.Cache.Target
+		} else if o.fromFile != "" && suppliedFlag(fs, "cache-target") {
+			return fmt.Errorf("--cache-target %q cannot be checked because the record has no cache pair", o.cacheTarget)
+		}
+		return prepareBuildReplay(o, fs, selectors)
+	}
 	return command
 }
 
@@ -105,13 +131,59 @@ func buildEvidenceFlags(fs *flag.FlagSet, o *options, runFlag string) {
 	fs.StringVar(&o.queryRun, "query-run", "", "the query Job's JSON record of commit, exit and rule count")
 }
 
+func validateBuildEvidenceReplay(o *options, fs *flag.FlagSet, runFlag string) error {
+	_, runErr := parseBuildRun(o.buildRun)
+	return validateReplayArguments(fs,
+		replayArgument{runFlag, runErr == nil, "be a staging UUIDv7 followed by / and a positive push number"},
+		replayArgument{"objects", validBuildObjects(o.objects), "be the gs:// prefix of the Jobs' objects"},
+	)
+}
+
 func buildRunArguments(o options) error {
 	if _, err := parseBuildRun(o.buildRun); err != nil {
 		return err
 	}
-	storage, err := url.Parse(o.objects)
-	if err != nil || storage.Scheme != "gs" || storage.Host == "" || storage.User != nil || storage.RawQuery != "" || storage.Fragment != "" || strings.ContainsAny(o.objects, "*?[]\\ \t\r\n") {
+	if !validBuildObjects(o.objects) {
 		return errors.New("--objects must be the gs:// prefix of the Jobs' objects")
+	}
+	return nil
+}
+
+func validBuildObjects(root string) bool {
+	storage, err := url.Parse(root)
+	return err == nil && storage.Scheme == "gs" && storage.Host != "" && storage.User == nil &&
+		storage.RawQuery == "" && storage.Fragment == "" && !strings.ContainsAny(root, "*?[]\\ \t\r\n")
+}
+
+func prepareBuildReplay(o options, fs *flag.FlagSet, selectors map[string]*string) error {
+	if o.fromFile == "" {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(selectors)) {
+		if !suppliedFlag(fs, name) {
+			continue
+		}
+		recorded, supplied := selectors[name], fs.Lookup(name).Value.String()
+		if name == "from" {
+			from, err := time.Parse(time.RFC3339, supplied)
+			if err == nil && from.UTC().Format(time.RFC3339Nano) == *recorded {
+				continue
+			}
+		}
+		var err error
+		switch {
+		case name == "objects" && *recorded == "":
+			return fmt.Errorf("--objects %q cannot be checked because the record names no objects source", supplied)
+		case name == "objects" && objectRoot(supplied) == objectRoot(*recorded):
+			continue
+		case name == "repo" && *recorded != "":
+			err = replayRepo(*recorded, o)
+		default:
+			*recorded, err = replaySelector(*recorded, supplied, "--"+name)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -354,6 +426,7 @@ type landedCommit struct {
 type buildRunRecord struct {
 	Repo      string            `json:"repo"`
 	Run       string            `json:"run"`
+	Objects   string            `json:"objects,omitempty"`
 	Principal string            `json:"principal"`
 	RefPrefix string            `json:"ref_prefix"`
 	Cluster   string            `json:"cluster,omitempty"`
@@ -456,8 +529,12 @@ func readBuildEvidence(ctx context.Context, cmd commandRunner, o options, since 
 	return nil
 }
 
+func objectRoot(root string) string {
+	return strings.TrimSuffix(root, "/")
+}
+
 func objectURL(root, job string, object buildObject) string {
-	return strings.TrimSuffix(root, "/") + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
+	return objectRoot(root) + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
 }
 
 // jobObjects checks a Job's journal run key and object list, and gives a fetch of one of its
@@ -725,6 +802,7 @@ func readBEPFile(name string) (*bepRead, error) {
 func collectBuildRun(ctx context.Context, c *apiClient, o options, r *buildRunRecord) error {
 	cmd := o.runner()
 	r.Repo, r.Run, r.Principal, r.RefPrefix = o.repo, o.buildRun, o.principal, o.refPrefix
+	r.Objects = o.objects
 	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
 	id, err := parseBuildRun(o.buildRun)
 	if err != nil {

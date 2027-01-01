@@ -99,16 +99,6 @@ export function Page() {
           </Button>
         </div>
       </Section>
-      <Section heading="Compact">
-        <div className={CONTROL_ROW} data-row="compact">
-          <Button onClick={press} size="compact" variant="primary">
-            Approve v3
-          </Button>
-          <Button onClick={press} size="compact">
-            Request changes
-          </Button>
-        </div>
-      </Section>
       <Section heading="Held">
         <div className="flex flex-col gap-4">
           <div className={CONTROL_ROW} data-row="held">
@@ -153,28 +143,20 @@ export function Page() {
           </Button>
         </div>
       </Section>
-      <Section heading="Small buttons">
+      <Section heading="Short buttons">
         <div className={CONTROL_ROW} data-row="small">
-          <Button onClick={press} variant="secondary-compact">
-            +3
-          </Button>
-          <Button onClick={press} variant="secondary-compact">
-            Undo the send
-          </Button>
-          <Button onClick={press} pending variant="secondary-compact">
+          <Button onClick={press}>+3</Button>
+          <Button onClick={press}>Undo the send</Button>
+          <Button onClick={press} pending>
             Unfollowing
           </Button>
         </div>
       </Section>
-      <Section heading="Small buttons beside their neighbours">
+      <Section heading="Buttons beside their neighbours">
         <div className="flex flex-col gap-8" data-row="small-neighbours">
           <div className={`w-28 ${CONTROL_WRAP}`} data-case="wrapped">
-            <Button onClick={press} variant="secondary-compact">
-              Retry
-            </Button>
-            <Button onClick={press} variant="secondary-compact">
-              Throw away
-            </Button>
+            <Button onClick={press}>Retry</Button>
+            <Button onClick={press}>Throw away</Button>
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`} data-case="under-a-scroll-box">
             <div
@@ -186,9 +168,7 @@ export function Page() {
               <p>{LONG_ANSWER}</p>
             </div>
             <div className={CONTROL_ROW}>
-              <Button onClick={press} variant="secondary-compact">
-                Stop
-              </Button>
+              <Button onClick={press}>Stop</Button>
             </div>
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>

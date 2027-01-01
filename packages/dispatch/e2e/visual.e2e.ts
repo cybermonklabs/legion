@@ -107,7 +107,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       if (touchViewport === null) {
         if (route.name === "done") {
           const times = await page
-            .locator("[data-ask-record] [data-ask-answer-result] + time")
+            .locator("[data-ask-record] [data-ask-result] time")
             .evaluateAll((nodes) =>
               nodes.map((node) => ({
                 width: Math.round(

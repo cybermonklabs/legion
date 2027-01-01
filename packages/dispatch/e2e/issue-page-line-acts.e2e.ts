@@ -47,7 +47,7 @@ import {
 } from "./issue-page-g";
 import { asPlanner } from "./issue-page-h";
 import { focusBranchControl } from "./issue-page-j";
-import { composer, composerField } from "./issue-page-l";
+import { composer, composerField, composerKind } from "./issue-page-l";
 import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
@@ -807,17 +807,56 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
     await stop.click();
     const held = composer(page).getByRole("button", { exact: true, name: "Stopping…" });
     await expect(held).toHaveAttribute("aria-disabled", "true");
-    const quiet = await held.evaluate((button) => {
+    const ink = await held.evaluate((button) => {
       const words = document.createElement("i");
-      words.style.color = "var(--color-page-quiet)";
+      words.style.color = "var(--color-page-ink)";
       button.after(words);
       const { color } = getComputedStyle(words);
       words.remove();
       return color;
     });
-    await expect(held).toHaveCSS("color", quiet);
-    await expect(held).toHaveCSS("opacity", "1");
+    await expect(held).toHaveCSS("color", ink);
+    await expect(held).toHaveCSS("opacity", "0.6");
     answer.resolve();
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, and a refused comment measured at nine widths.
+test("on a touch screen the chips of the box keep their press areas off a refused comment's Retry", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    await page.route(`**/api/v1/issues/${key}/comments`, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({
+            json: { code: "INVALID", error: "The server gives a long reason. ".repeat(7).trim() },
+            status: 400,
+          })
+        : route.fallback()
+    );
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await composerField(page).fill("A comment Dispatch refuses.");
+    await composerField(page).press("Enter");
+    const retry = composer(page).getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeVisible();
+    let under = 0;
+    for (let width = 1260; width >= 780; width -= 60) {
+      await page.setViewportSize({ height: 900, width });
+      const at = await retry.boundingBox();
+      for (const kind of ["comment", "ask"] as const) {
+        const chip = composerKind(page, kind);
+        const face = await chip.boundingBox();
+        if (at === null || face === null) throw new Error(`nothing drawn at ${width} px`);
+        if (at.x < face.x + face.width && face.x < at.x + at.width) under += 1;
+        expect(
+          await pressFaults(chip, '[data-issue-composer] [role="alert"] button'),
+          `the ${kind} chip at ${width} px`
+        ).toEqual([]);
+      }
+    }
+    expect(under, "Retry stood under a chip at no width").toBeGreaterThan(0);
   });
 });
 

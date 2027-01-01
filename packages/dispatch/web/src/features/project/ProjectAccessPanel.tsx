@@ -367,7 +367,6 @@ export function ProjectAccessPanel({
                       submit({ kind: "remove-person", email });
                     }}
                     pending={busy}
-                    variant="secondary-compact"
                   >
                     Remove
                   </Button>

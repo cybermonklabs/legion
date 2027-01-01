@@ -51,7 +51,6 @@ export function KeptWriteNotice({
             armHeldClick(event);
             onDiscard();
           }}
-          variant="secondary-compact"
         >
           {DISCARD_LABEL}
         </Button>

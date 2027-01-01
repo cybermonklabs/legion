@@ -5,7 +5,7 @@ import { pageChrome } from "./page-structure";
 
 export type PageButtonProps = Omit<
   Extract<ButtonProps, { readonly children: string }>,
-  "icon" | "size" | "variant"
+  "icon" | "variant"
 > & { readonly wrap?: boolean } & (
     | { readonly variant?: "primary" | "secondary" | "ghost" }
     | { readonly variant: "link" }

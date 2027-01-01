@@ -100,7 +100,7 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
         {text}
       </span>
       <span className={`block ${pressClearanceAbove}`}>
-        <Button onClick={() => copy(text)} variant="secondary-compact">
+        <Button onClick={() => copy(text)} wrap>
           {status === "copied"
             ? "Copied"
             : status === "idle"
@@ -245,17 +245,11 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {retryLabel !== undefined && retryCanHelp(row.refusal) ? (
-            <Button
-              onClick={() => press.press("retry", () => writes.retry(row.id))}
-              variant="secondary-compact"
-            >
+            <Button onClick={() => press.press("retry", () => writes.retry(row.id))}>
               {retryLabel}
             </Button>
           ) : null}
-          <Button
-            onClick={() => press.cancel(() => discardWrite(writes, row))}
-            variant="secondary-compact"
-          >
+          <Button onClick={() => press.cancel(() => discardWrite(writes, row))}>
             {DISCARD_LABEL}
           </Button>
         </>
@@ -267,10 +261,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
             {row.label} — Waiting for a sign-out in another tab
           </span>
           {waitingToSend(row) ? (
-            <Button
-              onClick={() => press.cancel(() => discardWrite(writes, row))}
-              variant="secondary-compact"
-            >
+            <Button onClick={() => press.cancel(() => discardWrite(writes, row))}>
               {DISCARD_LABEL}
             </Button>
           ) : null}
@@ -280,10 +271,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
           <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
             {row.label} — Waiting to send
           </span>
-          <Button
-            onClick={() => press.cancel(() => discardWrite(writes, row))}
-            variant="secondary-compact"
-          >
+          <Button onClick={() => press.cancel(() => discardWrite(writes, row))}>
             {DISCARD_LABEL}
           </Button>
         </>

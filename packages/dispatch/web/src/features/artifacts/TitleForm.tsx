@@ -141,7 +141,7 @@ export function TitleForm({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "max-w-full shrink-0"}`}
       ref={strip}
     >
       {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : children}
