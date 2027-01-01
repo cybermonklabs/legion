@@ -198,20 +198,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 
 func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), graphPropagationClasses()
-	installPropagation(t, database, classes, graphRowSecurityTables...)
-	for _, name := range contentSQLTables() {
-		table := classes[name]
-		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
-			continue
-		}
-		stamp, err := classes.stampSQL(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		changeRow(t, database, stamp)
-	}
-	return database, classes
+	return openTestStore(t), RowSecurityClasses
 }
 
 func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {

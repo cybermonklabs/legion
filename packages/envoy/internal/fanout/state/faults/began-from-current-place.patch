@@ -1,12 +1,11 @@
-diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -117,7 +117,7 @@
+@@ -118,7 +118,7 @@
  	case previous.Began == nil:
  		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID}, true
  	default:
 -		place.Began = previous.Began
 +		place.Began = &native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}
  	}
- 	body, err := place.Encode()
- 	if err != nil {
+ 	w.keyAt = keyAt
+ 	w.body, err = place.Encode()

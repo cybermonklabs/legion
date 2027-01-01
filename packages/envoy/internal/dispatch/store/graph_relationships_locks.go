@@ -149,7 +149,7 @@ const graphSourceLockIdentity = `public.dispatch_lock_graph_inputs(
   uuid[], text[], text[], uuid[], text[], text[]
 )`
 
-const graphSourceLocks = "20270101114004_graph_source_locks"
+const graphSourceLocks = "20270101140004_graph_source_locks"
 
 // GraphSourceLockMigration renders the function that locks the sources of a batch of graph rows and references before the
 // first of them is written, and its grants.

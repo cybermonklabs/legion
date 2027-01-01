@@ -92,7 +92,7 @@ func itemClaimFills() []keyFill {
 		group by ` + ItemRepositorySQL("t.repo") + `, t.number
 		order by ` + ItemRepositorySQL("t.repo") + `, t.number
 	), named as materialized (
-		select public.lock_unfound_item_sources(array_agg(items.repo), array_agg(items.number::bigint)) from items
+		select public.lock_unfound_item_sources(array_agg(items.repo), array_agg(items.number::bigint), '{}', '{}') from items
 	), settled as materialized (
 		select public.fill_pull_request_item_claims(items.repo, items.number) from named cross join items
 	)

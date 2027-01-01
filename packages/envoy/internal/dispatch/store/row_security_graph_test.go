@@ -9,6 +9,9 @@ func TestGraphRowSecurityRendererActivatesOnlyItsOwnRelations(t *testing.T) {
 	t.Parallel()
 	classes := contentSQLRegistry()
 	activateGraphRowSecurity(classes)
+	for name := range droppedTables {
+		delete(classes, name)
+	}
 	for name, table := range classes {
 		switch table.Surface {
 		case "", "content":

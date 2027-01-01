@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	joinedFunctions   = "20270101114006_joined_row_security_functions"
-	joinedRowSecurity = "20270101114007_joined_row_security"
+	joinedFunctions   = "20270101140006_joined_row_security_functions"
+	joinedRowSecurity = "20270101140007_joined_row_security"
 )
 
 const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The content stages installed
