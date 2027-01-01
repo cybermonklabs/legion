@@ -114,7 +114,8 @@ func (s St) rest(still, who, off int) shortEnding {
 			}
 		}
 	}
-	return s.judge(still, who, know, row, ahead, renewed > rounds-24, made > rounds-16, s.Ll > 0 && lc > 0)
+	both := s.Ll > 0 && lc > 0 || bound.outlived && s.Expired != 0
+	return s.judge(still, who, know, row, ahead, renewed > rounds-24, made > rounds-16, both)
 }
 
 func (s *St) judge(still, who int, know Prog, row int8, ahead, renewed, made, both bool) shortEnding {

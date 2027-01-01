@@ -1,0 +1,14 @@
+# nats-lists-age-is-the-copys-own-time: a list is as old as the last write of its copy, so a try that fails puts its renewal off.
+# package: ./internal/catchup/lists/
+# must fail: TestAFailedTryLeavesTheListAsOldAsItWas
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -45,7 +45,7 @@
+ 		return false, nil
+ 	}
+ 	facts := mailrules.RenewalFacts{
+-		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: held.Newest.LoggedAt, Present: seen.Present,
++		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: at.Value.StoredAt.UnixMilli(), Present: seen.Present,
+ 		WholeWanted: forms.Mark(held.WholeWanted, held.LogID),
+ 	}
+ 	if !seen.Last.IsZero() {
