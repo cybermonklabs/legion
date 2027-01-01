@@ -1,0 +1,234 @@
+package steps
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// step is a step of a made-up list. Inputs are names of files, and Out the name of the one that it makes.
+type step struct {
+	kind, label, out string
+	inputs, args     []string
+	contents, key    string
+}
+
+const (
+	test   = "//app/bus:bus_test"
+	inner  = "//app/bus:bus_test_inner"
+	binary = "bazel-out/bin/app/bus/bus_test_inner_/bus_test_inner"
+)
+
+// target is a test with a wrapper, a tool of its own, a check of the code and one file that the test reads.
+func target() []step {
+	return []step{
+		{kind: "GoCompilePkg", label: "//app/clock:clock", out: "bazel-out/bin/app/clock/clock.a", inputs: []string{"app/clock/clock.go", "external/go_sdk/bin/go"}, args: []string{"compilepkg", "-tags", "x", "-src", "app/clock/clock.go", "-p", "app/clock"}},
+		{kind: "GoCompilePkg", label: "@@+_repo_rules3+lib//:lib", out: "bazel-out/bin/external/+_repo_rules3+lib/lib.a", inputs: []string{"external/+_repo_rules3+lib/lib.go", "external/go_sdk/bin/go"}, args: []string{"compilepkg", "-src", "external/+_repo_rules3+lib/lib.go"}},
+		{kind: "GoTestGenTest", label: inner, out: "bazel-out/bin/app/bus/testmain.go", inputs: []string{"app/bus/bus_test.go"}, args: []string{"gentestmain", "-src", "app/bus/bus_test.go"}},
+		{kind: "GoCompilePkg", label: inner, out: "bazel-out/bin/app/bus/bus_test_inner.a", inputs: []string{"app/bus/bus_test.go", "bazel-out/bin/app/bus/testmain.go", "bazel-out/bin/app/clock/clock.a", "external/go_sdk/bin/go"}, args: []string{"compilepkg", "-tags", "x", "-src", "app/bus/bus_test.go", "-arc", "app/clock=app/clock=clock.a"}},
+		{kind: "GoLink", label: inner, out: binary, inputs: []string{"bazel-out/bin/app/bus/bus_test_inner.a", "bazel-out/bin/app/clock/clock.a", "bazel-out/bin/external/+_repo_rules3+lib/lib.a", "external/go_sdk/bin/go"}, args: []string{"link", "-arc", "app/clock=app/clock=clock.a", "--", "-extld", "cc"}},
+		{kind: "GoCompilePkg", label: "//tools/names:names", out: "bazel-out/bin/tools/names/names.a", inputs: []string{"tools/names/names.go", "external/go_sdk/bin/go"}, args: []string{"compilepkg", "-src", "tools/names/names.go"}},
+		{kind: "GoLink", label: "//tools/names:names", out: "bazel-out/bin/tools/names/names", inputs: []string{"bazel-out/bin/tools/names/names.a", "external/go_sdk/bin/go"}, args: []string{"link"}},
+		{kind: "FileWrite", label: "//app/bus:bus_test_service", out: "bazel-out/bin/app/bus/specs.json", key: "k1"},
+		{kind: "SourceSymlinkManifest", label: test, out: "bazel-out/bin/app/bus/bus_test.manifest", contents: "_main/app/bus/testdata/words.txt ROOT/app/bus/testdata/words.txt\n_main/bazel/wrapper.sh ROOT/bazel/wrapper.sh\n"},
+		{kind: "Middleman", label: test, out: "bazel-out/middlemen/bus_test", inputs: []string{binary, "bazel-out/bin/tools/names/names", "bazel-out/bin/app/bus/specs.json", "bazel-out/bin/app/bus/bus_test.manifest", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "external/+_repo_rules3+lib/server"}},
+		{kind: "RunNogo", label: inner, out: "bazel-out/bin/app/bus/nogo", inputs: []string{"app/bus/bus_test.go", "bazel/nogo.json"}, args: []string{"nogo"}},
+		{kind: "TestRunner", label: test, out: "bazel-out/testlogs/app/bus/test.log", inputs: []string{"bazel-out/middlemen/bus_test", "external/bazel_tools/setup.sh"}, args: []string{"setup.sh", "app/bus/bus_test", "300", "--shard", "0", "4", "inner", "-test.skip", "^TestA$"}},
+	}
+}
+
+var given = []string{"app/clock/clock.go", "app/bus/bus_test.go", "app/bus/testdata/words.txt", "bazel/wrapper.sh", "bazel/nogo.json", "tools/names/names.go", "external/go_sdk/bin/go", "external/+_repo_rules3+lib/lib.go",
+	"external/+_repo_rules3+lib/server", "external/bazel_tools/setup.sh"}
+
+// ask writes the list as Bazel does, and the files, and reads it.
+func ask(t *testing.T, steps []step, edit map[string]string) *Answer {
+	t.Helper()
+	tree := Tree{Root: filepath.Join(t.TempDir(), "root"), Base: filepath.Join(t.TempDir(), "base"), Module: "app"}
+	files := map[string]string{}
+	for _, name := range given {
+		files[name] = "as it was: " + name
+	}
+	for name, text := range edit {
+		files[name] = text
+	}
+	for name, text := range files {
+		at := filepath.Join(tree.Root, name)
+		if outside(name) {
+			at = filepath.Join(tree.Base, name)
+		}
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type m = map[string]any
+	var artifacts, sets, targets, fragments, actions []m
+	parts, arts, labels := map[string]int{}, map[string]int{}, map[string]int{}
+	var part func(name string) int
+	part = func(name string) int {
+		if id, ok := parts[name]; ok {
+			return id
+		}
+		f := m{"label": filepath.Base(name)}
+		if dir := filepath.Dir(name); dir != "." {
+			f["parentId"] = part(dir)
+		}
+		id := len(parts) + 1
+		parts[name], f["id"] = id, id
+		fragments = append(fragments, f)
+		return id
+	}
+	artifact := func(name string) int {
+		if arts[name] == 0 {
+			arts[name] = len(arts) + 1
+			artifacts = append(artifacts, m{"id": arts[name], "pathFragmentId": part(name)})
+		}
+		return arts[name]
+	}
+	for _, s := range steps {
+		if labels[s.label] == 0 {
+			labels[s.label] = len(labels) + 1
+			targets = append(targets, m{"id": labels[s.label], "label": s.label})
+		}
+		var direct []int
+		for _, name := range s.inputs {
+			direct = append(direct, artifact(name))
+		}
+		id := len(sets) + 1
+		// The files are one set below another one.
+		sets = append(sets, m{"id": id, "directArtifactIds": direct}, m{"id": id + 1, "transitiveDepSetIds": []int{id}})
+		a := m{"targetId": labels[s.label], "actionKey": s.key, "mnemonic": s.kind, "configurationId": len(actions), "inputDepSetIds": []int{id + 1}, "outputIds": []int{artifact(s.out)}, "primaryOutputId": artifact(s.out),
+			"environmentVariables": []m{{"key": "GOOS", "value": "linux"}}}
+		if s.args != nil {
+			a["arguments"] = s.args
+		}
+		if s.contents != "" {
+			a["fileContents"] = strings.ReplaceAll(s.contents, "ROOT", tree.Root)
+		}
+		actions = append(actions, a)
+	}
+	text, err := json.Marshal(m{"artifacts": artifacts, "depSetOfFiles": sets, "targets": targets, "pathFragments": fragments, "actions": actions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Read(strings.NewReader(string(text)), test, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
+	was := ask(t, target(), nil)
+	if want := []string{"app/bus/testdata/words.txt"}; !slices.Equal(was.Files, want) || was.Code != 4 {
+		t.Errorf("only the tests read %q and %d steps make their program, want %q and 4", was.Files, was.Code, want)
+	}
+	find := func(steps []step, kind, label string) *step {
+		i := slices.IndexFunc(steps, func(s step) bool { return s.kind == kind && s.label == label })
+		return &steps[i]
+	}
+	for _, c := range []struct {
+		name        string
+		files       map[string]string
+		edit        func(steps []step) []step
+		steps, data bool
+	}{
+		{name: "nothing"},
+		{name: "the source of the test", files: map[string]string{"app/bus/bus_test.go": "new"}},
+		{name: "a new file of a package that the test imports", files: map[string]string{"app/clock/more.go": "new"}, edit: func(all []step) []step {
+			s := find(all, "GoCompilePkg", "//app/clock:clock")
+			s.inputs, s.args = append(s.inputs, "app/clock/more.go"), append(s.args, "-src", "app/clock/more.go")
+			return all
+		}},
+		{name: "a new package", files: map[string]string{"app/new/new.go": "new"}, edit: func(all []step) []step {
+			s := find(all, "GoCompilePkg", inner)
+			s.inputs, s.args = append(s.inputs, "bazel-out/bin/app/new/new.a"), append(s.args, "-arc", "app/new=app/new=new.a")
+			return append(all, step{kind: "GoCompilePkg", label: "//app/new:new", out: "bazel-out/bin/app/new/new.a", inputs: []string{"app/new/new.go", "external/go_sdk/bin/go"}, args: []string{"compilepkg", "-tags", "x", "-src", "app/new/new.go", "-p", "app/new"}})
+		}},
+		{name: "what only checks the code", files: map[string]string{"bazel/nogo.json": "new"}},
+		{name: "which tests the target runs", edit: func(all []step) []step {
+			s := find(all, "TestRunner", test)
+			s.args = []string{"setup.sh", "app/bus/bus_test", "300", "--shard", "1", "5", "inner", "-test.skip", "^TestB$"}
+			return all
+		}},
+		{name: "another number for the rules from outside", files: map[string]string{"external/+_repo_rules4+lib/lib.go": "as it was: external/+_repo_rules3+lib/lib.go", "external/+_repo_rules4+lib/server": "as it was: external/+_repo_rules3+lib/server"}, edit: func(all []step) []step {
+			for i := range all {
+				all[i].label, all[i].out = strings.ReplaceAll(all[i].label, "rules3", "rules4"), strings.ReplaceAll(all[i].out, "rules3", "rules4")
+				for _, list := range [][]string{all[i].inputs, all[i].args} {
+					for j := range list {
+						list[j] = strings.ReplaceAll(list[j], "rules3", "rules4")
+					}
+				}
+			}
+			return all
+		}},
+		{name: "a file that the test reads", files: map[string]string{"app/bus/testdata/words.txt": "new"}, data: true},
+		{name: "one more file for the test", files: map[string]string{"app/bus/testdata/more.txt": "new"}, data: true, edit: func(all []step) []step {
+			s := find(all, "Middleman", test)
+			s.inputs = append(s.inputs, "app/bus/testdata/more.txt")
+			find(all, "SourceSymlinkManifest", test).contents += "_main/app/bus/testdata/more.txt ROOT/app/bus/testdata/more.txt\n"
+			return all
+		}},
+		{name: "how the code is compiled", steps: true, edit: func(all []step) []step {
+			find(all, "GoCompilePkg", "//app/clock:clock").args[2] = "y"
+			return all
+		}},
+		{name: "how the program is linked", steps: true, edit: func(all []step) []step {
+			s := find(all, "GoLink", inner)
+			s.args[len(s.args)-1] = "other-cc"
+			return all
+		}},
+		{name: "the compiler", files: map[string]string{"external/go_sdk/bin/go": "new"}, steps: true},
+		{name: "code from outside", files: map[string]string{"external/+_repo_rules3+lib/lib.go": "new"}, steps: true},
+		{name: "the script that starts the test", files: map[string]string{"bazel/wrapper.sh": "new"}, steps: true},
+		{name: "the code of a program beside the test", files: map[string]string{"tools/names/names.go": "new"}, steps: true},
+		{name: "a step of which Bazel shows only its key", steps: true, edit: func(all []step) []step {
+			find(all, "FileWrite", "//app/bus:bus_test_service").key = "k2"
+			return all
+		}},
+		{name: "a file of the test that another step reads too", files: map[string]string{"app/bus/testdata/words.txt": "new"}, steps: true, data: true, edit: func(all []step) []step {
+			s := find(all, "GoLink", "//tools/names:names")
+			s.inputs = append(s.inputs, "app/bus/testdata/words.txt")
+			return all
+		}},
+		{name: "how long the test may take", steps: true, edit: func(all []step) []step {
+			find(all, "TestRunner", test).args[2] = "600"
+			return all
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			all := target()
+			if c.edit != nil {
+				all = c.edit(all)
+			}
+			now := ask(t, all, c.files)
+			if steps, data := now.Steps != was.Steps, now.Data != was.Data; steps != c.steps || data != c.data {
+				t.Errorf("the steps differ: %t, want %t; the files of the tests differ: %t, want %t", steps, c.steps, data, c.data)
+				for _, line := range now.Lines {
+					if !slices.Contains(was.Lines, line) {
+						t.Log("new: " + line)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAListThatSaysTooLittleIsNoAnswer(t *testing.T) {
+	for name, text := range map[string]string{
+		"no step":       `{}`,
+		"no such test":  `{"targets": [{"id": 1, "label": "//app/bus:other"}], "actions": [{"targetId": 1, "mnemonic": "TestRunner"}]}`,
+		"no program":    `{"targets": [{"id": 1, "label": "//app/bus:bus_test"}], "actions": [{"targetId": 1, "mnemonic": "TestRunner"}]}`,
+		"a broken path": `{"artifacts": [{"id": 1, "pathFragmentId": 7}]}`,
+		"no list":       `bazel said something else`,
+	} {
+		if a, err := Read(strings.NewReader(text), test, Tree{}); err == nil {
+			t.Errorf("%s: it gives %v", name, a)
+		}
+	}
+}

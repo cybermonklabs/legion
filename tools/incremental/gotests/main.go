@@ -11,9 +11,11 @@
 // the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
 //
 // What nobody here hears is what go test doesn't hear either: what code reads before the first test, what a server answers, and a
-// variable that code asks for by other ways than os.Getenv. A process in which code ran that can start another program runs each time,
-// because nobody hears what that one uses. With -programs it is kept while all of the test program's code is as it was, which is all
-// that go test asks for. The result is that of the tests and not that of go vet, which go test runs first.
+// variable that code asks for by other ways than os.Getenv. A process in which code ran that can start another program is kept only while
+// the built test program is the same file, which is all that go test asks for, because nobody hears what that other program uses. The result
+// is that of the tests and not that of go vet, which go test runs first.
+//
+// Where a package has a target of Bazel (-bazel), its processes rest also on how Bazel builds and starts that one (package steps).
 package main
 
 import (
@@ -77,6 +79,8 @@ type plugin struct {
 	byUse bool
 	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
 	makers map[string]maker
+	// targets are the targets of Bazel, by package (bazel.go).
+	targets map[string]target
 	// skip matches the tests that nobody runs, as the flag of go test does.
 	skip *regexp.Regexp
 	// where are the variables that only say where a server is.
@@ -131,7 +135,7 @@ func main() {
 func run() error {
 	processors := runtime.GOMAXPROCS(0)
 	p := &plugin{
-		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{},
+		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{}, targets: map[string]target{},
 		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){},
 		gaps: map[string]map[string]gap{}, ended: map[string]bool{},
 	}
@@ -152,6 +156,8 @@ func run() error {
 		p.makers[of] = maker{test, ran}
 		return nil
 	})
+	flag.Func("bazel", "<package>=<label>: the target of Bazel whose result the tests of a package stand for, so that they run again too where Bazel builds or starts it in another way", p.targetFlag)
+	bazelFlags := flag.String("bazel-flags", "", "the flags with which Bazel tests these targets, such as --config=ci")
 	flag.Func("skip", "a regular expression for the tests that do not run, as with go test", func(text string) (err error) {
 		p.skip, err = regexp.Compile(text)
 		return err
@@ -198,6 +204,7 @@ func run() error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	p.commit = sync.OnceValue(func() string { return commitOf(ctx, p.root) })
+	p.askBazel(ctx, strings.Fields(*bazelFlags))
 	if *only {
 		units, err := p.list(ctx)
 		for _, u := range units {
@@ -262,6 +269,8 @@ const (
 	kindMembers = "members"
 	kindLimits  = "limits"
 	kindStandIn = "stands in"
+	kindSteps   = "bazel steps"
+	kindData    = "bazel data"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -297,6 +306,8 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			}
 		case q.kind == "own" && q.of == kindLimits:
 			answers[i] = p.limits()
+		case q.kind == "own" && (q.of == kindSteps || q.of == kindData):
+			answers[i] = p.bazelSays(q.of, q.name)
 		}
 	}
 	return answers, nil

@@ -109,17 +109,30 @@ import "errors"
 
 var ErrOne = errors.New("one")
 var ErrTwo = errors.New("two")
+var errUnused = errors.New("unused")
 
 func One() error { return ErrOne }
 
+func Spare() string { return ErrTwo.Error() }
+
 func Never() string { return "never" }
 `,
+	// No test runs low.Spare, and it is in the program all the same.
 	"m.go": `package m
 
-import "example.com/m/low"
+import (
+	"os"
+
+	"example.com/m/low"
+)
 
 func One() string { return low.One().Error() }
-func Two() string { return "two" }
+func Two() string {
+	if len(os.Args) > 99 {
+		return low.Spare()
+	}
+	return "two"
+}
 `,
 	"m_test.go": `package m
 
@@ -172,6 +185,7 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 		{"a function", "m.go", `return "two"`, `return "deux"`, []string{made, "m TestTwo", "m TestStarts"}},
 		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
 		{"a start-up variable", "low/low.go", `New("two")`, `New("2")`, all},
+		{"a start-up variable that the linker leaves out", "low/low.go", `New("unused")`, `New("not used")`, []string{made}},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
 		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, failed([]string{made})},

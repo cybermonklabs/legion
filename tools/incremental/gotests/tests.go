@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
+	"github.com/sjawhar/legion/tools/incremental/gotests/steps"
 )
 
 // binary is a built test program, whose functions say that they ran. Doubt says why it may be another one than the analysis read.
@@ -203,6 +204,16 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		r.Complete = b.doubt
 		return nil
 	}
+	t, hasTarget := p.targets[w.of.Path]
+	var made *steps.Answer
+	if hasTarget {
+		var err error
+		if made, err = t.ask(); err != nil {
+			r.Complete = err.Error()
+			return nil
+		}
+		r.Asked = append(r.Asked, fact{own(kindSteps, t.label), made.Steps})
+	}
 	text, err := os.ReadFile(log)
 	if err != nil {
 		r.Complete = err.Error()
@@ -218,6 +229,10 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 	says := "the program " + b.content
 	if err != nil {
 		r.Used = &used{Keys: keysOf(map[int][]uint64{keyFile: {0}})}
+		if hasTarget {
+			// Another program can have read each file that Bazel lays beside the test.
+			r.Asked = append(r.Asked, fact{own(kindData, t.label), made.Data})
+		}
 		fmt.Fprintf(os.Stderr, "gotests: %s is kept only while its program is the same file: %v\n", r.Unit, err)
 	} else {
 		says = saysOf(record)
