@@ -26,11 +26,13 @@ import (
 func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartConfig(t, "max_payload: 8192\n", []string{"-js"}, true)
-	reader := setupPublishTestClientOn(t, uri)
+	provisionOriginSizeNoticeStream(t, uri)
+	reader := setupPublishTestClientOn(t, uri, originSizeGateOnOptions()...)
 	harness := newListenerDeliveryHarnessOn(t, reader)
 	writer := keyedReaderWriter(t, uri)
 	cfg := harness.config
 	cfg.keepPublish = writer.PublishStoredAckKeptFor
+	enableOriginSizeNoticeAdmission(t, &cfg, writer)
 	ctx := testwait.Context(t)
 	const role, previous, successor = "metadata-size-role", "ses_metadata_previous", "ses_metadata_successor"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: "ses_metadata_sender", Text: "small"}, contracts.RoleTopicPrefix+role, "publish.metadata-size")
@@ -86,6 +88,13 @@ func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *te
 	stored := records[0]
 	reportFailure := errors.New("report transport unavailable")
 	cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return reportFailure }
+	automatic := cfg.publishAutomaticEnvelope
+	cfg.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		if notice.Source == "envoy" && notice.SourceEventID == forward.EventID {
+			return bus.StoredAck{}, reportFailure
+		}
+		return automatic(ctx, session, subject, notice, msgID, keep)
+	}
 	_, err = runTakeoverPass(ctx, cfg, stored)
 	if !errors.Is(err, reportFailure) {
 		t.Fatalf("a failed report did not hold the pass: %v", err)
@@ -96,6 +105,7 @@ func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *te
 	}
 	callerKeyCount(t, reader, contracts.LegacyAgentSubject(item.SourceSession), 0)
 	cfg.publishDeadLetter = writer.PublishOwnNotice
+	cfg.publishAutomatic = nil
 	result, err := runTakeoverPass(ctx, cfg, records[0])
 	if err != nil || result.record.Record.Next <= nextAck.Sequence {
 		t.Fatalf("the actual pass did not continue through the fitting frame: %+v, %v", result.record.Record, err)

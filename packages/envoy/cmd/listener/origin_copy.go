@@ -146,6 +146,10 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 		refusal := err
 		if refusal == nil {
 			refusal = publishOriginSizeNotice(ctx, cfg, path, letter, key)
+			var unsent originNoticeUnsent
+			if errors.As(refusal, &unsent) && !forwardRefused(unsent.err) {
+				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), unsent.err)
+			}
 		}
 		if refusal != nil {
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()), slog.String("dead_letter_message_id", key))
@@ -196,11 +200,24 @@ func publishOriginSizeNotice(ctx context.Context, cfg listenerDeliveryHandlerCon
 		return err
 	}
 	cfg.publishDeadLetter = func(ctx context.Context, subject string, notice contracts.Envelope, messageID string) error {
+		if cfg.publishAutomatic != nil {
+			_, err := cfg.publishAutomatic(ctx, path.session, subject, notice, messageID, bus.Keep{})
+			return err
+		}
 		_, err := cfg.client.PublishAutomaticEnvelopeWithin(ctx, path.session, subject, notice, messageID, bus.Keep{}, roleForwardBound())
 		return err
 	}
-	return path.publish(ctx, cfg, letter, key)
+	if err := path.publish(ctx, cfg, letter, key); err != nil {
+		return originNoticeUnsent{err: err}
+	}
+	return nil
 }
+
+type originNoticeUnsent struct{ err error }
+
+func (e originNoticeUnsent) Error() string { return e.err.Error() }
+
+func (e originNoticeUnsent) Unwrap() error { return e.err }
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	why := outgrownCopyNoticeExplanation

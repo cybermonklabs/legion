@@ -528,6 +528,7 @@ type roleKeepGuards struct {
 	guards    sync.Map
 	started   sync.Map
 	unread    sync.Map
+	woken     sync.Map
 	searched  sync.Map
 	handovers context.Context
 	cancel    context.CancelFunc
@@ -932,6 +933,29 @@ func startKeptRoleDrainWhereNoneRuns(cfg listenerDeliveryHandlerConfig, role str
 		release()
 	}
 	return started
+}
+
+func wakeKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
+	if cfg.roleKeepDrains == nil {
+		return
+	}
+	if _, pending := cfg.roleKeepDrains.woken.LoadOrStore(role, true); pending {
+		return
+	}
+	started := startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
+		defer cancel()
+		release, held := cfg.roleKeepDrains.hold(ctx, role)
+		cfg.roleKeepDrains.woken.Delete(role)
+		if !held {
+			return
+		}
+		_, err := drainKeptLanes(ctx, cfg, role, cfg.now, release)
+		endKeptRoleDrain(cfg, role, err)
+	})
+	if !started {
+		cfg.roleKeepDrains.woken.Delete(role)
+	}
 }
 
 func endKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err error) {

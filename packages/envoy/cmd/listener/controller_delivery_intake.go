@@ -328,6 +328,7 @@ func (m *sessionRelays) ordinaryControllerDeliveryFrame(
 			slog.String("role", claim.Key), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
 		return frameGivesBack()
 	}
+	wakeKeptRoleDrain(m.cfg, claim.Key)
 	return frameDrops("controller_delivery_epoch")
 }
 
