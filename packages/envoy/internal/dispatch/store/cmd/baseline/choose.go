@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
+	"path"
 	"slices"
 	"strings"
 
@@ -119,8 +119,11 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 			filesOfMain++
 		}
 	}
-	headers := map[string]*pgmigrate.Baseline{}
-	held, _, err := versionsAt(ctx, repo, main, headers)
+	history, err := historyOf(ctx, repo, main)
+	if err != nil {
+		return sourceChoice{}, err
+	}
+	held, _, err := history.versionsAt(ctx, main)
 	if err != nil {
 		return sourceChoice{}, err
 	}
@@ -146,7 +149,7 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 	commit := main
 	for _, change := range changes {
 		commits := strings.Fields(change)
-		heldThen, coveredThen, err := versionsAt(ctx, repo, commits[0], headers)
+		heldThen, coveredThen, err := history.versionsAt(ctx, commits[0])
 		if err != nil {
 			return sourceChoice{}, err
 		}
@@ -198,10 +201,27 @@ func ranAll(databases []ranBy, versions []int) bool {
 	return true
 }
 
-var baselineFile = regexp.MustCompile(`^\d+_baseline\.up\.sql$`)
+type setHistory struct {
+	repo      string
+	baselines []string
+	headers   map[string]*pgmigrate.Baseline
+}
 
-func versionsAt(ctx context.Context, repo, commit string, headers map[string]*pgmigrate.Baseline) (held, covered []int, err error) {
-	entries, err := gitLines(ctx, repo, "ls-tree", commit+":"+migrationsPath)
+func historyOf(ctx context.Context, repo, main string) (*setHistory, error) {
+	marker, _, _ := strings.Cut(pgmigrate.Baseline{}.Header(), "\n")
+	files, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--format=", "--name-only", "-S"+marker, main, "--", migrationsPath)
+	if err != nil {
+		return nil, err
+	}
+	h := &setHistory{repo: repo, headers: map[string]*pgmigrate.Baseline{}}
+	for _, file := range files {
+		h.baselines = append(h.baselines, path.Base(file))
+	}
+	return h, nil
+}
+
+func (h *setHistory) versionsAt(ctx context.Context, commit string) (held, covered []int, err error) {
+	entries, err := gitLines(ctx, h.repo, "ls-tree", commit+":"+migrationsPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -216,8 +236,8 @@ func versionsAt(ctx context.Context, repo, commit string, headers map[string]*pg
 			return nil, nil, fmt.Errorf("%s at %s has no version", name, commit)
 		}
 		var header *pgmigrate.Baseline
-		if baselineFile.MatchString(name) {
-			if header, err = headerOf(ctx, repo, object[strings.LastIndex(object, " ")+1:], name, headers); err != nil {
+		if slices.Contains(h.baselines, name) {
+			if header, err = h.header(ctx, object[strings.LastIndex(object, " ")+1:], name); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -231,16 +251,16 @@ func versionsAt(ctx context.Context, repo, commit string, headers map[string]*pg
 	return held, covered, nil
 }
 
-func headerOf(ctx context.Context, repo, blob, name string, headers map[string]*pgmigrate.Baseline) (*pgmigrate.Baseline, error) {
-	if header, read := headers[blob]; read {
+func (h *setHistory) header(ctx context.Context, blob, name string) (*pgmigrate.Baseline, error) {
+	if header, read := h.headers[blob]; read {
 		return header, nil
 	}
-	text, err := gitText(ctx, repo, "cat-file", "blob", blob)
+	text, err := gitText(ctx, h.repo, "cat-file", "blob", blob)
 	if err != nil {
 		return nil, err
 	}
 	header, err := pgmigrate.ReadBaseline(name, text)
-	headers[blob] = header
+	h.headers[blob] = header
 	return header, err
 }
 

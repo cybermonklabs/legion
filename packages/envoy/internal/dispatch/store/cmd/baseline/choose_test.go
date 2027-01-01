@@ -135,19 +135,28 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 			t.Errorf("where a database did not run %s, the answer is %v; want %q, and not %q", row.name, err, row.says, row.not)
 		}
 	}
-	const named = "0006_baseline.up.sql"
+	const named, squash = "0006_baseline.up.sql", "0004_squash.up.sql"
 	namedLikeOne := third.with(crafted{named: "select 6;\n"})
+	otherName := first.with(crafted{squash: second[baseline]})
 	alike := newScratchRepo(t)
 	alike.commit(second)
 	withoutIt := alike.commit(third)
 	withIt := alike.commit(namedLikeOne)
+	alike.commit(otherName)
+	withC := alike.commit(otherName.with(crafted{c: third[c]}))
 	for _, row := range []struct {
+		name, main string
+		set        crafted
 		ran        []string
 		commit     string
 		cut, files int
-	}{{[]string{a, b, c, named}, withIt, 6, 4}, {[]string{a, b, c}, withoutIt, 5, 3}} {
-		if chosen, err := chooseSource(context.Background(), alike.dir, withIt, namedLikeOne.load(t), []deployed{ranFiles(t, "production", namedLikeOne, row.ran...)}); err != nil || chosen.commit != row.commit || chosen.cut != row.cut || chosen.files != row.files {
-			t.Errorf("where an ordinary migration has the name of a baseline and production ran %q, the choice is %+v, %v; want commit %s, cut %d and %d files", row.ran, chosen, err, row.commit, row.cut, row.files)
+	}{
+		{"an ordinary migration has the name of a baseline", withIt, namedLikeOne, []string{a, b, c, named}, withIt, 6, 4},
+		{"no database ran an ordinary migration with the name of a baseline", withIt, namedLikeOne, []string{a, b, c}, withoutIt, 5, 3},
+		{"a baseline has the name of an ordinary migration", withC, otherName.with(crafted{c: third[c]}), []string{a, b, squash, c}, withC, 5, 3},
+	} {
+		if chosen, err := chooseSource(context.Background(), alike.dir, row.main, row.set.load(t), []deployed{ranFiles(t, "production", row.set, row.ran...)}); err != nil || chosen.commit != row.commit || chosen.cut != row.cut || chosen.files != row.files {
+			t.Errorf("where %s, the choice is %+v, %v; want commit %s, cut %d and %d files", row.name, chosen, err, row.commit, row.cut, row.files)
 		}
 	}
 	for _, row := range []struct {
