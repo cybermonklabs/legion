@@ -206,12 +206,16 @@ func TestACloseWhoseTransactionGetsNoConnectionCountsAsALaterRefusal(t *testing.
 		defer close(answered)
 		closing.ServeHTTP(response, waiting)
 	}()
+	moves := 0
 	release := testwait.Receive(t, "the connections that the close's transaction waits for", held)
 	testwait.Until(t, "the close to answer once its time to repeat has ended", func() (struct{}, bool) {
-		clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		_, moved := clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			end := now.Add(closeRepeats)
 			return end, slices.ContainsFunc(armed, end.Equal)
 		})
+		if moved {
+			moves++
+		}
 		select {
 		case <-answered:
 			return struct{}{}, true
@@ -220,6 +224,7 @@ func TestACloseWhoseTransactionGetsNoConnectionCountsAsALaterRefusal(t *testing.
 		}
 	})
 	release()
+	t.Logf("probe: the clock moved %d times", moves)
 	apitest.RequireTryAgain(t, "the close whose transaction got no connection", response.Result(), apicode.DatabaseBusy)
 	counted := accesslog.OverloadRefusalsMetric + `{method="POST",route="/api/v2/issues/{key}/close",code="5xx",error="DATABASE_BUSY",wait="later"} 1` + "\n"
 	if refusals := string(registry.Text(accesslog.OverloadRefusalsMetric)); !strings.Contains(refusals, counted) {
