@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   Advised,
-  Agent,
   ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
@@ -51,6 +50,7 @@ import type {
   FileRoundTripInput,
   GraphEdge,
   GraphEdgeKind,
+  GraphNode,
   GraphReferences,
   Handoff,
   HandoffSummary,
@@ -133,7 +133,9 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
+  type AgentStateRow,
   type AnswerAskStateInput,
   type ArchitectureSource,
   type ArtifactUploadV2,
@@ -141,6 +143,7 @@ import {
   type AskCreatedV2,
   type AskFollower,
   type AskWriteV2,
+  type CheckInReminderRecord,
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
@@ -151,6 +154,7 @@ import {
   type MergeBotStagingsV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
+  type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
@@ -159,8 +163,12 @@ import {
   type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
+  type RecordCheckInReminderInput,
+  type RecordedCheckInReminder,
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
+  type SessionCheckInsView,
+  type SessionCheckInView,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -171,6 +179,7 @@ import {
   type WorkflowWaitAcknowledgement,
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
+import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -280,6 +289,8 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
 };
 
 export type StatusChangeOfTree = StatusChangeInput &
@@ -296,6 +307,8 @@ export class DispatchServiceError extends Error {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -319,6 +332,8 @@ export class DispatchServiceError extends Error {
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
     this.queryKey = details.queryKey;
+    this.dueAt = details.dueAt;
+    this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -518,7 +533,11 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+function asErrorShape(value: unknown): DispatchServiceErrorShape & {
+  readonly key?: unknown;
+  readonly due_at?: unknown;
+  readonly now?: unknown;
+} {
   return typeof value === "object" && value !== null ? value : {};
 }
 
@@ -570,6 +589,15 @@ export class DispatchNoRouteError extends DispatchServiceError {
 
 export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
+export function queryKeyUnknown(error: unknown, key: string): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.status === 400 &&
+    error.code === "QUERY_KEY_UNKNOWN" &&
+    error.queryKey === key
+  );
 }
 
 export function referencesTimedOut(error: unknown): boolean {
@@ -816,6 +844,26 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
+export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
+
+interface LinkHolder {
+  readonly node: GraphNode;
+  readonly links:
+    | readonly (Omit<PlacedLink, "direction" | "node"> & { readonly node?: GraphNode })[]
+    | null;
+}
+
+interface LinksPage {
+  readonly items: readonly (PlacedLink | LinkHolder)[] | null;
+  readonly total?: number | null;
+  readonly next?: string | null;
+}
+
+function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
+  if (!("links" in item)) return [item];
+  return (item.links ?? []).map((link) => ({ node: item.node, ...link, direction: "in" }));
+}
+
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
   readonly limit: number;
@@ -828,6 +876,29 @@ export interface IssueReadOptions {
 
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
+
+export type SessionCheckIn = Readonly<SessionCheckInView>;
+export type SessionCheckIns = Readonly<SessionCheckInsView>;
+export type CheckInReminder = Readonly<CheckInReminderRecord>;
+
+export type RecordReminderResult =
+  | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
+  | { readonly kind: "not_due"; readonly due_at: string; readonly now: string }
+  | { readonly kind: "answer_unavailable" }
+  | { readonly kind: "refused"; readonly code: string };
+
+const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
+
+// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
+// tries again sooner gets the same answer.
+const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
+  "CHECK_IN_OTHER_SESSION",
+  "CHECK_IN_REMOVED",
+  "ISSUE_CLOSED",
+  "CHECK_IN_PAUSED",
+  "CHECK_IN_NOT_FOUND",
+  "ISSUE_NOT_FOUND",
+]);
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
@@ -1129,6 +1200,8 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
+    dueAt: typeof shape.due_at === "string" ? shape.due_at : undefined,
+    now: typeof shape.now === "string" ? shape.now : undefined,
   };
 }
 
@@ -1832,7 +1905,7 @@ export class DispatchClient {
       path,
       row,
       newDocument ? { ...body, new_document: true } : body,
-      ROUND_TRIP_REFUSALS
+      { refusals: ROUND_TRIP_REFUSALS }
     );
     return answer.markdown;
   }
@@ -1861,14 +1934,7 @@ export class DispatchClient {
       try {
         return await this.#projectDocuments(project, includeDeleted, reference);
       } catch (error) {
-        if (
-          !(error instanceof DispatchServiceError) ||
-          error.status !== 400 ||
-          error.code !== "QUERY_KEY_UNKNOWN" ||
-          error.queryKey !== "reference"
-        ) {
-          throw error;
-        }
+        if (!queryKeyUnknown(error, "reference")) throw error;
         this.#referenceRefused = true;
       }
     }
@@ -1975,9 +2041,10 @@ export class DispatchClient {
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
     return this.#writingNothing(
       "POST",
-      ["api", "v1", "projects", project, "related"],
+      ["api", "v2", "projects", project, "related-searches"],
       WRITE_ROWS.related,
-      input
+      input,
+      { query: { include: "other_projects" } }
     );
   }
 
@@ -2193,8 +2260,16 @@ export class DispatchClient {
     );
   }
 
-  async listAgents(): Promise<Agent[]> {
-    return this.#json("GET", ["api", "v1", "agents"]);
+  async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
+    const named = [...new Set(sessions)].filter(referenceTargetFits);
+    const pages = await Promise.all(
+      Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
+        this.#json<PageOfAgentStateRow>("GET", ["api", "v2", "agents", "states"], undefined, {
+          id: named.slice(page * KNOWN_SESSIONS_MAX, (page + 1) * KNOWN_SESSIONS_MAX),
+        })
+      )
+    );
+    return pages.flatMap((page) => page.items ?? []);
   }
 
   async whoami(): Promise<WhoamiResponse> {
@@ -2878,6 +2953,45 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
+  async sessionCheckIns(session: string): Promise<SessionCheckIns> {
+    return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
+  }
+
+  async recordCheckInReminder(
+    session: string,
+    issueKey: string,
+    checkInId: string,
+    key: string = crypto.randomUUID()
+  ): Promise<RecordReminderResult> {
+    try {
+      const input: RecordCheckInReminderInput = {
+        check_in_id: checkInId,
+        actor: { kind: "session", id: session },
+      };
+      const recorded = await this.#write<RecordedCheckInReminder>(
+        "POST",
+        ["api", "v2", "issues", issueKey, "check-in", "reminders"],
+        WRITE_ROWS.recordCheckInReminder,
+        input,
+        { key }
+      );
+      return { kind: "recorded", ...recorded };
+    } catch (error) {
+      if (
+        error instanceof DispatchWriteLandedError &&
+        (error.code === IDEMPOTENCY_KEY_COMMITTED || error.code === IDEMPOTENCY_ANSWER_NOT_KEPT)
+      ) {
+        return { kind: "answer_unavailable" };
+      }
+      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
+        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      }
+      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
+      throw error;
+    }
+  }
+
   async commentBlocks(id: string): Promise<ItemBlocks> {
     return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
   }
@@ -3370,6 +3484,37 @@ export class DispatchClient {
     );
   }
 
+  async readLinksWithin(issueRef: string): Promise<PlacedLink[]> {
+    const asked = { to: issueRef, kind: "prevented_by,part_of", within: true, limit: LIST_PAGE };
+    const links: PlacedLink[] = [];
+    let held = false;
+    let page: object | undefined = asked;
+    for (let items = 0; page !== undefined; ) {
+      const answer: LinksPage = await this.#json(
+        "GET",
+        ["api", "v2", "references"],
+        undefined,
+        page
+      );
+      const read = answer.items ?? [];
+      links.push(...read.flatMap(linksOf));
+      items += read.length;
+      if (answer.next !== undefined) {
+        held = true;
+        page =
+          answer.next === null
+            ? undefined
+            : Object.fromEntries(new URL(answer.next, this.#baseUrl).searchParams);
+      } else {
+        const rest = read.length > 0 && items < (answer.total ?? 0);
+        page = rest ? { ...asked, offset: items } : undefined;
+      }
+    }
+    return held
+      ? links.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+      : links;
+  }
+
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
     return this.#json("GET", ["api", "v1", "references"], undefined, {
       ...("to" in query ? { to: query.to } : { from: query.from }),
@@ -3744,11 +3889,11 @@ export class DispatchClient {
     path: readonly string[],
     row: WriteRow,
     body: unknown,
-    refusals: readonly RefusalWording[] = []
+    options: Pick<WriteOptions, "query" | "refusals"> = {}
   ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>(method, path, row, body, { refusals });
+        return await this.#write<T>(method, path, row, body, options);
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }

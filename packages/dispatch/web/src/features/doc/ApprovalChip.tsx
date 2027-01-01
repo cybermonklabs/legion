@@ -51,13 +51,14 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { pressStillReaders, useWriteSelection } from "../writes/write-store";
+import { useWriteSelection } from "../writes/useWrites";
+import { pressStillReaders } from "../writes/write-store";
 import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
   approvalRefusalRead,
@@ -229,7 +230,7 @@ export function ReviewsDialog({
         width="md"
       >
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold">Reviews</h2>
+          <AppDialogTitle>Reviews</AppDialogTitle>
           <Button onClick={onClose} variant="ghost">
             Close
           </Button>
@@ -324,7 +325,7 @@ function RequestChangesDialog({
         popupRef={popupRef}
         width="sm"
       >
-        <h2 className="text-xl font-semibold">Request changes</h2>
+        <AppDialogTitle>Request changes</AppDialogTitle>
         {}
         <MentionField
           body={reason}
@@ -380,7 +381,7 @@ function RequestChangesDialog({
             {refusal}
           </p>
         )}
-        <div className="flex items-center justify-end gap-2">
+        <AppDialogActions>
           <Button
             onClick={(event) => {
               armHeldClick(event);
@@ -401,7 +402,7 @@ function RequestChangesDialog({
           >
             {saving ? "Submitting…" : "Request changes"}
           </Button>
-        </div>
+        </AppDialogActions>
       </AppDialog>
     </PagePalette>
   );
