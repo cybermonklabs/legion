@@ -3,12 +3,12 @@
 # must fail: TestLossesAndSignInsNeverBlockEachOther
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -82,7 +82,7 @@
- // end the same tokens never wait for each other.
- func EndTokensSQL(where string) string {
- 	return `with named as materialized (select signature from oauth_access_tokens
--			where active and ` + where + ` order by signature for no key update)
-+			where active and ` + where + ` for no key update)
- 		update oauth_access_tokens t set active = false from named where t.signature = named.signature`
+@@ -95,7 +95,7 @@
+ // tokens never wait for each other.
+ func LockTokensSQL(where string) string {
+ 	return `select signature from oauth_access_tokens
+-			where active and ` + where + ` order by signature for no key update`
++			where active and ` + where + ` for no key update`
  }
  
+ // EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
