@@ -133,8 +133,7 @@ type Deps struct {
 	KeptLanes KeptLaneReader
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
-	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
-	// sets either.
+	// one way to the other. It is the API server's own (core.Deps.RoleSender).
 	RoleSender rolesend.Sender
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
@@ -229,6 +228,12 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
+	// copyHolders is, at service alone, who holds each role that the copy decisions of one batch asked
+	// for (copyHolder), read once for all copies of the batch, whose loop alone uses it (sendChains). At
+	// listener, as outside a batch, it is nil and each decision reads anew: there the relay sends to the
+	// holder that it reads itself, so a session that took the role within the batch would get the mention
+	// and its copy.
+	copyHolders map[string]roleResolution
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -973,7 +978,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	// running controller (sendState waiting): it blocks the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
+	answerLost := false
 	for _, send := range event.sends {
+		answerLost = answerLost || send.dest.forward.answerLost()
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
@@ -1021,6 +1028,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	if release {
 		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
+		if answerLost {
+			result.attempts = d.countAttempt(event.pendingEvent)
+		}
 		return result
 	}
 	switch {
@@ -1074,16 +1084,19 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	return d.backOffAttempt(result, item, cause)
 }
 
+func (d Deps) countAttempt(item pendingEvent) int {
+	attempts := item.attempts + 1
+	if attempts == retry.DeadLetterAttempts {
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", attempts)
+	}
+	return attempts
+}
+
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
-// record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
-// however the attempt itself was reported: an event given up on is a failure, one held for a
-// holder that never answered among them.
+// record adds to the database's clock.
 func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
-	result.attempts = item.attempts + 1
-	if result.attempts == retry.DeadLetterAttempts {
-		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
-	}
+	result.attempts = d.countAttempt(item)
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()
 	return result
@@ -1275,8 +1288,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		states = append(states, string(result.state))
 		var attempt *int32
 		var failure *string
+		if result.attempts > 0 {
+			attempt = new(int32(result.attempts))
+		}
 		if result.state == backedOff {
-			attempt, failure = new(int32(result.attempts)), new(result.failure)
+			failure = new(result.failure)
 		}
 		attempts = append(attempts, attempt)
 		failures = append(failures, failure)
@@ -1397,7 +1413,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when o.state = 'backed_off' and h.mine then o.failure
 					else e.publish_error
 				end,
-				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
+				attempt_count = case when h.mine then coalesce(o.attempts, e.attempt_count) else e.attempt_count end,
 				next_attempt_at = case
 					when o.marked then null
 					when not h.mine then e.next_attempt_at
@@ -1517,7 +1533,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 		if err != nil {
 			return err
 		}
@@ -1789,8 +1805,9 @@ type destinations struct {
 	// carries, and commentID the id of its comment, for a comment event that has intents. The
 	// comment's other copies go on their chains behind those intents, where the attempts of these
 	// mentions, and of no other mention of the comment, decide each one's skip or dedupe key
-	// (decidePostIntentCopy).
+	// (decidePostIntentCopy). lostAnswers are the ids of those whose answer was lost.
 	intentTargets []string
+	lostAnswers   []string
 	commentID     string
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
@@ -1804,6 +1821,7 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 	if d.commentID != "" {
 		dest.postIntentComment = d.commentID
 		dest.postIntentTargets = d.intentTargets
+		dest.postIntentLost = d.lostAnswers
 	}
 }
 
@@ -1889,6 +1907,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
 	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
+	d.lostAnswers = lostAnswersOf(eventIntents)
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
 	// relays and whose place no later attempt has, BEFORE any other copy of the event so
 	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
@@ -2733,6 +2752,16 @@ func stepSummary(step model.StepRecordedEventPayload) string {
 func carriesMentionIntents(event model.Event) bool {
 	comment, _ := commentOf(event)
 	return (event.Type == "comment.created" || event.Type == "comment.edited") && len(comment.Mentions) > 0
+}
+
+func lostAnswersOf(intents []eventIntent) []string {
+	var lost []string
+	for _, one := range intents {
+		if one.answerLost {
+			lost = append(lost, one.intent.ID)
+		}
+	}
+	return lost
 }
 
 func mayCarryIntents(event model.Event) bool {

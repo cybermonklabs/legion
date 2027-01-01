@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -710,6 +711,53 @@ func TestWriteRecipientsIncludeProjectOnlySubscribers(t *testing.T) {
 		t.Fatalf("project-scoped subscriber audience = %#v", answer)
 	}
 	f.comparePublication(t, answer)
+}
+
+func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	f.write(t, "/api/v1/projects", map[string]any{"key": "HIDE", "name": "Hidden recipients"}, false)
+	parent := f.write(t, "/api/v1/issues", map[string]any{"project": "HIDE", "title": "Above the delivery audience"}, false)["key"].(string)
+	const role, hiddenSession, seenSession = "legion-hide-hide-1-architect", "watches-the-parent", "watches-the-child"
+	apitest.SeedExec(t, f.db, "give the parent to its architect", `update issues set route = 'role:' || $2 where key = $1`, parent, role)
+	apitest.SeedExec(t, f.db, "put the issue below the parent", `update issues set parent_key = $2 where key = $1`, f.issue, parent)
+	apitest.SeedExec(t, f.db, "make HIDE private", `update projects set visibility = 'private' where key = 'HIDE'`)
+	apitest.SeedExec(t, f.db, "record where each session worked", `insert into session_projects (session_id, project_key) values ($1, 'HIDE'), ($2, 'RECIP')`,
+		hiddenSession, seenSession)
+	apitest.SeedExec(t, f.db, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		hiddenSession: {"notifications.dispatch.issue." + parent + ".>"},
+		seenSession:   {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	path := "/api/v1/issues/" + f.issue
+	named := func(login string, body map[string]any) {
+		t.Helper()
+		key := uuid.NewString()
+		for _, attempt := range []string{"first answer", "repeat"} {
+			response := f.request(t, http.MethodPost, path+"/status-change", body, false, key, false, login)
+			answer := audienceOf(t, response)
+			ids := map[string]bool{}
+			for _, item := range answer.Items {
+				ids[item.ID] = true
+			}
+			if !ids[seenSession] {
+				t.Errorf("%s of %v to %s names %v, want the visible issue's subscriber %s", attempt, body, login, ids, seenSession)
+			}
+			ofParent := apitest.CountRows(t, f.db, `select count(*) from events where id = any($1) and issue_key = $2`, answer.EventIDs, parent)
+			ofIssue := apitest.CountRows(t, f.db, `select count(*) from events where id = any($1) and issue_key = $2`, answer.EventIDs, f.issue)
+			if sees := login == "alice"; (ofParent != 0) != sees || ofIssue == 0 || !sees && ofIssue != int64(len(answer.EventIDs)) {
+				t.Errorf("%s of %v to %s counts %d events of the parent and %d of the issue in %v", attempt, body, login, ofParent, ofIssue, answer.EventIDs)
+			}
+			if sees := login == "alice"; ids[role] != sees || ids[hiddenSession] != sees || strings.Contains(response.Body.String(), parent) != sees {
+				t.Errorf("%s of %v to %s names %v, want the parent's role and subscriber named: %v; the whole answer: %s",
+					attempt, body, login, ids, sees, response.Body)
+			}
+		}
+	}
+	named("alice", map[string]any{"status": "in_progress", "reason": "The work starts."})
+	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
 }
 
 // Unmarked events use the current route on replay, not the route at commit.

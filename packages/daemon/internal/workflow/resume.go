@@ -23,6 +23,12 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.closeOpenChecks(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.closeTreesPastLinger(ctx, tx, nil); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
