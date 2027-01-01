@@ -2826,8 +2826,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Five minutes after the first drop of a wait, the daemon asks the issue reconcile to read each issue dropped since (the next line); a later drop joins that wait, so its issue is asked for sooner. That reconcile reads the issue from Dispatch and queues the listing again where the record still differs; a boot or another listing of the issue does too.
   Where the same `error` comes back each time, fix its cause.
 - **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
-  `after` (five minutes) after the first drop of a wait, the daemon asked the issue reconcile to read each issue in `issues` again; drops within that wait join it.
-  The line means the reads are queued, not done. The issue reconcile reads each issue next; where a read fails, admission owes the issue another read, which the issue reconcile makes at its retry interval.
+  `after` (five minutes) after the first drop of a wait, the daemon writes this line and then asks the issue reconcile to read each issue in `issues` again; drops within that wait join it. No line and no read come once the daemon stops.
+  The line announces the batch: the reads are queued after it, not done. The issue reconcile reads each issue next; where a read fails, admission owes the issue another read, which the issue reconcile makes at its retry interval.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then

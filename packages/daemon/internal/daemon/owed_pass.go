@@ -254,6 +254,9 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 					at = failed.Add(wait)
 				}
 				if !at.After(o.clock.Now()) {
+					if ctx.Err() != nil {
+						return
+					}
 					timer.Stop()
 					armed = time.Time{}
 					began := o.clock.Now()

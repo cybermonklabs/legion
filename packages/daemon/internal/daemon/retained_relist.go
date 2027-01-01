@@ -84,6 +84,9 @@ func (w *workflowRuntime) relistDroppedListings(ctx context.Context) {
 		case <-r.moved:
 		case <-timer.C():
 			armed = time.Time{}
+			if ctx.Err() != nil {
+				return
+			}
 			keys := r.take(r.clock.Now())
 			if len(keys) == 0 {
 				continue
