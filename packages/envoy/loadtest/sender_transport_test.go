@@ -641,3 +641,82 @@ func TestThePublisherRefusesMalformedServerPrefacesWithoutWritingPlaintext(t *te
 		})
 	}
 }
+
+func TestControlWithoutTheWaitForTheReader(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	observer := testnats.Connect(t, uri)
+	js, err := observer.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "COMPLETION", Subjects: []string{"merge.writes.held"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan *nats.Msg, 8)
+	if _, err := observer.ChanSubscribe("_INBOX.>", answers); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.FlushTimeout(30 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	held := &senderHeldDialer{hold: []byte("merge.writes.held"), started: make(chan struct{}), release: make(chan struct{}), afterWrite: true}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(held.release) }) }
+	publish, lastSent, closePublisher, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePublisher()
+	defer release()
+	future, err := publish(&nats.Msg{Subject: "merge.writes.held", Data: []byte("held")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case answer := <-answers:
+		var ack nats.PubAck
+		if err := json.Unmarshal(answer.Data, &ack); err != nil || ack.Stream != "COMPLETION" || ack.Sequence != 1 {
+			t.Fatalf("the stream answered %q, %v", answer.Data, err)
+		}
+	case err := <-future.Err():
+		t.Fatal(err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stream did not answer the held publication")
+	}
+	select {
+	case <-held.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the acknowledged publication never paused before Write returned")
+	}
+	if at := lastSent(); at != nil {
+		t.Errorf("an acknowledged publication whose Write has not returned was timed at %v", at)
+	}
+	closing := make(chan struct{})
+	closed := make(chan *time.Time, 1)
+	go func() {
+		close(closing)
+		closePublisher()
+		closed <- lastSent()
+	}()
+	<-closing
+	released := time.Now()
+	release()
+	var at *time.Time
+	select {
+	case at = <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("publisher close did not finish after Write was released")
+	}
+	held.mu.Lock()
+	transport := held.written
+	held.mu.Unlock()
+	if at == nil || at.Before(released) || at.Before(transport) || at.After(time.Now()) {
+		t.Errorf("the joined publication was timed at %v, want its completed Write at or after %s (transport %s)",
+			at, released.Format(time.RFC3339Nano), transport.Format(time.RFC3339Nano))
+	}
+	stored, err := js.GetMsg("COMPLETION", 1)
+	if err != nil || string(stored.Data) != "held" {
+		t.Fatalf("the acknowledged stream message is %+v, %v; want the held publication", stored, err)
+	}
+}

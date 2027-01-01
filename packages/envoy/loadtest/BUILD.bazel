@@ -5517,3 +5517,27 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
     ],
 )
+
+go_test_part(
+    name = "sender_control_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = ["-test.run", "^TestControlWithoutTheWaitForTheReader$$", "-test.cpu=1", "-test.count=8", "-test.parallel=8"],
+    env = {},
+)
+
+go_test_part(
+    name = "sender_repaired_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = ["-test.run", "^TestThePublisherCloseWaitsForAnAcknowledgedWrite$$", "-test.cpu=1,2,7", "-test.count=30"],
+    env = {},
+)
+
+go_test_part(
+    name = "sender_deadline_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = ["-test.run", "^TestThePublisherCloseEndsAtTheHeldWritesDeadline$$", "-test.cpu=1,2,7", "-test.count=3"],
+    env = {},
+)
