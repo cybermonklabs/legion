@@ -736,6 +736,9 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.Ta
 		compared := false
 		if check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch {
 			scope := checkkit.CiRepoScopeOf(check.CIRepo)
+			if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
+				scope = check.Repo
+			}
 			for _, merge := range merges {
 				if scope != "" && !strings.EqualFold(scope, merge.repository) {
 					continue

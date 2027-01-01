@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -26,12 +28,13 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			for _, tc := range []struct {
-				name, project                                 string
-				coversBoth, earlierOnly, differentRepo, fails bool
+				name, project                                       string
+				coversBoth, earlierOnly, differentRepo, fails, live bool
 			}{
 				{name: "one later pass covers both", project: "VCLCL", coversBoth: true},
 				{name: "earlier pass misses the later merge", project: "VCLCE", earlierOnly: true, coversBoth: true},
 				{name: "different repositories", project: "VCLCR", differentRepo: true},
+				{name: "live check in the issue repository", project: "VCLCV", differentRepo: true, live: true},
 				{name: "containment unread", project: "VCLCU"},
 				{name: "later build failed", project: "VCLCF", coversBoth: true, fails: true},
 			} {
@@ -61,7 +64,11 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						apitest.SeedExec(t, rig.Database, "the second repository's protected branch", `insert into merge_window_repositories
 							(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, firstRepo)
 					}
-					rig.ApproveVerification(t, ":::check{#k1 when=\""+when+"\"}\nExercise the delivered work.\n:::\n")
+					attributes := ""
+					if tc.live {
+						attributes = ` subject="production" program="` + testserver.CloseDeployProgram + `"`
+					}
+					rig.ApproveVerification(t, ":::check{#k1 when=\""+when+"\""+attributes+"}\nExercise the delivered work.\n:::\n")
 					apitest.WantStatus(t, "select two separately delivered tasks", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
 						apitest.CloseTask("earlier", map[string]any{"merges": true}),
 						apitest.CloseTask("later", map[string]any{"merges": true}),
@@ -90,12 +97,23 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 							t.Fatalf("fixture did not deliver %s at %s: %+v", task, merge, slot)
 						}
 					}
+					if tc.live {
+						at := apitest.DatabaseClock(t, rig.Database).Add(-time.Minute)
+						if err := testserver.FloorRecordRun(t.Context(), rig.Database, later, at); err != nil {
+							t.Fatalf("record the live deploy of the issue repository: %v", err)
+						}
+					}
 					verdict := "pass"
 					if tc.fails {
 						rig.Record(t, "k1", "pass", earlier)
 						verdict = "fail"
 					}
 					rig.Record(t, "k1", verdict, result)
+					if tc.live {
+						rig.PassStands(t, "k1", model.PassStandsYes)
+						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+						return
+					}
 					if tc.coversBoth && !tc.earlierOnly && !tc.fails {
 						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 						return
