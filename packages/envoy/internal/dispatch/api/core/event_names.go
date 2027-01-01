@@ -86,7 +86,10 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	names.SeesSession = func(session string) bool { return sessions[session] }
+	hides := AgentsHiddenFrom(viewer, sessions)
+	names.SeesSession = func(session string) bool {
+		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
 		if err := cut.apply(viewer, seesEveryProject, names); err != nil {

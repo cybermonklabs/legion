@@ -68,7 +68,7 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			} else {
 				env := bootEnvironment(nil)
 				var err error
-				conn, err = dialAgentStream("dispatch-agent-stream", []string{hold.URL()}, env.lookup, natscred.Credential{})
+				conn, err = dialAgentStream("dispatch-agent-stream", []string{hold.URL()}, env.lookup, natscred.Credential{}, envoybustest.WithLogger(envoybustest.Logger(t)))
 				if err != nil {
 					t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 				}
@@ -113,7 +113,7 @@ func TestNATSClientsCloseAtExitInOneBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn, err := envoybustest.Dial(name, []string{via}, bootEnvironment(nil).lookup, options...)
+		conn, err := envoybustest.Dial(name, []string{via}, bootEnvironment(nil).lookup, append(options, envoybustest.WithLogger(envoybustest.Logger(t)))...)
 		if err != nil {
 			t.Fatalf("dial %s: %v", name, err)
 		}
