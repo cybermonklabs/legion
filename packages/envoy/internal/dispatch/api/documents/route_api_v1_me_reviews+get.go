@@ -16,6 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listMyReviews(arg0, arg1)
 	},
-	Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-	Shape: core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
+	Successor: core.SuccessorIs(http.MethodGet, "/answers"),
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
 })

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/answers` lists what was decided, one item for each act. `ask=` gives each answer of a
+  question, those that were replaced and its decline. `artifact=` gives the reviews of a document, in
+  the order of `GET /api/v2/artifacts/{id}/reviews`, and names the other documents of the same act.
+  `issue=` gives both for a whole issue, each act once. Without one of them it gives the caller's own
+  answers, declines and reviews, by type (`type=answer`, `decline` or `review`, repeatable), project,
+  issue tree, token and time. A server without this change answers 404.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-10469

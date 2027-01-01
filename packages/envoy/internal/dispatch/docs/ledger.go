@@ -63,6 +63,7 @@ type Ledger struct {
 	latest          map[string]latestVersionRow
 	anchors         map[string][]*PendingAnchor
 	reviews         map[string]model.ArtifactReview
+	reviewedAlone   bool
 	storedReviews   map[string]*model.ArtifactReview
 	referenced      map[refs.Target][]refs.Target
 	blockIndexes    map[string]refs.BlockIndex

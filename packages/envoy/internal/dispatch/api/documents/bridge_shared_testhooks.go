@@ -4,6 +4,8 @@ package documents
 
 var ParsePremortemForTest = parsePremortem
 
+var ArtifactAnswersStatementForTest = artifactAnswersStatement
+
 var ParseSpecRootsForTest = parseSpecRoots
 
 type SpecFormReadForTest = specFormRead

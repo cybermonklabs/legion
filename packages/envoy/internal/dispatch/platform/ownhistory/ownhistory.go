@@ -63,14 +63,16 @@ type V2Query struct {
 	To           *time.Time `query:"to"`
 }
 
-// V2QueryDescription says what the filters of V2Query keep and what they refuse.
-const V2QueryDescription = "project is repeatable and matches any named project, standalone project documents " +
+// V2FiltersDescription says what the filters of V2Query keep.
+const V2FiltersDescription = "project is repeatable and matches any named project, standalone project documents " +
 	"included. root names an issue and matches it and every issue below it, their documents included; a standalone " +
 	"project document has no issue tree. through_token is true for a recorded agent act and false for the person " +
 	"directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on " +
 	"the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The " +
-	"filters combine before total and the page are read, and an unknown project, root or token name matches nothing. " +
-	"A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated " +
+	"filters combine before total and the page are read, and an unknown project, root or token name matches nothing. "
+
+// V2QueryDescription says what the filters of V2Query keep and what they refuse.
+const V2QueryDescription = V2FiltersDescription + "A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated " +
 	"bound, and from after to are 400 INVALID_QUERY."
 
 // V2FiltersRefusal is what V2Query.Filters refuses. A route that reads a V2Query declares it.
@@ -145,9 +147,11 @@ func Parse(r *http.Request) (Filters, error) {
 func (filters Filters) ByPlace() bool { return len(filters.projects) != 0 || filters.root != "" }
 
 // Columns are the expressions that name, in a row of a history, what the filters compare.
-// ActRecorded is true where the person acted through a token.
+// ActRecorded is true where the person acted through a token. OnePlan keeps the values of the filters from the
+// planner, so that its estimates are those of every request and a connection keeps one plan of the statement.
 type Columns struct {
 	Project, Issue, ActRecorded, TokenName, At string
+	OnePlan                                    bool
 }
 
 // Where is the condition that the filters make over a row of a history. under selects the keys of
@@ -156,12 +160,18 @@ type Columns struct {
 // row before the lower bound and leave out the last row before the upper one.
 func (filters Filters) Where(args *[]any, columns Columns, under func(root string) string) string {
 	var predicates []string
-	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
+	bind := func(value any, kind string) string {
+		*args = append(*args, value)
+		if columns.OnePlan {
+			return fmt.Sprintf("(select $%d::%s)", len(*args), kind)
+		}
+		return fmt.Sprintf("$%d", len(*args))
+	}
 	if len(filters.projects) != 0 {
-		predicates = append(predicates, columns.Project+" = any("+bind(filters.projects)+"::text[])")
+		predicates = append(predicates, columns.Project+" = any("+bind(filters.projects, "text[]")+"::text[])")
 	}
 	if filters.root != "" {
-		predicates = append(predicates, columns.Issue+" in "+under(bind(filters.root)))
+		predicates = append(predicates, columns.Issue+" in "+under(bind(filters.root, "text")))
 	}
 	if filters.throughToken != nil {
 		acted := columns.ActRecorded
@@ -171,16 +181,16 @@ func (filters Filters) Where(args *[]any, columns Columns, under func(root strin
 		predicates = append(predicates, acted)
 	}
 	if filters.tokenName != "" {
-		predicates = append(predicates, columns.TokenName+" = "+bind(filters.tokenName))
+		predicates = append(predicates, columns.TokenName+" = "+bind(filters.tokenName, "text"))
 	}
 	if filters.since != nil {
-		predicates = append(predicates, columns.At+" >= "+bind(store.MicrosecondCeiling(filters.since)))
+		predicates = append(predicates, columns.At+" >= "+bind(store.MicrosecondCeiling(filters.since), "timestamptz"))
 	}
 	if filters.until != nil {
-		predicates = append(predicates, columns.At+" <= "+bind(filters.until.Truncate(time.Microsecond)))
+		predicates = append(predicates, columns.At+" <= "+bind(filters.until.Truncate(time.Microsecond), "timestamptz"))
 	}
 	if filters.before != nil {
-		predicates = append(predicates, columns.At+" < "+bind(store.MicrosecondCeiling(filters.before)))
+		predicates = append(predicates, columns.At+" < "+bind(store.MicrosecondCeiling(filters.before), "timestamptz"))
 	}
 	if len(predicates) == 0 {
 		return ""

@@ -39,7 +39,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"GET /api/v2/me/answers takes the same filters as project, root, through_token (true or false), token_name (the " +
 		"token's name), from, and to, which is exclusive.",
 	Handler:   askRoute((*askroutes.Routes).ListMyAnswers),
-	Successor: core.SuccessorIs(http.MethodGet, "/me/answers"),
+	Successor: core.SuccessorIs(http.MethodGet, "/answers"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: displaymodel.MyAnswersResponse{}, Params: core.MyHistoryQuery{}},
 })
