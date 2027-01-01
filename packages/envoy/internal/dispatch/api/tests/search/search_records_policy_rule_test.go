@@ -27,14 +27,16 @@ import (
 // on the request role, first while nothing is private and then with HIDDEN and SEEN9 private to alice. The readers include
 // a service-account token and the shared token. The rule of the list is compared with every search, and the rule of an
 // opened hit (searchRecordOfItsMakerSeenSQL) with the reader's own searches, the only ones whose hit the route records. The
-// policy gives more only in seven named cases: a personal token that names no session reads its person's searches without
+// policy gives more only in eight named cases: a personal token that names no session reads its person's searches without
 // a project filter; a full member reads the search of an agent that has worked in a project the reader does not see,
 // though not when it searched, for an agent with a project of its own and for one without; a reader of every project reads
 // the search of an agent that was never recorded; while nothing is private, a reader that does not see every project reads
-// a search whose list of projects was cut off; a restricted member reads their own key search; and the maker reads a key
-// search whose key names a project that was made after it. It gives less only while a project is private: to a full
-// member a search whose filter names a project that does not exist, the search of an agent recorded only after it, and to
-// a service-account token, for a hit it opened, its own search without a project filter. Each case must happen here.
+// a search whose list of projects was cut off; a restricted member reads their own key search; the maker reads a key search
+// whose key names a project that was made after it; and a restricted member, and their agent, read their own search without
+// a project filter, which only the rule of an opened hit gives them, while tess and rita's agent do not read rita's. It
+// gives less only while a project is private: to a full member a search whose filter names a project that does not exist,
+// the search of an agent recorded only after it, and to a service-account token, for a hit it opened, its own search
+// without a project filter. Each case must happen here.
 func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -229,6 +231,11 @@ func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInNamedCasesAlone(t *tes
 		{name: "the maker reads a key search whose key names a project made after it", wider: true,
 			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
 				return hiddenPrivate && made.words == "SEEN99" && made.caller == viewer.Person && !sees(viewer, "SEEN9")
+			}},
+		{name: "a restricted member, and their agent, read their own search without a project filter, which the rule of an opened hit gives them too", wider: true,
+			holds: func(_ bool, viewer model.Viewer, made search) bool {
+				return !viewer.Open && made.filters == `{}` && (made.kind == "session" && made.caller == viewer.Session ||
+					viewer.Session == "" && slices.Contains([]string{"user", "token", "broker-token"}, made.kind) && made.caller == viewer.Person)
 			}},
 		{name: "a full member does not read a search whose filter names a project that does not exist",
 			holds: func(hiddenPrivate bool, viewer model.Viewer, made search) bool {
