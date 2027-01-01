@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The shared workflow run golden (`fixtures/github-envelopes/workflow-run-completed.json`) carries
+  `display_title`, which the Envoy listener now sends on workflow envelopes.
+time: 2027-01-01T00:24:17Z
+custom:
+  Issue: INFRA-3663
