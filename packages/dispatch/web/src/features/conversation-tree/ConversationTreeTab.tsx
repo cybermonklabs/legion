@@ -58,6 +58,7 @@ interface MovePlaces {
   readonly back: NodePlace;
 }
 
+import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { type LineHands, TreeLineItem } from "./TreeLine";
@@ -278,7 +279,8 @@ function ReadersTree({
       const from = document.activeElement;
       requestAnimationFrame(() => {
         const now = document.activeElement;
-        if (now !== null && now !== from && takesText(now)) return;
+        const taken = now !== null && now !== from;
+        if (taken && (takesText(now) || now.closest('[role="menu"]') !== null)) return;
         focusRow(id, scroll);
       });
     },
@@ -955,7 +957,7 @@ function ReadersTree({
       leave: leaveRow,
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
-        focusRowSoon(id);
+        if (document.activeElement?.id !== rowDomId(id)) focusRowSoon(id);
       },
       menuAct: (id: string, act: BulletAct) => {
         setMenuRow(null);
@@ -1227,12 +1229,13 @@ function ReadersTree({
     const bullet = target.closest("[data-tree-bullet]");
     if (bullet !== null) {
       setSelected(id);
-      setMenuRow((now) => (now === id ? null : id));
+      if (menuRow === id) hands.closeMenu(id);
+      else setMenuRow(id);
       return;
     }
     const mark = target.closest("[data-fold-mark]");
     if (mark !== null) toggleFold(id);
-    if (target.closest("textarea, button, a, input, label, [data-tree-answering]") !== null) {
+    if (target.closest(`textarea, button, a, input, label, ${IN_ANSWER}`) !== null) {
       setSelected(id);
       return;
     }
@@ -1269,7 +1272,7 @@ function ReadersTree({
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
     if (id != null) lastFocus.current = { id };
     if (id != null && id !== selected) setSelected(id);
-    if (id != null && event.target.closest("[data-tree-answering]") !== null) setAnswering(id);
+    if (id != null && event.target.closest(IN_ANSWER) !== null) setAnswering(id);
   };
 
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {

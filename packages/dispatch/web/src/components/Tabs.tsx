@@ -1,6 +1,7 @@
 import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef } from "react";
 
+import { useKeptWords } from "./kept-room";
 import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
@@ -24,9 +25,11 @@ export function Tabs<Id extends string>({
   idPrefix,
   onBeforeTabChange,
   offRow,
+  onOpenTabPress,
   onSelect,
   oneLine = false,
   rowRef,
+  subject = "",
   tabs,
 }: {
   activeTab: Id;
@@ -37,16 +40,27 @@ export function Tabs<Id extends string>({
   /** The tabs that `children` offer in the row's place. A row that gets them never wraps. */
   offRow?: ReadonlySet<Id>;
   onBeforeTabChange?: (current: Id) => void;
+  onOpenTabPress?: (tab: Id) => void;
   onSelect: (tab: Id) => void;
   oneLine?: boolean;
   rowRef?: RefObject<HTMLDivElement | null>;
+  /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
+   *  the subject stays, and a count shown for one subject keeps no room for another. */
+  subject?: string;
   tabs: readonly TabDefinition<Id>[];
 }): ReactNode {
   const pointerCapturedScroll = useRef(false);
+  const counts = useKeptWords(
+    Object.fromEntries(
+      tabs.flatMap((tab) => (tab.count === undefined ? [] : [[tab.id, String(tab.count)]]))
+    ),
+    subject
+  );
 
   return (
     <TabRoot
       className={`${compact ? "mb-0 md:any-pointer-coarse:mb-2" : "mb-3"} flex ${offRow === undefined ? "flex-wrap" : "relative"} items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
+      onValueChange={onSelect}
       ref={rowRef}
       value={activeTab}
     >
@@ -65,20 +79,22 @@ export function Tabs<Id extends string>({
             id={tabButtonId(idPrefix, tab.id)}
             inert={offRow?.has(tab.id)}
             key={tab.id}
+            // A press on the selected tab selects nothing, so the design's Tab tells onSelect
+            // nothing; the page hears it through onOpenTabPress and decides what it means.
             onClick={(event) => {
-              if (!pointerCapturedScroll.current || event.detail === 0) {
-                onBeforeTabChange?.(activeTab);
-              }
+              const told = pointerCapturedScroll.current && event.detail !== 0;
               pointerCapturedScroll.current = false;
-              onSelect(tab.id);
+              if (tab.id === activeTab) onOpenTabPress?.(tab.id);
+              else if (!told) onBeforeTabChange?.(activeTab);
             }}
             onPointerDown={() => {
+              if (tab.id === activeTab) return;
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
             value={tab.id}
           >
-            <TabWords tab={tab} />
+            <TabWords kept={counts[tab.id]} tab={tab} />
           </Tab>
         ))}
       </TabList>
@@ -87,15 +103,31 @@ export function Tabs<Id extends string>({
   );
 }
 
-export function TabWords({ tab }: { tab: TabDefinition<string> }): ReactNode {
+/** `kept` is the count that this tab showed last, which keeps its room in the row when it goes. */
+export function TabWords({
+  kept,
+  tab,
+}: {
+  kept?: string | undefined;
+  tab: TabDefinition<string>;
+}): ReactNode {
   return (
     <>
       {tab.label}
-      {tab.count === undefined ? null : (
+      {tab.count !== undefined ? (
         <>
           {" "}
           <Pill>{tab.count}</Pill>
         </>
+      ) : kept === undefined ? null : (
+        // Its words are drawn by CSS, so no one reads them.
+        <Pill
+          aria-hidden="true"
+          className="invisible before:content-[attr(data-kept)]"
+          data-kept={kept}
+        >
+          {null}
+        </Pill>
       )}
     </>
   );

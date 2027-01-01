@@ -9,6 +9,8 @@ import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { IssueTabs } from "./IssueTabs";
 import { issueTabs } from "./issue-tab-list";
 
+const PAGE = { threads: false, tree: false, views: "today", works: false, written: true } as const;
+
 function TabsHarness() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -19,7 +21,7 @@ function TabsHarness() {
         issue={{ ...issue, artifact_count: 2 }}
         onBeforeTabChange={() => {}}
         onSelect={(kind) => navigate(buildIssuePath({ key: "CORE-1", kind }))}
-        page={{ threads: false, tree: false, views: "today", works: false, written: true }}
+        page={PAGE}
       />
       <output data-testid="location">{location.pathname}</output>
     </>
@@ -70,6 +72,31 @@ test("each tab of the row opens its own address and is then the one selected tab
       expect(screen.getAllByRole("tab", { selected: true })).toEqual([tab]);
       expect(tab.getAttribute("aria-controls")).toBe(`issue-${place}-panel`);
     }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a count that goes keeps its room for the issue it was shown for, and keeps none on another issue", () => {
+  const row = (issueKey: string, artifactCount: number) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <IssueTabs
+        activeTab="conversation"
+        issue={{ ...issue, artifact_count: artifactCount, key: issueKey }}
+        onBeforeTabChange={() => {}}
+        onSelect={() => {}}
+        page={PAGE}
+      />
+    </QueryClientProvider>
+  );
+  const view = render(row("CORE-1", 2));
+
+  try {
+    const kept = () => screen.getByRole("tab", { name: "Artifacts" }).querySelector("[data-kept]");
+    view.rerender(row("CORE-1", 0));
+    expect(kept()).toHaveAttribute("data-kept", "2");
+    view.rerender(row("CORE-2", 0));
+    expect(kept()).toBeNull();
   } finally {
     view.unmount();
   }

@@ -1,15 +1,17 @@
 /** @stack real the Conversation outline on a touch screen 800 px wide: the Contents pane cuts a
- *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, a letter the
- *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, a waiting
- *  row keeps its words beside them, and an arriving or saved row is drawn at its full height at
- *  once; on a phone 390 px wide one tap on the blank line or on the words of an own row puts the
- *  caret there within the tap, and what is written there is stored once and kept */
+ *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, Answer sends
+ *  by a tap and by a click from the row's place for it, once, a letter the tree does not use stays
+ *  in the tree, the act buttons are drawn as in the prototype, a waiting row keeps its words beside
+ *  them, and an arriving or saved row is drawn at its full height at once; on a phone 390 px wide
+ *  one tap on the blank line or on the words of an own row puts the caret there within the tap,
+ *  and what is written there is stored once and kept */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
+import { markStep, stepFaults, stillFaults, takeFrames, watchRow } from "./tree-still";
 
 const PROJECT = "TOUCH";
 
@@ -28,7 +30,6 @@ interface Written {
 interface Frame {
   readonly at: number;
   readonly answer: boolean;
-  readonly below: number;
   readonly options: number;
   readonly pressed: boolean;
 }
@@ -113,17 +114,15 @@ async function questionAbovePost(page: Page, title: string): Promise<{ id: strin
   return { id, post };
 }
 
-async function recordFrames(page: Page, id: string, post: string): Promise<void> {
+async function recordFrames(page: Page, id: string): Promise<void> {
   await page.evaluate(
-    ({ id, post }) => {
+    ({ id }) => {
       const frames: Frame[] = [];
       const read = () => {
         const question = document.querySelector(`[data-tree-row="ask/${id}"]`);
-        const below = document.querySelector(`[data-tree-row="comment/${post}"]`);
         frames.push({
           answer: document.querySelector(`[data-tree-row="ask/${id}/answer"]`) !== null,
           at: performance.now(),
-          below: below?.getBoundingClientRect().top ?? Number.NaN,
           options: question?.querySelectorAll("[data-ask-option], li[data-selected]").length ?? 0,
           pressed:
             question?.querySelector("[data-ask-action]")?.textContent?.startsWith("Answering") ??
@@ -134,7 +133,7 @@ async function recordFrames(page: Page, id: string, post: string): Promise<void>
       requestAnimationFrame(read);
       Object.assign(window, { treeFrames: frames });
     },
-    { id, post }
+    { id }
   );
 }
 
@@ -209,8 +208,8 @@ test("tree-touch-map: the Contents pane cuts each long entry with an ellipsis an
 test("tree-touch-answer-drawn: after Answer the button shows the press within 200 ms, the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn once the answer is stored", async ({
   page,
 }) => {
-  const { id, post } = await questionAbovePost(page, "An answer that blanks nothing");
-  await recordFrames(page, id, post);
+  const { id } = await questionAbovePost(page, "An answer that blanks nothing");
+  await recordFrames(page, id);
   const stored = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -236,40 +235,123 @@ test("tree-touch-answer-still: on a touch screen an answer moves no row below th
   page,
 }) => {
   const { id, post } = await questionAbovePost(page, "An answer that moves nothing on touch");
-  const below = rowOf(page, `comment/${post}`);
-  const before = await below.evaluate((element) => element.getBoundingClientRect().top);
-  await recordFrames(page, id, post);
+  const below = `[data-tree-row="comment/${post}"]`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below);
   await pressAnswer(page, id);
   await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
   await expect(rowOf(page, `ask/${id}`).locator("[data-ask-answer]")).toHaveCount(0);
   await page.waitForTimeout(500);
-  const moved = (await framesSince(page))
-    .filter((frame) => Math.abs(frame.below - before) >= 1)
-    .map((frame) => Math.round(frame.below - before));
-  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+  expect(
+    stillFaults(await takeFrames(page), before),
+    "the row below stood still in every frame from the press until the answer row stood"
+  ).toEqual([]);
 });
 
-// SLOW(>=2s): one page load; one answer sent by touch and refused by the server.
-test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal", async ({
+// SLOW(>=2s): one page load; one answer sent by touch and refused by the server, then sent again.
+test("tree-touch-answer-refused: when the server refuses an answer, the question's form comes back with the chosen option, the typed words and the refusal, and the row below moves once, by the refusal's own line, in the frame that draws it; sent again and stored, the refusal goes and the row moves once back to where it stood", async ({
   page,
 }) => {
-  await page.route("**/api/v1/asks/*/answer", (route) =>
+  const answers = "**/api/v1/asks/*/answer";
+  await page.route(answers, (route) =>
     route.fulfill({
       body: JSON.stringify({ code: "ASK_INPUT", error: "Dispatch refused the answer" }),
       contentType: "application/json",
       status: 400,
     })
   );
-  const { id } = await questionAbovePost(page, "An answer the server refuses");
+  const { id, post } = await questionAbovePost(page, "An answer the server refuses");
   const question = rowOf(page, `ask/${id}`);
   await question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" }).tap();
   const field = question.locator("[data-ask-answer]");
   await field.fill("Only after lunch.");
+  const below = `[data-tree-row="comment/${post}"]`;
+  const refusal = `[data-tree-row="ask/${id}"] [role="alert"]`;
+  const before = await page.locator(below).evaluate((row) => row.getBoundingClientRect().top);
+  await watchRow(page, below, { mark: refusal });
   await question.locator("[data-ask-action]").tap();
   await expect(question.getByRole("alert"), "the refusal stands in the question").toBeVisible();
   await expect(rowOf(page, `ask/${id}/answer`), "no answer row stands").toHaveCount(0);
   await expect(question.getByRole("radio", { name: "After noon" })).toBeChecked();
   await expect(field, "the typed words come back").toHaveValue("Only after lunch.");
+  await expect(
+    question.locator("[data-tree-answer-actions] [data-ask-action]"),
+    "after the refusal the focus stays on Answer, so the reader can send again"
+  ).toBeFocused();
+  await page.waitForTimeout(300);
+  const refused = await takeFrames(page);
+  const drawn = markStep(refused, "drawn");
+  expect(drawn, "a frame draws the refusal").toBeDefined();
+  expect(
+    stepFaults(refused, before, drawn ?? { at: -1, size: 0 }),
+    "from the press the row below stands still, moves once by the refusal's line in the frame that draws it, and stands still after"
+  ).toEqual([]);
+
+  await page.unroute(answers);
+  await watchRow(page, below, { mark: refusal });
+  await question.locator("[data-ask-action]").tap();
+  await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
+  await expect(field).toHaveCount(0);
+  await expect(question.getByRole("alert"), "the refusal goes with the stored answer").toHaveCount(
+    0
+  );
+  await page.waitForTimeout(500);
+  const stored = await takeFrames(page);
+  const gone = markStep(stored, "gone");
+  expect(gone, "a frame draws the question without the refusal").toBeDefined();
+  expect(
+    stepFaults(stored, before + (drawn?.size ?? 0), gone ?? { at: -1, size: 0 }),
+    "the row below moves once, back by the refusal's line, in the frame without it, and stands still after"
+  ).toEqual([]);
+  expect(
+    Math.abs((stored.at(-1)?.place ?? Number.NaN) - before),
+    "the row below ends where it stood before the first press"
+  ).toBeLessThan(1);
+});
+
+// SLOW(>=2s): two page loads and two reloads; one answer tapped at 390 px, one clicked at 1440 px.
+test("tree-touch-answer-press: Answer, drawn in the row's place outside the answer form, sends by a tap at 390 px and by a click at 1440 px, once however often it is pressed while the answer is on its way, and the answer reads back after a reload", async ({
+  page,
+}) => {
+  let sent = 0;
+  let release = Promise.withResolvers<void>();
+  await page.route("**/api/v1/asks/*/answer", async (route) => {
+    sent += 1;
+    await release.promise;
+    await route.continue();
+  });
+  // force: a busy Answer is aria-disabled, and Playwright would wait for it where a person presses.
+  const tap = (target: Locator, force = false) => target.tap({ force });
+  const click = (target: Locator, force = false) => target.click({ force });
+  for (const [width, press] of [
+    [390, tap],
+    [1440, click],
+  ] as const) {
+    await page.setViewportSize({ height: 900, width });
+    const { id } = await questionAbovePost(page, `An answer pressed at ${width} px`);
+    const question = rowOf(page, `ask/${id}`);
+    await press(
+      question.locator("label:has(> [data-ask-option])").filter({ hasText: "After noon" })
+    );
+    const words = `Only after lunch, at ${width} px.`;
+    await question.locator("[data-ask-answer]").fill(words);
+    const action = question.locator("[data-tree-answer-actions] [data-ask-action]");
+    const before = sent;
+    await press(action);
+    await expect.poll(() => sent, `at ${width} px the press sends the answer`).toBe(before + 1);
+    await press(action, true);
+    await page.waitForTimeout(300);
+    expect(sent, `at ${width} px a second press on the way sends nothing`).toBe(before + 1);
+    release.resolve();
+    await expect(rowOf(page, `ask/${id}/answer`)).toContainText(words);
+    release = Promise.withResolvers<void>();
+    await page.reload();
+    await expect(
+      rowOf(page, `ask/${id}/answer`),
+      `at ${width} px the answer reads back after a reload`
+    ).toContainText(words);
+  }
+  expect(sent, "each question's answer was sent once").toBe(2);
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
@@ -353,6 +435,35 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
     page.getByRole("dialog").or(page.getByRole("combobox")).first(),
     "the search key still reaches the app"
   ).toBeVisible();
+});
+
+// SLOW(>=2s): one page load, and the menus of two rows opened with a finger.
+test("tree-touch-menu-other: with one row's menu open, a tap on another row's bullet opens that row's menu with the focus in it, and that row is the chosen one", async ({
+  page,
+}) => {
+  const key = await newIssue("Two menus and one finger");
+  const above = await comment(key, `dispatch://${key}`, "The post above it.");
+  const below = await comment(key, `dispatch://${key}`, "The post whose menu is open.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${below}`);
+  const other = rowOf(page, `comment/${above}`);
+  const menu = page.locator("[data-tree-menu]");
+  await row.locator("[data-tree-bullet]").tap();
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  // The menu opens under its bullet and lies over the rows below, so the other row is the one above.
+  const bullet = await other.locator("[data-tree-bullet]").boundingBox();
+  if (bullet === null) throw new Error("the other row's bullet is not drawn");
+  await page.touchscreen.tap(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);
+  await expect(menu).toHaveCount(1);
+  await expect(other.locator("[data-tree-bullet]")).toHaveAttribute("aria-expanded", "true");
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  await expect(menu.getByRole("menuitem").first(), "the menu keeps the focus").toBeFocused();
+  await expect(other, "the row of the open menu is the chosen one").toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
 });
 
 async function fitSteps(holder: Locator): Promise<readonly string[]> {
@@ -803,7 +914,7 @@ async function readBack(page: Page, created: readonly string[]): Promise<void> {
 }
 
 test.describe("on a phone 390 px wide", () => {
-  test.use({ viewport: { height: 844, width: 390 } });
+  test.use({ conversation: "rule", viewport: { height: 844, width: 390 } });
 
   // SLOW(>=2s): one page load of an empty tree; three rows written by touch and keys, then a reload.
   test("tree-touch-blank-empty: in an empty tree one tap on the blank line puts the caret in a new row within the tap; two typed rows and a pasted one are each created once and read back after a reload", async ({

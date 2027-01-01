@@ -12,8 +12,10 @@ export function IssueTabs(row: IssueTabRowProps): ReactNode {
         compact
         idPrefix="issue"
         onBeforeTabChange={row.onBeforeTabChange}
+        onOpenTabPress={row.onOpenTabPress}
         onSelect={row.onSelect}
         oneLine
+        subject={row.issue.key}
         tabs={useIssueTabs(row)}
       />
     </div>

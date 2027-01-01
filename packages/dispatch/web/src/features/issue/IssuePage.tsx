@@ -26,13 +26,14 @@ import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { useKeptElement } from "../../components/useKeptElement";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
@@ -172,8 +173,10 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
-/** As far below the tabs as a view of the tree starts, for a panel whose content has no space above it. */
-const BELOW_THE_TABS = "pt-3";
+/** One distance below the tab row for the first line of a panel: the room that the row's second
+ *  line gave before the row became one. */
+const BELOW_THE_TABS = "pt-2";
+const DOCUMENT_PANEL = `space-y-6 ${BELOW_THE_TABS}`;
 const PAGE_ERROR = "issue-page-error";
 
 function RoleDocumentPanel({
@@ -206,7 +209,7 @@ function RoleDocumentPanel({
   return (
     <KeptPanel
       aria-labelledby={`issue-${tab}-tab`}
-      className={`space-y-6 ${children === null ? BELOW_THE_TABS : ""}`}
+      className={DOCUMENT_PANEL}
       id={`issue-${tab}-panel`}
       shown={active && !waits}
     >
@@ -328,7 +331,11 @@ function IssueDetail({
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const conversationTree = conversationPage.tree;
+  const navigation = useNavigationState();
+  const conversationTree =
+    route.kind === "conversation" && opensIssueDocumentQuote(navigation)
+      ? false
+      : conversationPage.tree;
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
@@ -373,6 +380,15 @@ function IssueDetail({
       pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
       search: keptConversationSwitch(search),
     });
+  // A press on the open tab changes nothing while the tab shows its own view. While it shows
+  // one item opened from its list, a document of Artifacts or a thread of Threads, the press
+  // goes back to that list.
+  const leaveOpenedItem = (tab: IssueTab) => {
+    const opened =
+      (tab === "artifacts" && route.kind === "artifact" && !isPrimaryArtifactRoute) ||
+      (tab === "threads" && route.kind === "threads" && route.record !== undefined);
+    if (opened) showTab(tab);
+  };
   const [specShowDiff, setSpecShowDiff] = useState(false);
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
@@ -570,6 +586,7 @@ function IssueDetail({
         activeTab={activeTab}
         issue={issue.data}
         onBeforeTabChange={keepScroll}
+        onOpenTabPress={leaveOpenedItem}
         onSelect={showTab}
         page={conversationPage}
       />
@@ -629,11 +646,11 @@ function IssueDetail({
       </KeptPanel>
       <KeptPanel
         aria-labelledby="issue-spec-tab"
-        className="space-y-6"
+        className={DOCUMENT_PANEL}
         id="issue-spec-panel"
         shown={activeTab === "spec"}
       >
-        {activeTab === "spec" && specToolbar !== undefined ? (
+        {specToolbar !== undefined ? (
           <SpecToolbar
             isClosed={isClosed}
             onShowDiffChange={setSpecShowDiff}
@@ -719,7 +736,7 @@ function IssueDetail({
       </RoleDocumentPanel>
       <KeptPanel
         aria-labelledby="issue-decisions-tab"
-        className={`space-y-6 ${decisionsInTree === null ? BELOW_THE_TABS : ""}`}
+        className={DOCUMENT_PANEL}
         id="issue-decisions-panel"
         shown={activeTab === "decisions"}
       >

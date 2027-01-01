@@ -26,7 +26,9 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
         idPrefix="issue"
         inMenu={IN_MENU}
         onBeforeTabChange={row.onBeforeTabChange}
+        onOpenTabPress={row.onOpenTabPress}
         onSelect={row.onSelect}
+        subject={row.issue.key}
         tabs={tabs}
       />
     </div>

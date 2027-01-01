@@ -145,22 +145,32 @@ const ONE_LINE =
 
 /** Keeps the selected tab of a one-line list in sight while the list overflows: when it is
  *  selected, and when a tab joins or the tabs grow (a count, a late font), until the reader
- *  scrolls the row by hand. A list that wraps, or has room for every tab, is left alone. */
-function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boolean): void {
+ *  scrolls the row by hand. A list that wraps, or has room for every tab, is left alone. It
+ *  returns what shows a focused tab whole, since a browser leaves a tab it can partly see cut. */
+function useSelectedInSight(
+  list: RefObject<HTMLDivElement | null>,
+  oneLine: boolean
+): (tab: Element) => void {
   const { selected, tabs } = useTabs();
   const byHand = useRef(false);
   const ours = useRef<number | undefined>(undefined);
-  const bringIntoSight = useCallback(() => {
-    const box = list.current;
-    const tab = box?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (box == null || tab == null || box.scrollWidth <= box.clientWidth) return;
-    const room = box.getBoundingClientRect();
-    const at = tab.getBoundingClientRect();
-    const by = at.left < room.left ? at.left - room.left : Math.max(0, at.right - room.right);
-    if (by === 0) return;
-    box.scrollLeft += by;
-    ours.current = box.scrollLeft;
-  }, [list]);
+  const showWhole = useCallback(
+    (tab: Element | null | undefined) => {
+      const box = list.current;
+      if (box == null || tab == null || box.scrollWidth <= box.clientWidth) return;
+      const room = box.getBoundingClientRect();
+      const at = tab.getBoundingClientRect();
+      const by = at.left < room.left ? at.left - room.left : Math.max(0, at.right - room.right);
+      if (by === 0) return;
+      box.scrollLeft += by;
+      ours.current = box.scrollLeft;
+    },
+    [list]
+  );
+  const bringIntoSight = useCallback(
+    () => showWhole(list.current?.querySelector('[role="tab"][aria-selected="true"]')),
+    [list, showWhole]
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab is the trigger; its button is read from the list
   useLayoutEffect(() => {
     if (!oneLine) return;
@@ -190,19 +200,28 @@ function useSelectedInSight(list: RefObject<HTMLDivElement | null>, oneLine: boo
       box.removeEventListener("scroll", scrolled);
     };
   }, [bringIntoSight, list, oneLine, tabs]);
+  return useCallback(
+    (tab: Element) => {
+      if (!oneLine) return;
+      if (tab.getAttribute("aria-selected") !== "true") byHand.current = true;
+      showWhole(tab);
+    },
+    [oneLine, showWhole]
+  );
 }
 
 export function TabList({
   className,
   lineBelow = true,
   onBlur,
+  onFocus,
   onKeyDown,
   oneLine = false,
   ...props
 }: TabListProps) {
   const { setStop } = useTabs();
   const list = useRef<HTMLDivElement>(null);
-  useSelectedInSight(list, oneLine);
+  const showFocused = useSelectedInSight(list, oneLine);
   return (
     <div
       ref={list}
@@ -212,6 +231,10 @@ export function TabList({
       onBlur={(event) => {
         onBlur?.(event);
         if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);
+      }}
+      onFocus={(event) => {
+        onFocus?.(event);
+        if (event.target.getAttribute("role") === "tab") showFocused(event.target);
       }}
       onKeyDown={(event) => {
         onKeyDown?.(event);

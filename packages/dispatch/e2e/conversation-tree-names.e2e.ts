@@ -118,7 +118,7 @@ test("no row draws its writer's name or a time, for the person and for a session
       await page.setViewportSize({ height: size.height, width: size.width });
       const key = (await createIssue({ project: "NAMED", title: size.title })).key;
       const rows = await writeAll(key);
-      await page.goto(`/issues/${key}/conversation`);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
       const post = rowOf(page, rows.post);
       const reply = rowOf(page, rows.reply);
       const requirement = rowOf(page, rows.requirement);
