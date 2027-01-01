@@ -45,7 +45,8 @@ func TestTheActorOwnerStoreRecordsARecoveryWithItsTransition(t *testing.T) {
 	want := actors.Recovery{
 		Template: "legion-issue-cold", Saved: true, Version: "41",
 		Worker: actors.Worker{Activation: "act-1", Template: "legion-issue", NodeUID: "node-uid", Project: "p", Zone: "z", Instance: "gke-1", InstanceID: 9,
-			Placement: substrate.Placement{Namespace: "workers", Pod: "worker-a", PodUID: "pod-uid", Node: "node-a"}},
+			Placement: substrate.Placement{Namespace: "workers", Pod: "worker-a", PodUID: "pod-uid", Node: "node-a", Worker: "worker-a", Epoch: 3},
+			Started:   at.Add(-time.Hour), Finished: at.Add(-time.Minute), DrainBy: at.Add(30 * time.Minute)},
 		Restarts: []actors.Restart{{Cause: actors.CauseCrashed, Cold: true, Transition: "recover/crashed/uid-1/x", At: at}},
 	}
 	moving := actors.Sleep{Suspended: true, Transition: "move/release/uid-1/y", Phase: actors.PhaseMoving}
