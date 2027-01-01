@@ -378,6 +378,76 @@ func TestADeadWorkersStartWithATaskOfItsOwnWhoseLaunchWaitsForItsWakeTurnStartsO
 	}
 }
 
+// A task worker that dies holding a task of its own is started again by its machine exactly once, also when the wake
+// pacing holds that relaunch (INFRA-10393). The death of such a worker goes to the machine's death relaunch (died), not
+// to the roster: the roster's pass starts a worker that holds a task of its own only for a role that an agent program
+// runs. Another claim has just taken the pacing's turn, so the relaunch waits for the next turn. The control is the
+// same death when the pacing lets the relaunch out at once. The test fails while a relaunch held by the pacing for a
+// worker over its ended process never runs, as a held start of a worker queued over its ended process did
+// (TestADeadWorkersStartWithATaskOfItsOwnWhoseLaunchWaitsForItsWakeTurnStartsOnce).
+func TestATaskWorkerThatDiesHoldingItsOwnTaskStartsOnceWhenThePacingHoldsItsRelaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		held bool
+	}{
+		{name: "the wake pacing holds the relaunch until its next turn", held: true},
+		{name: "control: the wake pacing lets the relaunch out at once"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var exact atomic.Bool
+			h := pacedHarness(t, wakeRate, func(d *Deps) {
+				d.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+					return exact.Load() && token == testToken, nil
+				}
+				d.TaskStartDue = func(Claim) {}
+			})
+			h.reach(StateIdle)
+			exact.Store(true)
+			if err := h.handle(RequestDeliver{Claim: h.token, ID: "start-row-1", Task: "Check the release notes.", Reason: "a start row's task"}); err != nil {
+				t.Fatalf("the premise: the start row's task to the idle worker: %v", err)
+			}
+			if c := h.claim(); !holdsMachineTask(c.Pending) || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("the premise: the worker is %s over %+v, its process ended at %s, holding %+v; want a running process that holds the "+
+					"start row's task", c.State, c.Locator, c.ProcessEndedAt(), c.Pending)
+			}
+			// The worker's own launch spent the pacing's turn: a turn comes free again before the claim ahead takes it.
+			h.advance(2 * wakeInterval)
+			if tc.held {
+				ahead := h.machineFor(wakeClaim(secondToken, StateQueued))
+				h.mustPostTo(ahead, RequestSpawn{Claim: secondToken})
+				if h.starts(secondToken) != 1 {
+					t.Fatalf("the premise: the claim ahead made %d starts; want 1, which takes the pacing's turn", h.starts(secondToken))
+				}
+			}
+			before := h.starts(testToken)
+			if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+				t.Logf("the death: %v", err)
+			}
+			h.advance(testLaunchBackoff)
+			held, c := h.m.View().WakeWaiting, h.claim()
+			t.Logf("after the death: %d launch attempts; the worker is %s over %+v, its process ended at %s, holding %+v, its wake %+v",
+				h.starts(testToken)-before, c.State, c.Locator, c.ProcessEndedAt(), c.Pending, held)
+			if tc.held && (h.starts(testToken) != before || held == nil) {
+				t.Fatalf("the premise: after the death the worker made %d launch attempts, and its wake is %+v; want no launch yet, its relaunch "+
+					"held by the wake pacing", h.starts(testToken)-before, held)
+			}
+
+			live := func(c Claim) bool { return c.Locator != nil && c.ProcessEndedAt().IsZero() }
+			for step := 0; step < 24 && !live(h.claim()); step++ {
+				h.advance(wakeInterval)
+			}
+			c = h.claim()
+			if h.starts(testToken)-before != 1 || !live(c) {
+				t.Fatalf("after the wake's turn the relaunch of the worker that died holding its own task made %d launch attempts, and the worker "+
+					"is %s over %+v, its process ended at %s, holding %+v, its wake %+v; want one attempt and a running process",
+					h.starts(testToken)-before, c.State, c.Locator, c.ProcessEndedAt(), c.Pending, h.m.View().WakeWaiting)
+			}
+		})
+	}
+}
+
 // An end of the claim's session while a start that the roster's pass handed back to the machine (AnswerTaskStart)
 // waits for its launch leaves no standing ask (INFRA-10393). The daemon ends the session (RequestEnd, as an
 // end_session row, a lingering or moved tree, a pause or a project release ends it), and the end clears the launch's

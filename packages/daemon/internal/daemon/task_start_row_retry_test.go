@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // A start row retries a failed or exhausted reported task worker once (INFRA-10393). The outbox runs the row as a
@@ -411,6 +412,98 @@ func TestAByCommandStartWhoseAgentNeverRegistersIsTriedAgainUntilItsLaunchFailur
 				t.Fatalf("after its agent never registered, the tester made %d launch attempts and is %s over %+v with %d launch failures charged; want "+
 					"%d attempts and the tester exhausted with its %d launch failures spent: the start of the start row was tried again within its "+
 					"budget (by command: %t)\n%s", rig.starts()-before, c.State, c.Locator, c.Budgets.LaunchFailures, limit, limit, tc.byCommand, asks.log())
+			}
+		})
+	}
+}
+
+// A by-command start row of a reported tester whose process died starts the tester exactly once through the outbox,
+// also when the wake pacing holds the launch (INFRA-10393). The death queues the tester over its ended process
+// (taskProcessDied). The row asks the task roster for the start, the roster's pass hands it back, and the machine's
+// launch waits for the pacing's next turn (one launch a minute here): the tester's own launch spent the last one. The
+// row must stay open while the launch waits, and finish once the tester started. The control is a tester whose
+// session the daemon ended, so it has no process: its waiting launch is written launching, and its turn runs it. The
+// test fails while the launch held for a tester queued over its ended process never runs: the turn of a queued claim
+// runs only a task process start that the roster's pass makes, so the row stays open for ever. The tester of round 6
+// found this with a probe, which this test reuses.
+func TestADeadTestersStartRowWhoseLaunchThePacingHoldsStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		dead bool
+	}{
+		{name: "the tester's process died", dead: true},
+		{name: "control: the daemon ended the tester's session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var byCommand atomic.Bool
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(supervise.Claim) bool { return byCommand.Load() }
+				limiter := wakepace.New(1, 1, func(time.Duration) time.Duration { return 0 })
+				deps.WakePace = supervise.WakePace{Rate: 1, Burst: 1}
+				deps.WakePace.Pacer, deps.WakePace.Interval = supervise.NewPacer(limiter, deps.Clock), limiter.Interval()
+			})
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			running := rig.claim()
+			if running.Locator == nil || running.Pending != nil {
+				t.Fatalf("the premise: the reported tester is %s over %+v holding %+v; want its process running and no task",
+					running.State, running.Locator, running.Pending)
+			}
+			if tc.dead {
+				if err := rig.machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *running.Locator, Kind: runtime.Gone, At: rig.sup.deps.Clock.Now()}}); err != nil {
+					t.Logf("the death: %v", err)
+				}
+				testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+			} else {
+				rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+				asks.answer(rig, "after the end")
+			}
+			down := rig.claim()
+			ended := down.Locator != nil && !down.ProcessEndedAt().IsZero()
+			if down.State != supervise.StateQueued || down.Pending != nil || ended != tc.dead || !tc.dead && down.Locator != nil {
+				t.Fatalf("the premise: the tester is %s over %+v, its process ended at %s, holding %+v; want it queued, holding no task, over its "+
+					"ended process (%t)\n%s", down.State, down.Locator, down.ProcessEndedAt(), down.Pending, tc.dead, asks.log())
+			}
+			byCommand.Store(true)
+			before := rig.starts()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			runStartRow(t, rig, row)
+			if _, errs := asks.answerFailing(rig, "the roster pass that answers the row's ask"); len(errs) > 0 {
+				t.Logf("the answers: %v", errs)
+			}
+			if rig.starts() != before || rig.machine.View().WakeWaiting == nil {
+				t.Fatalf("the premise: after the pass that answered the row's ask the tester made %d launch attempts, and its wake is %+v; "+
+					"want none yet, the pacing holding its launch\n%s", rig.starts()-before, rig.machine.View().WakeWaiting, asks.log())
+			}
+			runStartRow(t, rig, row)
+			if startRowState(t, rig, row.ID) == "" {
+				t.Fatalf("the premise: start row %d finished while the pacing held the launch of its start; want it open\n%s", row.ID, asks.log())
+			}
+			booted := false
+			for step := 1; step <= 8; step++ {
+				fired := passTimersDueWithin(t, rig, 2*time.Minute)
+				if _, errs := asks.answerFailing(rig, fmt.Sprintf("step %d", step)); len(errs) > 0 {
+					t.Logf("step %d: the answers: %v", step, errs)
+				}
+				if c := rig.claim(); !booted && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+					rig.boot()
+					booted = true
+				}
+				if startRowState(t, rig, row.ID) != "" {
+					runStartRow(t, rig, row)
+				}
+				c := rig.claim()
+				t.Logf("step %d: %d timers fired; %d launch attempts; the tester is %s over %+v, its wake %+v; the row %q",
+					step, fired, rig.starts()-before, c.State, c.Locator, rig.machine.View().WakeWaiting, startRowState(t, rig, row.ID))
+			}
+			c, left := rig.claim(), startRowState(t, rig, row.ID)
+			if rig.starts()-before != 1 || c.Locator == nil || !c.ProcessEndedAt().IsZero() || left != "" {
+				t.Fatalf("the start row of the tester (its process died: %t), whose launch the pacing held, made %d launch attempts, the tester is "+
+					"%s over %+v, and the row is %q, TaskStartWait %v; want exactly one launch, a running process and the row finished\n%s",
+					tc.dead, rig.starts()-before, c.State, c.Locator, left, rig.machine.TaskStartWait(), asks.log())
 			}
 		})
 	}
