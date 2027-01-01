@@ -139,6 +139,24 @@ test("a refused mark of the latest key is sent again at the next wake", async ()
   }
 });
 
+test("a refused mark is not sent again by a render that changes none of its inputs", async () => {
+  const { hook, sent } = renderMark(
+    async () => {
+      throw refused;
+    },
+    { key: "a", shouldSend: true, wake: 1 }
+  );
+  try {
+    await settle();
+    expect(sent).toEqual(["a"]);
+    hook.rerender({ key: "a", shouldSend: true, wake: 1 });
+    await settle();
+    expect(sent).toEqual(["a"]);
+  } finally {
+    hook.unmount();
+  }
+});
+
 test("a superseded mark goes first, and its refusal sends nothing again", async () => {
   const first = Promise.withResolvers<void>();
   const { hook, sent } = renderMark(

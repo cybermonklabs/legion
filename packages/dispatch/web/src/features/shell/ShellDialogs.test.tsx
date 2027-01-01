@@ -168,13 +168,13 @@ const boxOf = (field: string) =>
 function Drawer(): ReactNode {
   const [open, setOpen] = useState(false);
   const first = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
+  const { containerRef } = useDialog<HTMLDivElement>({
     initialFocusRef: first,
     onClose: () => setOpen(false),
     open,
   });
   return open ? (
-    <div aria-label="Inbox" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Inbox" ref={containerRef} role="dialog">
       <button onClick={() => setOpen(false)} ref={first} type="button">
         Close the Inbox
       </button>

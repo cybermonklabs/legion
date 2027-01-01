@@ -65,9 +65,9 @@ function Rename({ label, onClose }: { label: string; onClose: () => void }) {
 }
 
 function OtherDialog({ children, onClose }: { children?: ReactNode; onClose: () => void }) {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  const { containerRef } = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
-    <div aria-label="Other" aria-modal="true" ref={dialog.containerRef} role="dialog">
+    <div aria-label="Other" aria-modal="true" ref={containerRef} role="dialog">
       <button onClick={onClose} type="button">
         Other action
       </button>

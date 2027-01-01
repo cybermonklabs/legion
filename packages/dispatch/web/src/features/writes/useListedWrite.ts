@@ -1,5 +1,5 @@
 import { hashKey, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
@@ -79,7 +79,7 @@ export function useListedWrite<TList, D = null, K = D>({
   const [read, setRead] = useState<{ readonly agent: string | undefined; readonly of: string }>();
   const [landed, setLanded] = useState<{ readonly joined: number; readonly of: string }>();
   const settling = read !== undefined && read.of === subject;
-  const pressedIn = useRef<string>(undefined);
+  const [pressedIn, setPressedIn] = useState<string>();
   const readThrough = (readBack: Promise<void> | undefined, end: (() => void) | undefined) => {
     if (list === undefined) {
       end?.();
@@ -91,7 +91,9 @@ export function useListedWrite<TList, D = null, K = D>({
     return holdThrough(read);
   };
   const latestReadThrough = useRef(readThrough);
-  latestReadThrough.current = readThrough;
+  useInsertionEffect(() => {
+    latestReadThrough.current = readThrough;
+  });
   const pressOut = useRef<() => void>(undefined);
   useEffect(() => {
     const endPress = () => {
@@ -133,8 +135,7 @@ export function useListedWrite<TList, D = null, K = D>({
           writes.picked({ subject }).filter((row) => agentIn(writes.requestOf(row.id)) === agent)
         );
 
-  const isPending =
-    (press.isPending && pressedIn.current === subject) || out !== undefined || settling;
+  const isPending = (press.isPending && pressedIn === subject) || out !== undefined || settling;
   const since = landed !== undefined && landed.of === subject ? landed.joined : 0;
   const older = newest !== undefined && newest.joined < since;
   const shown = older ? undefined : newest;
@@ -148,7 +149,7 @@ export function useListedWrite<TList, D = null, K = D>({
       if (list === undefined) return;
       const refused = refusedOf(sessionId);
       if (refused !== undefined) return again(refused, "pressAnew");
-      pressedIn.current = subject;
+      setPressedIn(subject);
       pressOut.current = pressWriteOut(pressOfWrite());
       press.mutate({ list, sessionId });
     },

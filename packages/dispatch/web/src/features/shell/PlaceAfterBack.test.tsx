@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { BrowserRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -60,7 +60,10 @@ function lines(of: string, count: number, height = 100): DrawnLine[] {
 function Shell(): ReactNode {
   const { pathname } = useLocation();
   const main = useRef<HTMLElement>(null);
-  go = useNavigate();
+  const navigate = useNavigate();
+  useEffect(() => {
+    go = navigate;
+  }, [navigate]);
   return (
     <>
       <main

@@ -204,21 +204,14 @@ function useOpener(open: boolean): RefObject<HTMLElement | null> {
   return openerRef;
 }
 
-function closeKey(
-  containerRef: RefObject<HTMLElement | null>,
-  onCloseRef: RefObject<() => void>
-): KeyBinding {
-  return {
-    effect: "moves the reader",
-    id: "dialog.close",
-    fallback: true,
-    inEditable: true,
-    keys: "Escape",
-    label: "Close dialog",
-    run: () => onCloseRef.current(),
-    when: () => innermostModal() === containerRef.current,
-  };
-}
+const CLOSE_KEY = {
+  effect: "moves the reader",
+  id: "dialog.close",
+  fallback: true,
+  inEditable: true,
+  keys: "Escape",
+  label: "Close dialog",
+} as const satisfies Omit<KeyBinding, "run" | "when">;
 
 function recordOpening(
   container: HTMLElement | null,
@@ -348,15 +341,26 @@ export function useDialog<T extends HTMLElement>({
   restoreFocusTo,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
-  restoreFocusToRef.current = restoreFocusTo;
   const namedFieldRef = useRef(initialFocusRef);
-  namedFieldRef.current = initialFocusRef;
+  useInsertionEffect(() => {
+    restoreFocusToRef.current = restoreFocusTo;
+    namedFieldRef.current = initialFocusRef;
+  });
   const openerRef = useOpener(open);
   useKeymapScope(open ? DIALOG_SCOPE : null);
-  useKeymap(DIALOG_SCOPE, open ? [closeKey(containerRef, onCloseRef)] : []);
+  useKeymap(
+    DIALOG_SCOPE,
+    open
+      ? [
+          {
+            ...CLOSE_KEY,
+            run: onClose,
+            when: () => innermostModal() === containerRef.current,
+          },
+        ]
+      : []
+  );
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
@@ -451,18 +455,20 @@ export function usePackageDialog({
   const enclosing = useContext(EnclosingPanel);
   const [popup, setPopup] = useState<HTMLElement | null>(null);
   const container = away ? null : popup;
-  const containerRef = useRef(container);
-  containerRef.current = container;
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
   const awayRef = useRef(away);
-  awayRef.current = away;
   const namedFieldRef = useRef(initialFocusRef);
-  namedFieldRef.current = initialFocusRef;
   const restoreFocusToRef = useRef(restoreFocusTo);
-  restoreFocusToRef.current = restoreFocusTo;
+  useInsertionEffect(() => {
+    onCloseRef.current = onClose;
+    awayRef.current = away;
+    namedFieldRef.current = initialFocusRef;
+    restoreFocusToRef.current = restoreFocusTo;
+  });
   const openerRef = useOpener(true);
-  useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
+  useKeymap(DIALOG_SCOPE, [
+    { ...CLOSE_KEY, run: onClose, when: () => innermostModal() === container },
+  ]);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 
