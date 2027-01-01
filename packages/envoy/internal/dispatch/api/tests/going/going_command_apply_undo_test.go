@@ -366,12 +366,7 @@ func documentBeside(t *testing.T, f testserver.CommandDocumentFixture, name stri
 	}](t, created).Artifact.ID}
 }
 
-type rowEnding struct {
-	answer agentwire.CallAnswer
-	err    error
-}
-
-func (e rowEnding) requireCarriedOut(t *testing.T) {
+func (e e4PlanCallResult) requireCarriedOut(t *testing.T) {
 	t.Helper()
 	if e.err != nil || e.answer.Status != http.StatusCreated {
 		t.Fatalf("an approved row on a busy issue answered HTTP %d %s, %v; want it carried out", e.answer.Status, e.answer.Body, e.err)
@@ -467,11 +462,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 					return waiting, waiting == test.waiting-1
 				})
 			}
-			ended := make(chan rowEnding, 1)
-			go func() {
-				answer, err := client.Call(t.Context(), calls[0])
-				ended <- rowEnding{answer, err}
-			}()
+			ended := e4CallPlanAsynchronously(t.Context(), client, calls[0])
 			still := func() {
 				select {
 				case early := <-ended:
@@ -539,12 +530,9 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 
 	testserver.AwaitSettled(t, w.Db, artifacts...)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), first.Issue)
-	ended := make(chan rowEnding, rows)
+	ended := make([]<-chan e4PlanCallResult, 0, len(calls))
 	for _, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended <- rowEnding{answer, err}
-		}()
+		ended = append(ended, e4CallPlanAsynchronously(t.Context(), client, call))
 	}
 	type waitingRows struct {
 		InMemory    int
@@ -562,8 +550,8 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	})
 	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
-	for range rows {
-		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
+	for _, row := range ended {
+		testwait.Receive(t, "an approved row to end", row).requireCarriedOut(t)
 	}
 	for index, plan := range plans {
 		if state := plan(); state != "done" {
@@ -587,7 +575,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	limits.Wait = 200 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), documents[0].Issue)
-	ended := []chan rowEnding{make(chan rowEnding, 1), make(chan rowEnding, 1)}
+	ended := make([]<-chan e4PlanCallResult, len(calls))
 	refusedAgain := func(more int) {
 		t.Helper()
 		before := refusedTurns(t, registry, "expired")
@@ -604,10 +592,7 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 		})
 	}
 	for index, call := range calls {
-		go func() {
-			answer, err := client.Call(t.Context(), call)
-			ended[index] <- rowEnding{answer, err}
-		}()
+		ended[index] = e4CallPlanAsynchronously(t.Context(), client, call)
 		refusedAgain(index + 1)
 	}
 	hold.Release()
