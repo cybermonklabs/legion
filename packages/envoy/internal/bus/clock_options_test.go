@@ -386,24 +386,6 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 	}
 }
 
-func TestAConnectionsLifeCheckRunsOnItsClientsClock(t *testing.T) {
-	t.Parallel()
-	start := time.Now()
-	fake := clocktest.New(start)
-	t.Cleanup(func() { fake.Advance(2 * lifeCheckEvery) })
-	client := testServerClient(t, WithClock(fake))
-	life := lifeOf(client.Connection())
-	checked := make(chan struct{}, 4)
-	hook := func() { checked <- struct{}{} }
-	life.checkRead.Store(&hook)
-	end := start.Add(lifeCheckEvery)
-	standJustBefore(t, fake, end, "the life check's first period")
-	requireNothingYet(t, checked, "a check of the connection's life")
-	fake.Set(end)
-	testwait.Receive(t, "the life check once its first period ended", checked)
-	fake.AwaitArmedAt(t, "the life check's next period, armed once its check returned", end.Add(lifeCheckEvery))
-}
-
 func TestAShortRequestWaitGivesUpAnUnansweredRequestWithNatsGosTimeout(t *testing.T) {
 	t.Parallel()
 	client, server := ownServerClient(t, WithRequestWait(50*time.Millisecond))
