@@ -23,6 +23,40 @@ import (
 func TestMergeWindowReadyFromFacts(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
+	// Every fact holds: GitHub approves #1 and answers MERGEABLE, its required checks passed at its
+	// head, and the git worker answers that it merges clean with the new main. The window frees it.
+	t.Run("every_fact_holds", func(t *testing.T) {
+		t.Parallel()
+		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
+		r.read(t, mergewindow.MergeableYes)
+		pr, readiness := r.pass(t)
+		if g := pr.GitConflict; g == nil || g.Head != r.head || g.Base != r.main || g.Verdict != conflicts.VerdictClean {
+			t.Fatalf("the pass's git answer for #1 is %+v; want clean at head %.12s and main %.12s", g, r.head, r.main)
+		}
+		if !readiness.Ready || readiness.Basis != "GitHub approved" {
+			t.Fatalf("the window's readiness of #1 is %+v; want ready as GitHub approved", readiness)
+		}
+		if kind := r.kind(t); kind != mergewindow.Free {
+			t.Fatalf("the window judged #1 %v; want Free", kind)
+		}
+	})
+	// GitHub requires a review of #1, whose every other fact holds: the window does not free it.
+	t.Run("review_required", func(t *testing.T) {
+		t.Parallel()
+		r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
+		r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Approvals, p.ReviewDecision = nil, "REVIEW_REQUIRED" })
+		r.read(t, mergewindow.MergeableYes)
+		pr, readiness := r.pass(t)
+		if o := pr.GitHubReadiness; o == nil || o.Review != "REVIEW_REQUIRED" {
+			t.Fatalf("setup: GitHub's facts of #1 are %+v; want GitHub's decision REVIEW_REQUIRED", o)
+		}
+		if readiness.Ready || readiness.Reason != "GitHub requires a review" {
+			t.Fatalf("the window's readiness of #1 is %+v; want refused as GitHub requires a review", readiness)
+		}
+		if kind := r.kind(t); kind == mergewindow.Free {
+			t.Fatalf("the window judged #1 %v; want it not freed", kind)
+		}
+	})
 	// GitHub keeps its answer on the main that a sibling's squash merge replaced: CONFLICTING, or
 	// UNKNOWN where its test merge commit stays on the old main (the collector's reading of live run
 	// 20270101T061747Z-7961306c2fcb-e838), each with no test merge commit at this head and main. The
