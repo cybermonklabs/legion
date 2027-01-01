@@ -47,7 +47,7 @@ func (e *Executor) reaperPath() (string, error) {
 // startReaper starts this generation's reaper, or reattaches to one already listening on its
 // socket, and binds the cgroup instance to it. The reaper is a separate process, so the tools it
 // forks have it as their parent and it survives this executor's death.
-func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uint64, cgroup string) (*exec.Cmd, *reaper.Client, error) {
+func (e *Executor) startReaper(session, incarnation uuid.UUID, generation int64, instance uint64, cgroup string) (*exec.Cmd, *reaper.Client, error) {
 	dir := reaperDir(e.cfg.Dir, session)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("executor: %w", err)
@@ -55,7 +55,7 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 	// A unix socket path is limited to about 108 bytes, which a session directory under a long
 	// root can exceed on its own. The socket therefore sits in one short directory named by the
 	// first bytes of the session, not under the session's own path.
-	socket, err := socketPath(e.cfg.Dir, session, generation)
+	socket, err := socketPath(e.cfg.Dir, session, incarnation, generation)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,7 +79,11 @@ func (e *Executor) startReaper(session uuid.UUID, generation int64, instance uin
 			return nil, nil, fmt.Errorf("executor: remove the stale reaper socket: %w", err)
 		}
 	}
-	cmd := exec.Command(path, "--socket", socket, "--generation", strconv.FormatInt(generation, 10))
+	args := []string{"--socket", socket, "--generation", strconv.FormatInt(generation, 10)}
+	if e.cfg.TrustReadOnlyUnmapped {
+		args = append(args, "--trust-read-only-unmapped")
+	}
+	cmd := exec.Command(path, args...)
 	cmd.Env = []string{}
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
@@ -139,25 +143,37 @@ var _ = toolwrap.ModeNamespace
 
 // socketPath is a short path for this generation's socket. A unix socket address holds about 108
 // bytes, which a record directory under a long root exceeds on its own, so the socket cannot
-// live beside the records. It lives in a directory named by a digest of the record directory
+// live beside the records. It lives under a directory named by a digest of the record directory
 // instead: short, private to this executor's records, and the same after a restart, so a reaper
 // that outlived its executor is found again rather than started twice.
-func socketPath(root string, session uuid.UUID, generation int64) (string, error) {
+//
+// Each reaper has a directory of its own beneath that one, named by the session, the incarnation
+// and the generation. The reaper keeps its durable records beside its socket — the instance it is
+// bound to, the exits it saw, the reports it gave — so a directory shared by two reapers would
+// hand one of them the other's binding. Two incarnations both open generation 1 of a session, and
+// the later one must never find the earlier one's reaper, or its records, under its own name.
+func socketPath(root string, session, incarnation uuid.UUID, generation int64) (string, error) {
 	digest := sha256.Sum256([]byte(root))
-	dir := filepath.Join(os.TempDir(), fmt.Sprintf("legion-reaper-%x", digest[:6]))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("executor: %w", err)
+	base := filepath.Join(os.TempDir(), fmt.Sprintf("legion-reaper-%x", digest[:6]))
+	// Session IDs are time-ordered, so their first bytes are shared by sessions made in the same
+	// millisecond: the name is a digest of the whole session and incarnation instead.
+	owner := sha256.Sum256(append(session[:], incarnation[:]...))
+	dir := filepath.Join(base, fmt.Sprintf("%x-%d", owner[:9], generation))
+	for _, d := range []string{base, dir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", fmt.Errorf("executor: %w", err)
+		}
+		// The directory must be this executor's own: a shared one would let another process put
+		// a socket, or a record, where this executor looks for its reaper's.
+		info, err := os.Stat(d)
+		if err != nil {
+			return "", fmt.Errorf("executor: %w", err)
+		}
+		if info.Mode().Perm() != 0o700 {
+			return "", fmt.Errorf("executor: the reaper socket directory %s is mode %04o, not 0700", d, info.Mode().Perm())
+		}
 	}
-	// The directory must be this executor's own: a shared one would let another process put a
-	// socket where this executor looks for its reaper.
-	info, err := os.Stat(dir)
-	if err != nil {
-		return "", fmt.Errorf("executor: %w", err)
-	}
-	if info.Mode().Perm() != 0o700 {
-		return "", fmt.Errorf("executor: the reaper socket directory %s is mode %04o, not 0700", dir, info.Mode().Perm())
-	}
-	path := filepath.Join(dir, fmt.Sprintf("%x-%d.sock", session[:6], generation))
+	path := filepath.Join(dir, "reaper.sock")
 	if len(path) >= 100 {
 		return "", fmt.Errorf("executor: the reaper socket path %s is too long for a unix socket", path)
 	}

@@ -165,7 +165,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin, Reaper: reaperBin, Token: execToken,
+		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin, Reaper: reaperBin, TrustReadOnlyUnmapped: true, Token: execToken,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}

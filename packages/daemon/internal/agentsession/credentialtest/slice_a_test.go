@@ -68,6 +68,8 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		"a_shared_prior_whose_reaper_is_gone_is_refused",
 		"a_shared_prior_whose_reaper_answers_is_refused",
 		"a_prior_of_unknown_evidence_is_refused",
+		"a_prior_from_another_host_or_boot_is_refused",
+		"a_delegated_prior_whose_reaper_answers_is_ended_through_it",
 		"a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup",
 	}
 	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), leaves, []File{{

@@ -88,6 +88,9 @@ type Log interface {
 	ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, req sessionlog.DrainRequest) (sessionlog.Drain, error)
 	// AppendEvidence writes authenticated evidence about an incarnation's processes.
 	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error)
+	// IncarnationPlacement reads where an incarnation registered, so a lost one is acted on only
+	// from the host and boot it ran on.
+	IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (sessionlog.Placement, error)
 }
 
 // Config is an executor's setting.
@@ -107,17 +110,21 @@ type Config struct {
 	Toolwrap   string
 	// Reaper is the supervisor binary that forks this executor's tools. Empty takes it from
 	// beside this executable, as the helper is taken.
-	Reaper               string
-	User                 *toolwrap.Identity
-	EnableToolNamespaces bool
-	Resolve              command.Resolver
-	Log                  Log
-	Start                procgroup.Starter
-	Grace                time.Duration
-	Poll                 time.Duration
-	FollowGiveUp         time.Duration
-	Logf                 func(format string, args ...any)
-	Activity             func(delta int)
+	Reaper string
+	// TrustReadOnlyUnmapped starts each reaper with reaper.Supervisor.TrustReadOnlyUnmapped. It
+	// is for a test under a sandbox that hides root, such as Bazel's linux-sandbox; a production
+	// executor leaves it off, so its reapers trust only what root or they themselves own.
+	TrustReadOnlyUnmapped bool
+	User                  *toolwrap.Identity
+	EnableToolNamespaces  bool
+	Resolve               command.Resolver
+	Log                   Log
+	Start                 procgroup.Starter
+	Grace                 time.Duration
+	Poll                  time.Duration
+	FollowGiveUp          time.Duration
+	Logf                  func(format string, args ...any)
+	Activity              func(delta int)
 }
 
 var _ command.Commander = (*Executor)(nil)
@@ -166,9 +173,13 @@ type Executor struct {
 	generationsMu sync.Mutex
 	generations   map[uuid.UUID]*sessionState
 
-	mu               sync.Mutex
-	sessions         map[uuid.UUID]*session
-	watching         map[callKey]bool
+	mu       sync.Mutex
+	sessions map[uuid.UUID]*session
+	watching map[callKey]bool
+	// collected holds the calls a follower started without a Run, at resume or by Reconcile,
+	// wrote a result for and then dropped the record of. Reconcile answers each of them once as
+	// exited: the record is gone because the call is collected, not because it was lost.
+	collected        map[callKey]struct{}
 	activeNamespaces map[callKey]toolwrap.Record
 	lostErr          error
 }
@@ -276,7 +287,7 @@ func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
-		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
+		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, collected: map[callKey]struct{}{}, told: map[uuid.UUID]struct{}{},
 		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
@@ -689,6 +700,25 @@ func (e *Executor) markRemoved(sid uuid.UUID, call string) {
 	}
 }
 
+// markCollected notes that a follower started without a Run wrote call's result to the log and
+// then dropped its record, both under the session's lock.
+func (e *Executor) markCollected(sid uuid.UUID, call string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.collected[callKey{sid, call}] = struct{}{}
+}
+
+// takeCollected says whether markCollected noted call, and forgets it, so the set holds only
+// calls no reconciliation has asked about yet.
+func (e *Executor) takeCollected(sid uuid.UUID, call string) bool {
+	key := callKey{sid, call}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.collected[key]
+	delete(e.collected, key)
+	return ok
+}
+
 type supervisor struct {
 	in      *os.File
 	pid     int
@@ -1046,7 +1076,14 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 					return out, err
 				}
 			}
-			out.Missing = append(out.Missing, call)
+			// A follower this executor resumed may have collected the call already: it writes
+			// the result, then drops the record under the session lock this holds. Its result is
+			// in the log, so the call exited rather than went missing.
+			if e.takeCollected(r.Session, call) {
+				out.Exited = append(out.Exited, call)
+			} else {
+				out.Missing = append(out.Missing, call)
+			}
 		case rec.State == toolwrap.StateStarting && toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			out.Live = append(out.Live, call)
 			e.follow(r.Session, call, nil)

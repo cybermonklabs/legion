@@ -68,6 +68,15 @@ func WithSystemdInit() Option {
 	}
 }
 
+// WithImage runs the guest in image instead of the target's declared credential image, as the
+// systemd probe does. It names the image for this container alone, so tests that use different
+// images can run side by side.
+func WithImage(image string) Option {
+	return func(req *testcontainers.ContainerRequest) {
+		req.Image = image
+	}
+}
+
 func containerRequest(image string, files []testcontainers.ContainerFile, opts []Option) testcontainers.ContainerRequest {
 	req := testcontainers.ContainerRequest{
 		Image: image,

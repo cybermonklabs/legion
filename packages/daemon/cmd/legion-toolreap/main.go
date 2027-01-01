@@ -32,6 +32,8 @@ func run(args []string) error {
 	socket := flags.String("socket", "", "the unix socket to capture for this generation")
 	generation := flags.Int64("generation", 0, "the executor generation this reaper serves")
 	idle := flags.Duration("idle", 2*time.Second, "how long to stay with no client and no live child")
+	trustReadOnlyUnmapped := flags.Bool("trust-read-only-unmapped", false,
+		"launch programs beneath directories owned by an id this user namespace does not map, when each is on a read-only mount and no group or other may write it; for a sandboxed test that hides root, never for a production executor")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -47,6 +49,9 @@ func run(args []string) error {
 		return err
 	}
 	defer supervisor.Close()
+	if *trustReadOnlyUnmapped {
+		supervisor.TrustReadOnlyUnmapped()
+	}
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)

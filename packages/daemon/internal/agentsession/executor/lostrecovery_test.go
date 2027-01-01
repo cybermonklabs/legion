@@ -4,6 +4,7 @@ package executor
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -39,8 +40,16 @@ import (
 //
 // After a stop the session goes on, and it must be able to launch again on this machine. The
 // recovered instance is retired, and the log refuses any launch that names it, so the
-// replacement's generation must be a new cgroup; and the recovered leaf, empty and settled, is
-// removed rather than left to accumulate. The recovered case proves both.
+// replacement's generation must be a new cgroup. The recovered leaf stays where it was, empty:
+// an overlapping request may still be working from an older reading of the log, and a leaf
+// removed under it could never be pinned again. Keeping it also makes the relaunch a real
+// control, since a launch that reused the old name would find the old directory and its retired
+// identity. Where the new tool runs is read from the kernel, from inside the tool, and not from
+// what the executor recorded. The recovered case proves all of it.
+//
+// Lost recovery acts only on an incarnation that registered from this host and this boot: a
+// kernel identity names nothing on another machine, and a reboot reuses identities. A prior that
+// registered elsewhere stays owed.
 //
 // Every cgroup here is one this test makes under its own subtree of the delegated root, and the
 // only processes in one are a sentinel and the executor's own reapers and tools. No live shared
@@ -88,6 +97,43 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		}
 		f.requireUntouched(t)
 	})
+	t.Run("a_prior_from_another_host_or_boot_is_refused", func(t *testing.T) {
+		f := newLostFixtureOn(t, root, EvidenceReaper, true, "host:other-machine:other-boot")
+		outcomes, err := f.r.e.EndProcesses(testwait.Context(t), command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		f.requireOwing(t, outcomes)
+		f.requireUntouched(t)
+	})
+	t.Run("a_delegated_prior_whose_reaper_answers_is_ended_through_it", func(t *testing.T) {
+		f := newLostFixture(t, root, EvidenceReaper, false)
+		ctx := testwait.Context(t)
+		outcomes, err := f.r.e.EndProcesses(ctx, command.EndProcesses{Session: f.r.sid, RequestSeq: f.request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		if len(outcomes) != 1 || outcomes[0].Incarnation != f.prior || outcomes[0].Status != command.OutcomeEnded {
+			t.Fatalf("EndProcesses answered %+v; want the adopted incarnation %s ended", outcomes, f.prior)
+		}
+		// The adopted reaper read its own instance under the challenge, so the evidence names
+		// that instance, the request and the delegated scope, and nothing was retired: an
+		// incarnation whose reaper answers is adopted, not lost.
+		ended := f.processesEnded(t)
+		if len(ended) != 1 || ended[0].Incarnation.Incarnation != f.prior || ended[0].CgroupID != f.instance ||
+			ended[0].Scope != string(scopeDelegated) || ended[0].RequestSeq != f.request || ended[0].DrainID == nil {
+			t.Fatalf("the log holds the evidence %+v; want one reading of the adopted instance %d for request %d", ended, f.instance, f.request)
+		}
+		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 0 {
+			t.Fatalf("the log holds %d cgroup retirements; an adopted incarnation is not recovered as lost", retired)
+		}
+		if err := f.r.completeStop(t, f.request); err != nil {
+			t.Fatalf("the stop did not complete on the adopted reaper's evidence: %v", err)
+		}
+		if gone(f.outside) {
+			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
+		}
+	})
 	t.Run("a_delegated_prior_is_recovered_and_the_session_launches_in_a_new_cgroup", func(t *testing.T) {
 		f := newLostFixture(t, root, EvidenceReaper, true)
 		ctx := testwait.Context(t)
@@ -105,8 +151,12 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if retired := f.kinds(t)[event.KindCgroupRetired]; retired != 1 {
 			t.Fatalf("the log holds %d cgroup retirements; want the recovered cgroup's one", retired)
 		}
-		if _, err := os.Stat(f.cgroup); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("the recovered leaf %s is still there after its evidence (%v); recovered leaves would accumulate", f.cgroup, err)
+		procs, err := os.ReadFile(filepath.Join(f.cgroup, "cgroup.procs"))
+		if err != nil {
+			t.Fatalf("the recovered leaf %s is gone after its evidence (%v); it must stay for an overlapping request to pin", f.cgroup, err)
+		}
+		if len(strings.TrimSpace(string(procs))) != 0 {
+			t.Fatalf("the recovered leaf %s still holds %q after the stop", f.cgroup, procs)
 		}
 		if err := f.r.completeStop(t, f.request); err != nil {
 			t.Fatalf("the stop did not complete on the recovery's evidence: %v", err)
@@ -126,8 +176,9 @@ func TestLostIncarnationRecovery(t *testing.T) {
 			t.Fatalf("a generation naming the retired instance %d answered %v; want ErrCgroupRetired", f.instance, err)
 		}
 
-		f.r.run("two", `true`)
-		if res := f.r.result("two"); res.Status != event.StatusOK {
+		f.r.run("two", `cat /proc/self/cgroup`)
+		res := f.r.result("two")
+		if res.Status != event.StatusOK {
 			t.Fatalf("the session could not launch after the recovery: %+v", res)
 		}
 		gen := f.r.e.openGenerationOf(f.r.sid)
@@ -139,6 +190,16 @@ func TestLostIncarnationRecovery(t *testing.T) {
 			t.Fatalf("the replacement launched into the retired instance %d", f.instance)
 		case !ok || started.CgroupID != gen.cgroupID || started.ExecutorIncarnation != f.r.e.incarnation:
 			t.Fatalf("the log started call two as %+v; want it in the replacement's instance %d", started, gen.cgroupID)
+		}
+		// The kernel's own answer, read by the tool: it ran in the replacement's leaf for this
+		// generation, not in the retired one, whose directory is still there to be found.
+		leaf := fmt.Sprintf("/legion-%s-%s-%d", f.r.sid, f.r.e.incarnation, gen.number)
+		placed := strings.TrimSpace(text(res))
+		if !strings.HasPrefix(placed, "0::") || !strings.HasSuffix(placed, leaf) {
+			t.Fatalf("call two ran in cgroup %q; want the replacement's leaf %s", placed, leaf)
+		}
+		if strings.Contains(placed, f.prior.String()) {
+			t.Fatalf("call two ran in cgroup %q, a leaf of the recovered incarnation %s", placed, f.prior)
 		}
 		if gone(f.outside) {
 			t.Fatalf("the process %d outside every cgroup of the session was ended", f.outside)
@@ -164,11 +225,17 @@ type lostFixture struct {
 // Both register the same host, as an executor restarted on one machine does.
 func newLostFixture(t *testing.T, root, evidence string, reaperGone bool) *lostFixture {
 	t.Helper()
+	return newLostFixtureOn(t, root, evidence, reaperGone, "host:lost-recovery")
+}
+
+// newLostFixtureOn is newLostFixture with the host the earlier incarnation registered from.
+func newLostFixtureOn(t *testing.T, root, evidence string, reaperGone bool, priorHost string) *lostFixture {
+	t.Helper()
 	r := newRigWithCgroup(t, root)
 	subtree := r.e.cfg.CgroupRoot
 	_ = r.e.Close()
 
-	r.evidence, r.hostRef = evidence, "host:lost-recovery"
+	r.evidence, r.hostRef = evidence, priorHost
 	r.e = r.open()
 	r.e.cfg.CgroupRoot = subtree
 	prior, err := uuid.Parse(r.e.incarnation)
@@ -195,7 +262,7 @@ func newLostFixture(t *testing.T, root, evidence string, reaperGone bool) *lostF
 	f.sentinel = startInCgroup(t, f.cgroup)
 	f.outside = startProcess(t, "/bin/sleep", "300")
 
-	r.evidence = EvidenceReaper
+	r.evidence, r.hostRef = EvidenceReaper, "host:lost-recovery"
 	r.e = r.open()
 	r.e.cfg.CgroupRoot = subtree
 	f.request = r.requestStop(t)
@@ -206,12 +273,12 @@ func newLostFixture(t *testing.T, root, evidence string, reaperGone bool) *lostF
 // the executor finds a recorded instance: by identity, never by a name this test assumes.
 func cgroupPath(t *testing.T, e *Executor, instance uint64) string {
 	t.Helper()
-	pinned, name, err := e.pinRecorded(instance)
+	pinned, err := e.pinRecorded(instance)
 	if err != nil {
 		t.Fatalf("find the earlier incarnation's cgroup under %s: %v", e.cfg.CgroupRoot, err)
 	}
-	_ = pinned.Close()
-	return filepath.Join(e.cfg.CgroupRoot, name)
+	defer func() { _ = pinned.Close() }()
+	return pinned.Path()
 }
 
 // requireOwing says the earlier incarnation is still owed, in the answer and in the log.
@@ -255,6 +322,27 @@ func (f *lostFixture) kinds(t *testing.T) map[event.Kind]int {
 		counts[ev.Kind]++
 	}
 	return counts
+}
+
+// processesEnded reads the session's processes_ended evidence from the log.
+func (f *lostFixture) processesEnded(t *testing.T) []event.ProcessesEnded {
+	t.Helper()
+	evs, err := f.r.log.Range(testwait.Context(t), f.r.sid, 1, math.MaxInt64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ended []event.ProcessesEnded
+	for _, ev := range evs {
+		if ev.Kind != event.KindProcessesEnded {
+			continue
+		}
+		body, err := event.Decode[event.ProcessesEnded](ev.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended = append(ended, body)
+	}
+	return ended
 }
 
 // startInCgroup clones a sentinel straight into dir, never migrating it, and reaps it at the end.
