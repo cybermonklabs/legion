@@ -170,23 +170,19 @@ export function ListboxAction({
   );
 }
 
-const FOOT_IN_POPUP =
+const FOOT =
   "sticky -bottom-1 -mx-1 -mb-1 border-t border-border bg-surface p-1 any-pointer-coarse:pointer-fine:py-2";
 
 export function ListboxFoot({
   children,
-  footRef,
-  inline = false,
-  ...action
-}: Omit<ListboxActionProps, "afterMark" | "className"> & {
-  readonly footRef?: Ref<HTMLDivElement>;
-  readonly inline?: boolean;
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div {...usePaletteMark()} className={inline ? undefined : FOOT_IN_POPUP} ref={footRef}>
-      <ListboxAction {...action} afterMark>
-        {children}
-      </ListboxAction>
+    <div {...usePaletteMark()} className={FOOT} ref={ref}>
+      {children}
     </div>
   );
 }

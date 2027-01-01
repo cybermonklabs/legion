@@ -12,6 +12,7 @@ import {
   Icon,
   innermostModal,
   Listbox,
+  ListboxAction,
   ListboxFoot,
   ListboxHead,
   ListboxNote,
@@ -84,7 +85,11 @@ function LabelRows() {
         ))}
       </Listbox>
       {list.visible.length > 0 ? null : <ListboxNote>No matching labels</ListboxNote>}
-      <ListboxFoot onClick={() => setSelected([])}>Clear labels</ListboxFoot>
+      <ListboxFoot>
+        <ListboxAction afterMark onClick={() => setSelected([])}>
+          Clear labels
+        </ListboxAction>
+      </ListboxFoot>
     </>
   );
 }

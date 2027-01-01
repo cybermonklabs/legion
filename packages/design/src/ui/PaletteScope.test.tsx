@@ -134,7 +134,9 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <ListboxNote failed id="labels-error">
         Could not load
       </ListboxNote>
-      <ListboxFoot>Two picked</ListboxFoot>
+      <ListboxFoot>
+        <ListboxAction afterMark>Two picked</ListboxAction>
+      </ListboxFoot>
     </div>,
   ],
   [
