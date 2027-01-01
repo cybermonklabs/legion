@@ -22,8 +22,7 @@ import (
 )
 
 const (
-	v2CodesBesideFile = "../../testdata/v2-refusal-codes-beside.txt"
-	followTheCases    = ". Change the answer to the code of the case, and declare the case's condition with it, as `shared` in internal/dispatch/api/apicode states them. " +
+	followTheCases = ". Change the answer to the code of the case, and declare the case's condition with it, as `shared` in internal/dispatch/api/apicode states them. " +
 		"A code that old addresses answer too names the code of the case as its partner, where it is declared (apicode.Code.Partner), and the row's IDs name the code of their kind"
 	orNameItInTheFile = ". Or, as this is an old route that does not follow yet, give its file a line with the code and the condition: internal/dispatch/routes/v2/refusalfaults/"
 	noSuchRefusal     = " has no such refusal any longer: delete internal/dispatch/routes/v2/refusalfaults/"
@@ -102,7 +101,7 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, liste
 		if followsNoCase(code.Status()) || slices.Contains(beside, code.Name()) {
 			return ""
 		}
-		return "this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it"
+		return "this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name"
 	}
 	why := func(refusal apicode.Refusal) string {
 		condition, code := refusal.Condition, refusal.Code.Name()
@@ -227,9 +226,9 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, liste
 	for _, code := range beside {
 		switch {
 		case conditionOf[code].String() != "":
-			faults = append(faults, fmt.Sprintf("testdata/v2-refusal-codes-beside.txt names %s, the code of the case %q: delete that line", code, conditionOf[code]))
+			faults = append(faults, fmt.Sprintf("testdata/v2-refusal-codes-beside/ has a file %s, the code of the case %q: delete that file", code, conditionOf[code]))
 		case !slices.Contains(codes, code):
-			faults = append(faults, fmt.Sprintf("testdata/v2-refusal-codes-beside.txt names %s, which no /api/v2 route answers: delete that line", code))
+			faults = append(faults, fmt.Sprintf("testdata/v2-refusal-codes-beside/ has a file %s, which no /api/v2 route answers: delete that file", code))
 		}
 	}
 	for condition, given := range answered {
@@ -250,9 +249,10 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, liste
 // where it is no case's.
 // The entry of a case (RouteRow.Cases) is judged so at the address that is called, and a file under the
 // entry's own address says nothing of it.
-// testdata/v2-refusal-codes-beside.txt names the codes that stand beside the
-// cases, each of which some route answers; a code of 401, 415, 429 or a 5xx status, which says who
-// calls, in which form, how often or what failed on the server's side, needs no line there.
+// testdata/v2-refusal-codes-beside/ has a file for each code that stands beside the cases
+// (TestEachCodeBesideTheCasesHasAFileInAGroup), and some route answers each of them. A code of 401, 415,
+// 429 or a 5xx status, which says who calls, in which form, how often or what failed on the server's
+// side, needs no file there.
 //
 // An old route is one with a file in routes/v2/going/ or in routes/v2/refusalfaults/. Its layers answer the
 // codes of v2routes.SharedLayerRefusals, and its row can declare them. For each other refusal that does not
@@ -269,7 +269,8 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, going []string, liste
 // layers keep their codes.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRoutes(t, v2Going), listedRefusalFaults(t), routesAndCases(apptest.Table(false)), decodedAnswers) {
+	beside, _ := codesBeside(t, os.DirFS("../../testdata"))
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, beside, listedRoutes(t, v2Going), listedRefusalFaults(t), routesAndCases(apptest.Table(false)), decodedAnswers) {
 		t.Error(fault)
 	}
 
@@ -335,14 +336,14 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			name:     "a new route with a code of its own and no file fails",
 			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"FEATURE_OFF merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				"FEATURE_OFF merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" +
 				followTheCases},
 		},
 		{
 			name:     "a code of its own under a status that no case has fails",
 			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.MapTooLarge}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"MAP_TOO_LARGE merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				"MAP_TOO_LARGE merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" +
 				followTheCases},
 		},
 		{
@@ -391,14 +392,14 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.ThreadForbidden}},
 			layers:   []apicode.Code{apicode.ThreadForbidden},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"COMMENT_NOT_FOUND merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it), " +
-				"COMMENT_NOT_FOUND shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" + followTheCases},
+				"COMMENT_NOT_FOUND merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name), " +
+				"COMMENT_NOT_FOUND shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" + followTheCases},
 		},
 		{
 			name:   "a code of no case and without a partner fails where the route follows the cases, from a layer too",
 			layers: []apicode.Code{apicode.OwnerInvalid, apicode.AskNotFound, apicode.Unauthorized},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"OWNER_INVALID shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" + followTheCases},
+				"OWNER_INVALID shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" + followTheCases},
 		},
 		{
 			name:     "an old form at an address that stays passes with each pair of the shared layers, declared or answered by a layer",
@@ -416,7 +417,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			want: []string{
 				"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
 					"INVALID_LIMIT limit out of bounds (an old route alone answers so), " +
-					"INVALID_LIMIT shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" + followTheCases,
+					"INVALID_LIMIT shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" + followTheCases,
 				`no old route declares or answers "INVALID_LIMIT limit out of bounds": delete it from v2routes.SharedLayerRefusals`,
 			},
 		},
@@ -426,7 +427,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			pairs:  []apicode.Refusal{{Code: apicode.InvalidQuery}},
 			listed: map[string][]string{"GET /api/v2/scratch": {"shared layers"}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"INVALID_LIMIT shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				"INVALID_LIMIT shared layers (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" +
 				followTheCases + orNameItInTheFile + scratch},
 		},
 		{
@@ -455,7 +456,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			pairs:    []apicode.Refusal{core.LimitRefusal},
 			listed:   map[string][]string{"GET /api/v2/scratch": {"shared layers"}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				"INVALID_LIMIT merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				"INVALID_LIMIT merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside/ has no file of its name)" +
 				followTheCases + orNameItInTheFile + scratch},
 		},
 		{
@@ -533,13 +534,13 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			name:     "a code beside the cases that no route answers fails",
 			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff}},
 			beside:   []string{"FEATURE_OFF", "PUSH_OFF"},
-			want:     []string{"testdata/v2-refusal-codes-beside.txt names PUSH_OFF, which no /api/v2 route answers: delete that line"},
+			want:     []string{"testdata/v2-refusal-codes-beside/ has a file PUSH_OFF, which no /api/v2 route answers: delete that file"},
 		},
 		{
 			name:     "a code beside the cases that is the code of a case fails",
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
 			beside:   []string{"ASK_NOT_FOUND"},
-			want:     []string{`testdata/v2-refusal-codes-beside.txt names ASK_NOT_FOUND, the code of the case "ask missing": delete that line`},
+			want:     []string{`testdata/v2-refusal-codes-beside/ has a file ASK_NOT_FOUND, the code of the case "ask missing": delete that file`},
 		},
 		{
 			name:     "a file of a route that is not served passes",

@@ -1256,7 +1256,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A layer outside the routes, such as the answer after a panic, takes its form from the path alone (`apirefusal.FormOfPath`), which tells no old route from one that follows, so a code that such a layer answers can have a partner only once that function can.
   An old form at an address that stays, with no refusal of its own to list, has a file with the one line `shared layers`.
   So the file of an old route goes once its row declares the codes of the cases, and the layers follow with it.
-  `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
+  `internal/dispatch/api/testdata/v2-refusal-codes-beside/` has an empty file for each code that stands beside the cases, because a caller does something else next; the file's folder is a group, which says what.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
