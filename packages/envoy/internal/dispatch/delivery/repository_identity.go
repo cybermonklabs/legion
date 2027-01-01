@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,6 +18,7 @@ import (
 const (
 	repositoryIdentityBatch        = 25
 	repositoryIdentityRESTAttempts = 100
+	repositoryIdentitiesStep       = "repository-identities"
 )
 
 var errRepositoryIdentityBudget = errors.New("the repository identity pass spent its REST allowance")
@@ -23,15 +27,15 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	if r.github == nil {
 		return nil
 	}
-	cursor, err := store.ReadRepositoryIdentityCursor(ctx, r.pool)
+	after, err := repositoryIdentitiesAfter(ctx, r.pool)
 	if err != nil {
 		return err
 	}
-	names, err := refs.RepositoryNames(ctx, r.pool, cursor.After, repositoryIdentityBatch)
+	names, err := refs.RepositoryNames(ctx, r.pool, after, repositoryIdentityBatch)
 	if err != nil {
 		return fmt.Errorf("list repository identity names: %w", err)
 	}
-	if len(names) == 0 && cursor.After == "" {
+	if len(names) == 0 && after == "" {
 		return nil
 	}
 	var permitMu sync.Mutex
@@ -50,7 +54,7 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	})
 	observations := make([]store.GitHubRepositoryObservation, 0, len(names))
 	var failures []error
-	through, visited := cursor.After, 0
+	through, visited := after, 0
 	for _, full := range names {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -100,9 +104,34 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	if visited == 0 && len(names) != 0 {
 		return errors.Join(failures...)
 	}
-	exhausted := visited == len(names) && len(names) < repositoryIdentityBatch
-	if _, err := store.CommitRepositoryIdentityBatch(ctx, r.pool, cursor, through, exhausted, observations); err != nil {
-		return errors.Join(append(failures, err)...)
+	if visited == len(names) && len(names) < repositoryIdentityBatch {
+		through = ""
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, r.storeRepositoryIdentities(ctx, through, observations))...)
+}
+
+func repositoryIdentitiesAfter(ctx context.Context, pool *store.Pool) (string, error) {
+	var after string
+	err := pool.QueryRow(ctx, `select scope from delivery_reconcile_progress where step = $1`, repositoryIdentitiesStep).Scan(&after)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read the last repository name asked for: %w", err)
+	}
+	return after, nil
+}
+
+func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through string, observations []store.GitHubRepositoryObservation) error {
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := RecordReconcileProgress(ctx, tx, repositoryIdentitiesStep, through, r.clock.Now()); err != nil {
+		return fmt.Errorf("record the last repository name asked for: %w", err)
+	}
+	for _, observation := range observations {
+		if _, err := store.RecordGitHubRepositoryObservation(ctx, tx, observation); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

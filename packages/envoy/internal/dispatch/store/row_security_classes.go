@@ -1008,7 +1008,6 @@ var RowSecurityClasses = RowSecurityList{
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository", Requests: true},
-	"github_repository_identity_cursor":    {Class: RowSecurityServer, Holds: "the repository name that a background identity pass reached"},
 	"github_repository_observations":       {Class: RowSecurityServer, Holds: "provider evidence of repository names and identities"},
 	"github_repository_visibility":         {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_snippet_files":                 {Class: RowSecurityServer, Holds: "a repository, a path and the file's text", Requests: true},

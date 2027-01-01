@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const SettingsColumns = `deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, population_authors, excluded_repos, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, last_event_at, last_reconcile_at, last_error, updated_by, updated_at`
@@ -166,8 +167,8 @@ func previousRunsProgress(ctx context.Context, pool *store.Pool, kind DeliveryRu
 	}
 	return through, nil
 }
-func RecordReconcileProgress(ctx context.Context, pool *store.Pool, step, scope string, through time.Time) error {
-	_, err := pool.Exec(ctx, `
+func RecordReconcileProgress(ctx context.Context, db advisorystore.Execer, step, scope string, through time.Time) error {
+	_, err := db.Exec(ctx, `
 		insert into delivery_reconcile_progress (step, scope, through)
 		values ($1, $2, $3)
 		on conflict (step) do update set

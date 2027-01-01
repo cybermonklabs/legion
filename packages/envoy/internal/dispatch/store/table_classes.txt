@@ -180,7 +180,6 @@ github_read_attempts server repositories
 github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
-github_repository_identity_cursor server repositories
 github_repository_observations server repositories
 github_repository_visibility server repositories
 github_snippet_files server repositories

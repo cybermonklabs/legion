@@ -1375,6 +1375,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
+  They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.
 
 - Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, whose plan binds it to a task, that links an address which it cites, or that its own words name, whichever issue attribution chose.
   None of these asks for the repository of the issue's project, GitHub's id of it, or whether the pull request comes from a fork, as attribution does (`attributionHeld`): a claim can only hide a pull request, so a condition that drops one shows it to somebody who must not see it.
@@ -1383,6 +1384,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
   Until there is an item, the triggers record a commit that a write replaces or deletes.
   The items and their commits stay after the live head is deleted.
+  So neither can stand in the nearest table: a row of `pull_request_heads` goes with the live head, and `pull_request_former_heads` holds only the commits that pushes of the present open lifetime replaced.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
@@ -1412,6 +1414,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
+  `pull_request_moves_owed`, the nearest table, says only that a pull request is owed, while a mark also keeps what a deleted row named.
   A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
   While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
   No server opens that pool yet, so a `worker` settles every mark.

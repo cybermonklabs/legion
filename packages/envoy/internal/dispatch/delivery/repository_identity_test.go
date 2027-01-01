@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -10,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,12 +29,13 @@ func seedIdentityRepositoryNames(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-func identityCursor(t *testing.T, ctx context.Context, pool *store.Pool) (cycle int64, after string) {
+func identitiesAskedThrough(t *testing.T, ctx context.Context, pool *store.Pool) (name string, at time.Time) {
 	t.Helper()
-	if err := pool.QueryRow(ctx, `select cycle,after_repository from github_repository_identity_cursor where singleton`).Scan(&cycle, &after); err != nil {
+	err := pool.QueryRow(ctx, `select scope, through from delivery_reconcile_progress where step = $1`, repositoryIdentitiesStep).Scan(&name, &at)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal(err)
 	}
-	return
+	return name, at
 }
 
 func TestAReconcilePassResolvesOnlyItsStoredRepositoryNamePage(t *testing.T) {
@@ -67,8 +71,8 @@ func TestAReconcilePassResolvesOnlyItsStoredRepositoryNamePage(t *testing.T) {
 	if !reflect.DeepEqual(firstQueries, want) {
 		t.Fatalf("first leased page read %v, want %v", firstQueries, want)
 	}
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 0 || after != "identity/r25" {
-		t.Fatalf("first cursor = %d %q, want 0 identity/r25", cycle, after)
+	if name, _ := identitiesAskedThrough(t, ctx, pool); name != "identity/r25" {
+		t.Fatalf("the first pass asked through %q, want identity/r25", name)
 	}
 	var count, invented, grants int
 	if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where repository <> '' or previous_repository <> ''
@@ -84,8 +88,8 @@ func TestAReconcilePassResolvesOnlyItsStoredRepositoryNamePage(t *testing.T) {
 		t.Fatalf("first page observations=%d invented=%d grants=%d, want 25,0,0", count, invented, grants)
 	}
 	reconcile.leasedPass(ctx, leases, due.Add(ReconcileInterval))
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
-		t.Fatalf("wrapped cursor = %d %q, want 1 and empty", cycle, after)
+	if name, at := identitiesAskedThrough(t, ctx, pool); name != "" || at.IsZero() {
+		t.Fatalf("the pass over the last name left %q at %v, want the start of the names", name, at)
 	}
 	if err := pool.QueryRow(ctx, `select count(distinct queried_repository) from github_repository_observations
 		where source = 'repository_authority_rest'`).Scan(&count); err != nil || count != 26 {
@@ -111,8 +115,8 @@ func TestARepositoryNameThatGitHubCannotHaveHoldsUpNoIdentity(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select count(distinct queried_repository) from github_repository_observations`).Scan(&stored); err != nil || stored != 3 {
 		t.Errorf("the pass stored the ids of %d repositories, %v; want 3", stored, err)
 	}
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
-		t.Errorf("the pass left the cursor at %d %q, want the next cycle's start", cycle, after)
+	if name, at := identitiesAskedThrough(t, ctx, pool); name != "" || at.IsZero() {
+		t.Errorf("the pass left %q at %v, want the start of the names", name, at)
 	}
 }
 
@@ -135,12 +139,11 @@ func TestARepositoryNameThatGitHubCannotHaveEndsAFullPage(t *testing.T) {
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	for _, pass := range []struct {
 		stored int
-		cycle  int64
 		after  string
 		behind bool
-	}{{repositoryIdentityBatch - 1, 0, "j/.git", false}, {repositoryIdentityBatch, 1, "", true}} {
+	}{{repositoryIdentityBatch - 1, "j/.git", false}, {repositoryIdentityBatch, "", true}} {
 		if err := reconcile.reconcileRepositoryIdentities(ctx); err != nil {
-			t.Fatalf("read the page that leaves the cursor at %q: %v", pass.after, err)
+			t.Fatalf("read the page that asks through %q: %v", pass.after, err)
 		}
 		var stored int
 		var behind bool
@@ -148,8 +151,8 @@ func TestARepositoryNameThatGitHubCannotHaveEndsAFullPage(t *testing.T) {
 			from github_repository_observations`).Scan(&stored, &behind); err != nil || stored != pass.stored || behind != pass.behind {
 			t.Errorf("the passes stored the ids of %d repositories, k/behind among them: %t, %v; want %d and %t", stored, behind, err, pass.stored, pass.behind)
 		}
-		if cycle, after := identityCursor(t, ctx, pool); cycle != pass.cycle || after != pass.after {
-			t.Errorf("the pass left the cursor at %d %q, want %d %q", cycle, after, pass.cycle, pass.after)
+		if name, at := identitiesAskedThrough(t, ctx, pool); name != pass.after || at.IsZero() {
+			t.Errorf("the pass asked through %q at %v, want %q", name, at, pass.after)
 		}
 	}
 }
@@ -184,8 +187,9 @@ func TestRepositoryIdentityResolutionKeepsUnknownNamesAndStoreFailuresRetryable(
 	if known != 2 || unknown != 0 {
 		t.Fatalf("known=%d unknown-as-evidence=%d, want 2 and 0", known, unknown)
 	}
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
-		t.Fatalf("unknown name stalled cursor %d %q", cycle, after)
+	name, asked := identitiesAskedThrough(t, ctx, pool)
+	if name != "" || asked.IsZero() {
+		t.Fatalf("an unknown name held the pass at %q, %v", name, asked)
 	}
 	if _, err := pool.Exec(ctx, `create function refuse_identity_fact() returns trigger language plpgsql as
 		$$ begin raise exception 'identity fact fault'; end $$;
@@ -194,8 +198,8 @@ func TestRepositoryIdentityResolutionKeepsUnknownNamesAndStoreFailuresRetryable(
 		t.Fatal(err)
 	}
 	reconcile.leasedPass(ctx, leases, due.Add(ReconcileInterval))
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
-		t.Fatalf("failed fact write moved cursor %d %q", cycle, after)
+	if name, at := identitiesAskedThrough(t, ctx, pool); name != "" || !at.Equal(asked) {
+		t.Fatalf("a pass that stored no id moved on to %q at %v, want what it was at %v", name, at, asked)
 	}
 	if _, err := pool.Exec(ctx, `drop trigger refuse_identity_fact on github_repository_observations;
 		drop function refuse_identity_fact()`); err != nil {
@@ -245,8 +249,8 @@ func TestRepositoryIdentityResolutionRespectsTheExistingLeaseAndCancellation(t *
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("cancelled pass minted %d tokens", mints)
 	}
-	if cycle, after := identityCursor(t, ctx, pool); cycle != 0 || after != "" {
-		t.Fatalf("skipped passes moved cursor %d %q", cycle, after)
+	if name, at := identitiesAskedThrough(t, ctx, pool); name != "" || !at.IsZero() {
+		t.Fatalf("a skipped pass asked through %q at %v", name, at)
 	}
 }
 
@@ -289,9 +293,8 @@ func TestRepositoryIdentityResolutionCapsActualRESTAttemptsAndResumesTheInterrup
 	if err := pool.QueryRow(ctx, `select count(*) from github_repository_observations`).Scan(&facts); err != nil {
 		t.Fatal(err)
 	}
-	cycle, after := identityCursor(t, ctx, pool)
-	if cycle != 0 || facts == 0 || facts >= 25 || after != fmt.Sprintf("identity/r%02d", facts) {
-		t.Fatalf("capped pass facts=%d cursor=%d %q, want only its completed prefix", facts, cycle, after)
+	if name, _ := identitiesAskedThrough(t, ctx, pool); facts == 0 || facts >= 25 || name != fmt.Sprintf("identity/r%02d", facts) {
+		t.Fatalf("a pass that ran out of requests stored %d ids and asked through %q, want only what it finished", facts, name)
 	}
 	reconcile.leasedPass(ctx, leases, due.Add(ReconcileInterval))
 	if err := pool.QueryRow(ctx, `select count(*) from github_repository_observations`).Scan(&facts); err != nil || facts != 25 {

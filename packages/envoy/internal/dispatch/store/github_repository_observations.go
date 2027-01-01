@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -68,49 +67,3 @@ const RepositoryIdentitiesSQL = `select distinct on (named.name) named.name, o.r
 	cross join lateral (values (lower(o.repository)), (lower(o.previous_repository)), (lower(o.queried_repository))) named(name)
 	where named.name <> ''
 	order by named.name, o.last_observed_at desc, o.repository_id desc`
-
-type RepositoryIdentityCursor struct {
-	Cycle int64
-	After string
-}
-
-func ReadRepositoryIdentityCursor(ctx context.Context, q Queryer) (RepositoryIdentityCursor, error) {
-	var cursor RepositoryIdentityCursor
-	if err := q.QueryRow(ctx, `select cycle,after_repository from github_repository_identity_cursor where singleton`).
-		Scan(&cursor.Cycle, &cursor.After); err != nil {
-		return cursor, fmt.Errorf("read repository identity cursor: %w", err)
-	}
-	return cursor, nil
-}
-
-// CommitRepositoryIdentityBatch advances only the cursor read before the provider calls and
-// records its completed evidence in the same transaction, without holding SQL across those calls.
-func CommitRepositoryIdentityBatch(ctx context.Context, pool *Pool, expected RepositoryIdentityCursor, through string, exhausted bool, observations []GitHubRepositoryObservation) (bool, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var next RepositoryIdentityCursor
-	err = tx.QueryRow(ctx, `update github_repository_identity_cursor
-		set cycle = cycle + case when $4 then 1 else 0 end,
-		    after_repository = case when $4 then '' else $3 end
-		where singleton and cycle = $1 and after_repository = $2
-		returning cycle,after_repository`, expected.Cycle, expected.After, through, exhausted).
-		Scan(&next.Cycle, &next.After)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("advance repository identity cursor: %w", err)
-	}
-	for _, observation := range observations {
-		if _, err := RecordGitHubRepositoryObservation(ctx, tx, observation); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
-}

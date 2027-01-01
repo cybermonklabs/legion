@@ -11,14 +11,6 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
-	var cycle int64
-	var after string
-	if err := database.Pool.QueryRow(ctx, `select cycle,after_repository from github_repository_identity_cursor where singleton`).Scan(&cycle, &after); err != nil {
-		t.Fatal(err)
-	}
-	if cycle != 0 || after != "" {
-		t.Fatalf("new identity cursor = %d %q, want zero and empty", cycle, after)
-	}
 	githubAuthorityExec(t, database, `insert into github_repository_observations
 		(source,source_key,repository_id,repository,previous_repository,queried_repository,action,visibility,observed_at,last_observed_at)
 		values ('github_delivery','guid',3130,'CanonicalOrg/New-Name','CanonicalOrg/Old-Name','','renamed','',

@@ -26,13 +26,7 @@ create table public.github_repository_observations (
 );
 create index github_repository_observations_repository_id on public.github_repository_observations (repository_id);
 
-create table public.github_repository_identity_cursor (
-  singleton boolean primary key default true check (singleton),
-  cycle bigint not null default 0 check (cycle >= 0),
-  after_repository text not null default ''
-);
-insert into public.github_repository_identity_cursor (singleton) values (true);
-revoke all on public.github_repository_observations, public.github_repository_identity_cursor from public, dispatch_app, dispatch_row_limited;
+revoke all on public.github_repository_observations from public, dispatch_app, dispatch_row_limited;
 
 do $$
 begin
@@ -40,7 +34,6 @@ begin
     grant select (action, last_observed_at, observed_at, previous_repository, queried_repository, recorded_at,
       repository, repository_id, source, source_key, visibility)
       on public.github_repository_observations to dispatch_reader;
-    grant select (after_repository, cycle, singleton) on public.github_repository_identity_cursor to dispatch_reader;
   end if;
 end
 $$;
