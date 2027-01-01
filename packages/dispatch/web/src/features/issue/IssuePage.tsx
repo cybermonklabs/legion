@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -346,29 +347,57 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       : conversationPage.tree;
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
-  const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
-  useEffect(() => {
-    loadTrigger.current = firstLoadTrigger(pathname, { pushed });
-  }, [pathname]);
+  const addressLoad = useRef<{ path: string; trigger?: FirstLoadTrigger } | undefined>(undefined);
+  const takeLoadTrigger = useEffectEvent(() => {
+    const recorded = addressLoad.current;
+    const trigger =
+      recorded?.path !== pathname
+        ? firstLoadTrigger(pathname, { pushed })
+        : (recorded.trigger ?? firstLoadTrigger(pathname));
+    addressLoad.current = { path: pathname };
+    return trigger;
+  });
   const answered = issue.data !== undefined || issue.isError;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
-    const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
-    loadTrigger.current = undefined;
-    return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
+    return startFirstLoad(
+      { issueKey: route.key, kind: "issue", tab: activeTab },
+      takeLoadTrigger()
+    );
   }, [answered, route.key, activeTab]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
+  const noteAddress = useEffectEvent((path: string) => {
+    if (addressLoad.current?.path === path) return;
+    const trigger = firstLoadTrigger(path, { pushed });
+    addressLoad.current = answered ? { path } : { path, trigger };
+  });
   useEffect(() => {
-    if (answered) loadTrigger.current = undefined;
-  }, [answered, pathname]);
+    noteAddress(pathname);
+  }, [pathname]);
   usePageReadsPending(
     !issue.isError &&
       !state.isError &&
       (issue.isPending || state.isPending || artifactPending) &&
       activeTab in drawn
   );
+  const [specShowDiff, setSpecShowDiff] = useState(false);
+  const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const [artifactShowDiff, setArtifactShowDiff] = useState(false);
+  const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const [routeDocumentHasWords, setRouteDocumentHasWords] = useState<boolean | undefined>(
+    undefined
+  );
+  const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
+    setSpecToolbar(next);
+    if (next === undefined) {
+      setSpecShowDiff(false);
+    }
+  }, []);
+  const handleArtifactToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
+    setArtifactToolbar(next);
+    if (next === undefined) {
+      setArtifactShowDiff(false);
+    }
+  }, []);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -390,25 +419,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     keepScroll();
     showTab(tab);
   };
-  const [specShowDiff, setSpecShowDiff] = useState(false);
-  const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  const [artifactShowDiff, setArtifactShowDiff] = useState(false);
-  const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
-  const [routeDocumentHasWords, setRouteDocumentHasWords] = useState<boolean | undefined>(
-    undefined
-  );
-  const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
-    setSpecToolbar(next);
-    if (next === undefined) {
-      setSpecShowDiff(false);
-    }
-  }, []);
-  const handleArtifactToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
-    setArtifactToolbar(next);
-    if (next === undefined) {
-      setArtifactShowDiff(false);
-    }
-  }, []);
 
   const forgetConversationScroll = useCallback(() => {
     delete panelScroll.current.conversation;

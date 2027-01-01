@@ -59,6 +59,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import * as firstLoad from "../../lib/first-load";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
@@ -5278,5 +5279,94 @@ test("a tab put back where the reader left it is the page's own move", async () 
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+function recordFirstLoads() {
+  const taken = spyOn(firstLoad, "firstLoadTrigger");
+  const started = spyOn(firstLoad, "startFirstLoad").mockImplementation(() => () => {});
+  return {
+    restore() {
+      taken.mockRestore();
+      started.mockRestore();
+    },
+    started: () =>
+      started.mock.calls.map(([view]) => (view.kind === "issue" ? view.tab : view.kind)),
+    taken: () => taken.mock.calls.map(([path, reach]) => ({ path, reach })),
+  };
+}
+
+test("a push to another tab starts that tab's first load with the trigger its address took", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const loads = recordFirstLoads();
+  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/activity");
+  try {
+    await waitFor(() => expect(loads.started()).toEqual(["spec"]));
+    expect(loads.taken()).toEqual([{ path: "/issues/CORE-1/spec", reach: { pushed: false } }]);
+    await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+    await waitFor(() => expect(loads.started()).toEqual(["spec", "activity"]));
+    expect(loads.taken()).toEqual([
+      { path: "/issues/CORE-1/spec", reach: { pushed: false } },
+      { path: "/issues/CORE-1/activity", reach: { pushed: true } },
+    ]);
+  } finally {
+    view.unmount();
+    loads.restore();
+    restore();
+  }
+});
+
+test("a move of the query alone takes no first-load trigger and starts no first load", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const loads = recordFirstLoads();
+  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/spec?view=all");
+  try {
+    await waitFor(() => expect(loads.started()).toEqual(["spec"]));
+    await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/spec?view=all")
+    );
+    await afterFrameAndTasks();
+    expect(loads.taken(), "the move of the query took a trigger").toHaveLength(1);
+    expect(loads.started(), "the move of the query started a first load").toEqual(["spec"]);
+  } finally {
+    view.unmount();
+    loads.restore();
+    restore();
+  }
+});
+
+test("a move to another address of the same tab takes a trigger and starts no first load, and a later answer takes a fresh one", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const loads = recordFirstLoads();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1", "/issues/CORE-1/spec", undefined, queryClient);
+  try {
+    await waitFor(() => expect(loads.started()).toEqual(["spec"]));
+    await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+    await waitFor(() =>
+      expect(loads.taken(), "the move took no trigger").toEqual([
+        { path: "/issues/CORE-1", reach: { pushed: false } },
+        { path: "/issues/CORE-1/spec", reach: { pushed: true } },
+      ])
+    );
+    await afterFrameAndTasks();
+    expect(loads.started(), "the move within the tab started a first load").toEqual(["spec"]);
+    await act(async () => {
+      await queryClient.resetQueries({ queryKey: ["issue", "CORE-1"] });
+    });
+    await waitFor(() => expect(loads.started()).toEqual(["spec", "spec"]));
+    expect(loads.taken().slice(2), "the later answer reused the trigger the move took").toEqual([
+      { path: "/issues/CORE-1/spec", reach: undefined },
+    ]);
+  } finally {
+    view.unmount();
+    loads.restore();
+    restore();
   }
 });
