@@ -868,34 +868,57 @@ test("a side question that waits on the relay when the path moves is refused to 
   expect(answersOf(machine)).toEqual([expect.stringContaining(sideAnswer(WORDS))])
 })
 
-async function askedOnTheRelay(mail: Parameters<typeof personMail>[0]) {
+async function sendOnRelay(envoy: StandInEnvoy, seq: number, raw: string): Promise<void> {
+  await relayOpens(envoy)
+  const subject = legacyAgentSubject(SESSION)
+  envoy.relay.emitRelay(SESSION, { subject, seq, raw, reply: `_INBOX.${seq}` })
+}
+
+async function begunOn(path: "legacy" | "native", mail: Parameters<typeof personMail>[0]) {
   const machine = await new Machine().create()
   const answering = Promise.withResolvers<void>()
   machine.answersWaitFor = answering.promise
-  const run = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
-  await relayOpens(run.envoy)
+  const run = await startSession({ envoy: new StandInEnvoy(path), machine })
+  const { envoy } = run
   const raw = personMail(mail)
   machine.dispatch.stores(raw)
-  const subject = legacyAgentSubject(SESSION)
-  run.envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
+  if (path === "legacy") await sendOnRelay(envoy, 1, raw)
+  else {
+    await until("the native path to open", () => envoy.libraries.length > 0)
+    void envoy.library.give("m-1", raw)
+  }
   const begun = (): readonly string[] => [...machine.asked, ...run.process.ran]
-  await until("the relay to begin", () => begun().length > 0)
+  await until("the work to begin", () => begun().length > 0)
   machine.answersWaitFor = undefined
   return { ...run, answer: answering.resolve, begun, raw }
 }
 
-test.each([
+const BEGUN = [
   { what: "a side question", mail: { mode: "btw" }, begun: WORDS, answer: sideAnswer(WORDS) },
   { what: "a command", mail: { body: "/cost" }, begun: "cost", answer: "it ran" },
-] as const)("$what that the relay has begun when the path moves is answered once", async (row) => {
-  const run = await askedOnTheRelay(row.mail)
+] as const
+
+test.each([
+  ...BEGUN.map((row) => ({ ...row, path: "legacy", from: "the relay" }) as const),
+  ...BEGUN.map((row) => ({ ...row, path: "native", from: "the native path" }) as const),
+])("$what that $from has begun when the path moves is answered once", async (row) => {
+  const run = await begunOn(row.path, row.mail)
   const { envoy, machine, raw } = run
-  await envoy.moveToNative()
-  await until("the native path to open", () => envoy.libraries.length > 0)
-  const word = envoy.library.give("m-1", raw)
-  expect(await envoy.library.give("m-2", agentMail("card-behind"))).toBe("handled")
+  let word: Promise<unknown>
+  if (row.path === "legacy") {
+    await envoy.moveToNative()
+    await until("the native path to open", () => envoy.libraries.length > 0)
+    word = envoy.library.give("m-1", raw)
+    expect(await envoy.library.give("m-2", agentMail("card-behind"))).toBe("handled")
+  } else {
+    await envoy.moveToRelay()
+    await sendOnRelay(envoy, 1, raw)
+    await sendOnRelay(envoy, 2, agentMail("card-behind"))
+    word = envoy.relay.settled("_INBOX.1")
+    expect(await envoy.relay.settled("_INBOX.2")).toBe("done")
+  }
   run.answer()
-  expect(await word).toBe("handled")
+  expect(await word).toBe(row.path === "legacy" ? "handled" : "done")
   await ended(machine, MESSAGE)
   expect({
     begun: run.begun(),
@@ -934,7 +957,7 @@ test("a side question whose hand-over is still being saved when the path moves i
 })
 
 test("a side question that a killed program's relay had asked is one card on the native path, and is not asked again", async () => {
-  const { machine, process, raw } = await askedOnTheRelay({ mode: "btw" })
+  const { machine, process, raw } = await begunOn("legacy", { mode: "btw" })
   await process.kill()
 
   machine.dispatch = new RecordedDispatch(machine.dispatch)
@@ -948,7 +971,7 @@ test("a side question that a killed program's relay had asked is one card on the
 })
 
 test("an answer that a killed program's relay had saved is sent by the native path, and nothing is asked again", async () => {
-  const run = await askedOnTheRelay({ mode: "btw" })
+  const run = await begunOn("legacy", { mode: "btw" })
   const { machine, process } = run
   machine.dispatch.repliesWaitFor = new Promise(() => undefined)
   run.answer()

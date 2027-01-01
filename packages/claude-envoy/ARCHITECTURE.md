@@ -578,6 +578,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - One session has one way to Envoy at a time, and only one path of it is open.
   While no path stands, the session claims and gives back no role, its follows wait in its records and in memory, and the `envoy_*` tools that need the registry say that there is no path yet.
   The relay can still carry out a side question or a command when the path moves: `stillHandling` in `src/claude-record-delivery.ts` names it until it ends, and a native copy waits for that end.
+  As the path goes back to the relay, native itself ends what it could not take back, and the relay's copy waits for that end before the record is read (`endsOnNative`).
   Before the relay asks a side question it saves a `hand-over`, so where the process ends first, the native path shows the question as a card and does not ask it again.
   While the records do not take that note, the question waits, as a command waits for its own.
   A `/clear` or a stop during that wait refuses the question; a path move does not, since the native copy waits for its end.
@@ -608,6 +609,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
   The plugin can take back what waits in the inbox or in Codex's own queue, and says "not known" for what Codex may have begun or does not answer for within 4 s (`takeBack` in `src/codex/codex-takes.ts`).
+  Where Codex confirms a removal after that time, the message goes back to Envoy, since no line of it can come any more.
   That limit is below the 5 s for which the next session waits for the old one's words, so a message that stays in the queue shows there as a possible repeat.
   The token request names only the relay unless the program sets `takesBackQueued`.
   Before a release sets it, a test against the pinned Codex has to show that a Stop takes a message out of Codex's own queue and names it to its person.

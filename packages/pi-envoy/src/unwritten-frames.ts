@@ -3,6 +3,7 @@ import { refusedForGood } from "@legion/envoy-client/dispatch-http";
 import {
   type HandledIdentity,
   heldAs,
+  isSameMessage,
   joins,
   repeats,
   STILL_HELD,
@@ -243,7 +244,7 @@ export class UnwrittenFrames {
 
   adopt(identity: HandledIdentity, claim: TurnClaim, tag: string): string | undefined {
     const isWaiting = (frame: UnwrittenCard | UnwrittenTurn): boolean =>
-      frame.stop === undefined && joins(frame.identity, identity);
+      frame.stop === undefined && isSameMessage(frame.identity, identity);
     for (const [messageID, turn] of this.#turns) {
       if (!isWaiting(turn)) continue;
       turn.claim = claim;
@@ -264,7 +265,10 @@ export class UnwrittenFrames {
 
   takeCommands(
     sessionID: string
-  ): readonly { readonly delivery: DispatchDelivery; readonly end: Promise<HandledOutcome> }[] {
+  ): readonly {
+    readonly identity: HandledIdentity;
+    readonly end: Promise<HandledOutcome>;
+  }[] {
     return [...this.#turns.values()].flatMap((turn) => {
       if (turn.sessionID !== sessionID || turn.isCommand !== true || turn.stop !== undefined)
         return [];
@@ -277,7 +281,7 @@ export class UnwrittenFrames {
         release: () => end.reject(new Error("Oh My Pi gave the command back unwritten")),
         reopen: () => undefined,
       };
-      return [{ delivery: turn.delivery, end: end.promise }];
+      return [{ identity: turn.identity, end: end.promise }];
     });
   }
 
