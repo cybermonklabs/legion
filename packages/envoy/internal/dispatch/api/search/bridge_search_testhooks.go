@@ -76,8 +76,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
@@ -94,10 +92,7 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 var SweepSearchRecordsForTest = SweepSearchRecords
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+const SearchDegradedMetricForTest = searchDegradedMetric
 
 type SearchRecordReadForTest = searchRecordRead
 
