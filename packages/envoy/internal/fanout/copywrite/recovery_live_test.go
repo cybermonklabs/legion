@@ -544,6 +544,56 @@ func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
 	}
 }
 
+type readsWithout struct {
+	nats.JetStreamContext
+	seq uint64
+}
+
+func (r readsWithout) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	if seq == r.seq {
+		return nil, nats.ErrMsgNotFound
+	}
+	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+}
+
+func TestAWordGoesPastAnEntryOfTheLogBeforeThatTheLeaderNeverGivesOut(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log-before", 10, 1), messageUnder("log-before", 11, 1), messageUnder("log-before", 12, 1))
+	w := New(js, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.mail.reads = readsWithout{reads, stood[2]}
+	w.Known("session", stood[3], 0)
+	word, m := removalWord(t, "ACME", 1)
+	first := send(t, w, word, m)
+	if first.Answer.Outcome != Stored || first.Before != stood[3] || first.Damaged != stood[2] {
+		t.Fatalf("the word ends as %+v, want it stored behind entry %d with the damaged entry %d named", first, stood[3], stood[2])
+	}
+	next, m := removalWord(t, "BETA", 2)
+	if got := send(t, w, next, m); got.Answer.Outcome != Stored || got.Before != first.Answer.Seq || got.Damaged != 0 {
+		t.Fatalf("the next word ends as %+v, want it stored behind the first one, with no damaged entry named again", got)
+	}
+}
+
+func TestACopyWhoseAnswerIsLostStillNamesTheDamagedEntryBeforeIt(t *testing.T) {
+	js, reads := clusterWriter(t)
+	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		ack, err := js.PublishMsg(ctx, msg, opts...)
+		if err == nil {
+			err = jetstream.ErrNoStreamResponse
+		}
+		return ack, err
+	}}, Config{MailboxID: "mailbox"})
+	defer closeWriter(t, w)
+	w.mail.reads = readsWithout{reads, stood[2]}
+	w.Known("session", stood[1], 0)
+	c, m := messageUnder("log", 12, 1)()
+	got := send(t, w, c, m)
+	if got.Answer.Outcome != Stored || got.Answer.Seq <= stood[2] || got.Before != stood[2] || got.Damaged != stood[2] {
+		t.Fatalf("the copy ends as %+v, want it found in the mailbox behind the damaged entry %d, with that number", got, stood[2])
+	}
+}
+
 func TestANewestEntryThatOneReadMissesIsReadAgain(t *testing.T) {
 	js, reads := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log", 10, 1))
