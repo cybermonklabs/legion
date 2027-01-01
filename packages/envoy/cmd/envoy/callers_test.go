@@ -496,12 +496,17 @@ func readTree(root string, tracked []string) []fileRead {
 }
 
 func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
+	return c.judgeTree(root, tracked, readTree(root, tracked))
+}
+
+// judgeTree judges the files that readTree read from tracked under root, one for each tracked path.
+func (c formCheck) judgeTree(root string, tracked []string, files []fileRead) (treeScan, error) {
 	scan := treeScan{unreadCounts: make([]int, len(unreadPaths))}
 	if len(tracked) == 0 {
 		return scan, errors.New("UNKNOWN: the list of tracked files is empty, so the check read no file")
 	}
 	var unread, refused []string
-	for i, f := range readTree(root, tracked) {
+	for i, f := range files {
 		path := tracked[i]
 		switch {
 		case f.skipped:
@@ -579,8 +584,7 @@ func excused(forms []textForm, read func(string) ([]byte, error), exceptions []n
 	return left, unused
 }
 
-func trackedFiles(t *testing.T, root string) []string {
-	t.Helper()
+func trackedFiles(root string) ([]string, error) {
 	var listed []byte
 	var err error
 	if runfile := os.Getenv("ENVOY_TRACKED_FILES"); runfile != "" {
@@ -589,9 +593,51 @@ func trackedFiles(t *testing.T, root string) []string {
 		listed, err = exec.Command("git", "-C", root, "ls-files", "-z", "--deduplicate").Output()
 	}
 	if err != nil {
-		t.Fatalf("UNKNOWN: read the tracked files: %v", err)
+		return nil, err
 	}
-	return strings.FieldsFunc(string(listed), func(r rune) bool { return r == 0 })
+	return strings.FieldsFunc(string(listed), func(r rune) bool { return r == 0 }), nil
+}
+
+// repositoryRead is a read of the repository: its tracked paths under root, and for each path what
+// readTree read there.
+type repositoryRead struct {
+	root    string
+	tracked []string
+	files   []fileRead
+	err     error
+	by      string
+	took    time.Duration
+}
+
+// sharedRepository holds the one read of the repository that the tests of a process share, so
+// that TestEveryTextNamesACurrentEnvoyForm and TestTheFormCheckAgreesWithTheProgram judge the same
+// readings and a run of both reads each tracked file once.
+var sharedRepository struct {
+	once sync.Once
+	read repositoryRead
+}
+
+// readRepository gives the process's read of the repository, which the first test that calls it
+// makes. Each test that calls it fails with UNKNOWN when the tracked files could not be listed.
+func readRepository(t *testing.T) repositoryRead {
+	t.Helper()
+	root := testcheckout.RepositoryRoot(t)
+	sharedRepository.once.Do(func() {
+		started := time.Now()
+		read := repositoryRead{root: root, by: t.Name()}
+		read.tracked, read.err = trackedFiles(root)
+		if read.err == nil {
+			read.files = readTree(root, read.tracked)
+		}
+		read.took = time.Since(started)
+		sharedRepository.read = read
+	})
+	read := sharedRepository.read
+	if read.err != nil {
+		t.Fatalf("UNKNOWN: read the tracked files: %v", read.err)
+	}
+	t.Logf("the %d tracked files under %s were read once in this process, by %s in %v", len(read.tracked), read.root, read.by, read.took.Round(time.Millisecond))
+	return read
 }
 
 // TestEveryTextNamesACurrentEnvoyForm reads every tracked file of the repository and fails on each
@@ -601,11 +647,11 @@ func trackedFiles(t *testing.T, root string) []string {
 // the first two an unknown first word fails too; in the last two it fails when the text shows a
 // command (a flag word, -- after envoy, or the args of a command object), and other such texts are
 // data. The check's own files and the changelogs, which record the forms that a release changed,
-// are not read.
+// are not read. It judges the process's one read of the repository (readRepository).
 func TestEveryTextNamesACurrentEnvoyForm(t *testing.T) {
-	root := testcheckout.RepositoryRoot(t)
-	tracked := trackedFiles(t, root)
-	scan, err := newFormCheck(migration).tree(root, tracked)
+	repository := readRepository(t)
+	root, tracked := repository.root, repository.tracked
+	scan, err := newFormCheck(migration).judgeTree(root, tracked, repository.files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,6 +752,7 @@ func programRefuses(args []string) (bool, string) {
 // the table and of the repository that shows a command (decision 78), holds no placeholder and is
 // not a retired script or executable, the check finds it exactly when a fresh envoy refuses it
 // (programRefuses). Each exception is a row where the contract's policy differs from the program.
+// The repository's texts come from the process's one read of the repository (readRepository).
 func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 	exceptions := map[string]string{
 		"c5-lower-case-word": "an unknown path fails with --help too (decision 70), where envoy prints the group's help",
@@ -719,10 +766,9 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 		readings, _ := readText(c.path, []byte(c.text))
 		table = append(table, source{c.id, c.path, readings})
 	}
-	root := testcheckout.RepositoryRoot(t)
-	tracked := trackedFiles(t, root)
-	for i, f := range readTree(root, tracked) {
-		repository = append(repository, source{"", tracked[i], f.readings})
+	read := readRepository(t)
+	for i, f := range read.files {
+		repository = append(repository, source{"", read.tracked[i], f.readings})
 	}
 	check := newFormCheck(migration)
 	used := map[string]bool{}
