@@ -546,22 +546,31 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name     string
-		hold     bool
+		hold     string
 		receipts []string
 	}{
-		{"normal", false, []string{build}}, {"held", true, []string{}},
+		{"run", "0", []string{build}}, {"held", "1", []string{}}, {"unset", "", []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
-			if row.hold {
-				env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-			}
+			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = row.hold
 			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
 				t.Fatalf("test database has %d asks", n)
 			}
 			releaseResult(t, env, 0, "", "migrate")
 			requireDecisionsReceipts(t, db, row.receipts...)
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p)
+			p.awaitLoggedLine(t, logLine("dispatch: jobs"))
+			started, _ := p.linesMatching(logLine("dispatch: jobs"))[0].Field("jobs")
+			ticks := row.hold == "0"
+			if got := slices.Contains(strings.Split(started, ", "), jobs[jobDecisionStep].name); got != ticks {
+				t.Errorf("the server started the decisions step's tick: %t, want %t; its jobs: %s", got, ticks, started)
+			}
+			if health := string(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK)); !ticks && strings.Contains(health, "decisions_step_owed") {
+				t.Errorf("/healthz of a server with no decisions step answers decisions_step_owed: %s", health)
+			}
 		})
 	}
 }
@@ -601,8 +610,9 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "decisions-build-b-waiter"
 	waitEnv := map[string]string{
-		"DATABASE_URL":      releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
-		"DISPATCH_WEB_DIST": env["DISPATCH_WEB_DIST"],
+		"DATABASE_URL":                      releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
+		"DISPATCH_WEB_DIST":                 env["DISPATCH_WEB_DIST"],
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": env["DISPATCH_TEST_HOLD_DECISIONS_STEP"],
 	}
 	wait := startForReleaseBuild(t, b, waitEnv, "migrate", "wait", "--timeout", "45s")
 	testwait.Eventually(t, "build B's waiter to read its prerequisites", func() bool {

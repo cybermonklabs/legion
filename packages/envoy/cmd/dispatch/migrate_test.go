@@ -29,7 +29,8 @@ func migrateEnv(t *testing.T, dsn string) map[string]string {
 	t.Helper()
 	return map[string]string{
 		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": migrateDashboard(t),
-		"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com",
+		"DISPATCH_PROJECT_OWNER_FALLBACK":   "operator@example.com",
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": "0",
 	}
 }
 

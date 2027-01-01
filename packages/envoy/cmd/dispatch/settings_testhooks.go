@@ -101,8 +101,8 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_MIGRATE_WAIT_ONCE", Required: "no",
 		Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process."},
 	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
-		Description: "Set to `1` to skip both phases of the decisions step in a test: the backfill in `migrate` or step-off boot and the serving process's catch-up tick. This lets the test driver use `envoy-dispatch backfill-graph-store` to make the first change."},
+	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Default: "`1`", Required: "no",
+		Description: "Set to `0` to run both phases of the decisions step in a test: the backfill in `migrate` or step-off boot and the serving process's catch-up tick. A deployment runs neither. `1` lets the test driver use `envoy-dispatch backfill-graph-store` to make the first change."},
 	// kept for one release: decisions-step
 	{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration."},
