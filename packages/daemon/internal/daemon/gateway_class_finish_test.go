@@ -135,7 +135,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 					err := pool.QueryRow(t.Context(), `select pid, backend_start, pg_terminate_backend(pid)
 						from pg_stat_activity
 						where application_name = $1 and datname = current_database()
-						  and query like 'delete from outbox where id = %'
+						  and query like '%delete from outbox where id = %'
 						  and $2::int = any(pg_blocking_pids(pid)) and `+lockwaittest.Waiting,
 						application, blocker).Scan(&pid, &started, &sent)
 					if errors.Is(err, pgx.ErrNoRows) {

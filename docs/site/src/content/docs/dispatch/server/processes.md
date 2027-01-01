@@ -99,6 +99,7 @@ What several processes share, and what each keeps of its own:
   It holds one connection of the shared pool while it reads.
   `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
   A process that stops before its pass has ended records nothing, and the next one begins again.
+  A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -252,6 +253,7 @@ The maximum connections of a process leave it out: no production path prunes, an
 
 Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
+Where it needs a lock alone that others may share, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.

@@ -29,6 +29,20 @@ CI's change base is main. A file that the change does not touch is the same as o
 difference between a list and that file came from main (drift). The check prints it and does not
 fail; a list may record such a breach. A local run has no base, so it checks every file.
 
+dependency-cruiser tests a rule's `to.path` against the path an import resolves to. `check-modules.ts`
+also tests the path conditions of each rule against the name that a bare import writes (a package,
+or a tsconfig `paths` alias of one), so an alias that resolves somewhere else does not pass a rule.
+
+The rule `editor-stack-in-widget` keeps the editor stack (ProseMirror, Yjs, y-prosemirror,
+y-protocols, Milkdown and Hocuspocus) in one file of the web app, `features/doc/editor.ts`, the
+editor widget module. The rules `data-draws-nothing` and `shared-ui-reads-no-data` hold the layers
+of `features/*/logic/` and `features/*/ui/`. Biome's `noRestrictedImports` in the root `biome.json`
+keeps only the bans of single imported names, which dependency-cruiser cannot read.
+
+The `ratchets` command (`bun run ratchets -- --base <ref>` in `packages/dispatch`, and the Bazel
+target `//packages/dispatch:ratchets`) holds the count of each rule and owner in both lists to its
+count at the base.
+
 When a change removes a breach, delete its entry, or run `bun run check:modules --write`, which
 rewrites both lists from the imports and keeps each entry's owner. A feature makes one of its files
 public to other features with one line in the `feature-private` rule's `to.pathNot`.
