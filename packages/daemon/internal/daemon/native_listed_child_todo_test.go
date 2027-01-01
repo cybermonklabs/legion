@@ -1507,7 +1507,7 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 					closeFields = map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}
 				}
 				closed := showRoot(record.DoneStatus, "issue.closed", closeActor, []string{"status", "closed_at"},
-					map[string]any{"closed_at": time.Now(), "close": closeFields})
+					map[string]any{"closed_at": time.Now().UTC().Truncate(time.Microsecond), "close": closeFields})
 				r.read(closed)
 				settle()
 				admit()
