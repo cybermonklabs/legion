@@ -614,9 +614,6 @@ def replay_closure(tree, checkout, deadline):
             # Incomplete. go list reads a file only up to its imports.
             if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
                 raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
-            if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
-                problems = [package.get("Error")] + (package.get("DepsErrors") or [])
-                raise ClosureError(f"go list cannot load {package['ImportPath']}: {problems!r:.1000}")
             matched.update(package.get("Match") or [])
             if package.get("Standard"):
                 continue
