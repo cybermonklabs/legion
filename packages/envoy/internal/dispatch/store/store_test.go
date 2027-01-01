@@ -1222,6 +1222,18 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
+// migrateOlderEvents applies every migration to a database whose events are older than event_delivery_state. Between
+// the two it does what the release before facts.DeliveryStateOnlyVersion does there (facts.CopyDeliveryState).
+func migrateOlderEvents(ctx context.Context, store *Store) error {
+	if _, err := store.MigrateLoaded(ctx, store.migrationSet, pgmigrate.Through(facts.DeliveryStateOnlyVersion-1)); err != nil {
+		return err
+	}
+	if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+		return fmt.Errorf("copy the delivery state of the older events: %w", err)
+	}
+	return store.Migrate(ctx)
+}
+
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	return s.prepareVersionTableWith(ctx, s.locking, migrations)
 }
