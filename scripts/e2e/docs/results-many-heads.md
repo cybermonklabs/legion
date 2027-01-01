@@ -52,8 +52,7 @@ Each item below names an input and its default, then what it means.
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
   the commit the baseline server is built from, fetched by name from the checkout's origin into a repository under the work directory, so the checkout's own clone takes no object of it.
-  The default is the last `main` before the results read fetched the pull requests of its historical commits eight at a time:
-  it fetches them one at a time, which is the read whose timeout the head repairs, and its undelayed answer is the oracle every head answer is held to.
+  The default is a `main` whose results read fetches the pull requests of its historical commits one at a time, which is the read whose timeout the head repairs, and its undelayed answer is the oracle every head answer is held to.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
@@ -158,7 +157,8 @@ A `repo` naming any other repository or on a check of an issue the run did not w
 A missing field is no difference: the rules take a field off where it is, and do not require it, so an answer that stopped naming `repo` or `url` would still equal the baseline's.
 The URL rule is there because a query's order carries no meaning and two builds may write the same request's query in either order: since #9595 (`6261507a`) the GitHub client builds it with Go's `net/url`, whose `Encode` sorts the keys (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand (`?filter=all&per_page=100&page=1`), and a CI detail names that URL.
 The `repo` rule is there because since #12616 (`278819222ed2`) each check names its issue's repository, and the `url` rule because since #11860 (`f21cc71f56fd`) each CI object names its run's link; the frozen baseline names neither, and moving the baseline would lose its timeout under the control delay, the run's negative control.
-The order rule is there because Dispatch lists the pull requests newest learned first and asks GitHub about many commits side by side, so the order of pull requests learned in one read is the order GitHub's answers arrived in, where the frozen baseline asks about one commit after another.
+The order rule is there because Dispatch lists the pull requests newest learned first, and one learned from GitHub's answer counts as learned when Dispatch began that ask.
+It asks GitHub about many commits side by side, so which ask begins first differs from read to read, where the frozen baseline asks about one commit after another.
 It moves the order alone: a pull request that one side lacks, or another answer at one of them, is a difference.
 Nothing else changes: an answer, a reason, a commit, a pull request's number, a count and the order of every other array compare as they are.
 The mapping of each id is kept beside each oracle's normalized answer.

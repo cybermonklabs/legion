@@ -246,7 +246,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"fork and keeps its name, and GitHub named no pull request of another repository. Under the same conditions " +
 		"it lasts " + core.CountWord(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost/2, 24*time.Hour)) + " to " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullMergedHeldMost, 24*time.Hour), "day") + " where GitHub named " +
-		"pull requests, each is merged. Otherwise the hold ends " +
+		"at least one pull request and each one is merged. Otherwise the hold ends " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		core.CountInWords(core.WholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +
 		"A read refused by a claim in flight answers that commit for its own request alone, from its own speculative " +
