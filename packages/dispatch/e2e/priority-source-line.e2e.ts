@@ -10,6 +10,18 @@ import { hasReadingPane } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 
+declare global {
+  interface Window {
+    __prioritySourceHighAt?: WeakMap<Element, number>;
+    __prioritySourceRoute?: {
+      panelAt?: number;
+      paneAt?: number;
+      layout: { kind: string; at: number }[];
+      urgencyAttachedAt: WeakMap<Element, number>;
+    };
+  }
+}
+
 const ASKER: FakeSession = {
   ...THREAD_SESSION,
   session_id: sessionIds.reviewer,
@@ -84,6 +96,39 @@ for (const width of WIDTHS) {
   test(`the inherited priority's source stands on the line of the priority and High, in the quiet size, in the Inbox and the Threads tab at ${width} px${width === 390 ? " @phone" : ""}`, async ({
     page,
   }) => {
+    await page.addInitScript(() => {
+      const highAt = new WeakMap<Element, number>();
+      window.__prioritySourceHighAt = highAt;
+      const route: NonNullable<Window["__prioritySourceRoute"]> = {
+        layout: [],
+        urgencyAttachedAt: new WeakMap(),
+      };
+      window.__prioritySourceRoute = route;
+      const record = () => {
+        const panel = document.getElementById("issue-threads-panel");
+        if (panel) {
+          const now = Date.now();
+          route.panelAt ??= now;
+          if (panel.querySelector("[data-testid='inbox-pane']")) route.paneAt ??= now;
+          const kind = panel.querySelector("[data-issue-threads]")?.getAttribute("data-issue-threads");
+          if (kind && route.layout.at(-1)?.kind !== kind) route.layout.push({ kind, at: now });
+        }
+        for (const word of document.querySelectorAll("[data-ask-head-urgency]")) {
+          if (!route.urgencyAttachedAt.has(word)) route.urgencyAttachedAt.set(word, Date.now());
+          if (highAt.has(word) || word.textContent?.trim() !== "High") continue;
+          if (!word.closest("[data-ask-card-head]")?.checkVisibility()) continue;
+          highAt.set(word, Date.now());
+        }
+      };
+      new MutationObserver(record).observe(document, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden", "data-issue-threads"],
+      });
+      record();
+    });
     await holdReadMarks(page);
     await setLiveSessions([ASKER]);
     await createProject({ key: "CORE", name: "Core" });
@@ -118,7 +163,42 @@ for (const width of WIDTHS) {
             ? inboxPane(page)
             : readingViewOf(page, ask.id);
       const head = scope.locator("[data-ask-card-head]").filter({ visible: true }).first();
-      await expect(head.locator("[data-ask-head-urgency]")).toHaveText("High");
+      const urgency = head.locator("[data-ask-head-urgency]");
+      const waitStartedAt = Date.now();
+      await expect(urgency).toHaveText("High");
+      const waitFinishedAt = Date.now();
+      const diagnostic = await urgency.evaluate((word) => {
+        const epoch = (time: number) => Math.round(performance.timeOrigin + time);
+        const [nav] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+        const resources = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
+          .flatMap((timing) => {
+            const url = new URL(timing.name);
+            if (url.origin !== location.origin) return [];
+            if (!url.pathname.startsWith("/api/v1/") && !url.pathname.endsWith(".js")) return [];
+            return [{
+              path: url.pathname,
+              start: epoch(timing.startTime),
+              firstByte: timing.responseStart === 0 ? null : epoch(timing.responseStart),
+              end: epoch(timing.responseEnd),
+            }];
+          });
+        return {
+          highAt: window.__prioritySourceHighAt?.get(word) ?? null,
+          urgencyAttachedAt: window.__prioritySourceRoute?.urgencyAttachedAt.get(word),
+          panelAt: window.__prioritySourceRoute?.panelAt,
+          paneAt: window.__prioritySourceRoute?.paneAt,
+          layout: window.__prioritySourceRoute?.layout ?? [],
+          navigation: nav && {
+            start: epoch(nav.startTime),
+            domReady: epoch(nav.domContentLoadedEventEnd),
+            load: epoch(nav.loadEventEnd),
+          },
+          resources,
+        };
+      });
+      console.log(`priority source readiness ${JSON.stringify({
+        place, width, waitStartedAt, waitFinishedAt, ...diagnostic,
+      })}`);
       for (const colorScheme of width === 1440
         ? (["light", "dark"] as const)
         : (["light"] as const)) {
