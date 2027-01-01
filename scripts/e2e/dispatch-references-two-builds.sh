@@ -460,22 +460,22 @@ relayed_url() {
 }
 
 serve_counted() {
-  local build=$1 port=$2 limit=$3 address pid_name=${1}_pid relay_pid_name=${1}_relay_pid
-  stop_pid "${!pid_name}"
+  local build=$1 port=$2 limit=$3 pid=$4 address
+  stop_pid "$pid"
   DATABASE_URL="$database_url" start_process "${build}_relay" bun "$root/scripts/e2e/lib/statement-pages.ts"
-  await_start "${build}_relay" "${!relay_pid_name}" 30 "the relay that counts the $build build's pages" \
+  await_start "${build}_relay" "$!" 30 "the relay that counts the $build build's pages" \
     reported_port "$work/logs/${build}_relay.log" 'statement pages relay on 127\.0\.0\.1:' address
-  start_server "$build" "$work/bin/dispatch-$build" "$port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h \
-    DISPATCH_ROLES=api DATABASE_URL="$(relayed_url "$address")"
-  await_start "$build" "${!pid_name}" "$limit" "the $build build to answer /healthz through the relay" \
+  database_url=$(relayed_url "$address") start_server "$build" "$work/bin/dispatch-$build" "$port" \
+    DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h DISPATCH_ROLES=api
+  await_start "$build" "$!" "$limit" "the $build build to answer /healthz through the relay" \
     curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz"
 }
 
 pages_stage() {
   begin pages
   sql_exec "vacuum (analyze)"
-  serve_counted base "$base_port" "$base_start_seconds"
-  serve_counted head "$head_port" "$head_start_seconds"
+  serve_counted base "$base_port" "$base_start_seconds" "$base_pid"
+  serve_counted head "$head_port" "$head_start_seconds" "$head_pid"
   compare_all "$1" pages
   pass
 }
