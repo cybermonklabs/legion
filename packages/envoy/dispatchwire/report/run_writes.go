@@ -93,7 +93,6 @@ type PlanWrite struct {
 	Tasks               []PlanTaskInput        `json:"tasks" required:"true"`
 	Archives            []TaskArchive          `json:"archives,omitempty"`
 	PlanGroup           string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ProductionCheckRole *string                `json:"production_check_role,omitempty"`
 	Cancellations       []PlanTaskCancellation `json:"cancellations,omitempty"`
 	Transfers           []PlanTaskTransfer     `json:"transfers,omitempty"`
 	PlanAttempt         string                 `json:"plan_attempt,omitempty"`

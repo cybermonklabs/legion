@@ -643,7 +643,7 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
+	return "projects." + key + ".production_check: tester — accepted for compatibility, ignored\n"
 }
 
 func defaultStepsTodayLine(key string) string {
@@ -745,7 +745,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
+		"projects.OTHER.production_check: off — accepted for compatibility, ignored\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)

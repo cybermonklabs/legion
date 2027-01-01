@@ -5599,7 +5599,6 @@
         "id",
         "issue",
         "plan_group",
-        "production_check_role",
         "source",
         "tasks",
         "text_edit_base_version",

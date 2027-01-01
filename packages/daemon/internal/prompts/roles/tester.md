@@ -16,7 +16,7 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 
 ## Workflow
 
-Run the checks your task assigns and report through its completion route. The numbered procedure applies to the built-in tester's pre-merge assignments, including joint repair. For an assigned `generated/production/` task or retained production look, use “Production checks” below.
+Run the checks your task assigns and report through its completion route. Use the numbered procedure for pre-merge assignments, including joint repair. Use “Checks after delivery” for an assignment to check a delivered revision or a retained `Production check of` brief.
 
 Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Dispatch refuses a pass that you ran with no `--negative-control`: give the reading your run produced, such as the tests it named and how many it executed.
 
@@ -30,13 +30,14 @@ Plant no fault beside a check that runs code: its test failed before the code ex
    Pass only with proof of every requirement and check at this head. For a cleanup head, also follow the task's neutral cleanup instructions, and report a behavior change or an uncertain edit as a failure of the task that needs repair.
    Outside joint repair, report `fail` for an open defect. During joint repair, send each defect to the fix agent as you find it and give your verdict at the head that ends the pass. A missing check that no requirement, caller, state or attack path needs is not a defect. After the third return, plan the repair with the others as “Three rounds, then a step back” describes.
 
-## Production checks
+## Checks after delivery
 
-Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
+Use the task brief's assigned revision for the task report. A pull request head can be the assigned revision even after the pull request has merged.
 
-- **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`.
-  Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect.
+- **Verification result.** For an `after_merge` or `default_branch` check required for verified close of a delivered task plan, run the check at the exact delivered merge and record the result at that commit with `dispatch result`. For a live check, use `dispatch results` to confirm the program runs the required commit. Exercise the change through its real interface. If the required observation is unavailable, tell the architect what is missing.
+- **Task report.** If the brief supplies `Task report identity:`, set `head` in the JSON `report` to the revision assigned in the brief. Send `summary`, `task_report` copied from the brief and your verdict with `handoff_complete`. Cite the observed evidence in the summary, including the merge commit used for any separate Verification result. Keep the task open if you still need evidence. Report `fail` for an observed unmet requirement.
 - **Retained production look.** Use this path for a `Production check of` brief with `check_opened_at` and `look_id`. Copy both fields unchanged from the current look. Send `summary` and `verdict` with `handoff_complete`. Give `wake_at` only for `pending` before the last look. Omit `task_report`, `report`, `return_to` and `failed_tasks`.
+  - For a live check in a retained look, record the observation at the deployment commit named by `dispatch results` once the program runs a deployment containing the required merge.
   - If a production or graph check cannot be observed yet, record no result. This is so when production does not run the merge, and also when Dispatch shows a deploy that holds the merge but the thing that the check observes does not run it yet. Report `pending` and name what is missing. Dispatch can count a recorded fail as an observed failure, which starts a next change.
   - For any other check, missing deploy evidence is no result. Run the check at the commit the brief names and record the observation.
   - Report `fail` only for an observed unmet requirement. It starts the next change on this issue. File no issue or ask for it. At the last look, report `pending` if the deployment still has not shown a requirement that only it can show. First explain why on the pull request.

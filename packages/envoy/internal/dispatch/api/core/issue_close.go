@@ -346,9 +346,10 @@ func namedAndCounted(keys []string, hidden int) string {
 	return fmt.Sprintf("%s and %d more it cannot name", named, hidden)
 }
 
-func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []displaymodel.CheckBlock, sees func(string) bool,
+func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *verifiedCloseCheckRead, sees func(string) bool,
 	inclusions map[workflowstore.MergeInclusion]bool,
 ) ([]closeBlock, error) {
+	checks := read.checks
 	var blocks []closeBlock
 	children, err := openChildren(ctx, q, before.Key)
 	if err != nil {
@@ -424,8 +425,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 		deliveryBlock.reason = delivery.Render(sees)
 		blocks = append(blocks, *deliveryBlock)
 	}
-	failed, pending := closeCheckVerdicts(checks)
-	closeProductionChecks(workflow, checks, &failed, &pending)
+	var atMerge map[string]displaymodel.CheckPassStands
+	if workflow.Plan.TaskForm() {
+		atMerge = read.atMerge
+	}
+	failed, pending := closeCheckVerdicts(checks, atMerge)
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -513,56 +517,6 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			strings.Join(absent, ", ")))
 	}
 	return missing, reasons
-}
-
-// ConfiguresPostMergeWork reports whether a Verification's checks configure work after the merge:
-// an after_merge or default_branch check that names no ci_check. Only then is a generated
-// production task ready, and only then does it hold the verified close. The answer does not depend
-// on the checks' results: a Verification result is not bound to one merge, and the production
-// task's own report is.
-func ConfiguresPostMergeWork(checks []displaymodel.CheckBlock) bool {
-	return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
-		return (check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch) && check.CICheck == ""
-	})
-}
-
-func closeProductionChecks(workflow *workflowstore.TaskWorkflow, checks []displaymodel.CheckBlock, failed, pending *closeCheckList) {
-	if !workflow.Plan.TaskForm() || !ConfiguresPostMergeWork(checks) {
-		return
-	}
-	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
-			continue
-		}
-		key := workflowstore.GeneratedProductionTaskKey(workflow.Plan.Generation, task.TaskKey())
-		check := workflow.Slot(key)
-		source := workflow.Slot(task.TaskKey())
-		if check == nil || check.Cancelled || source == nil || source.Cancelled {
-			continue
-		}
-		merge := workflow.TaskResultAttempt(source)
-		revision := workflow.TaskCloseMerge(source)
-		if merge == nil || revision == "" {
-			continue
-		}
-		// After a reopen the check of a merge an earlier generation delivered stays that
-		// generation's (MergeProductionCheck), and it is named by its own slot.
-		attempt := workflow.MergeProductionCheck(key, merge.ID)
-		if attempt != nil {
-			key = attempt.TaskKey
-		}
-		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
-			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
-		switch {
-		case checksMerge && attempt.PassStands:
-		case checksMerge && attempt.Report != nil && attempt.Decision == "fail":
-			failed.keys = append(failed.keys, key)
-			failed.named = append(failed.named, key+" (the production check of "+task.ID+"'s merge failed)")
-		default:
-			pending.keys = append(pending.keys, key)
-			pending.named = append(pending.named, key+" (no standing pass of the production check of "+task.ID+"'s delivered merge)")
-		}
-	}
 }
 
 const CloseProtectedMergeWait = " Dispatch is waiting for the protected merge."
@@ -811,6 +765,7 @@ type verifiedCloseCheckRead struct {
 	exactCommits map[[3]string]delivery.BranchAnswer
 	confirmed    map[[3]string]bool
 	checks       []displaymodel.CheckBlock
+	atMerge      map[string]displaymodel.CheckPassStands
 }
 
 func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
@@ -883,8 +838,17 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	for i := range checks {
-		if _, err := reader.answer(ctx, &checks[i]); err != nil {
+		check := &checks[i]
+		compared, err := reader.answer(ctx, check)
+		if err != nil {
 			return nil, err
+		}
+		if (check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch) &&
+			slices.ContainsFunc(check.ComparedWith, func(basis model.CheckBasis) bool { return basis.MergeCommit != "" }) {
+			if read.atMerge == nil {
+				read.atMerge = make(map[string]displaymodel.CheckPassStands)
+			}
+			read.atMerge[check.BlockID] = closePassAtMerge(*check, compared)
 		}
 	}
 	read.checks = checks
@@ -1058,30 +1022,42 @@ func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err
 	}
-	return closeBlockers(ctx, q, issue, read.checks, sees, inclusions)
+	return closeBlockers(ctx, q, issue, read, sees, inclusions)
 }
 
 type closeCheckList struct {
 	keys, named []string
 }
 
-func (list *closeCheckList) add(check displaymodel.CheckBlock) {
-	stands := check.PassStands
+func (list *closeCheckList) add(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands) {
 	list.keys = append(list.keys, check.BlockID)
 	list.named = append(list.named, check.BlockID+" ("+strings.Trim(stands.Answer+", "+stands.Reason, ", ")+")")
 }
 
-func closeCheckVerdicts(checks []displaymodel.CheckBlock) (failed, pending closeCheckList) {
+func closePassAtMerge(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
+	check.Results = slices.DeleteFunc(slices.Clone(check.Results), func(result displaymodel.CheckResult) bool {
+		if result.CommitStands != nil && result.CommitStands.Basis != nil && result.CommitStands.Basis.MergeCommit != "" {
+			return result.CommitSHA != result.CommitStands.Basis.MergeCommit
+		}
+		return !slices.ContainsFunc(check.ComparedWith, func(basis model.CheckBasis) bool { return basis.MergeCommit == result.CommitSHA })
+	})
+	return passStandsOf(check, compared)
+}
+
+func closeCheckVerdicts(checks []displaymodel.CheckBlock, atMerge map[string]displaymodel.CheckPassStands) (failed, pending closeCheckList) {
 	for _, check := range checks {
-		stands := check.PassStands
+		stands, held := atMerge[check.BlockID]
+		if !held {
+			stands = check.PassStands
+		}
 		switch {
 		case stands.Answer == model.PassStandsYes:
 		case stands.Reason == model.PassStandsReasonFail || slices.ContainsFunc(stands.Subjects, func(subject model.PassStandsSubject) bool {
 			return subject.Reason == model.PassSubjectReasonFail
 		}):
-			failed.add(check)
+			failed.add(check, stands)
 		default:
-			pending.add(check)
+			pending.add(check, stands)
 		}
 	}
 	return failed, pending

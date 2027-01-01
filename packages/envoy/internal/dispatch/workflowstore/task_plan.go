@@ -551,10 +551,6 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			duty.role = generatedRetro
 			keys = append(keys, duty.key())
 		}
-		if affected[source.ID] {
-			duty.role = generatedProduction
-			keys = append(keys, duty.key())
-		}
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
 		where issue_key = $1 and task_key = any($2::text[])`, plan.Issue, keys)

@@ -44,9 +44,8 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
      A `/tar` that then fails fails the provision after the `source=/tar` line, and no summary line
      is written.
 
-   The tester's production check reads these lines: the `source=` line of each new issue pod, and
-   one pod's `bucket object=` lines, each of whose name and size it compares with the bucket's own
-   listing of the repository's prefix.
+   To verify which source a pod used, read its `source=` line.
+   For a pod that used the bucket, compare the name and size on each `bucket object=` line with the bucket's listing of the repository's prefix.
    No line names a signed address, its query, a token, or a ref's contents.
    Once the fill may start — at once, or once the cache is ready — the bucket attempt has 15
    minutes (`workspace.BucketFetchTimeout`), `/tar`'s verification 30 (`workspace.FetchTimeout`),

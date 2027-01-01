@@ -105,8 +105,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	tasks := input.StoreTasks()
 	textEdit, taskForm := input.PlanForm(tasks)
 	hasDisposition := input.HasDisposition()
-	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
-		hasDisposition || input.ProductionCheckRole != nil) {
+	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 || hasDisposition) {
 		core.WriteError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
 	}
@@ -361,7 +360,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if previous.FixedGroup() && (hasDisposition || input.Generation == nil || *input.Generation != previous.Generation ||
-				(input.ProductionCheckRole != nil && *input.ProductionCheckRole != previous.ProductionCheckRole) ||
 				!previous.AllowsDefaultWorkText(heldAttestForms(previous.Tasks, tasks))) {
 				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 				return
@@ -380,9 +378,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
-		ProductionCheckRole: input.ProductionCheckRole,
-		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
-		PassesOverOwner:     passesOver,
+		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
+		PassesOverOwner: passesOver,
 	}, actor, time.Now())
 	var cancelledWorkers, obsoletePulls []core.TaskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
@@ -440,7 +437,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 	var record model.PlanRecord
 	var eventIDs []int64
 	err := q.QueryRow(r.Context(), `
-		select saved.request_body = $4::jsonb, saved.answer,
+		select saved.request_body - 'production_check_role' = $4::jsonb, saved.answer,
 		       coalesce(nullif(saved.event_ids, '{}'::bigint[]), array[saved.event_id])
 		from workflow_plan_cancellation_answers saved
 		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
@@ -801,14 +798,9 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var productionRole *string
-	if held.ProductionCheckRole != "" {
-		productionRole = &held.ProductionCheckRole
-	}
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
-		ProductionCheckRole: productionRole,
 		TextEditBaseVersion: input.PreviousVersion,
 	}, actor, time.Now())
 	if errors.Is(err, workflowstore.ErrTaskStale) {

@@ -127,9 +127,8 @@ each issue's pod (every role of it alike) and the image probe's.
   The stop leaves the issue where it stood, in its phase, and the stop frees no slot: an admission slot the issue held stays held, with no worker in it;
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
   A stop is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
-  What starts a stopped phase worker again is the workflow's own next start of its role:
-  a backward move into its phase, the admission pass's return of a parent from `awaiting_children` into its phase once no Dispatch child under it is open, the first run of a re-admitted tree (the root's promotion, or the admission pass that finds the tree running when its design gate opened first), or a production check's look after the issue's merge;
-  the retry of a held issue is a fifth, and it starts the worker only after something else has held the issue, since the stop holds nothing.
+  The workflow starts a stopped phase worker when the issue moves back into its phase, when the admission pass returns a parent from `awaiting_children`, or when the tree starts after re-admission.
+  Retrying a held issue also starts its worker if something else held the issue after the stop.
   Each of these brings the worker back in the session the claim kept.
 
 - **The daemon's alert topic.**
@@ -170,7 +169,7 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
   The listed models are `models` alone.
-  Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
+  Every architect is told them in its `Legion addressing` line (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
   `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
   The served settings carry them as `settings.models`, absent where none is named.
   The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.

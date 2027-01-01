@@ -108,3 +108,45 @@ func TestTheNativeSchedulerUsesDispatchReadinessForEachImplementation(t *testing
 		t.Fatalf("while an unrelated draft awaits approval, native actions are %+v, want %+v", got, want)
 	}
 }
+
+func TestNativeSchedulerOnlyContinuesTakenLegacyProduction(t *testing.T) {
+	t.Parallel()
+	const team = "our-team"
+	const untaken = "generated/production/1/default/untaken"
+	const taken = "generated/production/1/default/taken"
+	const retro = "generated/retro/1/default/taken"
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: "LEGION-208", Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+		Plan: &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{
+			{ID: "test-main", Role: "tester", Type: "production"},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: untaken, Key: untaken, Role: "tester", Ready: true},
+			{ID: taken, Key: taken, Role: "tester", Attempt: "taken", TeamRun: team, LaunchReady: true},
+			{ID: "test-main", Key: "default/test-main", Ready: true},
+			{ID: retro, Key: retro, Role: "retro", Attempt: "retro", TeamRun: team, LaunchReady: true},
+		},
+		Attempts: []dispatch.WorkflowAttempt{{ID: "taken", TaskKey: taken, TeamRun: team, Current: true}},
+	}
+	want := []taskgraph.Action{
+		{Kind: taskgraph.Launch, Task: taken, Attempt: "taken"},
+		{Kind: taskgraph.Launch, Task: "default/test-main"},
+		{Kind: taskgraph.Launch, Task: retro, Attempt: "retro"},
+	}
+	local := taskIssueFacts{admitted: true, generation: 1}
+	facts, _, _ := taskGraphInputs(snapshot, local, team, time.Time{})
+	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
+		t.Fatalf("native task actions = %+v, want %+v", got, want)
+	}
+
+	snapshot.Open, snapshot.Status = false, "done"
+	local.verifiedClose = true
+	facts, _, _ = taskGraphInputs(snapshot, local, team, time.Time{})
+	want = []taskgraph.Action{
+		{Kind: taskgraph.Launch, Task: taken, Attempt: "taken"},
+		{Kind: taskgraph.Launch, Task: retro, Attempt: "retro"},
+	}
+	if got := taskgraph.Decide(facts); !slices.Equal(got, want) {
+		t.Fatalf("native task actions after close = %+v, want %+v", got, want)
+	}
+}

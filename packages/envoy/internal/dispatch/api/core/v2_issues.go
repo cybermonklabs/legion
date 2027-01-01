@@ -440,9 +440,6 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
-	if sent.ProductionCheckRole != nil {
-		held.ProductionCheckRole = &stored.ProductionCheckRole
-	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document

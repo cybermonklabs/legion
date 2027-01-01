@@ -622,10 +622,6 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 	}
 }
 
-func (w *workflowRuntime) productionCheckRole() string {
-	return string(w.engine.ProductionCheckRole())
-}
-
 func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {
 	setter, err := w.labelSetter(ctx, fact.Key)
 	if w.leftOutOfListing(fact.Key, err) {

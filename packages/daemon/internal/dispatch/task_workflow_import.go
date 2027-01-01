@@ -28,8 +28,7 @@ type TaskWorkflowImport struct {
 
 type TaskImportPlan struct {
 	WorkflowPlan
-	ProductionCheckRole *string              `json:"production_check_role,omitempty"`
-	Tasks               []TaskImportPlanTask `json:"tasks"`
+	Tasks []TaskImportPlanTask `json:"tasks"`
 }
 
 type TaskImportPlanTask struct {
@@ -85,6 +84,28 @@ type TaskWorkflowImportReceipt struct {
 }
 
 func (c *HTTPClient) ImportTaskWorkflow(ctx context.Context, issue string, input json.RawMessage) (TaskWorkflowImportReceipt, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(input, &body); err != nil {
+		return TaskWorkflowImportReceipt{}, err
+	}
+	if raw, exists := body["plan"]; exists {
+		var plan map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			return TaskWorkflowImportReceipt{}, err
+		}
+		if _, carriedByOldDaemon := plan["production_check_role"]; carriedByOldDaemon {
+			delete(plan, "production_check_role")
+			var err error
+			body["plan"], err = json.Marshal(plan)
+			if err != nil {
+				return TaskWorkflowImportReceipt{}, err
+			}
+			input, err = json.Marshal(body)
+			if err != nil {
+				return TaskWorkflowImportReceipt{}, err
+			}
+		}
+	}
 	var receipt TaskWorkflowImportReceipt
 	if err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/workflow/import", input, &receipt); err != nil {
 		return receipt, err

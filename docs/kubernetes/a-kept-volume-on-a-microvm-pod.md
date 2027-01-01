@@ -76,8 +76,8 @@ Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
-  A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
+  The workflow suspends a pod when an issue moves to `backlog`, `icebox` or `triage`, closes as `done`, or enters its tree's linger.
+  A close spares a claim that serves a retained production check or a retro after close.
   A linger queues none for a member whose open production check or retro after a close keeps a claim.
   The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
   The end of a look queues none.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,6 +24,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestAnExplicitPostMergeWorkersReportAndCheckPermitOneVerifiedClose(t *testing.T) {
+	t.Parallel()
+	f := deliverProductionInput(t, "", map[string]any{"id": "verify", "role": "design", "needs": []string{"input"}})
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close.ApproveVerification(t, ownCheckAfterMerge)
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "verify"); slot.Ready {
+		t.Fatalf("the explicit worker was offered before its input was delivered: %+v", slot)
+	}
+	merge := apitest.MergeCommit
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	attempt := f.Take(t, "verify", f.Team)
+	worker := f.Worker(t, "session-explicit-post-merge-worker")
+	binding := f.ConfirmRevision(t, attempt, worker, merge)
+	facts := report.Facts{Summary: "Verified the protected delivery", Commit: merge, Verdict: "pass"}
+	receipt := f.ReportFor(t, attempt, binding, worker, facts)
+	row := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if !receipt.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) || row.Report == nil || row.Report.ID != receipt.ID ||
+		!row.PassStands || row.Report.Commit != merge || row.LatestLaunch() == nil || row.LatestLaunch().Placement == nil ||
+		row.LatestLaunch().Placement.Revision != merge {
+		t.Fatalf("the explicit worker's report did not stand at its bound merge: %+v", row)
+	}
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+	serveVerificationCommit(f, merge, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+	})
+	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the explicit worker's result at its merge",
+		f.Call(t, http.MethodPost, "/results", worker, apitest.ResultBody("k1", "pass", merge, map[string]any{"role": ""})), http.StatusCreated)).Result
+	if result.ID == "" || result.Session != worker.Token || result.CommitSHA != merge {
+		t.Fatalf("the check result lost the explicit worker or merge: %+v", result)
+	}
+	requireVerifiedCloseOnce(t, close)
+}
 
 func TestCustomTesterWaitsForTheCheckAtItsBoundRevisionNotCI(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "probe", "type": "testing"},

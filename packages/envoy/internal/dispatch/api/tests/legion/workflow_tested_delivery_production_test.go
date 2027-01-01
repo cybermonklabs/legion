@@ -19,17 +19,11 @@ import (
 
 const testedDeliveryAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nThe merged change answers in production.\n:::\n"
 
-// TestTheProductionCheckOfATestedMergeGoesToItsTester merges a task that its own tester attested
-// and a task that only a reviewer checked. The production check of the tested merge names the
-// tester's agent, and the tester's own session confirms it and reports its pass at the merge. The
-// production check of the reviewer-only merge names no agent, so it goes to a fresh tester. The
-// Verification lists an after_merge check with no pass, so each production check has a check to
-// run.
-func TestTheProductionCheckOfATestedMergeGoesToItsTester(t *testing.T) {
+func TestAttestedProtectedDeliveriesDoNotOfferAutomaticTesters(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t)
 	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+1)
-	apitest.WantStatus(t, "register the plan with production verification", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-		"source": "default", "generation": 1, "production_check_role": "tester",
+	apitest.WantStatus(t, "register works with explicit testers and reviewers", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+		"source": "default", "generation": 1,
 		"tasks": []map[string]any{
 			{"id": "tested", "role": "implementer", "agent": "implement-tested", "merges": true},
 			{"id": "test-tested", "role": "tester", "agent": "test-tested", "attests": []string{"tested"}},
@@ -73,7 +67,6 @@ func TestTheProductionCheckOfATestedMergeGoesToItsTester(t *testing.T) {
 		}), http.StatusOK)
 		return binding
 	}
-	checkers := map[string]testserver.TourCaller{}
 	deliver := func(d merge) {
 		t.Helper()
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, d.number, d.head, "open", f.Issue.Key)
@@ -86,11 +79,11 @@ func TestTheProductionCheckOfATestedMergeGoesToItsTester(t *testing.T) {
 			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: d.number},
 		})
 		check := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), d.check))
-		checkers[d.task] = f.Worker(t, "session-"+d.check)
-		binding := launch(check, checkers[d.task], d.number, d.head)
+		worker := f.Worker(t, "session-"+d.check)
+		binding := launch(check, worker, d.number, d.head)
 		// A tester's pass stands on the check states settled at the head it tested.
 		settle("at the head " + d.check + " checks")
-		f.ReportFor(t, check, binding, checkers[d.task], report.Facts{
+		f.ReportFor(t, check, binding, worker, report.Facts{
 			Summary: "Checked the pull request", Body: "{}", Commit: d.head, Verdict: "pass",
 		})
 		state := f.Workflow(t)
@@ -103,44 +96,12 @@ func TestTheProductionCheckOfATestedMergeGoesToItsTester(t *testing.T) {
 			t.Fatalf("the protected merge of %s did not deliver it: %+v", d.task, row)
 		}
 	}
-	// production takes the production check of d's merge at that merge, as the executing daemon does
-	// at its next read, and returns the attempt as the daemon reads it: the daemon starts the worker
-	// that the attempt's definition names.
-	production := func(d merge) workflowstore.TaskAttempt {
-		t.Helper()
-		key := workflowstore.GeneratedProductionTaskKey(1, apitest.TaskSlotIn(t, f.Workflow(t), d.task).Key)
-		var slot *workflowstore.TaskSlot
-		for _, candidate := range f.Workflow(t).Tasks {
-			if candidate.Key == key {
-				slot = &candidate
+	for _, delivery := range []merge{tested, reviewed} {
+		deliver(delivery)
+		for _, slot := range f.Workflow(t).Tasks {
+			if strings.HasPrefix(slot.Key, "generated/production/") {
+				t.Fatalf("the delivery of %s exposed an automatic tester: %+v", delivery.task, slot)
 			}
 		}
-		if slot == nil || !slot.Ready {
-			t.Fatalf("the protected merge of %s offered no ready production check %s: %+v", d.task, key, slot)
-		}
-		attempt := testserver.TakeGeneratedRolesTask(t, f, *slot)
-		read := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "the daemon reads the workflow",
-			f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
-		return apitest.TaskAttemptIn(t, read, attempt)
-	}
-
-	deliver(tested)
-	check := production(tested)
-	if check.Definition.Agent != "test-tested" {
-		t.Fatalf("the production check of the tested merge names agent %q, want the tester's agent test-tested: %+v", check.Definition.Agent, check.Definition)
-	}
-	tester := checkers[tested.task]
-	binding := launch(check.ID, tester, tested.number, tested.landed)
-	f.ReportFor(t, check.ID, binding, tester, report.Facts{Summary: "Checked the protected merge", Body: "{}", Commit: tested.landed, Verdict: "pass"})
-	row := apitest.TaskAttemptIn(t, f.Workflow(t), check.ID)
-	if launched := row.LatestLaunch(); !row.PassStands || launched == nil || launched.Session != tester.Token || launched.Agent != "test-tested" ||
-		launched.Placement == nil || launched.Placement.Revision != tested.landed {
-		t.Fatalf("the tester's session did not check its tested merge: %+v, launch %+v", row, launched)
-	}
-
-	deliver(reviewed)
-	fresh := production(reviewed)
-	if fresh.Definition.Agent != "" {
-		t.Fatalf("the production check of the reviewer-only merge names agent %q, want none so that a fresh tester takes it", fresh.Definition.Agent)
 	}
 }

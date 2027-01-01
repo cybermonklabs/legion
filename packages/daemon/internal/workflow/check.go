@@ -38,18 +38,16 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 }
 
 func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool, seq int64, cause, detail string) error {
+	role := e.checkRole()
+	if role == "" {
+		return nil
+	}
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	if err := e.closeEarlierChecks(ctx, tx, checks, issue.Generation, merge.SHA); err != nil {
 		return err
-	}
-	role := e.checkRole()
-	if role == "" {
-		e.logOnCommit(ctx, "workflow: no production check: this project checks nothing in production", "issue", issue.Key,
-			"mergeCommit", merge.SHA, "pullRequest", merge.Number)
-		return nil
 	}
 	for i := range checks {
 		existing := &checks[i]

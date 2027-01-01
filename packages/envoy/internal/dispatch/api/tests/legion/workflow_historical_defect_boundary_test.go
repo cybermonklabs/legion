@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -117,54 +119,59 @@ func TestRetiredAttestedReviewKeepsOnlyItsHistoricalReceipt(t *testing.T) {
 	}
 }
 
-func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T) {
-	rig := testserver.NewTaskWorkflowRig(t)
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	rig.HoldSettlementRepository(t)
-	apitest.WantStatus(t, "select a generated production check", f.Call(t, http.MethodPut,
-		"/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-			"source": "default", "generation": 1, "production_check_role": "tester",
-			"tasks": []map[string]any{{"id": "source", "role": "implementer", "merges": true}},
-		}), http.StatusOK)
-	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+func TestRetainedProductionLaunchReportsAsHistoryAfterVerifiedClose(t *testing.T) {
+	t.Parallel()
+	f := deliverProductionInput(t, apitest.CloseDocumentCheck)
+	merge := apitest.MergeCommit
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	apitest.SeedExec(t, f.Database, "the source pull's complete issue attribution",
-		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
-	source := f.Take(t, "source", f.Team)
-	producer := f.Worker(t, "session-historical-production-source")
-	f.ReportFor(t, source, f.Confirm(t, source, f.Team, producer), producer, report.Facts{
-		Summary: "Published work", Body: "{}", Commit: apitest.TaskWorkflowHead,
-		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
-	})
-	testserver.RecordHistoricalDefectTestDelivery(t, f, apitest.TaskWorkflowHead)
-	listAfterMergeCheck(t, f)
-	before := f.Workflow(t)
-	slotIndex := slices.IndexFunc(before.Tasks, func(slot workflowstore.TaskSlot) bool {
-		return slot.Role == "tester" && slot.Serves != nil
-	})
-	if slotIndex < 0 || !before.Tasks[slotIndex].Ready || !apitest.TaskAttemptIn(t, before, source).Delivered {
-		t.Fatalf("the source has no generated duty on its protected merge: %+v", before)
+	workflow := f.Workflow(t)
+	input := apitest.TaskSlotIn(t, workflow, "input")
+	source := input.Attempt
+	if row := apitest.TaskAttemptIn(t, workflow, source); !row.Delivered {
+		t.Fatalf("the source attempt was not delivered: %+v", row)
 	}
-	check := testserver.TakeGeneratedRolesTask(t, f, before.Tasks[slotIndex])
-	if inputs := apitest.TaskAttemptIn(t, f.Workflow(t), check).Inputs; !slices.Equal(inputs, []workflowstore.AttemptInput{{Attempt: source}}) {
-		t.Fatalf("generated production custody had inputs %+v, want its non-attesting delivered source", inputs)
-	}
+	key := "generated/production/1/" + input.Key
+	check, binding := uuid.NewString(), uuid.NewString()
 	tester := f.Worker(t, "session-historical-production-tester")
-	binding := uuid.NewString()
-	path := "/runs/" + check + "/launches/1"
-	apitest.WantStatus(t, "confirm the production launch on the recorded merge", f.Call(t, http.MethodPut, path+apitest.DurableReportBind, f.Daemon, report.Binding{
-		TeamRun: f.Team, Session: tester.Token, AgentKey: tester.Token, BindingID: binding,
-		Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.MergeCommit, ReadinessRevision: f.LaunchRevision(t, check),
-	}), http.StatusOK)
-	apitest.WantStatus(t, "retire the bound production launch", f.Call(t, http.MethodDelete, path+"?cancel=true", f.Daemon, nil), http.StatusOK)
+	apitest.SeedExec(t, f.Database, "restore a production slot saved before retirement", `insert into workflow_task_slots
+		(issue_key, task_key, task_id, attempt, readiness_revision) values ($1, $2, $2, $3, 2)`, f.Issue.Key, key, check)
+	apitest.SeedExec(t, f.Database, "restore its taken attempt", `insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		select issue_key, $3::uuid, $4, $4, team_run, team_project, plan_id, plan_version,
+			task || jsonb_build_object('id', $4::text, 'block_id', $4::text, 'role', 'tester', 'type', 'production', 'merges', false)
+		from workflow_task_attempts where issue_key = $1 and id = $2::uuid`, f.Issue.Key, source, check, key)
+	apitest.SeedExec(t, f.Database, "restore its input edge", `insert into workflow_task_attempt_inputs
+		(issue_key, attempt, input_attempt, attests) values ($1, $2, $3, false)`, f.Issue.Key, check, source)
+	apitest.SeedExec(t, f.Database, "restore its confirmed launch", `insert into workflow_run_launches
+		(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, durable_reports)
+		values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, $4, $3, $5, true)`,
+		f.Issue.Key, check, tester.Token, binding, report.Placement{
+			Workspace: "issue", PlaceKey: f.Issue.Key, Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: merge,
+		})
+
+	held := f.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, held, key); slot.Attempt != check || slot.Ready {
+		t.Fatalf("the retained tester slot was lost or offered again: %+v", slot)
+	}
+	if row := apitest.TaskAttemptIn(t, held, check); row.Report != nil ||
+		!slices.Equal(row.Inputs, []workflowstore.AttemptInput{{Attempt: source}}) ||
+		row.LatestLaunch() == nil || row.LatestLaunch().Session != tester.Token {
+		t.Fatalf("the retained tester attempt lost its launch or input: %+v", row)
+	}
+	apitest.WantStatus(t, "refuse another take of the retained slot", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(key)+"/take",
+		f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), 2)), http.StatusConflict)
+	passAfterMerge(t, f, "d1", merge)
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	requireVerifiedCloseOnce(t, close)
 	facts := report.Facts{Summary: "Production found a defect", Body: "{}", Verdict: "fail", Commit: apitest.TaskWorkflowHead}
-	apitest.WantStatus(t, "refuse a retired launch's failure at the unmerged head", f.Submit(t, check, binding, tester, facts), http.StatusConflict)
+	apitest.WantStatus(t, "refuse the retained launch's failure at the unmerged head", f.Submit(t, check, binding, tester, facts), http.StatusConflict)
 	facts.Commit, facts.FailedTasks = apitest.MergeCommit, []string{"other"}
-	apitest.WantStatus(t, "refuse a retired launch's failure for a different target", f.Submit(t, check, binding, tester, facts), http.StatusBadRequest)
+	apitest.WantStatus(t, "refuse the retained launch's failure for a different target", f.Submit(t, check, binding, tester, facts), http.StatusBadRequest)
 	if rejected := f.Workflow(t); len(rejected.Defects) != 0 {
 		t.Fatalf("refused submissions produced defects: %+v", rejected.Defects)
 	}
-	facts.FailedTasks = []string{"source"}
+	facts.FailedTasks = []string{"input"}
 	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "retain the bound historical production failure",
 		f.Submit(t, check, binding, tester, facts), http.StatusOK))
 	if receipt.ID == "" || receipt.Status != report.Historical || !receipt.ForLaunch(f.Issue.Key, check, 1, tester.Token) || !receipt.Facts.SameAs(facts) {
@@ -173,7 +180,7 @@ func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T)
 	replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the bound historical production failure",
 		f.Submit(t, check, binding, tester, facts), http.StatusOK))
 	after := f.Workflow(t)
-	if replay.ID != receipt.ID || len(after.Defects) != 0 ||
+	if replay.ID != receipt.ID || len(after.Defects) != 0 || close.Events(t, "issue.closed") != 1 ||
 		!apitest.TaskAttemptIn(t, after, source).Delivered || len(after.FailureRounds) != 0 {
 		t.Fatalf("historical production failure did not stay history only beside the delivered source: receipt=%+v replay=%+v defects=%+v rounds=%+v",
 			receipt, replay, after.Defects, after.FailureRounds)

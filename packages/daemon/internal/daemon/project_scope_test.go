@@ -637,14 +637,10 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 // TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands boots the daemon over two merged issues, one of its
 // own project and one of OTHER's, and no notice reaches the daemon after the boot.
 //
-// The pull request of the project's own issue merged while the daemon was down. The implementer's report names the
-// commit it pushed and the pull request by GitHub's ids, and the pull request merged at that commit into the protected
-// default branch, so Dispatch counts the implementation delivered at the merge commit and makes the production task
-// of that merge ready (envoy workflowstore deriveAttempts and generatedInputs; issue_close.go closeProductionChecks).
-// The daemon's record of the issue stops one revision before the merge. A configured production check runs for each
-// merge (spec R13), and the daemon takes the facts it missed from Dispatch's current workflow (R53): the boot's first
-// task roster pass takes the production task, and once Dispatch shows the granted attempt ready to launch, the daemon
-// starts its tester at the merge commit.
+// The pull request of the project's own issue merged in time for an older daemon to take its production task.
+// The implementer's report names the commit and the pull request by GitHub's ids. Dispatch counts the
+// implementation delivered at the merge commit. The first task roster pass resumes the existing production
+// attempt at that commit.
 //
 // OTHER-1 is OTHER's merged issue, admitted in the same store. Each project has its own daemon, so the boot leaves
 // OTHER-1 as OTHER's daemon left it and asks Dispatch nothing about it.
@@ -699,6 +695,13 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		t.Fatalf("record the take of %s's implementation: %v", own, err)
 	}
 	team := implementation.TeamRun
+	taken, err := r.st.ReserveTaskTake(ctx, own, production, readiness)
+	if err != nil {
+		t.Fatalf("reserve the old production take: %v", err)
+	}
+	if err := r.st.RecordTaskTake(ctx, taken, checking); err != nil {
+		t.Fatalf("record the old production take: %v", err)
+	}
 
 	finalized, err := json.Marshal(map[string]any{"id": 9001, "seq": revision, "type": "pull_request.finalized", "issue_key": own,
 		"payload": map[string]any{"repository": liveRepo, "number": 1, "state": "merged"}})
@@ -707,8 +710,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	}
 	r.board.logEvents(own, finalized)
 	implement := dispatch.WorkflowTask{ID: "implement", Role: "implementer", Needs: []string{}, Merges: new(true)}
-	plan := &dispatch.WorkflowPlan{ID: "selected-" + own, Generation: 1, Source: "owner", ProductionCheckRole: "tester",
-		Tasks: []dispatch.WorkflowTask{implement}}
+	plan := &dispatch.WorkflowPlan{ID: "selected-" + own, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{implement}}
 	ended := time.Now().UTC().Add(-time.Hour)
 	delivered := dispatch.WorkflowAttempt{ID: implemented, Task: "implement", TaskKey: "implement", TeamRun: team,
 		TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: implement, Current: true, Decision: "pass", PassStands: true, Delivered: true,
@@ -720,38 +722,23 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	merged := dispatch.WorkflowPull{Repository: liveRepo, Number: 1, RepositoryID: repositoryID, PullID: pullID, Head: head,
 		Merge: merge, State: "merged", Base: "main", BaseCommit: base, Protected: true}
 	tester := dispatch.WorkflowTask{ID: production, Role: "tester", Type: "production", Needs: []string{}, Repository: liveRepo, PullRequest: 1}
-	workflow := func(granted bool) dispatch.WorkflowSnapshot {
-		check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
-			ReadinessRevision: readiness, Ready: true}
-		snapshot := dispatch.WorkflowSnapshot{
-			Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
-			Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
-			Attempts: []dispatch.WorkflowAttempt{delivered}, PullRequests: []dispatch.WorkflowPull{merged},
-		}
-		if granted {
-			snapshot.Revision = revision + 1
-			check.Ready, check.LaunchReady, check.Attempt, check.TeamRun = false, true, checking, team
-			check.ReadinessRevision = readiness + 1
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: checking, Task: production, TaskKey: production,
-				TeamRun: team, TeamProject: r.cfg.Project, PlanID: plan.ID, Definition: tester, Current: true,
-				Inputs: []dispatch.WorkflowInput{{Attempt: implemented}}})
-		}
-		snapshot.Tasks = []dispatch.WorkflowTaskSlot{
-			{ID: "implement", Key: "implement", Role: "implementer", TeamRun: team, Attempt: implemented, ReadinessRevision: 2,
-				DeliveryReady: new(true)},
+	check := dispatch.WorkflowTaskSlot{ID: production, Key: production, Role: "tester", Serves: new("implement"),
+		ReadinessRevision: readiness + 1, LaunchReady: true, Attempt: checking, TeamRun: team}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
+		Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
+		Attempts: []dispatch.WorkflowAttempt{delivered, {
+			ID: checking, Task: production, TaskKey: production, TeamRun: team, TeamProject: r.cfg.Project,
+			PlanID: plan.ID, Definition: tester, Current: true, Inputs: []dispatch.WorkflowInput{{Attempt: implemented}},
+		}}, PullRequests: []dispatch.WorkflowPull{merged},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "implement", Key: "implement", Role: "implementer", TeamRun: team, Attempt: implemented, ReadinessRevision: 2, DeliveryReady: new(true)},
 			check,
-		}
-		return snapshot
+		},
 	}
-	r.board.showWorkflow(own, workflow(false))
-	takenEvent, err := json.Marshal(map[string]any{"id": 9002, "seq": revision + 1, "type": report.TaskChangedEvent, "issue_key": own,
-		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(own)}, "payload": map[string]string{"task": production}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r.board.showWorkflow(own, snapshot)
 
 	var mu sync.Mutex
-	var takes []dispatch.TaskTake
 	var bindings []report.Binding
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if strings.Contains(req.URL.RequestURI(), "OTHER") {
@@ -759,22 +746,8 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 		}
 		switch {
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/tasks/"+production+"/take":
-			var take dispatch.TaskTake
-			if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
-				t.Errorf("decode the take of %s's production task: %v", own, err)
-				w.WriteHeader(http.StatusBadRequest)
-				return true
-			}
-			mu.Lock()
-			takes = append(takes, take)
-			first := len(takes) == 1
-			mu.Unlock()
-			if first {
-				r.board.logEvents(own, takenEvent)
-				r.board.sequence(own, root.Rank, revision+1)
-				r.board.showWorkflow(own, workflow(true))
-			}
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: production, Attempt: checking, TeamRun: take.TeamRun})
+			t.Errorf("the daemon requested another take of an existing production attempt: %s", req.URL.Path)
+			w.WriteHeader(http.StatusConflict)
 			return true
 		case req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+own+"/runs/"+checking+"/launches/1":
 			var binding report.Binding
@@ -797,30 +770,20 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 				RepositoryID: repositoryID, PullID: pullID}})
 			return true
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
-			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its checks "+production+" have no standing pass.")
+			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
 			return true
 		}
 		return false
 	})
 
 	r.boot()
-	pass := testwait.Until(t, "the boot's first task roster pass to end", func() (map[string]any, bool) {
+	testwait.Until(t, "the boot's first task roster pass to end", func() (map[string]any, bool) {
 		lines := r.lines(bootPassLine, map[string]any{"project": r.cfg.Project})
 		if len(lines) == 0 {
 			return nil, false
 		}
 		return lines[0], true
 	})
-	mu.Lock()
-	taken := slices.Clone(takes)
-	mu.Unlock()
-	if len(taken) == 0 {
-		t.Fatalf("the boot's first task roster pass ended (%v failed reconciles) and took no production task of %s, want %s taken: "+
-			"Dispatch's workflow shows the merge that happened while the daemon was down and its production check ready", pass["failedReconciles"], own, production)
-	}
-	if take := taken[0]; take.TeamRun != team || take.ReadinessRevision != readiness || take.RequestID == "" {
-		t.Errorf("the take of %s's production task = %+v, want team run %s at readiness revision %d, the slot's", own, take, team, readiness)
-	}
 	testers := func() []fake.Call {
 		return slices.DeleteFunc(r.rt.CallsOf("Spawn"), func(call fake.Call) bool {
 			return call.Spec.Issue != own || call.Spec.Role != claim.RoleTester

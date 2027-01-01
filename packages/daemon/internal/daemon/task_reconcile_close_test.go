@@ -505,14 +505,17 @@ func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime
 	return runtime.SpawnSpec{ReviewHead: s.head}, nil
 }
 
-func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
+func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		change    func(*dispatch.WorkflowLaunch, time.Time)
+		role      claim.Role
 		cancelled bool
 		keeps     bool
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "a bound legacy production tester", role: claim.RoleTester, keeps: true},
+		{name: "an ended legacy production launch", role: claim.RoleTester, change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
@@ -520,7 +523,11 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
+			const issue, project = custodyTestIssue, "LEGION"
+			role, task := claim.RoleRetro, "generated/retro/1/default/build"
+			if tc.role != "" {
+				role, task = tc.role, "generated/production/1/default/build"
+			}
 			const revision, eventID = 10, 12
 			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			now := time.Now().UTC().Truncate(time.Microsecond)
@@ -536,7 +543,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			rig.sup.deps.Specs = twoMergeRetroSpecs{head: rightHead}
 			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
-				return role != claim.RoleRetro, nil
+				return role != claim.RoleRetro && role != tc.role, nil
 			}
 			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
@@ -567,8 +574,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				rig.sayReady(token, m)
 				return token, m
 			}
-			worker, retro := boot("task-retro", claim.RoleRetro)
-			_, other := boot("task-other", claim.RoleTester)
+			worker, retro := boot("task-worker", role)
+			otherRole := claim.RoleTester
+			if role == otherRole {
+				otherRole = claim.RoleImplementer
+			}
+			_, other := boot("task-other", otherRole)
 			key := claim.TaskLaunch{Issue: issue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
 			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
 			if err != nil {
@@ -581,7 +592,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
 				t.Fatal(err)
 			}
-			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Write the retro.",
+			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.",
 				PlanTask: task, TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
 				t.Fatal(err)
 			}
@@ -593,16 +604,16 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				t.Fatalf("before close the retro has state %s and delivery %+v, want its bound turn", got.State, got.Pending)
 			}
 
-			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-retro"}
+			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-worker"}
 			if tc.change != nil {
 				tc.change(&shown, now)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: string(role), Serves: new("default/build"),
 					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
-					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},
+					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(role)}}},
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
