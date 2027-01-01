@@ -10,6 +10,7 @@ type checksBootConfig struct {
 	VerdictAppID              string
 	CIReconcileInterval       time.Duration
 	CIReconcilePassDeadline   clock.Deadline
+	CIRepairPassLimit         time.Duration
 	ForwardMergeManualResults bool
 }
 

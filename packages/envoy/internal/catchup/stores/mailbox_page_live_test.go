@@ -48,7 +48,7 @@ func (h mailboxHub) create(t *testing.T, copies int) {
 func (h mailboxHub) put(t *testing.T, copies int) {
 	t.Helper()
 	for range copies {
-		_, err := kvpublish.Put(testnats.Context(t), h.admin, "mailbox.ses_a", []byte("copy"))
+		_, err := h.js.Publish("mailbox.ses_a", []byte("copy"), nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 	}
 }

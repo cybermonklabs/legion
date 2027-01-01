@@ -1283,6 +1283,7 @@ func TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 			ctx := t.Context()
 			r.WithEventFeed(caughtUpFeed())
+			seedPublicWindowRead(t, ctx, r.pool, "acme/widgets")
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the cold start: %v", err)
 			}

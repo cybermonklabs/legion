@@ -73,6 +73,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
 	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -728,13 +729,17 @@ func (s *bootReadsServer) assert() {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
-	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
-		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
-			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
+	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
+		if !s.process.loggedLine(bootReadsVerifyPassLine) {
+			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
+		}
+		var passes int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
+			t.Errorf("the CI reconcile recorded %d passes (%v), want none", passes, err)
 		}
 	})
 

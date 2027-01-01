@@ -49,6 +49,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
@@ -168,6 +169,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_github_jackc_pgerrcode//:pgerrcode",
