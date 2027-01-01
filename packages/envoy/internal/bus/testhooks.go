@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -501,6 +502,54 @@ func (s *SessionConsumers) unlessFaultedForTest(fault *func(string) error, name 
 func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
 
 func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
+
+// HoldEarlierRefusalForTest publishes to subject on the consumers' connection, which the server must
+// refuse, and holds the report of that refusal back from the client. deliver gives the report to the
+// client and returns once the client has handled it; a second call returns the first call's answer.
+func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subject string) (deliver func() error, err error) {
+	conn := s.client.Connection()
+	handle, gate, handled := conn.ErrorHandler(), make(chan struct{}), make(chan error, 16)
+	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		<-gate
+		if handle != nil {
+			handle(nc, sub, err)
+		}
+		select {
+		case handled <- err:
+		default:
+		}
+	})
+	if err := conn.Publish(subject, nil); err != nil {
+		return nil, err
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return nil, err
+	}
+	if refused, ok := RefusedPublishSubject(conn.LastError()); !ok || refused != subject {
+		return nil, fmt.Errorf("the connection's last error is %v, want the server's refusal of the publish to %s", conn.LastError(), subject)
+	}
+	return sync.OnceValue(func() error {
+		close(gate)
+		for {
+			select {
+			case err := <-handled:
+				if refused, ok := RefusedPublishSubject(err); ok && refused == subject {
+					return nil
+				}
+			case <-ctx.Done():
+				return fmt.Errorf("the client did not handle the held refusal of %s: %w", subject, ctx.Err())
+			}
+		}
+	}), nil
+}
+
+// BeforeConfirmedPublishForTest runs before as each confirmed publish on the consumers' connection
+// begins, once its send is open and before its publish goes to nats.go.
+func (s *SessionConsumers) BeforeConfirmedPublishForTest(before func()) (restore func()) {
+	hook := func(context.Context) { before() }
+	s.client.beforeConfirmedPublish.Store(&hook)
+	return func() { s.client.beforeConfirmedPublish.Store(nil) }
+}
 
 func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	setForTest(s, &s.createFault, fault)
