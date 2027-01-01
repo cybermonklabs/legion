@@ -1,9 +1,8 @@
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { Listbox, ListboxOption, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
-
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type { CommentWithTrees, MessageDeliveryMode } from "../../api/types";
 import { SearchBox } from "../../components/SearchBox";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { plainDelivery } from "../conversation/delivery";

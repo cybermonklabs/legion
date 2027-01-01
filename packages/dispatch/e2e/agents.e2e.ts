@@ -2120,7 +2120,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await assertPageFits(page);
 
     await option.click();
-    await expect(machine).toHaveText("Machine · 1");
+    await expect(machine).toHaveText(`Machine${machine59}`);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await closeControlPanel(page);

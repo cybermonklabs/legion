@@ -396,11 +396,16 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+			t.Fatalf("reserve the document and the comment for alice: %v", err)
+		}
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -660,7 +665,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + hidden, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep the hidden block to alice: %v", err)

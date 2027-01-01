@@ -40,7 +40,10 @@ func TaskFixFindingIntentKey(run, receipt string, fix *workflowstore.TaskAttempt
 	return fmt.Sprintf("%s%s:%s:%s:%d", TaskFixFindingIntentPrefix, run, receipt, fix.ID, fix.LatestLaunch().Number)
 }
 
-func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...TaskFixNoticeSource) ([]model.Event, error) {
+// TaskWorkflowActor is the author of a task's notices. One of a write that somebody made is TaskWorkflowActor.After of its author.
+var TaskWorkflowActor = model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
+
+func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, actor model.Actor, before workflowstore.TaskNoticeBasis, findings ...TaskFixNoticeSource) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -98,7 +101,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			})
 		}
 	}
-	return AppendTaskNotices(ctx, tx, broker, issue, messages)
+	return AppendTaskNotices(ctx, tx, broker, issue, actor, messages)
 }
 
 func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
@@ -167,11 +170,11 @@ func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workf
 	return messages, nil
 }
 
-func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
-	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, graphstore.LatestEvent, notices)
+func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, actor model.Actor, notices []TaskNoticeMessage) ([]model.Event, error) {
+	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, actor, graphstore.LatestEvent, notices)
 }
 
-func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue *string, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
+func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue *string, actor model.Actor, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
 	if len(notices) == 0 {
 		return nil, nil
 	}
@@ -189,7 +192,6 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		ids[index] = conversationkit.CommentRowID()
 	}
 	slices.Sort(ids)
-	actor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 	writer := &core.Server{Deps: core.Deps{Events: broker}}
 	queue := writequeue.New(tx, writequeue.Hooks{})
 	defer queue.Discard()

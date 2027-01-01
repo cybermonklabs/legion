@@ -436,6 +436,11 @@ export function codexConversations() {
     const interests = new Set(options.follows)
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
+    const heldReports: {
+      readonly at: number
+      readonly count: unknown
+      readonly reason: unknown
+    }[] = []
     const releases: string[] = []
     const removals: CodexFixtureRemoval[] = []
     const listed = new Map<string, Set<string>>()
@@ -558,6 +563,14 @@ export function codexConversations() {
         }
         if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (request.method === "PATCH" && pathname === `/api/v2/agents/${session()}`) {
+          const { held_messages: held } = (await request.json()) as {
+            readonly held_messages?: { readonly count?: unknown; readonly reason?: unknown }
+          }
+          heldReports.push({ at: Date.now(), count: held?.count, reason: held?.reason })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
         }
         if (pathname.includes("/unsubscribe-requests")) {
           const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
@@ -853,6 +866,42 @@ exit "$(cat "$call/exit")"
         return result == null ? undefined : { result }
       })
       return answered.result
+    }
+    const startBeside = async (transcript: Rollout) => {
+      const before = registrations.length
+      const codex = Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'exec 3<&0; "$@" <&3 & wait "$!"',
+          "codex-beside",
+          process.execPath,
+          channelEntry,
+          "--host",
+          "codex",
+        ],
+        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
+      )
+      stops.push(async () => {
+        await codex.stdin.end()
+        await codex.exited
+      })
+      const said = collected(codex.stdout)
+      const own = codexPid
+      codexPid = codex.pid
+      try {
+        await record(transcript)
+      } finally {
+        codexPid = own
+      }
+      await waitUntil("the second Codex to register", () =>
+        registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
+      )
+      return (name: string, args: Readonly<Record<string, unknown>>) =>
+        waitUntil(`a result of ${name} in the second Codex`, async () => {
+          const { result } = await callOnce(codex, said, name, args)
+          return result ?? undefined
+        })
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
@@ -1290,6 +1339,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       },
       unsubscribes,
       unsubscribeReports,
+      heldReports,
       removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
@@ -1334,6 +1384,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       prompt,
       askServer,
       callTool,
+      startBeside,
       startWaiting,
       sends,
       dropConnections: () => hub.dropClients(),

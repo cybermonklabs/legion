@@ -1,4 +1,4 @@
-import type { CommentWithTrees } from "../../../api/types";
+import type { CommentWithTrees } from "@legion/contracts";
 import { replyTargets } from "../../conversation/composer-model";
 import { isDaemon } from "../../dashboard/unread-replies";
 import type { ThreadChoice } from "./ThreadChoices";

@@ -17,6 +17,7 @@ go_library(
         "conversation_nodes.go",
         "graphstore.go",
         "interaction.go",
+        "kinds.go",
         "lens_catalogue.go",
         "lens_row.go",
         "moved.go",
@@ -54,6 +55,12 @@ go_library(
 # keep
 _READS_REST_ON = ["TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit"]
 
+# keep
+_KINDS = [
+    "TestALookupAnswersADeclarationAlone",
+    "TestAWriteNamesWhatItAssertsByADeclaration",
+]
+
 go_test(
     name = "graphstore_test",
     srcs = [
@@ -74,6 +81,7 @@ go_test(
         "graphstoretest_copies_test.go",
         "history_test.go",
         "index_plan_test.go",
+        "kinds_test.go",
         "lock_order_test.go",
         "lock_waits_test.go",
         "node_write_plan_test.go",
@@ -96,7 +104,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_READS_REST_ON),
+        anchored(_READS_REST_ON + _KINDS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphstore/graphstore_test.tsv",
     data = [
@@ -109,6 +117,7 @@ go_test(
     embed = [":graphstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",
@@ -140,6 +149,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "graphstore_kinds_test",
+    size = "small",
+    timeout = "short",
+    of = "graphstore_test",
+    args = [
+        "-test.run",
+        anchored(_KINDS),
     ],
     deadline = 60,
     shared = True,

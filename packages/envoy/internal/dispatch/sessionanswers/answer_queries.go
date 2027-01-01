@@ -1,6 +1,7 @@
 package sessionanswers
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -91,7 +92,7 @@ func (s *statements) of(reader readerFlags) string {
 // empty, its sources narrowed by filter.
 func presentQuery(reader readerFlags, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
 	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, false, filter, bound) + itemRows("$3", false, reader, bound) + itemOrder
 }
 
@@ -106,7 +107,7 @@ var cutQueries = statementsOf(queryAtCut)
 
 func queryAtCut(reader readerFlags) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(true, "") + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
 	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, true, cutSources, "") + itemRows("$4", true, reader, "") + itemOrder
 }
 

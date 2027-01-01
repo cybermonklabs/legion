@@ -132,7 +132,7 @@ They restore nothing else outside `events`, so a check of what a migration makes
 `state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the two newest where the change adds none or the run names no base.
 Its build fails where the base holds no schema file at all, as after a move of the directory.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
-`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
+`clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_held`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
 `clickhouse_before_phase_session_end`, `clickhouse_before_public_views_events_quota`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
@@ -141,7 +141,9 @@ Each new migration adds its own time to theirs: when they apply more than about 
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
-Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
+Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got.
+`clickhouse_migrated_held`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use this path.
+A later `Start` on two replicas always clears the store, and the test applies the migrations again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
@@ -201,12 +203,13 @@ It checks the restored rows and refreshes the snapshots that depend on the curre
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
 Merges can compact physical rows without losing logical data.
 The restorer resumes merges before publishing readiness.
-The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off.
+The restore uses ClickHouse's own refresh pause while loading tables and by default leaves the running service's startup pause off.
 Tests that reset the database can then create enabled refresh views.
 A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
-`clickhouse_volume_timeline_held` keeps that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and it gives its tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
-Its restore (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts no view: it runs each snapshot view of the startup file once, as it starts it, holds it again, and fails unless every view is held at its end.
-A test on it names each view it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view; the views it does not name stay held, and the test helper refuses them.
+`clickhouse_migrated_held` and `clickhouse_volume_timeline_held` keep that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and they give their tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
+Their restorer (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts each snapshot view of the startup file for one refresh, holds it again, and fails unless every view is held at its end.
+Each test names the views it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view.
+The helper refuses requests to refresh views the test has left held.
 A held view that has never run runs as it starts, whatever its schedule, so the start cannot come before that first refresh without one refresh more.
 The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
 After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.

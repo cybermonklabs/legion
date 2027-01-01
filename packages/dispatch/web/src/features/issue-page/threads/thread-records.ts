@@ -1,6 +1,13 @@
-import type { AskThreadRow, CommentRead, CommentThreadRow } from "@legion/contracts";
+import type {
+  Actor,
+  AskRead,
+  AskThreadRow,
+  AskWithTrees,
+  CommentRead,
+  CommentThreadRow,
+  CommentWithTrees,
+} from "@legion/contracts";
 
-import type { Actor, AskRead, AskWithTrees, CommentWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { buildIssuePath } from "../../refs/page-routes";
 import { historyIds } from "../agents-only";

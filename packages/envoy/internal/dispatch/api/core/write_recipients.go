@@ -264,6 +264,17 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
+func (s *Server) subscribersWithoutLogin(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
+	if event.Login == "" {
+		return nil, nil
+	}
+	copies := make([]access.SessionCopy, len(interests))
+	for index, interest := range interests {
+		copies[index] = access.SessionCopy{Session: interest.SessionID, Login: event.Login}
+	}
+	return access.CopiesOutOfSight(ctx, s.Deps.Store.Pool, copies)
+}
+
 const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
 
 func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
@@ -339,11 +350,17 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				answer.Known = false
 				continue
 			}
+			unreached, err := s.subscribersWithoutLogin(ctx, interests, event)
+			if err != nil {
+				slog.Warn("dispatch: read which subscribers have used a login that an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
+				answer.Known = false
+				continue
+			}
 			for _, interest := range interests {
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if len(interest.Topics) > 0 {
+				if len(interest.Topics) > 0 && !unreached[access.SessionCopy{Session: interest.SessionID, Login: event.Login}] {
 					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}
@@ -711,10 +728,10 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 	return 0, 0, false
 }
 
-// WithProtectedProjects is frame, a delivery that holds an event, with the keys of protected in that event
-// (access.ProtectedProjects.AddTo). A frame of an item that no hidden project protects stays as it is.
+// WithProtectedProjects is frame, a delivery that holds an event, with what protected says in that event
+// (access.ProtectedProjects.AddTo). A frame of an item that nothing protects stays as it is.
 func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {
-	if len(protected.Keys) == 0 {
+	if !protected.Protects() {
 		return frame, nil
 	}
 	start, end, found := TopLevelMember(frame, "event")

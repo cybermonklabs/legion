@@ -934,7 +934,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
-		if node.Supertag != graphstore.KindComment || node.State != graphstore.StateLive || node.SourceEvent == graphstore.NoEvent {
+		if node.Type.Supertag() != graphstore.KindComment || node.State != graphstore.StateLive || node.SourceEvent == graphstore.NoEvent {
 			t.Errorf("the node of comment %s is %+v, want the comment supertag, live, and caused by the event that stored it", comment, node)
 		}
 		for attribute, want := range map[string]string{
@@ -1091,7 +1091,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	held := run.comments[0]
 	node := func(state string) []graphstore.Node {
 		return []graphstore.Node{{
-			Kind: graphstore.KindComment, ID: held, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: held,
 			Visibility: graphstore.VisibilityProject, State: state,
 			MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 		}}

@@ -52,6 +52,9 @@ type ResolvedMention struct {
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
 	// Without it an attempt keeps the first session it named.
 	namesExactly bool
+	// namesNobody says that no login of the session that the read found for a role gets the post (judgedHolder), so the
+	// attempt names no session, and its failure says what it says for a role that no session holds.
+	namesNobody bool
 }
 
 func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -127,6 +130,7 @@ type resolvedDelivery struct {
 	deadline       func() time.Time
 	anyPrivate     bool
 	protected      access.ProtectedProjects
+	byLimited      bool
 
 	throughRoleService bool
 }
@@ -143,6 +147,9 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 
 func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
+	if failure := s.loginFailure(ctx, d); failure != "" {
+		return PreparedDelivery{}, SendOutcome{failure: failure}
+	}
 	if target.ResolveError != "" && !d.throughRoleService {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
@@ -150,16 +157,103 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate, d.protected)
+	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate, d.protected.For(session))
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
-		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
+		return PreparedDelivery{}, SendOutcome{failure: audienceUnreadText}
 	}
 	d.frame = frame
 	return PreparedDelivery{resolvedDelivery: d}, SendOutcome{}
 }
 
+const (
+	audienceUnreadText  = "could not read the receiving session's audience"
+	noLoginForPostText  = "not sent: no login of this session names a project that gives it this post"
+	noLoginForShownText = "not sent: this post shows words of an invited person, and this agent does not work in a project where it may read them. " +
+		"Write to it in a post of its own."
+)
+
+func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
+	session, toSession := strings.CutPrefix(d.route, "session:")
+	if !toSession {
+		return ""
+	}
+	lacks, err := s.lacksLogin(ctx, session, d.protected.For(session))
+	if err != nil {
+		slog.Error("dispatch: read whether a session has used a login that a delivery goes to", apirefusal.LogFields(err)...)
+		return audienceUnreadText
+	}
+	switch {
+	case !lacks:
+		return ""
+	case d.byLimited:
+		return noLoginForPostText
+	}
+	return noLoginForShownText
+}
+
+// lacksLogin says that no login of session ever named a project of protected.Login.
+func (s *Server) lacksLogin(ctx context.Context, session string, protected access.ProtectedProjects) (bool, error) {
+	copied := access.SessionCopy{Session: session, Login: protected.LoginEntry()}
+	if session == "" || copied.Login == "" {
+		return false, nil
+	}
+	outOfSight, err := access.CopiesOutOfSight(ctx, s.Deps.Store.Pool, []access.SessionCopy{copied})
+	return outOfSight[copied], err
+}
+
+// judgedHolder is found, the answer of a read for the session of route. Where route is a role and no login of its holder gets
+// a post of protected, found names nobody. The copy for a role says the same whoever holds it, so the holder's own words are
+// no exception here.
+func (s *Server) judgedHolder(
+	ctx context.Context, route string, found ResolvedMention, protected access.ProtectedProjects,
+) (ResolvedMention, error) {
+	role := routeRole(route)
+	if role == "" {
+		return found, nil
+	}
+	lacks, err := s.lacksLogin(ctx, found.attemptSessionID, protected)
+	if err != nil {
+		return ResolvedMention{}, fmt.Errorf("read whether a login of the holder of a role gets a post: %w", err)
+	}
+	if !lacks {
+		return found, nil
+	}
+	found.namesNobody, found.title = true, ""
+	if found.ResolveError != "" {
+		found.ResolveError = unheldRoleText(role)
+	}
+	return found, nil
+}
+
+// SendResolvedDelivery sends d and says what became of it. The listener takes a post for a role before anybody judges the
+// login of its holder, so one that no login of the holder gets counts as waiting for the role. The role service judges the
+// login first, so its answer stands.
 func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) SendOutcome {
+	outcome := s.sendPrepared(ctx, d)
+	if d.throughRoleService || outcome.notSent {
+		return outcome
+	}
+	namesNobody := d.target.namesNobody
+	if outcome.reached != "" {
+		lacks, err := s.lacksLogin(ctx, outcome.reached, d.protected)
+		if err != nil {
+			slog.Error("dispatch: read whether the session that took a post for its role has used a login that gets it",
+				apirefusal.LogFields(err)...)
+		}
+		namesNobody = lacks || err != nil
+	}
+	switch {
+	case !namesNobody:
+	case outcome.failure == "":
+		outcome.queued, outcome.reached = true, ""
+	case !retryableDeliveryFailure(outcome.failure) || strings.HasPrefix(outcome.failure, contracts.NoLiveSession):
+		outcome.failure, outcome.refused = unheldRoleText(routeRole(d.route)), nil
+	}
+	return outcome
+}
+
+func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutcome {
 	if d.throughRoleService {
 		return s.sendToRole(ctx, d)
 	}
@@ -1589,7 +1683,7 @@ func queueAnsweredDelivery(
 		return nil
 	}
 	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: graphstore.KindSession, ToID: session,
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}})

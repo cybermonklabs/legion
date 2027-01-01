@@ -1,17 +1,31 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { AskThreadRow, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  AskRead,
+  AskThreadRow,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueAskThreadRow,
+  IssueDetails,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
-  within as inside,
   render,
   renderHook,
   screen,
   waitFor,
+  within as inside,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { HttpResponse, http } from "msw";
+import { http, HttpResponse } from "msw";
 import { type ReactNode, use } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -21,8 +35,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import {
   dwellOn,
-  type IntersectionControl,
   installIntersectionObserver,
+  type IntersectionControl,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -30,7 +44,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { api, ApiError, NetworkError } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,
@@ -44,18 +58,6 @@ import {
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  Handoff,
-  HandoffSummary,
-  IssueAskThreadRow,
-  IssueDetails,
-  MyReplyRow,
-  MyReplyThreadRow,
-  UserIssueState,
-} from "../../api/types";
 import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";

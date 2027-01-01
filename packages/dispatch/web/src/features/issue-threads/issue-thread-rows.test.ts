@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage, AskThreadRow, CommentThreadPage } from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage, MyReplyRow } from "@legion/contracts";
 
-import type { MyReplyRow } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
@@ -10,11 +9,11 @@ import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-bef
 import {
   type AskSource,
   firstLine,
+  issueAskRow,
   type IssueOfThreads,
+  issueThreadRow,
   type IssueThreadSource,
   type IssueThreadStream,
-  issueAskRow,
-  issueThreadRow,
   mergeIssueThreads,
 } from "./issue-thread-rows";
 

@@ -35,4 +35,5 @@ paths:
   - packages/envoy/internal/dispatch/api/tests/legion/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_posts_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_posts.go
 ---

@@ -392,7 +392,7 @@ request_invocations event | each run of a command that named itself, so that its
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
 route_roster observation | the listener's last answer about which sessions are live
-route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
+route_roster_session_projects view | the projects of the sessions in an earlier answer of the listener; nothing reads or writes it | from route_roster | until no running release reads it, then INFRA-10021 deletes it
 row_security_switch setting | since when the rules on each row judge what a request may see | nearest key_fill_control: it steers the filling of the keys, and this says whether the rules ask for them
 schema_migrations event | the migrations that ran on this database
 search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_counts

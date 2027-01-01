@@ -241,6 +241,7 @@ go_test(
     ],
     deadline = 60,
     embed = [":nativeclient"],
+    shards = 1,  # keep
     shared_inner = True,
     deps = [
         "//packages/envoy/clock",

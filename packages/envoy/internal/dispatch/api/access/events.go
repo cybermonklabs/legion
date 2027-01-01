@@ -30,7 +30,8 @@ func workflowRecordVisibilitySQL(parameter string) string {
 }
 
 var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+	`(select ` + access.IssueProjectClause(`recorded_on.issue_key`, liveEventReaderSQL) + `
+		from (select coalesce(e.issue_key, e.payload->>'issue') as issue_key offset 0) recorded_on) and ` + stepWriterVisibleSQL + `)`
 
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
 	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (

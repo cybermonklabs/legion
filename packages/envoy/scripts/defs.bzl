@@ -55,11 +55,17 @@ by build-dispatch-build.sh --listener --archive. Each kind has its own action co
 leaves the other build cached.
 
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
-output stays packed, and an action that reads it unpacks it in its own work directory
+dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256
+(release-fetch.sh). It asks its URLs in turn and keeps the first bytes with that SHA-256: where
+--repo_env=LEGION_DOWNLOAD_MIRROR_PREFIX names a mirror (bazel/dispatch_release_sources.bzl), the
+mirror's copy, which curl asks up to three times, and then the origin, which it asks up to six
+times. Its output stays packed, and an action that reads it unpacks it in its own work directory
 (UNPACK_RELEASE).
 
 dispatch_release_source: makes the three from the commit, the Bun registry and the Go proxy
-(release-source.sh), for a commit with no published archive.
+(release-source.sh), for a commit with no published archive. Where --repo_env=LEGION_NPM_MIRROR
+names an npm registry, the first of its three Bun installs reads that registry, and the later ones
+the registry that Bun's configuration names (npm's by default), as bun.lock's entries name none.
 
 Those two are actions of their own, and the only ones with the network. Where the remote cache holds
 the result of one of them, Bazel takes its outputs' digests from that result and does not run it.

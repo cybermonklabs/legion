@@ -34,6 +34,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":duties"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
