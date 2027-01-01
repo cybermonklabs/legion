@@ -58,6 +58,7 @@ type agentRow struct {
 type agentsPage struct {
 	core.Page[agentRow] `dispatch:"private"`
 	Unread              []string `json:"unread,omitempty" enum:"state,role,pod,asks"`
+	AbsenceUnknown      bool     `json:"absence_unknown,omitempty"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +95,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer.AbsenceUnknown = roster.AbsenceUnknown()
 	if !roster.Answered {
 		answer.Unread = append(answer.Unread, "state")
 		if len(query.Role) > 0 {
@@ -217,7 +219,8 @@ func (s *Server) addPods(roster core.RouteRoster, pods *agentPods, rows []agentR
 	for index, row := range rows {
 		rows[index].Pod = pods.of[row.SessionID]
 	}
-	return roster.Answered && (pods.err == nil || !slices.ContainsFunc(rows, func(row agentRow) bool { return roster.Lists(row.SessionID) }))
+	unjudged := slices.ContainsFunc(rows, func(row agentRow) bool { return row.State == core.AgentStateUnknown })
+	return roster.Answered && !unjudged && (pods.err == nil || !slices.ContainsFunc(rows, func(row agentRow) bool { return roster.Lists(row.SessionID) }))
 }
 
 func (s *Server) addAsks(w http.ResponseWriter, r *http.Request, person model.Actor, rows []agentRow) (read bool) {

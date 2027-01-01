@@ -139,6 +139,7 @@ type DispatchArgs struct {
 	OwnReplyInbox     bool               `pulumi:"ownReplyInbox,optional"`
 	RoleDelivery      string             `pulumi:"roleDelivery,optional"`
 	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
+	NativeFollowers   bool               `pulumi:"nativeFollowers,optional"`
 	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
@@ -825,6 +826,7 @@ type dispatchSettings struct {
 	ownReplyInbox                               bool
 	roleService                                 bool
 	sessionsOverEnvoy, dispatchEndpoints        bool
+	nativeFollowers                             bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1305,6 +1307,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"ownReplyInbox", args.OwnReplyInbox},
 		{"roleDelivery", args.RoleDelivery != ""},
 		{"sessionDelivery", args.SessionDelivery != ""},
+		{"nativeFollowers", args.NativeFollowers},
 		{"dispatchEndpoints", args.DispatchEndpoints},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
@@ -2367,6 +2370,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	default:
 		return dispatchSettings{}, core.InputErrorf("sessionDelivery", "sessionDelivery %q must be listener or envoy", args.SessionDelivery)
 	}
+	if args.NativeFollowers && !s.sessionsOverEnvoy {
+		return dispatchSettings{}, core.InputErrorf("nativeFollowers", "nativeFollowers needs sessionDelivery: envoy, and Dispatch does not start without it")
+	}
+	s.nativeFollowers = args.NativeFollowers
 	if args.DispatchEndpoints && args.NatsAudience == "" {
 		return dispatchSettings{}, core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: "+
 			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")

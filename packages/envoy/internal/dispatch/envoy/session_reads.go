@@ -97,17 +97,17 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 // reads it. It answers ErrRefilling (a *RefillingError) while the listener refuses the list as
 // refilling, or ErrUnavailable, a list whose probe of such a session failed among them. A caller
 // tests each row's State, never its membership of the list: a list without the unresponsive rows
-// reads every stalled session as ended, which is the whole of dispatch://INFRA-392.
-func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
+// reads every stalled session as ended. The listener can always tell, so absenceUnknown is false.
+func (c *Client) Sessions(ctx context.Context) (sessions []Session, absenceUnknown bool, err error) {
 	rows, err := c.listSessions(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	sessions := make([]Session, len(rows))
+	sessions = make([]Session, len(rows))
 	for index, row := range rows {
 		sessions[index] = sessionOf(row, row.SessionID)
 	}
-	return sessions, nil
+	return sessions, false, nil
 }
 
 // SessionsByID returns the sessions of ids the listener holds a registration for, live and

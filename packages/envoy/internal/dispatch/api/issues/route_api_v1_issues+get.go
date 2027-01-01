@@ -60,9 +60,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
 		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
 		"when the route has no listed holder or one that the "+
-		"reader may not see. It is unknown if the listener gave no list, and null if the "+
-		"issue has no route. route_status_reason is refilling when the listener cannot yet provide its list. "+
-		"It is unreachable when the listener is not configured, times out, or otherwise fails. The reason is "+
+		"reader may not see. It is unknown if the listener gave no list, or if no live session receives the "+
+		"route while Dispatch cannot tell that a session stopped. It is null if the issue has no route. "+
+		"route_status_reason is refilling when the listener cannot yet provide its list. "+
+		"It is unreachable when the listener is not configured, times out, or otherwise fails. It is "+
+		"absence_unknown when Dispatch has the list and cannot tell that a session stopped, because Envoy's "+
+		"read service is away or came back less than five minutes ago. The reason is "+
 		"null unless route_status is unknown. A refilling list never means no_holder. The issue list and "+
 		"pinned list, the single-issue read, create and PATCH responses, and issue.created, issue.updated, "+
 		"and issue.closed events all carry priority, resolved_priority, and priority_from. priority is the "+

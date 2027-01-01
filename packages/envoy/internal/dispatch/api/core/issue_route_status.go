@@ -38,6 +38,12 @@ type RouteRoster struct {
 	sent       time.Time
 }
 
+// AbsenceUnknown reports whether a session that the roster lacks, or holds as unresponsive, can still be
+// at work (model.RouteReasonAbsenceUnknown).
+func (r RouteRoster) AbsenceUnknown() bool {
+	return r.Answered && r.Reason == model.RouteReasonAbsenceUnknown
+}
+
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
 // read until the next fetch shares the roster.
 func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
@@ -457,6 +463,7 @@ func (c *RosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 			listed[index].State = cmp.Or(listed[index].State, envoy.StateLive)
 		}
 		roster = buildRouteRoster(listed)
+		roster.Reason = reason
 	}
 	roster.sent = sent
 	return c.keep(roster), nil
@@ -615,7 +622,7 @@ func (s *Server) storeRouteRoster(ctx context.Context, sent time.Time, own Route
 func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	ctx, cancel := s.Clock().WithTimeout(ctx, cmp.Or(s.Rosters.timeout, RouteRosterTimeout))
 	defer cancel()
-	sessions, err := s.Deps.Envoy.Sessions(ctx)
+	sessions, absenceUnknown, err := s.Deps.Envoy.Sessions(ctx)
 	var refilling *envoy.RefillingError
 	switch {
 	case errors.As(err, &refilling):
@@ -623,7 +630,11 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	case err != nil:
 		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
 	}
-	return buildRouteRoster(sessions)
+	roster := buildRouteRoster(sessions)
+	if absenceUnknown {
+		roster.Reason = model.RouteReasonAbsenceUnknown
+	}
+	return roster
 }
 
 func buildRouteRoster(listed []envoy.Session) RouteRoster {
@@ -672,13 +683,11 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 		return model.IssueRouteReach{}
 	}
 	if !r.Answered {
-		return model.IssueRouteReach{
-			RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason),
-		}
+		return r.reachUnknown()
 	}
 	parsed, err := model.ParseRoute(*route)
 	if err != nil {
-		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+		return r.reachNobody()
 	}
 	holder := ""
 	switch parsed.Kind {
@@ -688,15 +697,29 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 		holder = parsed.ID
 	}
 	if r.hidden[holder] {
-		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+		return r.reachNobody()
 	}
 	switch r.state(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
 	case envoy.StateUnresponsive:
+		if r.AbsenceUnknown() {
+			return r.reachUnknown()
+		}
 		return model.IssueRouteReach{
 			RouteStatus: new(model.RouteHolderUnresponsive), RouteHolder: &holder,
 		}
+	}
+	return r.reachNobody()
+}
+
+func (r RouteRoster) reachUnknown() model.IssueRouteReach {
+	return model.IssueRouteReach{RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason)}
+}
+
+func (r RouteRoster) reachNobody() model.IssueRouteReach {
+	if r.AbsenceUnknown() {
+		return r.reachUnknown()
 	}
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 }
@@ -714,8 +737,9 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 		lastSeen = r.Sessions[index].LastSeen
 	}
 	judged := JudgeClaim(held, lastSeen, now)
+	unjudged := held != envoy.StateLive && r.AbsenceUnknown()
 	if r.hidden[claim.Actor.ID] {
-		if !judged.Takeable {
+		if !judged.Takeable || unjudged {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}
 		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
@@ -723,6 +747,10 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.LastSeen.IsZero() {
 		liveness.LastSeen = &judged.LastSeen
+	}
+	if unjudged {
+		liveness.HolderState = new(model.ClaimHolderUnknown)
+		return liveness
 	}
 	if !judged.TakeableAt.IsZero() {
 		liveness.TakeableAt = &judged.TakeableAt

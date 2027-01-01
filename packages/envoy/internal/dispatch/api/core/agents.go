@@ -41,6 +41,15 @@ const SessionHeldText = "held_messages: {count, reason}, the number of messages 
 	"message records do not answer, and why, as the session last reported them (PATCH " +
 	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
+// AgentStateUnknown is the state of a session of which nothing tells whether it runs: the listener gave no
+// roster, or no absence is known (RouteRoster.AbsenceUnknown).
+const AgentStateUnknown = "unknown"
+
+// AbsenceUnknownText tells the reader of a list of sessions what RouteRoster.AbsenceUnknown says beside it.
+const AbsenceUnknownText = "absence_unknown stands beside items, as true, while Dispatch cannot tell that a session " +
+	"stopped, and is left out otherwise: Envoy's read service, which writes the presence of native sessions, is away " +
+	"or came back less than five minutes ago. A session that is then listed as unresponsive, or not at all, can be at work."
+
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {

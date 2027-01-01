@@ -93,7 +93,7 @@ export const IssueSchema = /* @__PURE__ */ lazySchema("IssueSchema", () =>
 
 export type IssueRouteStatus = (typeof ISSUE_ROUTE_STATUSES)[number];
 
-export type IssueRouteStatusReason = "refilling" | "unreachable";
+export type IssueRouteStatusReason = "refilling" | "unreachable" | "absence_unknown";
 
 export interface IssueRouteReach {
   readonly route_status: IssueRouteStatus | null;
