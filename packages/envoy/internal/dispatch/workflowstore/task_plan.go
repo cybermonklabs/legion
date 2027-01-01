@@ -302,7 +302,9 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
-		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+		launched, recorded := prior.launchedTask(task.TaskKey())
+		recordedWork := recorded && launched.ProducesWork() && !task.ProducesWork()
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) && !recordedWork || attested[task.ID] {
 			continue
 		}
 		if prior != nil {
@@ -312,8 +314,10 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 				if unchanged && prior.cancelsRunningAttester(old.ID, cancellations) {
 					continue
 				}
+				owesOwnMerge := recordedWork && prior.Plan != nil && prior.Plan.SeparatelyMerges(launched) &&
+					prior.Slot(task.TaskKey()).DeliveryReady == nil
 				// A new ID can keep this key only through a validated transfer of the same work.
-				if (unchanged || old.ID != task.ID) && prior.attestedWorkFinished(*old, selected) {
+				if (unchanged || old.ID != task.ID) && !owesOwnMerge && prior.attestedWorkFinished(*old, selected) {
 					continue
 				}
 			}
@@ -332,6 +336,21 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without a check. It omits %d.", omitted))
 	}
 	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
+}
+
+func (w *TaskWorkflow) launchedTask(key string) (PlanTask, bool) {
+	if w == nil {
+		return PlanTask{}, false
+	}
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || a.RoleType == "" {
+		return PlanTask{}, false
+	}
+	task := PlanTask(a.Definition)
+	if task.Type == "" {
+		task.Type = a.RoleType
+	}
+	return task, true
 }
 
 func planAttestations(plan *Plan) map[string]bool {
