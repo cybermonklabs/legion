@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"os"
 	"slices"
 	"strings"
@@ -55,6 +56,19 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		}
 		for _, statement := range statements {
 			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
+		}
+		switch migration.Name {
+		case "20261229080241_queue_trigger_owners.up.sql":
+			execScript(t, t.Context(), st, "control", "revoke select (commit_keys) on public.pull_request_heads from dispatch_reader")
+		case "20261229080300_role_holder_revision_keys.up.sql":
+			execScript(t, t.Context(), st, "control", "revoke select (project_key) on public.issue_role_holder_revisions from dispatch_reader")
+		case "20261229080307_check_result_supersession_keys.up.sql":
+			execScript(t, t.Context(), st, "control", "revoke select (project_key) on public.check_result_supersessions from dispatch_reader")
+		case "20261229080402_row_security_switch.up.sql":
+			execScript(t, t.Context(), st, "control", "alter role dispatch_reader rename to dispatch_reader_control_gone")
+			t.Cleanup(func() {
+				_, _ = st.Pool.Exec(context.Background(), "alter role dispatch_reader_control_gone rename to dispatch_reader")
+			})
 		}
 		if !judged(i) && !judged(i+1) {
 			readerCatalogStands(t, st, migration.Name)
