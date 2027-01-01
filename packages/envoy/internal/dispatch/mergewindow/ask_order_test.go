@@ -274,6 +274,155 @@ func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerLeavesOpenTheLayerItWaitsFor(
 	}
 }
 
+// A layer's wait also follows a lower layer's head to the layers below it in another stack: with
+// room in the cap, #2 shares #1's head, #4 shares #3's head and stands on #1, and #5 stands on #3.
+// A whole pass frees all five. Where only the answer about #1's head against #3 is missing, #1 and
+// #2 are not judged, #3's head waits for #1, and #5, which a clean answer frees, is not judged
+// rather than named as waiting for #3.
+func TestAnUpperLayerIsNotJudgedWhereAMissingAnswerBelowItsLowerLayersHeadBlocksIt(t *testing.T) {
+	t.Parallel()
+	s := capped(5, inQueue(),
+		pull(1, issueAt("ACME", 4)),
+		pull(2, issueAt("ACME", 5), atHead(headOf(1))),
+		pull(3, issueAt("ACME", 3)),
+		pull(4, issueAt("ACME", 1), atHead(headOf(3)), layerOf(1, "b1")),
+		pull(5, issueAt("ACME", 2), layerOf(2, "b3")))
+	whole := answer(s)
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 5); v.Kind != mergewindow.Free {
+		t.Fatalf("#5 in the whole pass: %+v, want free", v)
+	}
+	missing := conflicts.Question{Head: headOf(1), Protected: headOf(3)}
+	needed := mergewindow.Needed(s)
+	if !slices.Contains(needed, missing) {
+		t.Fatalf("Needed = %+v; want %+v", needed, missing)
+	}
+	cutEval := requireCutAgrees(t, "the answer about #1's head against #3 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	if _, v := verdictOf(t, cutEval.Heads, 5); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#5 while the answer about #1's head against #3 is missing: %+v, want not judged", v)
+	}
+}
+
+// A head that contends for the queue cap's place is replayed with every pull request at it, also
+// one whose stack the cap cannot judge: with one place free and #1 queued, #2 stands on #5, which
+// needs a review, and #3 shares #2's head. A whole pass finds #2's change conflicting with the
+// default branch, so #3 takes the place and #4 waits for the cap. Where only #2's answer is missing,
+// #4 is not judged rather than freed into the place #3 may take.
+func TestAContendingHeadIsReplayedWithAMemberWhoseStackTheCapCannotJudge(t *testing.T) {
+	t.Parallel()
+	s := capped(2, inQueue(1),
+		pull(1, issueAt("ACME", 1), queued),
+		pull(2, issueAt("ACME", 2), layerOf(1, "b5")),
+		pull(3, issueAt("ACME", 3), atHead(headOf(2))),
+		pull(4, issueAt("ACME", 4)),
+		pull(5, issueAt("ACME", 5), reviewRequired))
+	missing := conflicts.Question{Below: headOf(5), Head: headOf(2), Protected: headOf(1)}
+	needed := mergewindow.Needed(s)
+	if !slices.Contains(needed, missing) {
+		t.Fatalf("Needed = %+v; want %+v", needed, missing)
+	}
+	whole := answer(s)
+	key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: missing.Below, Head: missing.Head, Protected: missing.Protected}
+	baseConflict := whole[key]
+	baseConflict.Verdict = conflicts.VerdictChangeConflictsBase
+	whole[key] = baseConflict
+	wholeEval := mergewindow.Evaluate(s, whole)
+	if _, v := verdictOf(t, wholeEval.Heads, 3); v.Kind != mergewindow.Free {
+		t.Fatalf("#3 in the whole pass: %+v, want free", v)
+	}
+	if _, v := verdictOf(t, wholeEval.Heads, 4); v.Kind != mergewindow.WaitsForCap {
+		t.Fatalf("#4 in the whole pass: %+v, want waiting for the cap", v)
+	}
+	cutEval := requireCutAgrees(t, "#2's answer about #1 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	if _, v := verdictOf(t, cutEval.Heads, 4); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#4 while #2's answer about #1 is missing: %+v, want not judged", v)
+	}
+}
+
+// A queued upper layer's unread rank decides which heads the queue cap frees: with two places free
+// and #1 queued on #2, #5 shares #2's head, and #4 stands on #3. Where #1 ranks above #4, #2's head
+// takes both places and #3 and #4 wait; where it ranks below #5, #3 and #4 take them. Where #1's
+// rank is unread, #3 and #4 are not judged rather than freed.
+func TestAQueuedLendersUnreadRankKeepsTheCapFromFreeingTheHeadsBelowIt(t *testing.T) {
+	t.Parallel()
+	withLender := func(lender mergewindow.DeliveryRank) mergewindow.Snapshot {
+		return capped(3, inQueue(1),
+			pull(1, lender, queued, layerOf(1, "b2")),
+			pull(2, issueAt("ACME", 3)),
+			pull(5, issueAt("ACME", 4), atHead(headOf(2))),
+			pull(3, issueAt("ACME", 2)),
+			pull(4, issueAt("ACME", 1), layerOf(2, "b3")))
+	}
+	above, below := withLender(issueAt("ACME", 0)), withLender(issueAt("ACME", 9))
+	for n, want := range map[int]mergewindow.VerdictKind{3: mergewindow.WaitsForCap, 4: mergewindow.WaitsForLayer} {
+		if _, v := verdictOf(t, mergewindow.Evaluate(above, answer(above)).Heads, n); v.Kind != want {
+			t.Fatalf("#%d with #1 ranked above #4: %+v, want %v", n, v, want)
+		}
+	}
+	for _, n := range []int{3, 4} {
+		if _, v := verdictOf(t, mergewindow.Evaluate(below, answer(below)).Heads, n); v.Kind != mergewindow.Free {
+			t.Fatalf("#%d with #1 ranked below #5: %+v, want free", n, v)
+		}
+	}
+	unread := withLender(rankOwed(1))
+	for _, n := range []int{3, 4} {
+		if _, v := verdictOf(t, mergewindow.Evaluate(unread, answer(unread)).Heads, n); v.Kind != mergewindow.NotJudged {
+			t.Fatalf("#%d while #1's rank is unread: %+v, want not judged", n, v)
+		}
+	}
+}
+
+// An unread fact that is no conflict answer can also decide which layer an upper layer waits for:
+// with room in the cap, draft #2 stands on #1 and #3 on #2. Where #1 reads ready, #3 waits for #2;
+// where #1 reads as a draft, #3 waits for #1. Where #1's state is unread, #3 is not judged rather
+// than named as waiting for #1.
+func TestAnUpperLayerIsNotJudgedWhereAnUnreadStateLeavesOpenTheLayerItWaitsFor(t *testing.T) {
+	t.Parallel()
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	withFirst := func(first func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+		return capped(3, inQueue(),
+			pull(1, issueAt("ACME", 2), first),
+			pull(2, issueAt("ACME", 3), draft, layerOf(1, "b1")),
+			pull(3, issueAt("ACME", 1), layerOf(2, "b2")))
+	}
+	for _, row := range []struct {
+		name  string
+		first func(*mergewindow.PullRequest)
+		lower int
+	}{
+		{"#1 ready", func(*mergewindow.PullRequest) {}, 2},
+		{"#1 a draft", draft, 1},
+	} {
+		s := withFirst(row.first)
+		if _, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 3); v.Kind != mergewindow.WaitsForLayer || v.LowerLayer != row.lower {
+			t.Fatalf("#3 with %s: %+v, want waiting for #%d", row.name, v, row.lower)
+		}
+	}
+	s := withFirst(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} })
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 3); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#3 while #1's state is unread: %+v, want not judged", v)
+	}
+}
+
+// A verdict that the replay of unread facts decides still names a higher queued entry with no
+// recorded head as a possible holder: #2, queued above #1 with no head, may hold #1, and #3, whose
+// checks are unread, holds #1 if they pass. #1 is not judged, and its line names #2 and #3.
+func TestAReplayedVerdictStillNamesAHigherQueuedEntryWithNoHead(t *testing.T) {
+	t.Parallel()
+	noHead := func(p *mergewindow.PullRequest) {
+		queued(p)
+		p.Head, p.FactsHead, p.ChecksHead = "", "", ""
+	}
+	alone := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead))
+	if _, v := verdictOf(t, mergewindow.Evaluate(alone, answer(alone)).Heads, 1); v.Kind != mergewindow.NotJudged || !slices.Equal(v.Named, []int{2}) {
+		t.Fatalf("#1 below #2 alone: %+v, want not judged naming #2", v)
+	}
+	s := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead), pull(3, issueAt("ACME", 2), unreadChecks))
+	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(3)})).Heads, 1)
+	if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Named, 2) || !slices.Contains(v.Named, 3) {
+		t.Fatalf("#1 below #2 and #3: %+v, want not judged naming #2 and #3", v)
+	}
+}
+
 // An unanswered question of a higher-ranked subject keeps the queue cap's place for it: with a cap of
 // three and two pull requests queued, #11, which ranks above #10, takes the one free place in a whole
 // pass, and #10 waits for the cap. Where #11's questions have the deadline's error, #10, every
