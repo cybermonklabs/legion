@@ -134,6 +134,8 @@ const firstOfRequestRoles = "20261225163000"
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
 	"function artifacts_row_security_propagate":                        "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
+	"function ask_guard":                                               "the first one passes over the state, and a later file of the release compares the state of every question",
+	"function user_threads_item_time":                                  "the first one takes the time of an answer from the row, where each server of its release writes it",
 	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
 	"function events_controller_feed":                                  "both write the same events, and the later one only asks first whether a controller can receive one",
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
