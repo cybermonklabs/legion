@@ -88,6 +88,7 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   ownSendLanded: (id: string) => boolean;
   ownSendHeld: (row: Row) => boolean;
   openFoldedBand: (key: string) => void;
+  opensUnlisted: boolean;
   pane: boolean;
   presented: RefObject<readonly PlacedRow<Row>[]>;
   region: RefObject<HTMLElement | null>;
@@ -103,6 +104,7 @@ export interface PaneSelection<Row extends ListRow> {
   paneId: string | undefined;
   selectByKey: (id: string) => void;
   open: (id: string) => void;
+  openUnlisted: (id: string) => void;
   select: (id: string | undefined) => void;
   selectedNow: RefObject<string | undefined>;
   neighbour: (delta: 1 | -1, from?: string) => string | undefined;
@@ -134,6 +136,7 @@ export function usePaneSelection<Row extends ListRow>({
   listRef,
   onOpenRowLeft,
   openFoldedBand,
+  opensUnlisted,
   ownSendLanded,
   ownSendHeld,
   pane,
@@ -156,6 +159,7 @@ export function usePaneSelection<Row extends ListRow>({
   const selectedNow = useRef<string | undefined>(undefined);
   selectedNow.current = selectedId;
   const shownItem = useRef<string | undefined>(undefined);
+  const unlisted = useRef<string | undefined>(undefined);
 
   const listedRows = useRef<readonly PlacedRow<Row>[]>([]);
   const paneSubject = useRef<
@@ -470,7 +474,31 @@ export function usePaneSelection<Row extends ListRow>({
     return "listed";
   };
 
+  const keepsUnlisted = (visible: readonly PlacedRow<Row>[]): boolean => {
+    const id = unlisted.current;
+    if (id === undefined) return false;
+    if (id !== selectedId || id !== address.item || shown(visible, id, idOf)) {
+      unlisted.current = undefined;
+      return false;
+    }
+    shownItem.current = id;
+    return true;
+  };
+
+  const takeUnlisted = (visible: readonly PlacedRow<Row>[]): boolean => {
+    if (keepsUnlisted(visible)) return true;
+    const id = address.item;
+    if (!opensUnlisted || id === undefined || id === shownItem.current) return false;
+    if (listedRows.current.some((placed) => idOf(placed.row) === id)) return false;
+    shownItem.current = id;
+    unlisted.current = id;
+    revealNext.current = true;
+    setSelectedId(id);
+    return true;
+  };
+
   const settleBesideList = (): void => {
+    if (takeUnlisted(presented.current)) return;
     if (listedRows.current.length === 0) {
       if (
         selectedId !== undefined &&
@@ -527,6 +555,7 @@ export function usePaneSelection<Row extends ListRow>({
       leaveView("page");
       return;
     }
+    if (takeUnlisted(presented.current)) return;
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
         if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
@@ -639,6 +668,10 @@ export function usePaneSelection<Row extends ListRow>({
     neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
+    openUnlisted: (id) => {
+      unlisted.current = id;
+      select(id, columns ? "replace" : "push");
+    },
     retained: () => paneSubject.current?.row,
     retainedRow: (id) => {
       const row = paneSubject.current?.row;

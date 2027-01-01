@@ -11,7 +11,7 @@
  * `PANE_MIN_WIDTH`: the grid holds both at every width from the split (`columnTemplate`).
  */
 
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { putTheBoxAt } from "../../features/doc/readers-place";
 import {
@@ -103,7 +103,7 @@ export function useInboxLayout(pane: boolean): InboxLayout {
  */
 export function useSearchFocusAcrossLayouts(
   phonePage: boolean,
-  search: RefObject<HTMLInputElement | null>,
+  search: () => HTMLElement | null,
   phoneSearching: boolean,
   setPhoneSearching: (open: boolean) => void,
   fallbackFocus: (() => HTMLElement | null) | undefined
@@ -112,7 +112,8 @@ export function useSearchFocusAcrossLayouts(
   const layoutWas = useRef(phonePage);
   if (layoutWas.current !== phonePage) {
     layoutWas.current = phonePage;
-    heldFocus.current = search.current !== null && document.activeElement === search.current;
+    const field = search();
+    heldFocus.current = field !== null && document.activeElement === field;
   }
   useLayoutEffect(() => {
     if (!heldFocus.current) return;
@@ -128,7 +129,7 @@ export function useSearchFocusAcrossLayouts(
       return;
     }
     heldFocus.current = false;
-    search.current?.focus();
+    search()?.focus();
   });
 }
 

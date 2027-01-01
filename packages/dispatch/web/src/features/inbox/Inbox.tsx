@@ -2355,6 +2355,7 @@ function InboxBody({
       writeStillTakes,
     },
     address: inboxAddress(filter, viewer, savedEntry, navigate),
+    answerKeysReach: "page" as const,
     afterSettle: (list: InboxListPane) => {
       recordTakes(list);
       noteBarShown();
@@ -2404,6 +2405,7 @@ function InboxBody({
       if (!inInbox(id)) setRowLeft(true);
     },
     openFoldedBand,
+    opensUnlisted: false,
     ownPage,
     paneClassName:
       show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : undefined,
@@ -2414,7 +2416,8 @@ function InboxBody({
     scroller,
     search: {
       available: () => inbox.isSuccess && viewer !== undefined,
-      field: searchRef,
+      field: () => searchRef.current,
+      label: "Search asks",
       open: openPhoneSearch,
       searching: phoneSearching,
       setSearching: setPhoneSearching,

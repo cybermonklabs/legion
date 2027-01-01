@@ -1,5 +1,6 @@
 export type {
   HoldInput,
+  ItemQuery,
   ListAddress,
   ListKeys,
   ListMarks,
@@ -13,6 +14,7 @@ export type {
   PhoneBarFocus,
   PlacedRow,
   Placement,
+  ReadingItem,
   ReadingViewTarget,
   RowFacts,
   RowWindow,

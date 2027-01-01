@@ -1,21 +1,27 @@
 import type { FocusEvent, ReactNode, RefObject } from "react";
-import { inboxRowOf } from "../../features/inbox/list-row";
+import type { InboxListRow } from "../../features/inbox/list-row";
 import { InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import { InboxItemFocusContext } from "../../features/inbox/useAnswerFormFocus";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { OwnSendHold } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
-import { PhoneReadingView } from "./PhoneReadingView";
+import { PhoneReadingView, type ReadingItem } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX } from "./ReadingView";
 import type { ListRow } from "./selection-place";
 import type { useInboxHandOff } from "./useInboxHandOff";
 import { columnTemplate, type InboxMode, type usePhoneItem } from "./useInboxLayout";
 
+export interface ShownItem {
+  readonly id: string;
+  readonly row: InboxListRow | ReadingItem | undefined;
+}
+
 export function ListPaneFrame<Row extends ListRow>({
   aboveList,
   around,
   automatic,
+  backLabel,
   bar,
   barItemControlsHost,
   bulkBarShown,
@@ -23,12 +29,12 @@ export function ListPaneFrame<Row extends ListRow>({
   forgetPaneReturn,
   head,
   holdPane,
-  idOf,
   listColumn,
   listWidth,
   mode,
   noteFocus,
   notices,
+  overList,
   ownSend,
   paneClassName,
   paneSelection,
@@ -39,6 +45,7 @@ export function ListPaneFrame<Row extends ListRow>({
   readingPane,
   regionRef,
   setListWidth,
+  shown,
   subject,
   tightHead,
 }: {
@@ -46,6 +53,7 @@ export function ListPaneFrame<Row extends ListRow>({
   aboveList: ReactNode;
   around: ((frame: ReactNode) => ReactNode) | undefined;
   automatic: boolean;
+  backLabel: string | undefined;
   // biome-ignore lint/plugin/free-element-prop: the selection bar, which the Inbox builds from its marks after its loading return
   bar: ReactNode;
   barItemControlsHost: HTMLSpanElement | null;
@@ -55,7 +63,6 @@ export function ListPaneFrame<Row extends ListRow>({
   // biome-ignore lint/plugin/free-element-prop: the head line over the columns, which the Inbox builds from its controls
   head: ReactNode;
   holdPane: (node: HTMLDivElement | null) => void;
-  idOf: (row: Row) => string;
   // biome-ignore lint/plugin/free-element-prop: the list column, which the Inbox draws from its rows
   listColumn: ReactNode;
   listWidth: number;
@@ -63,6 +70,8 @@ export function ListPaneFrame<Row extends ListRow>({
   noteFocus: ReturnType<typeof useInboxHandOff>["noteFocus"];
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the Inbox builds after its loading return
   notices: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: what the page draws over the list, built from the handle
+  overList: ReactNode | undefined;
   ownSend: Pick<OwnSendHold<Row>, "contextFor">;
   paneClassName: string | undefined;
   paneSelection: PaneSelection<Row>;
@@ -74,10 +83,11 @@ export function ListPaneFrame<Row extends ListRow>({
   readingPane: ReactNode;
   regionRef: RefObject<HTMLElement | null>;
   setListWidth: (next: number) => void;
+  shown: ShownItem | undefined;
   subject: Row | undefined;
   tightHead: boolean;
 }): ReactNode {
-  const readingView = mode === "reading" && subject !== undefined;
+  const readingView = mode === "reading" && shown !== undefined;
   const section = (
     <section
       {...pressHandlers}
@@ -95,7 +105,7 @@ export function ListPaneFrame<Row extends ListRow>({
       ref={regionRef}
       style={
         columns
-          ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+          ? { gridTemplateColumns: columnTemplate(listWidth, shown !== undefined) }
           : undefined
       }
     >
@@ -116,8 +126,17 @@ export function ListPaneFrame<Row extends ListRow>({
       </div>
       {mode === "columns" ? (
         <>
-          <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">{listColumn}</div>
-          {subject === undefined ? null : (
+          <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
+            {overList === undefined ? (
+              listColumn
+            ) : (
+              <>
+                {listColumn}
+                {overList}
+              </>
+            )}
+          </div>
+          {shown === undefined ? null : (
             <>
               <PaneDivider onWidthChange={setListWidth} width={listWidth} />
               {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
@@ -134,15 +153,15 @@ export function ListPaneFrame<Row extends ListRow>({
                     event.target instanceof HTMLTextAreaElement &&
                     event.target.matches(`[data-ask-answer], ${INBOX_REPLY_BOX}`)
                   ) {
-                    paneSelection.select(idOf(subject));
+                    paneSelection.select(shown.id);
                   }
                 }}
                 ref={holdPane}
               >
                 <PhoneReadingView
                   itemControlsHost={tightHead ? barItemControlsHost : null}
-                  id={idOf(subject)}
-                  row={inboxRowOf(subject)}
+                  id={shown.id}
+                  row={shown.row}
                   selectionShown={false}
                   steps={phoneItem.steps}
                   strip={false}
@@ -155,14 +174,24 @@ export function ListPaneFrame<Row extends ListRow>({
         </>
       ) : (
         <>
-          <div hidden={readingView}>{listColumn}</div>
+          <div hidden={readingView}>
+            {overList === undefined ? (
+              listColumn
+            ) : (
+              <>
+                {listColumn}
+                {overList}
+              </>
+            )}
+          </div>
           {readingView ? (
             <div className="inbox-phone-item" ref={phoneItem.ref}>
               <PhoneReadingView
+                backLabel={backLabel}
                 itemControlsHost={phoneItemControlsHost}
                 onBack={paneSelection.close}
-                id={idOf(subject)}
-                row={inboxRowOf(subject)}
+                id={shown.id}
+                row={shown.row}
                 selectionShown={bulkBarShown}
                 steps={phoneItem.steps}
                 viewRef={holdPane}
