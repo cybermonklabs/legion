@@ -26,6 +26,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 
 - One pass runs at a time. It starts at the lowest mark that can be served.
 - A session joins a pass when its mail starts at the pass's next number or at most 10,000 above it. Any other session waits until the pass ends and then gets its own.
+- A session that had a turn and comes back goes behind those that still wait for one, so a mailbox that refuses again and again keeps no other session from its turn, and gets its own each time the older ones have had theirs.
 - A message is routed under the log's complete identity, as on the main reading, so one without an id of its own gets the same message id from both.
 - Each message is judged at its own log number, by the lists that counted there. The rights are asked at that time and never taken from the main reading.
 - A session with 1,000 copies read and not yet written leaves the pass. It gets a later one from the next number on, once those copies and their rows are stored.
@@ -64,6 +65,6 @@ The estimate can miss one block per pass, since a pass can start inside a block,
 
 ## The late-copy value
 
-`Values.Late` is the age of the oldest message that a session may still be owed.
+`Values.Late` is the stored time of the oldest message that a session may still be owed, so its reader counts the age by the log's clock.
 It counts copies in line and waits for unreadable rights.
 It leaves out mail that waited for an absent session, unless that session's rights are unreadable, and mail that the mailbox refuses.

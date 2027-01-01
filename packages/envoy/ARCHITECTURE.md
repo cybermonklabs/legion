@@ -287,7 +287,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
   A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
-  A copy that the server refuses for good, or whose mailbox cannot be read, holds its session: nothing more is written for it until the caller has established its state again.
+  A copy that the server refuses for good holds its session: nothing more is written for it until the caller has established its state again.
+  A newest entry that stands and that nobody can read holds nothing: the next copy goes behind it, and a gap tells the session.
   Once an entry of another log stands in a mailbox, a process writes behind it only while the session is still its own, because two log identities do not say which log is the later one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 

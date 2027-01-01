@@ -236,9 +236,7 @@ func (n *Notices) lookAt(ctx context.Context, service func() ReadService, mailbo
 	if isAbsent && n.isWoken(mailbox, end) {
 		return seen{session: end, isAbsent: true}
 	}
-	records, done := n.clock.WithTimeout(ctx, requestTimeout)
-	defer done()
-	session, isUnread, err := n.slice.Unread(records, mailbox)
+	session, isUnread, err := n.slice.Unread(ctx, mailbox)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

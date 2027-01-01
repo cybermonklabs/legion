@@ -1,0 +1,166 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// readsOfMailboxes answers each read of a mailbox entry itself, so that take can change the answer for the entry that
+// the server found, however the read named it.
+func (r *rig) readsOfMailboxes(name string, take func(seq uint64, answer []byte) []byte) jetstream.JetStream {
+	r.t.Helper()
+	return r.intercepted(name, func(target string, req *nats.Msg) bool {
+		if target != "$JS.API.STREAM.MSG.GET."+native.MailboxStream {
+			return false
+		}
+		answer, err := r.conn.Request(target, req.Data, 5*time.Second)
+		if err != nil {
+			return true
+		}
+		var found struct{ Message struct{ Seq uint64 } }
+		_ = json.Unmarshal(answer.Data, &found)
+		_ = req.Respond(take(found.Message.Seq, answer.Data))
+		return true
+	})
+}
+
+func (r *rig) damaged(name string, seqs ...uint64) jetstream.JetStream {
+	r.t.Helper()
+	return r.readsOfMailboxes(name, func(seq uint64, answer []byte) []byte {
+		if slices.Contains(seqs, seq) {
+			return []byte(`{"error":{"code":500,"err_code":10051,"description":"the message block does not open"}}`)
+		}
+		return answer
+	})
+}
+
+func (r *rig) ownerReading(process string, js jetstream.JetStream) *running {
+	r.t.Helper()
+	d := r.takeover(process)
+	d.Mailboxes = js
+	start := testwait.Receive(r.t, "the slice to be taken", r.takingWith(d))
+	return r.runner(start, func(_ *Config, d *Dependencies) {
+		leader := look.NewStreamLeader(js, native.MailboxStream)
+		writer := copywrite.New(js, copywrite.Config{MailboxID: r.mailboxID, QuietOpen: 4})
+		r.t.Cleanup(func() {
+			ended, cancel := context.WithCancel(context.Background())
+			cancel()
+			_ = writer.Close(ended)
+		})
+		d.Mailboxes, d.Writer = js, writer
+		d.OwnCopies = look.NewMailboxes(leader, leader, look.Config{
+			Judge: look.NewJudge(), Loss: r.stores.Mailboxes.Now.Loss, SignPause: 20 * time.Millisecond, Retry: 20 * time.Millisecond, WrongRetry: 100 * time.Millisecond,
+		})
+	})
+}
+
+func TestASessionGoesOnBehindANewestCopyThatNobodyCanRead(t *testing.T) {
+	rig := newRig(t)
+	rig.servedOnce(4)
+	named, unnamed, lower, other := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
+	seqOf := func(session string) uint64 { return rig.copies(session)[0].seq }
+	place := rig.placeAt(rig.mail(rig.foreign(), "for another slice"))
+	above := rig.storedCopy(unnamed, seqOf(unnamed), place.LogSeq, messageID)
+	gone := rig.storedCopy(lower, seqOf(lower), place.LogSeq, messageID)
+	row, _ := rig.row(lower)
+	row.Copy = gone
+	rig.put(rig.rowKey(lower), row)
+	rig.drop(native.MailboxStream, gone)
+	rig.putPlace(place)
+
+	run := rig.ownerReading("second", rig.damaged("newest", seqOf(named), above, seqOf(lower)))
+	run.begin()
+	due := map[string]uint64{}
+	for _, session := range []string{named, unnamed, lower, other} {
+		due[session] = rig.mail(session, "after the takeover")
+	}
+	rig.passed(due[other])
+	beside := rig.copies(other)
+	for session, damaged := range map[string]uint64{named: seqOf(named), unnamed: above, lower: seqOf(lower)} {
+		copies := rig.copies(session)
+		behind := slices.IndexFunc(copies, func(c storedCopy) bool { return c.seq == damaged }) + 1
+		after := copies[behind:]
+		if len(after) != 2 || after[0].header.Kind != native.SessionLiveGap || rig.gapAt(after[0].seq).Reason != native.FanoutGapRowLost || after[1].header.LogSeq != due[session] {
+			t.Fatalf("behind copy %d, which nobody can read, stand %v of %v, want one gap for a lost row and then message %d", damaged, rig.entriesOf(session)[behind:], session, due[session])
+		}
+		if last := beside[len(beside)-1]; last.header.LogSeq != due[other] || last.seq > after[0].seq {
+			t.Fatalf("the copy of message %d for another session stands at %d, want it before the gap at %d", due[other], last.seq, after[0].seq)
+		}
+	}
+	if missing := run.Counts().MissingCopies; missing != 4 {
+		t.Fatalf("%d copies count as missing, want the three that nobody can read and the one that is gone", missing)
+	}
+}
+
+func TestTwoOwnersTellOnceOfACopyBelowTheNewestThatNobodyCanRead(t *testing.T) {
+	rig := newRig(t)
+	rig.servedOnce(2)
+	session, other := rig.name(0), rig.name(1)
+	served := rig.copies(session)[0].seq
+	place, row := rig.place(), func() native.FanoutRow { row, _ := rig.row(session); return row }()
+	one, two := rig.mail(session, "one"), rig.mail(session, "two")
+	damaged := rig.storedCopy(session, served, one, messageID)
+	rig.storedCopy(session, damaged, two, messageID)
+	js := rig.damaged("middle", damaged)
+
+	for _, process := range []string{"second", "third"} {
+		rig.putPlace(place)
+		rig.put(rig.rowKey(session), row)
+		run := rig.ownerReading(process, js)
+		run.begin()
+		rig.passed(rig.mail(session, "for "+process))
+		rig.passed(rig.mail(other, "beside "+process))
+		if reasons := reasonsOf(t, rig, session); !slices.Equal(reasons, []string{native.FanoutGapRowLost}) {
+			t.Fatalf("after the %s owner the session has %v, want one gap for a lost row in all", process, rig.entriesOf(session))
+		}
+		run.stop()
+	}
+	if reasons := reasonsOf(t, rig, other); len(reasons) != 0 {
+		t.Fatalf("a session all of whose copies can be read has the gaps %v", reasons)
+	}
+}
+
+func TestAWalkThroughALongMailboxTakesLongerThanOneOfItsReadsMay(t *testing.T) {
+	const entries = 40
+	rig := newRig(t)
+	rig.servedOnce(1)
+	session := rig.name(0)
+	before := rig.copies(session)[0].seq
+	for range entries {
+		before = rig.storedCopy(session, before, 1, messageID)
+	}
+	place := rig.place()
+	place.MailboxSeq = before
+	rig.putPlace(place)
+	rig.otherWritten(time.Now().Add(-25 * time.Hour))
+	var slow atomic.Bool
+	js := rig.readsOfMailboxes("slow", func(_ uint64, answer []byte) []byte {
+		if slow.Load() {
+			time.Sleep(50 * time.Millisecond)
+		}
+		return answer
+	})
+	run := rig.ownerReading("second", js)
+	rig.otherWritten(time.Now())
+	slow.Store(true)
+	run.core.step = time.Second
+	run.begin()
+	rig.untilCopied(session, rig.mail(session, "after the takeover"))
+	if reasons := reasonsOf(t, rig, session); !slices.Equal(reasons, []string{native.FanoutGapStoodStill}) {
+		t.Fatalf("the session has the gaps %v, want the one for the slice that stood still", reasons)
+	}
+}

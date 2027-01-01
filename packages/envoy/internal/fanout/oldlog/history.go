@@ -82,7 +82,8 @@ type Walker struct{ stores Stores }
 func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 
 // At implements History for a mark whose LogID is the log's present identity. A mark without a list asks
-// for the session's entry too. An entry whose own number is mark.LogSeq is left to the reading that starts
+// for the session's entry too, and so does one whose list counts only from a number above the mark: that list
+// comes beside the entry, and counts from its number on. An entry whose own number is mark.LogSeq is left to the reading that starts
 // there, which compares it with the one before it. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
@@ -98,14 +99,16 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 	unread := &UnreadError{Session: session, Names: make(map[string]error)}
 	for _, name := range append([]string{session}, names...) {
 		v := &walk{stores: w.stores, ancestry: ancestry, name: name, at: mark.LogSeq, logID: mark.LogID}
-		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && mark.ListCountFrom <= mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
+		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
 			entry, err := w.stores.Marked(session, mark)
 			if err != nil {
 				return nil, err
 			}
 			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
 			entries = append(entries, entry)
-			continue
+			if mark.ListCountFrom <= mark.LogSeq {
+				continue
+			}
 		}
 		entry, err := v.find(ctx)
 		switch {

@@ -99,6 +99,8 @@ The copy ends after one publish and one leader read that has not found it, and t
 `Result.Cause` is the typed reason; `Result.Err` holds the server's text for a log line, never for a decision.
 The leader can list the session's newest entry and not give it out.
 After twenty tries, a tenth of a second apart, that entry counts as missing, and the copy goes behind it.
+An entry whose header cannot be parsed counts as missing at once.
+`Result.Damaged` is then that entry's number, so that the caller can tell its session of the loss.
 
 |`Outcome`|`Cause`|Meaning|
 |---|---|---|

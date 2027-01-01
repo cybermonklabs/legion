@@ -110,13 +110,6 @@ That list then gives `subagent_mail_before_list` before the first copy.
 The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
-## Sessions that another one replaced
-
-`Handovers` answers whether mail may still wait for the successor of a replaced session, whichever slice owns that session.
-It reads the slice's place before the session's mark, because a mark is stored before the place passes the first message that it owes.
-What the session records say comes through `ReplacedReader`.
-Every error counts as mail that may wait.
-
 ## The two places
 
 The log place is the end of the completed prefix of the log.
@@ -163,6 +156,8 @@ So the slice reads the session's mailbox down to the first message that it can s
 A copy under an earlier log identity serves its message where the number and the stored time are the same; another time at that number is no sign of loss.
 Where a later entry of the stay stands and the message has no copy, the session gets one `copy_missing` in the message's place.
 It also gets one for a message of which no copy can be made, whether it is behind or not; a forged message and a withheld one give none.
+`Counts.Forged` counts each forged message by its reason, and the slice logs at most one line a minute, with the number, the subject and the reason of the newest one and never its text.
+All eight slices read every message, so only the slice whose number is the message's number modulo eight counts it, and the sum over the slices is the number of forged messages.
 A refused gap leaves its message owed, and the message is judged again.
 Changes that wait for a row join its next write, and `Steps` still lists each copy number between.
 
@@ -180,12 +175,14 @@ A copy that the mailboxes refuse puts its session behind at once.
 A full mailbox store therefore stops no slice, and a session without mail stays untouched.
 A copy that is slow, or that the copy writer still repeats for want of an answer, puts its session behind when the slice has read its whole look-ahead.
 The mark names the first message whose copy is not stored, and the list that counts there.
+A mark's number never moves without its list: where the slice does not know the one that counts at the new number, the pass looks for it from the nearest one that it knows.
 The place passes that message only after the mark is stored.
 Later mail of the session is not copied live, since the mark owes it.
 When owed copies fail, the pass hears of the same mark again and starts again from it.
 The slice waits `Config.RetryEvery` after each failed copy of a session before it writes the next one, since the copy writer gives a refusal back at once.
 The mark ends only after the last owed copy and its row are stored, and after the gap that it owes is answered.
 A `stood_still` gap that the mailbox refuses stays owed in `owes_since` of the session's mark; each later write of the mark keeps it, and the session gets it before its next copy.
+A `row_lost` or `list_missing` that the mailbox refuses becomes such a debt too, and the session then gets it as `stood_still`.
 A mark write or end without an answer is repeated only after the claim is renewed.
 `Runner.Standing` gives the stored marks and the end of the completed prefix to a caller on another goroutine.
 
@@ -280,6 +277,7 @@ Where the place is lost, the owner compares what each session's newest entry nam
 
 A read of the mailboxes without an answer is repeated, and the owner waits.
 An entry that the leader does not give out in twenty tries, a tenth of a second apart, counts as missing, also where the leader lists it.
+An entry whose header cannot be parsed counts as missing at once, since another read gives the same header.
 The slice logs it as an error, counts it in `Counts.MissingCopies` and goes on.
 
 Until the place has reached the last number that the log's loss value has proved, each takeover compares that number too, and the first one before it writes the place.
@@ -320,7 +318,15 @@ A copy that stands means a leader that lags or searches wrongly, so the slice re
 A copy above the end of the mailbox stream stops every copy of the slice until the stream reaches it.
 A sign of loss there is noted like one of the log, and the copy is judged again once the notes are gone.
 Until the own copy is judged its session waits alone, and it falls behind when no judgement comes.
-A newest copy that cannot be read does the same.
+
+## A copy that stands and that nobody can read
+
+The leader lists such an entry and does not give it out, or its header cannot be parsed.
+Its session goes on behind it: the next copy is written on that entry's number, and the gap `row_lost` tells the session to look again at everything since the mailboxes' limit of age.
+Where only a refused write shows the entry, that write's copy stands before the gap.
+The same gap tells of a damaged entry below the newest one, which the slice meets on its way down the mailbox, and one gap tells of all that it meets on one way.
+The next owner meets them again and tells nothing where a gap that it has read above them, in the same mailbox, begins as long before its own writing as the mailboxes keep an entry.
+An entry that is gone and not damaged stays with the rule of `copy_missing`.
 
 ## Hold points
 

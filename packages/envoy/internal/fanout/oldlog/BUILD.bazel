@@ -36,6 +36,7 @@ go_test(
         "oldlog_live_test.go",
         "pass_test.go",
         "slice_live_test.go",
+        "turns_test.go",
     ],
     deadline = 60,  # keep
     embed = [":oldlog"],

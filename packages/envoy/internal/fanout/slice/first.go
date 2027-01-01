@@ -50,10 +50,10 @@ func (c *core) readForRow(row changedRow) {
 	s := row.s
 	s.judging, s.wanted = true, false
 	c.storing++
-	known, to := s.row.Copy, c.reachOf(s)
-	c.workFor(lookTimeout, func(ctx context.Context) func() {
+	read, to := s.row, c.reachOf(s)
+	c.walk(func(ctx context.Context) func() {
 		c.r.holds.newestDue(s.name)
-		newest, err := c.newestCopy(ctx, s.name, known, to)
+		newest, err := c.newestCopy(ctx, s.name, read, to)
 		return func() {
 			if err != nil && !s.wanted {
 				slog.WarnContext(c.ctx, "fanout: a session's newest copy is not readable, so its changed row waits", "slice", c.cfg.Slice, "session", s.name, "error", err)
@@ -95,10 +95,10 @@ func (c *core) readNewest(lane *readLane) {
 		s := lane.waiting[0]
 		lane.waiting = lane.waiting[1:]
 		lane.open++
-		known, to := s.row.Copy, c.reachOf(s)
-		c.workFor(lookTimeout, func(ctx context.Context) func() {
+		row, to := s.row, c.reachOf(s)
+		c.walk(func(ctx context.Context) func() {
 			c.r.holds.newestDue(s.name)
-			newest, err := c.newestCopy(ctx, s.name, known, to)
+			newest, err := c.newestCopy(ctx, s.name, row, to)
 			return func() {
 				lane.open--
 				c.readNewest(lane)
@@ -122,6 +122,9 @@ func (c *core) judge(s *session, newest storedEntry, err error) {
 	case newest.Answer.Seq < s.row.Copy:
 		c.doubt(s)
 	default:
+		if newest.damaged {
+			c.tellDamaged(s)
+		}
 		c.judged(s, newest)
 	}
 }
@@ -191,6 +194,9 @@ func (l StoredList) asEntry() look.Entry {
 }
 
 func (c *core) oweRowLost(s *session) bool {
+	if s.owesRowLost() {
+		return true
+	}
 	next := route.Message{LogID: c.logID, Seq: c.front.p.LogSeq + 1}
 	if len(s.open) > 0 {
 		next = s.open[0].m
@@ -204,16 +210,21 @@ func (c *core) oweRowLost(s *session) bool {
 		return false
 	}
 	gap.byID = true
+	var replaced []*openCopy
 	s.open = slices.DeleteFunc(s.open, func(o *openCopy) bool {
-		told, err := native.DecodeFanoutGap(o.copy.Body)
-		if o.copy.Kind != native.SessionLiveGap || err != nil || told.Reason != native.FanoutGapListChainBroken {
-			return false
+		broken := o.gap().Reason == native.FanoutGapListChainBroken
+		if broken {
+			replaced = append(replaced, o)
 		}
-		if o.work != nil {
-			c.front.complete(o.work)
-		}
-		return true
+		return broken
 	})
+	for i, o := range replaced {
+		if i == 0 {
+			gap.work, gap.owed = o.work, o.owed
+		} else {
+			c.complete(s, due{work: o.work, owed: o.owed})
+		}
+	}
 	s.open = slices.Insert(s.open, 0, gap)
 	return true
 }

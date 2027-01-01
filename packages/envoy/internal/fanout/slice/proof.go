@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -199,6 +200,19 @@ type walk struct {
 	read    []copywrite.Result
 	served  bool
 	older   []standingGap
+	damaged bool
+}
+
+// tellsOfDamage says whether a gap that was read above the damaged entry tells of it: one that begins as long
+// before its own writing as the mailboxes keep an entry. The session reads it behind that entry's place.
+func (w walk) tellsOfDamage() bool {
+	tells := func(g standingGap) bool {
+		return (g.gap.Reason == native.FanoutGapRowLost || g.gap.Reason == native.FanoutGapStoodStill) &&
+			g.gap.Since <= look.NewJudge().RowLostSince(time.Unix(0, g.at).Add(look.LossMargin))
+	}
+	return slices.ContainsFunc(w.older, tells) || slices.ContainsFunc(w.read, func(r copywrite.Result) bool {
+		return r.Header.Kind == native.SessionLiveGap && tells(gapOf(r))
+	})
 }
 
 func (c *core) bound(logID string) uint64 {
@@ -218,6 +232,7 @@ func (c *core) down(ctx context.Context, newest *nats.RawStreamMsg, to reach) (w
 	for above := s.read[len(s.read)-1]; above.Before != 0 && above.Before < above.Answer.Seq; {
 		raw, err := c.entries.at(ctx, above.Before)
 		if errors.Is(err, nats.ErrMsgNotFound) {
+			s.damaged = errors.Is(err, errDamaged)
 			return s, nil
 		}
 		if err != nil {
@@ -260,6 +275,7 @@ func (c *core) downToProof(ctx context.Context, newest *nats.RawStreamMsg, to re
 		}
 		raw, err = c.entries.at(ctx, r.Before)
 		if errors.Is(err, nats.ErrMsgNotFound) {
+			s.damaged = errors.Is(err, errDamaged)
 			return s, nil
 		}
 		if err != nil {
@@ -301,6 +317,9 @@ func (c *core) prove(s *session, entry storedEntry) {
 		if entry.found.served && i == len(entry.found.read)-1 {
 			s.proof.takeServed(r, bound)
 		}
+	}
+	if entry.found.damaged && !entry.found.tellsOfDamage() {
+		c.tellDamaged(s)
 	}
 }
 
@@ -416,9 +435,9 @@ func (c *core) proveDeeper(s *session, above uint64) {
 	s.settling, s.proof = true, nil
 	to := c.reachOf(s)
 	to.above = min(to.above, above)
-	known := s.row.Copy
-	c.workFor(lookTimeout, func(ctx context.Context) func() {
-		newest, err := c.newestCopy(ctx, s.name, known, to)
+	row := s.row
+	c.walk(func(ctx context.Context) func() {
+		newest, err := c.newestCopy(ctx, s.name, row, to)
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: a session's mailbox is not readable down to a message that it is due", "slice", c.cfg.Slice, "session", s.name, "log_seq", above+1, "error", err)
 			return func() { c.later(func() { c.proveDeeper(s, above) }) }
@@ -429,6 +448,9 @@ func (c *core) proveDeeper(s *session, above uint64) {
 				return
 			}
 			s.settling = false
+			if newest.damaged {
+				c.tellDamaged(s)
+			}
 			c.landed(s, newest)
 			c.send(s)
 		}

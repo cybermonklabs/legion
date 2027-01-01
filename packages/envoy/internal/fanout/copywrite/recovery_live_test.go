@@ -537,7 +537,7 @@ func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
 			}}
 			message, m := messageUnder("log", c.seq, 1)()
 			got := send(t, w, message, m)
-			if got.Answer.Outcome != Stored || (got.Answer.Seq == newest) != c.stands || !c.stands && got.Before != newest {
+			if got.Answer.Outcome != Stored || (got.Answer.Seq == newest) != c.stands || !c.stands && (got.Before != newest || got.Damaged != newest) || c.stands && got.Damaged != 0 {
 				t.Fatalf("with no read of entry %d in %s message %d ends as %+v, want it to stand once, in that entry: %t, or right behind it", newest, c.name, c.seq, got, c.stands)
 			}
 		})
