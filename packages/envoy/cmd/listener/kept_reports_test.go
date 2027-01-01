@@ -1308,7 +1308,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 	_, url := testnats.Start(t)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, url)

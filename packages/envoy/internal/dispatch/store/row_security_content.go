@@ -316,14 +316,7 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stamp
 		if parent.Table == "agent_sessions" {
 			placed = "p.project_key is not null"
 		}
-		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
-		if placed != "" {
-			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
-		}
-		if read != nil {
-			exists = read.exists(parent, placed)
-		}
-		sources = append(sources, exists)
+		sources = append(sources, read.exists(parent, placed))
 	}
 	present := "(" + strings.Join(sources, " or ") + ")"
 	if name == "going_events" {

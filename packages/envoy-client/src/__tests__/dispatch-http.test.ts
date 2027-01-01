@@ -2305,6 +2305,21 @@ test("a follower who leaves between two pages is not listed", async () => {
   expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
 });
 
+test("a second page of followers that is an error fails the whole list", async () => {
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    return offset === 0
+      ? jsonResponse({ items: listedRows(200), total: 201, limit: 200, offset })
+      : jsonResponse({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, 503);
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(client.listIssueSubscribers("DSP-1")).rejects.toMatchObject({
+    code: "ENVOY_UNAVAILABLE",
+    status: 503,
+  });
+});
+
 test.each([
   ["leaves", (rows: ListedRow[]) => rows.slice(1)],
   [
