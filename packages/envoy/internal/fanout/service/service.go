@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/fanout/followers"
 	fanoutmetrics "github.com/sjawhar/envoy/internal/fanout/metrics"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -48,7 +47,6 @@ type Service struct {
 	rule       natsversion.HubRule
 	draw       func() float64
 	pace       owner.Config
-	now        func() followers.Instant
 	answerWait time.Duration
 	quiet      int
 
@@ -78,7 +76,7 @@ func New(settings Values, logger *slog.Logger, c clock.Clock, take Take) *Servic
 		newGate: func(connections ...func() *nats.Conn) *bus.HubGate {
 			return bus.NewHubGate(natsversion.ServiceFanOut, connections...)
 		},
-		rule: natsversion.CurrentHubRule(), draw: rand.Float64, now: followers.Now, answerWait: answerWait, quiet: settings.QuietCopies,
+		rule: natsversion.CurrentHubRule(), draw: rand.Float64, answerWait: answerWait, quiet: settings.QuietCopies,
 		idle: make(chan error, 1), held: map[int]*holding{}, refusals: map[string]error{},
 	}
 	if len(settings.NativeURLs) != 0 {

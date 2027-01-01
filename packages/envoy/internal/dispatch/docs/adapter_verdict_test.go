@@ -260,7 +260,7 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 			})
 			return c
 		}},
-		{name: "discarded-block-id-backfill-slot", arrange: func(t *testing.T) *verdictCall {
+		{name: "discarded-stamp-slot-of-a-failed-room", arrange: func(t *testing.T) *verdictCall {
 			c := newVerdictCall(t)
 			stamp := paragraphUpdate()
 			slot := c.service.prepareSuppressedPersistence(c.room)
@@ -271,7 +271,7 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 				c.service.discardSuppressedPersistence(c.room, slot)
 			}
 			c.after = append(c.after, func(t *testing.T) {
-				c.fail("the backfill's store write of its stamp failed")
+				c.fail("the settlement's store write of its stamp failed")
 				c.awaitRecovery(t)
 			})
 			return c

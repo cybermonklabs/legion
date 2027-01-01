@@ -7,18 +7,16 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/followers"
 	"github.com/sjawhar/envoy/internal/fanout/owner"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// Hooks replace what a test cannot have as it is: the listed builds, the drawn part of a life, the pace
-// of the ownership keys and the clocks by which a list of private projects ages.
+// Hooks replace what a test cannot have as it is: the listed builds, the drawn part of a life and the pace
+// of the ownership keys.
 type Hooks struct {
 	Rule natsversion.HubRule
 	Draw func() float64
 	Pace owner.Config
-	Now  func() followers.Instant
 }
 
 // CopyingWithWakesBy is Copying with the clock by which its slices look for absent sessions.
@@ -35,8 +33,5 @@ func (s *Service) Hook(h Hooks) {
 	s.draw = func() float64 { return 1 }
 	if h.Draw != nil {
 		s.draw = h.Draw
-	}
-	if h.Now != nil {
-		s.now = h.Now
 	}
 }

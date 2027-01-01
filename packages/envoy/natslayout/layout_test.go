@@ -50,7 +50,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_refusals":           "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
-	"KV_envoy_privacy_answer":     "STORE",
 	"ENVOY_CI_EVENTS":             "STORE",
 	"ENVOY_CI_COPIES":             "STORE",
 	"ENVOY_CI_RECEIPTS":           "STORE",
@@ -1031,6 +1030,7 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":           "ENVOY_NOTIFICATIONS",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.INFO.KV_envoy_session_consumers":    "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
@@ -1384,6 +1384,10 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		{Call: "notifications.envoy.list.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.deadletter.*.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.notice.>", Target: "ENVOY_NOTIFICATIONS", Response: single},
+		{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: ResponseStream},
+		{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects", "KV_envoy_transfers", "KV_envoy_presence"} {
 		want = append(want,
@@ -1416,6 +1420,9 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
 		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
 		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}, nil},
+		{"consumer-info", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
+		{"consumer-reset", CatchupStorageCall{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
+		{"consumer-step-down", CatchupStorageCall{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1432,6 +1439,7 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 	for _, row := range []struct{ name, call string }{
 		{"unknown-purge", "$JS.API.STREAM.PURGE.KV_envoy_session_records"},
 		{"unknown-consumer-create", "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.fixture-reader"},
+		{"unknown-consumer-delete", "$JS.API.CONSUMER.DELETE.ENVOY_MAILBOXES.fixture-reader"},
 		{"unknown-batch-get", "$JS.API.DIRECT.GET.KV_envoy_transfers"},
 		{"unknown-acknowledgement", "$JS.ACK.ENVOY_MAILBOXES.fixture-reader.>"},
 	} {
@@ -1761,7 +1769,8 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 }
 
 // The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the
-// account that holds the store, and of fan-out's bucket and the mailboxes nothing else does.
+// account that holds the store, and of fan-out's bucket and the mailboxes only the read service's reader of
+// old mail does beside them.
 func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
 	t.Parallel()
 	const fanout, mailboxes = "KV_envoy_fanout", "ENVOY_MAILBOXES"
@@ -1797,6 +1806,8 @@ func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"$JS.FC.KV_envoy_fanout.>", "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
 		"$JS.FC.ENVOY_MAILBOXES.>", "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+		"$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
 	}, crossed, "CLIENTS' imports that reach %s and %s after the containment cut", fanout, mailboxes)
 }
 

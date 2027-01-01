@@ -5,7 +5,7 @@ import {
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
-import { MODE_LABELS } from "../conversation/delivery";
+import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { ownWords } from "../threads/quote-reply";
 
@@ -57,7 +57,7 @@ function liveExclusion(
   delivery: MessageDeliveryMode,
   current: boolean
 ): BroadcastExclusionPlan | typeof UNCHECKED | undefined {
-  if (agent !== undefined && (agent.capabilities ?? []).includes(delivery)) return undefined;
+  if (agent !== undefined && deliveryCapabilities(agent).includes(delivery)) return undefined;
   if (!current) return UNCHECKED;
   if (agent === undefined) return undefined;
   return { agent, reason: `does not advertise ${MODE_LABELS[delivery]}`, sessionID };
@@ -227,7 +227,7 @@ export function broadcastSendState(
   let best: { count: number; mode: MessageDeliveryMode } | undefined;
   for (const mode of DELIVERY_CAPABILITIES) {
     if (mode === delivery) continue;
-    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
+    const count = lacking.filter((agent) => deliveryCapabilities(agent).includes(mode)).length;
     if (count > (best?.count ?? 0)) best = { count, mode };
   }
   const hint =

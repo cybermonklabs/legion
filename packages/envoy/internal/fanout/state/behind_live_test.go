@@ -57,6 +57,9 @@ func TestAFormerOwnersLateMarkAndEndAreRefused(t *testing.T) {
 	if err != nil || stored.Outcome != Stored {
 		t.Fatalf("mark of the new owner: %+v, %v", stored, err)
 	}
+	if answer, err := s.WriteBehind(ctx, 0, "session", native.FanoutBehind{}, owner); !errors.Is(err, ErrFormRefused) || answer.Outcome != Unknown {
+		t.Fatalf("a mark that its own form refuses: %+v, %v, want %v", answer, err, ErrFormRefused)
+	}
 	if late, err := s.WriteBehind(ctx, 0, "session", behindAt(15), old); err != nil || late.Outcome != Refused || late.Seq != owner.Revision {
 		t.Fatalf("a former owner's late mark was accepted: %+v, %v, want a refusal that names %d", late, err, owner.Revision)
 	}

@@ -162,7 +162,7 @@ func startRig(t *testing.T, statefulSets ...string) *rig {
 		} else {
 			r.mailKube = kube
 		}
-		r.clusters = append(r.clusters, testnats.StartClusterNamed(t, name, 3, fmt.Sprintf(`
+		r.clusters = append(r.clusters, testnats.StartStatefulSetCluster(t, name, 3, fmt.Sprintf(`
 no_auth_user: admin
 authorization { users: [
 	{ user: admin, password: admin }

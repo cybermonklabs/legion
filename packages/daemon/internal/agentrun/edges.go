@@ -47,7 +47,8 @@ type Agent struct {
 // Run is the key of this run of the program, and differs from that of each other run. The same key
 // again, after the launcher ended, goes on with the same run. Conversation is the conversation that
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
-// whatever the journal has.
+// whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
+// of Conversation, and is zero otherwise. The runner says it to the agent once, before its next prompt.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
@@ -69,6 +70,7 @@ type Settings struct {
 	Agent          Agent
 	Run            string
 	Conversation   string
+	NewWorkspace   time.Time
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -80,6 +82,7 @@ type Settings struct {
 	Journal        string
 	Saved          string
 	Log            *slog.Logger
+	Work           func(line string)
 }
 
 // Command is a command with its whole environment.
@@ -125,7 +128,8 @@ type StartAnswer struct {
 	Wait   string
 }
 
-// State is the conversation that is open and the turn that runs. Turn is empty when none runs.
+// State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
+// that it is a compaction.
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
 // it waits for the message that a task is there. EndsUnsent says that the journal holds the end of a
 // turn that the daemon has not confirmed: a planned replacement of the pod waits for it.
@@ -134,6 +138,7 @@ type State struct {
 	Turn         string
 	WantsTask    bool
 	EndsUnsent   bool
+	Compacting   bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -287,8 +292,12 @@ type Job struct {
 	Quiet  bool
 }
 
-// StoppedNote begins what the model gets, before the next prompt, about the jobs that a stop ended.
-const StoppedNote = "The stop ended your background "
+// Each of these begins what the model gets before its next prompt: about a job that a stop ended, and about a
+// workspace that was made anew.
+const (
+	StoppedNote      = "The stop ended your background "
+	NewWorkspaceNote = "Your workspace was made anew at "
+)
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
 // Message the one that the program gives it when it sends the conversation again. A program can write several

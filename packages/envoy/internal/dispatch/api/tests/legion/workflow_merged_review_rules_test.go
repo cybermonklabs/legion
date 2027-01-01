@@ -18,7 +18,9 @@ import (
 	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
@@ -41,7 +43,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 		    'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0, 'read_at', clock_timestamp(),
 		    'repository_id', $5::bigint, 'pull_id', $6::bigint,
 		    'rules', jsonb_build_object('ref', 'main', 'required', '["ci-ok"]'::jsonb, 'checks', jsonb_build_object('read', true),
-		        'reviews', jsonb_build_object('approvals', 0), 'policy_at', (select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1)),
+		        'reviews', jsonb_build_object('approvals', 0), 'read_at', clock_timestamp()),
 		    'head_checks', jsonb_build_object('commit', $3::text, 'contexts',
 		        '[{"name":"ci-ok","run":9511,"app":42,"state":"IN_PROGRESS"}]'::jsonb)))
 		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
@@ -91,13 +93,16 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	if err := r.Database.Pool.QueryRow(ctx, `select exists (
 		select from merge_window_readiness_policy_fences f join pull_request_heads h on h.repo = f.repo
 		where h.repo = $1 and h.number = $2 and h.state = 'merged' and h.head_sha = $3
-		  and f.ruleset_id = 71 and f.recorded_at > h.merged_at)`, repo, number, head).Scan(&fenceAfterMerge); err != nil || !fenceAfterMerge {
+		  and f.ruleset_id = $4 and f.recorded_at > h.merged_at)`, repo, number, head, mergewindow.RulesetWakeFenceID).Scan(&fenceAfterMerge); err != nil || !fenceAfterMerge {
 		t.Fatalf("the ruleset edit must follow the recorded merge: matched=%t, %v", fenceAfterMerge, err)
 	}
 	assertDecision("after the ruleset edit, check running", report.TaskWaiting)
+	apitest.SeedExec(t, r.Database, "advance the wake past its settle margin", `
+		update merge_window_readiness_policy_fences set recorded_at = recorded_at - interval '1 hour'
+		where repo = $1 and ruleset_id = $2`, repo, mergewindow.RulesetWakeFenceID)
 
 	rollupReads := 0
-	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: apitest.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/graphql") {
 			return http.DefaultTransport.RoundTrip(req)
 		}
