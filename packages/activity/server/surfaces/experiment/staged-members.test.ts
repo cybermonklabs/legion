@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { openModel, surfaceStepBudgetMs } from "../../model";
+import { openModel, stageTables, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead } from "../../model/surface-steps";
 import type { StoreReader } from "../../sources/store";
 import { gradesRefresh } from "./grades";
@@ -18,6 +18,7 @@ function staged(old: string, added: string) {
   const member = `INSERT INTO %s (${columns})
     VALUES (?, 'box-1', ?, NULL, 'prover', ?, NULL, '["experiment_path"]')`;
   opened.db.run(member.replace("%s", "experiment_memberships"), [old, "s-0", span.from]);
+  stageTables(opened.db);
   opened.db.run(
     `INSERT INTO stage_experiment_memberships (${columns}) SELECT ${columns} FROM experiment_memberships`
   );

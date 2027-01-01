@@ -1,4 +1,4 @@
-import { Database, SQLiteError } from "bun:sqlite";
+import { Database, SQLiteError, type Statement } from "bun:sqlite";
 import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
@@ -706,9 +706,16 @@ function openDatabase(path: string, migrations: readonly Migration[]): Database 
   return db;
 }
 
-export function openModel(path: string, migrations: readonly Migration[] = []): Model {
-  const db = openDatabase(path, migrations);
-  try {
+const stagedConnections = new WeakSet<Database>();
+
+/**
+ * Makes the temporary tables a refresh stages its rows in, once for each connection. A model makes
+ * them at its first refresh, so a model that only answers reads never makes them. Code that stages
+ * rows in a model without a refresh calls this first.
+ */
+export function stageTables(db: Database): void {
+  if (stagedConnections.has(db)) return;
+  db.transaction(() => {
     for (const [table, columns] of Object.entries(tables)) {
       const prefix =
         table === "interval_revisions"
@@ -772,58 +779,88 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(
       "CREATE INDEX stage_experiment_sessions ON stage_experiment_memberships (host, session_id)"
     );
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  })();
+  stagedConnections.add(db);
+}
+
+/**
+ * `db.query` for the statements of a refresh: SQLite prepares each at its first use, after the stage
+ * tables it may name. Opening a model then prepares none of the hundred or so statements that only
+ * a refresh runs, and a model that only answers reads never prepares them.
+ */
+function preparedOnUse(db: Database): Database["query"] {
+  return ((sql: string) => {
+    let statement: Statement | undefined;
+    const methods = new Map<PropertyKey, unknown>();
+    return new Proxy({} as Statement, {
+      get(_target, property) {
+        if (statement === undefined) {
+          stageTables(db);
+          statement = db.query(sql);
+        }
+        let value = methods.get(property);
+        if (value !== undefined) return value;
+        value = Reflect.get(statement, property, statement);
+        if (typeof value === "function") {
+          value = value.bind(statement);
+          methods.set(property, value);
+        }
+        return value;
+      },
+    });
+  }) as Database["query"];
+}
+
+export function openModel(path: string, migrations: readonly Migration[] = []): Model {
+  const db = openDatabase(path, migrations);
+  const query = preparedOnUse(db);
   const names = Object.keys(tables) as (keyof typeof tables)[];
   const reader = readModel(db);
-  const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
+  const writeFailure = query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
   // The time of each publish's refresh, from its cut; only the most recent `recentRefreshes` stay.
-  const recordRefreshTime = db.query("INSERT INTO refresh_times (took_ms) VALUES (?)");
-  const keepRecentRefreshTimes = db.query(
+  const recordRefreshTime = query("INSERT INTO refresh_times (took_ms) VALUES (?)");
+  const keepRecentRefreshTimes = query(
     "DELETE FROM refresh_times WHERE id NOT IN (SELECT id FROM refresh_times ORDER BY id DESC LIMIT ?)"
   );
-  const incrementalReady = db.query<{ ready: number }, []>(
+  const incrementalReady = query<{ ready: number }, []>(
     `SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id
       AND session_spans_generation_id = id AND membership_claims_generation_id = id AS ready
       FROM generation`
   );
   const hasCertifiedGeneration = () => incrementalReady.get()?.ready === 1;
-  const workSumsReady = db.query<{ ready: number }, []>(
+  const workSumsReady = query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND work_sums_generation_id = id AS ready FROM generation"
   );
   // Coverage is replaced at publish; startup can stamp indexes without restoring source rows.
-  const experimentCoverage = db.query(
+  const experimentCoverage = query(
     "SELECT 1 FROM coverage WHERE source = 'experiment membership' LIMIT 1"
   );
-  const issueEventsReady = db.query<{ ready: number }, []>(
+  const issueEventsReady = query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_events_generation_id = id AS ready FROM generation"
   );
-  const revisionAnswersReady = db.query<{ ready: number }, []>(
+  const revisionAnswersReady = query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND revision_answers_generation_id = id AS ready FROM generation"
   );
-  const issueClaimsReady = db.query<{ ready: number }, []>(
+  const issueClaimsReady = query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND issue_claims_generation_id = id AS ready FROM generation"
   );
-  const linkKeysReady = db.query<{ ready: number }, []>(
+  const linkKeysReady = query<{ ready: number }, []>(
     `SELECT id IS NOT NULL AND link_rows_generation_id = id AND waiting_rows_generation_id = id
       AND issue_claims_generation_id = id AS ready FROM generation`
   );
-  const experimentKeysReady = db.query<{ ready: number }, [string]>(
+  const experimentKeysReady = query<{ ready: number }, [string]>(
     `SELECT id IS NOT NULL AND experiment_keys_generation_id = id AND waiting_rows_generation_id = id
       AND experiment_cut_notes_generation_id = id AND experiment_definition = ?1 AS ready
       FROM generation`
   );
-  const savedExperimentSource = db.query<{ same: number }, [string | null]>(
+  const savedExperimentSource = query<{ same: number }, [string | null]>(
     `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
       FROM generation`
   );
-  const replicaRecoveryReady = db.query<{ ready: number }, []>(
+  const replicaRecoveryReady = query<{ ready: number }, []>(
     "SELECT id IS NOT NULL AND replica_recovery_generation_id = id AS ready FROM generation"
   );
-  const checkpoint =
-    db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
+  const checkpoint = query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
     published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1,
     work_sums_generation_id = ?1, session_spans_generation_id = ?1,
     membership_claims_generation_id = ?1, issue_events_generation_id = ?1,
@@ -835,10 +872,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     replica_read_generation_id = CASE WHEN ?7 THEN ?1 END,
     replica_recovery_generation_id = CASE WHEN ?7 THEN ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
-  const finishPublication = db.query(`UPDATE generation SET published_at = ?2,
+  const finishPublication = query(`UPDATE generation SET published_at = ?2,
     replica_proof_generation_id = CASE WHEN ?3 THEN '${replicaProofStampPrefix}' || ?1 END`);
-  const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
-  const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO stage_activity_boundary
+  const changed = query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
+  const refreshActivityBoundary = query(`INSERT OR IGNORE INTO stage_activity_boundary
     SELECT a.host, a.session_id FROM activity a
     WHERE a.at >= ?1 AND a.at < ?2
     AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM changed_sessions)
@@ -847,17 +884,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       SELECT 1 FROM activity b WHERE b.host = a.host AND b.session_id = a.session_id
         AND b.at >= ?2 AND b.at < ?3
     )`);
-  const activityBoundaryKeys = db.query<SessionKey, []>(
+  const activityBoundaryKeys = query<SessionKey, []>(
     "SELECT host, session_id AS sessionId FROM stage_activity_boundary ORDER BY host, session_id"
   );
-  const readChanges = db.query<{ host: string; sessionId: string }, []>(
+  const readChanges = query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
     WHERE EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (c.host, c.session_id))
        OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (c.host, c.session_id))
     ORDER BY c.host, c.session_id`
   );
   // The last generation's members in the new window that a membership row of this refresh lacks.
-  const missingMembers = db.query<SessionKey, [number]>(`
+  const missingMembers = query<SessionKey, [number]>(`
     WITH missing AS (
       SELECT host, session_id FROM memberships m WHERE NOT EXISTS (
         SELECT 1 FROM stage_memberships s
@@ -873,14 +910,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       OR EXISTS (SELECT 1 FROM activity a
         WHERE (a.host, a.session_id) = (m.host, m.session_id) AND a.at >= ?1)
     ORDER BY host, sessionId`);
-  const heldBefore = db.query<
+  const heldBefore = query<
     { firstHeldAt: number; refreshes: number; dataAt: number },
     [string, string]
   >(`SELECT first_held_at AS firstHeldAt, refreshes, data_at AS dataAt FROM held_sessions
     WHERE host = ? AND session_id = ?`);
-  const holdSession = db.query(
-    "INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?, ?)"
-  );
+  const holdSession = query("INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?, ?)");
   const heldKeys = "SELECT host, session_id FROM stage_held_sessions";
   const missingLinkedKeys =
     "SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'";
@@ -910,12 +945,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`DELETE FROM changed_sessions WHERE (host, session_id) IN (${heldKeys})`);
     db.run(`DELETE FROM stage_changed_work WHERE (host, session_id) IN (${heldKeys})`);
   };
-  const heldByHost = db.query<
+  const heldByHost = query<
     { host: string; reason: HeldReason; sessions: number; dataAt: number },
     []
   >(`SELECT host, reason, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions
     GROUP BY host, reason ORDER BY reason, host`);
-  const noteSessionRow = db.query(`INSERT INTO stage_session_rows VALUES (?1, ?2, ?3)
+  const noteSessionRow = query(`INSERT INTO stage_session_rows VALUES (?1, ?2, ?3)
     ON CONFLICT (host, session_id) DO UPDATE SET state = CASE
       WHEN excluded.state GLOB 'linked_*' THEN excluded.state
       WHEN stage_session_rows.state GLOB 'linked_*' THEN stage_session_rows.state
@@ -923,10 +958,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       WHEN stage_session_rows.state = 'approximate_membership' AND excluded.state = 'approximate'
         THEN 'approximate_both'
       ELSE stage_session_rows.state END`);
-  const noteExperimentCandidate = db.query(
+  const noteExperimentCandidate = query(
     "INSERT OR REPLACE INTO stage_experiment_cut_notes VALUES (?, ?, ?)"
   );
-  const sessionRowsByHost = db.query<
+  const sessionRowsByHost = query<
     { host: string; state: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
     []
   >(
@@ -936,7 +971,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       ORDER BY host, state, session_id
     ) GROUP BY host, state ORDER BY state, host`
   );
-  const cutHeld = db.query(`INSERT OR IGNORE INTO stage_cut_held
+  const cutHeld = query(`INSERT OR IGNORE INTO stage_cut_held
     SELECT ?1, ?2, CASE
       WHEN ?3 IS NULL OR NOT EXISTS (
         SELECT 1 FROM activity WHERE host = ?1 AND session_id = ?2 AND at >= ?4 AND at < ?5
@@ -944,9 +979,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       WHEN EXISTS (SELECT 1 FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
         THEN (SELECT data_at FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
       ELSE ?3 END`);
-  const dropCutHeldPoints = db.query(`DELETE FROM stage_activity
+  const dropCutHeldPoints = query(`DELETE FROM stage_activity
     WHERE (host, session_id) IN (SELECT host, session_id FROM stage_cut_held)`);
-  const keepCutHeldPoints = db.query(`INSERT INTO stage_activity (${tableColumns.activity})
+  const keepCutHeldPoints = query(`INSERT INTO stage_activity (${tableColumns.activity})
     SELECT ${tableColumns.activity} FROM activity
     WHERE (host, session_id) IN (SELECT host, session_id FROM stage_cut_held) AND at >= ? AND at < ?`);
   const holdCutRefused = (
@@ -961,7 +996,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       dropCutHeldPoints.run();
       if (previous) keepCutHeldPoints.run(from, to);
     });
-  const cutHeldByHost = db.query<
+  const cutHeldByHost = query<
     { host: string; sessions: number; dataAt: number | null },
     []
   >(`SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_cut_held
@@ -969,7 +1004,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   // The sessions that are members in this refresh's reads and were no members of the last
   // generation, after the first `?2` of them by their newest work: an open link counts as working
   // at the observation `?1`, then the latest end, then the latest start.
-  const waitNewMembers = db.query(`WITH previous_members AS (
+  const waitNewMembers = query(`WITH previous_members AS (
       SELECT host, session_id FROM memberships
       UNION SELECT host, session_id FROM experiment_memberships
     )
@@ -983,10 +1018,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ORDER BY max(coalesce(m.ended_at, ?1)) DESC, max(m.started_at) DESC, m.host, m.session_id
     LIMIT -1 OFFSET ?2`);
   const waitingKeys = "SELECT host, session_id FROM stage_waiting_members";
-  const waitingCount = db.query<{ n: number }, []>(
-    "SELECT count(*) AS n FROM stage_waiting_members"
-  );
-  const experimentKeys = db.query<{ host: string; sessionId: string }, []>(
+  const waitingCount = query<{ n: number }, []>("SELECT count(*) AS n FROM stage_waiting_members");
+  const experimentKeys = query<{ host: string; sessionId: string }, []>(
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
   );
   const experimentRereads = `SELECT host, session_id FROM changed_sessions
@@ -994,10 +1027,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     UNION SELECT host, session_id FROM session_cut_notes
       WHERE state = 'unknown' AND reason NOT GLOB 'linked_*'
     UNION SELECT host, session_id FROM experiment_cut_notes`;
-  const rereadExperiments = db.query<SessionKey, []>(
+  const rereadExperiments = query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
-  const keepExperiments = db.query(`INSERT INTO stage_experiment_memberships
+  const keepExperiments = query(`INSERT INTO stage_experiment_memberships
     (${tableColumns.experiment_memberships}) SELECT ${tableColumns.experiment_memberships} FROM (
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       UNION ALL SELECT ${tableColumns.experiment_memberships} FROM waiting_experiment_memberships
@@ -1014,7 +1047,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     AND (e.transcript_to IS NULL OR e.transcript_to < ?1))`;
   const notLinkKey = `NOT EXISTS (SELECT 1 FROM stage_link_keys x
     WHERE x.host = k.host AND x.session_id = k.session_id)`;
-  const pickLinkKeys = db.query(`INSERT OR IGNORE INTO stage_link_keys
+  const pickLinkKeys = query(`INSERT OR IGNORE INTO stage_link_keys
     SELECT host, session_id FROM changed_sessions
     UNION SELECT host, session_id FROM held_sessions
     UNION SELECT host, session_id FROM session_cut_notes WHERE reason GLOB 'linked_*'
@@ -1024,7 +1057,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         OR (k.issue_key, k.session_id) IN (SELECT issue_key, session_id FROM (
           SELECT ${tableColumns.issue_claims} FROM stage_issue_claims
           EXCEPT SELECT ${tableColumns.issue_claims} FROM issue_claims))`);
-  const linkKeys = db.query<SessionKey, []>(
+  const linkKeys = query<SessionKey, []>(
     "SELECT host, session_id AS sessionId FROM stage_link_keys ORDER BY host, sessionId"
   );
   const keepLinks = (from: number, to: number) => {
@@ -1058,22 +1091,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         AND (host, session_id) IN (SELECT host, session_id FROM stage_memberships
           UNION SELECT host, session_id FROM stage_rejected_links)`);
   };
-  const rejectedLink = db.query("INSERT INTO stage_rejected_links VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const transcriptEnd = db.query("INSERT OR REPLACE INTO stage_transcript_ends VALUES (?, ?, ?)");
-  const linkCounts = db.query<Omit<LinkCoverage, "hosts">, []>(
+  const rejectedLink = query("INSERT INTO stage_rejected_links VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const transcriptEnd = query("INSERT OR REPLACE INTO stage_transcript_ends VALUES (?, ?, ?)");
+  const linkCounts = query<Omit<LinkCoverage, "hosts">, []>(
     `SELECT coalesce(sum(invalid_key), 0) AS invalidKey, coalesce(sum(no_host), 0) AS noHost,
       coalesce(sum(unreadable), 0) AS unreadable FROM stage_rejected_links`
   );
-  const linkHosts = db.query<{ host: string }, []>(
+  const linkHosts = query<{ host: string }, []>(
     `SELECT host FROM stage_memberships WHERE host != ''
       UNION SELECT host FROM stage_rejected_links WHERE host != '' ORDER BY host`
   );
   const memberSessions = `SELECT host, session_id FROM stage_memberships
     UNION SELECT host, session_id FROM stage_experiment_memberships`;
-  const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
+  const allSessionKeys = query<{ host: string; sessionId: string }, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions}) ORDER BY host, sessionId
   `);
-  const recoveryEnd = db.query<{ endAt: number }, [string, string]>(`
+  const recoveryEnd = query<{ endAt: number }, [string, string]>(`
     SELECT coalesce(
       (SELECT to_at FROM session_spans WHERE host = ?1 AND session_id = ?2
         AND EXISTS (SELECT 1 FROM generation WHERE id = session_spans_generation_id)),
@@ -1086,7 +1119,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       )),
       0
     ) AS endAt`);
-  const recheckWork = db.query(`INSERT OR IGNORE INTO changed_sessions
+  const recheckWork = query(`INSERT OR IGNORE INTO changed_sessions
     SELECT m.host, m.session_id FROM (${memberSessions}) m
     LEFT JOIN stage_interval_revisions r USING (host, session_id)
     LEFT JOIN session_work_coverage w USING (host, session_id)
@@ -1127,12 +1160,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     savedTo: number | null;
     measuringAgain: number;
   };
-  const pendingWork = db.query<WorkCandidate, []>(
+  const pendingWork = query<WorkCandidate, []>(
     workCandidates(
       "r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)"
     )
   );
-  const freshWork = db.query<WorkCandidate, [number, number, number]>(
+  const freshWork = query<WorkCandidate, [number, number, number]>(
     workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
       ?1 = 0 OR d.host IS NOT NULL OR r.revision IS NOT old.revision
       OR u.cause IN ('waiting', 'refused', 'recovery_unavailable')
@@ -1143,7 +1176,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         )))
     )`)
   );
-  const retryCertificates = db.query<SessionKey & { revision: string; savedRevision: string }, []>(`
+  const retryCertificates = query<SessionKey & { revision: string; savedRevision: string }, []>(`
     SELECT r.host, r.session_id AS sessionId, r.revision, old.revision AS savedRevision
     FROM uncounted_work u
     JOIN stage_interval_revisions r USING (host, session_id)
@@ -1155,21 +1188,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (r.host, r.session_id))
         OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (r.host, r.session_id))
       )`);
-  const changeWork = db.query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");
-  const failRecovery = db.query("INSERT OR IGNORE INTO stage_failed_recovery VALUES (?, ?)");
-  const retainedWork = db.query("INSERT OR IGNORE INTO stage_retained_work VALUES (?, ?)");
-  const changedRetainedWork = db.query<SessionKey, []>(`
+  const changeWork = query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");
+  const failRecovery = query("INSERT OR IGNORE INTO stage_failed_recovery VALUES (?, ?)");
+  const retainedWork = query("INSERT OR IGNORE INTO stage_retained_work VALUES (?, ?)");
+  const changedRetainedWork = query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM stage_retained_work
     WHERE (host, session_id) IN (
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     )`);
-  const spanRefreshKeys = db.query<SessionKey, []>(`
+  const spanRefreshKeys = query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions})
     WHERE (host, session_id) IN (
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     ) ORDER BY host, sessionId`);
   const savedWorkExtent = createSavedWorkExtent(db);
-  const recoverableSessions = db.query<
+  const recoverableSessions = query<
     { host: string; sessionId: string; revision: string | null },
     [number]
   >(`SELECT m.host, m.session_id AS sessionId, r.revision
@@ -1181,9 +1214,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       SELECT 1 FROM stage_session_work_coverage c WHERE c.host = m.host AND c.session_id = m.session_id
     )
     ORDER BY m.host, m.session_id`);
-  const issue = db.query("INSERT INTO stage_issues VALUES (?, ?, ?, ?)");
-  const issueOrder = db.query("INSERT INTO stage_issue_events VALUES (?, ?, ?)");
-  const keptIssue = db.query<
+  const issue = query("INSERT INTO stage_issues VALUES (?, ?, ?, ?)");
+  const issueOrder = query("INSERT INTO stage_issue_events VALUES (?, ?, ?)");
+  const keptIssue = query<
     {
       project: string;
       title: string | null;
@@ -1194,10 +1227,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string]
   >(`SELECT i.project, i.title, i.status, e.newest_event AS newest, e.snapshot_event AS snapshot
     FROM issue_events e JOIN issues i USING (issue_key) WHERE e.issue_key = ?`);
-  const keepAncestors = db.query(`INSERT OR IGNORE INTO stage_issue_ancestors
+  const keepAncestors = query(`INSERT OR IGNORE INTO stage_issue_ancestors
     SELECT ancestor, issue_key FROM issue_ancestors WHERE issue_key = ?`);
   const notRead = "issue_key NOT IN (SELECT issue_key FROM stage_issues)";
-  const keptWithoutSnapshot = db.query<{ n: number }, []>(
+  const keptWithoutSnapshot = query<{ n: number }, []>(
     `SELECT count(*) AS n FROM issue_events WHERE snapshot_event IS NULL AND ${notRead}`
   );
   const keepIssues = () => {
@@ -1208,51 +1241,51 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`INSERT INTO stage_issues SELECT i.issue_key, i.project, i.title, i.status
       FROM issues i JOIN issue_events e USING (issue_key) WHERE i.${notRead}`);
   };
-  const visibleProject = db.query("INSERT INTO stage_visible_projects VALUES (?, ?)");
-  const keptVisibleProjects = db.query<VisibleProject, []>(
+  const visibleProject = query("INSERT INTO stage_visible_projects VALUES (?, ?)");
+  const keptVisibleProjects = query<VisibleProject, []>(
     "SELECT project, issue_key AS issueKey FROM visible_projects ORDER BY project"
   );
-  const keptIssueProjects = db.query<{ project: string }, []>(
+  const keptIssueProjects = query<{ project: string }, []>(
     "SELECT DISTINCT i.project FROM issues i JOIN issue_events e USING (issue_key)"
   );
-  const missingIssueKeys = db.query<{ issue_key: string }, []>(`
+  const missingIssueKeys = query<{ issue_key: string }, []>(`
     SELECT issue_key FROM stage_memberships
     UNION SELECT issue_key FROM stage_markers
     EXCEPT SELECT issue_key FROM stage_issues`);
-  const ancestor = db.query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
-  const membership = db.query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const claimPeriod = db.query("INSERT INTO stage_membership_claims VALUES (?, ?, ?, ?, ?)");
-  const claimTime = db.query("INSERT OR IGNORE INTO stage_issue_claims VALUES (?, ?, ?)");
-  const keepClaims = db.query(`INSERT OR IGNORE INTO stage_issue_claims
+  const ancestor = query("INSERT OR IGNORE INTO stage_issue_ancestors VALUES (?, ?)");
+  const membership = query("INSERT INTO stage_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const claimPeriod = query("INSERT INTO stage_membership_claims VALUES (?, ?, ?, ?, ?)");
+  const claimTime = query("INSERT OR IGNORE INTO stage_issue_claims VALUES (?, ?, ?)");
+  const keepClaims = query(`INSERT OR IGNORE INTO stage_issue_claims
     SELECT ${tableColumns.issue_claims} FROM issue_claims`);
-  const claimedIn = db.query<{ found: number }, [string, string, number, number | null]>(
+  const claimedIn = query<{ found: number }, [string, string, number, number | null]>(
     `SELECT 1 AS found FROM stage_issue_claims WHERE issue_key = ?1 AND session_id = ?2
       AND at >= ?3 AND (?4 IS NULL OR at < ?4) LIMIT 1`
   );
-  const putExperiment = db.query(
+  const putExperiment = query(
     "INSERT INTO stage_experiment_memberships VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
-  const activity = db.query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
-  const intervalRevision = db.query("INSERT INTO stage_interval_sessions VALUES (?, ?, ?)");
-  const revision = db.query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
+  const activity = query("INSERT INTO stage_activity VALUES (?, ?, ?, ?)");
+  const intervalRevision = query("INSERT INTO stage_interval_sessions VALUES (?, ?, ?)");
+  const revision = query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(host, session_id) DO UPDATE SET revision = excluded.revision,
       certified = excluded.certified, refused = excluded.refused`);
   // A session whose revision the store did not answer keeps its last one, as a pending certificate.
-  const keepLastRevision = db.query(`INSERT OR IGNORE INTO stage_interval_revisions
+  const keepLastRevision = query(`INSERT OR IGNORE INTO stage_interval_revisions
     SELECT 0, 0, host, session_id, revision FROM interval_revisions WHERE host = ? AND session_id = ?`);
-  const revisionAnswer = db.query(`INSERT INTO stage_revision_answers VALUES (?, ?, ?, ?, ?)
+  const revisionAnswer = query(`INSERT INTO stage_revision_answers VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(host, session_id) DO UPDATE SET revision = excluded.revision,
       certified = excluded.certified, refused = excluded.refused`);
-  const forgetRevisionAnswer = db.query(
+  const forgetRevisionAnswer = query(
     "DELETE FROM stage_revision_answers WHERE host = ? AND session_id = ?"
   );
-  const lastRevisionRun = db.query<{ revision: string }, []>(
+  const lastRevisionRun = query<{ revision: string }, []>(
     "SELECT revision FROM revision_answers ORDER BY length(revision) DESC, revision DESC LIMIT 1"
   );
-  const keptRevision = db.query<{ revision: string }, [string, string]>(
+  const keptRevision = query<{ revision: string }, [string, string]>(
     "SELECT revision FROM revision_answers WHERE host = ? AND session_id = ?"
   );
-  const revisionKey = db.query("INSERT OR IGNORE INTO stage_revision_keys VALUES (?, ?)");
+  const revisionKey = query("INSERT OR IGNORE INTO stage_revision_keys VALUES (?, ?)");
   const pickRevisionKeys = () => {
     db.run(`INSERT OR IGNORE INTO stage_revision_keys SELECT m.host, m.session_id FROM (${memberSessions}) m
       WHERE EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = m.host AND c.session_id = m.session_id)
@@ -1261,7 +1294,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       WHERE NOT EXISTS (SELECT 1 FROM stage_memberships m WHERE m.host = k.host AND m.session_id = k.session_id)
         AND NOT EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE e.host = k.host AND e.session_id = k.session_id)`);
   };
-  const revisionKeys = db.query<SessionKey, []>(
+  const revisionKeys = query<SessionKey, []>(
     "SELECT host, session_id AS sessionId FROM stage_revision_keys ORDER BY host, sessionId"
   );
   const keepRevisionAnswers = () => {
@@ -1273,10 +1306,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`INSERT INTO stage_interval_revisions
       SELECT certified, refused, host, session_id, revision ${kept}`);
   };
-  const certifiable = db.query<{ certified: number; revision: string }, [string, string]>(
+  const certifiable = query<{ certified: number; revision: string }, [string, string]>(
     "SELECT certified, revision FROM stage_interval_revisions WHERE host = ? AND session_id = ?"
   );
-  const certifySessions = db.query(`INSERT INTO stage_session_work_coverage
+  const certifySessions = query(`INSERT INTO stage_session_work_coverage
     SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r
     JOIN stage_coverage c ON c.host = r.host AND c.source = 'transcripts' AND c.through IS NOT NULL
     WHERE r.certified = 1
@@ -1301,17 +1334,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         SELECT 1 FROM session_work_coverage c WHERE c.host = r.host AND c.session_id = r.session_id
       ))
     ) GROUP BY r.host, r.session_id`);
-  const recoveredCoverage = db.query("INSERT INTO stage_session_work_coverage VALUES (?, ?, ?)");
-  const stagedWorkCoverage = db.query(
+  const recoveredCoverage = query("INSERT INTO stage_session_work_coverage VALUES (?, ?, ?)");
+  const stagedWorkCoverage = query(
     "SELECT 1 FROM stage_session_work_coverage WHERE host = ? AND session_id = ?"
   );
-  const clearStagedWork = db.query(
-    "DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?"
-  );
-  const countedSessions = db.query<{ host: string; sessionId: string }, []>(
+  const clearStagedWork = query("DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?");
+  const countedSessions = query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
   );
-  const priorProof = db.query<
+  const priorProof = query<
     {
       savedRevision: string | null;
       savedThrough: number;
@@ -1333,11 +1364,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     LEFT JOIN uncounted_work u USING (host, session_id)
     WHERE w.host = ? AND w.session_id = ? AND ${workGenerationMatches}`
   );
-  const recordRecoveredWork = db.query(`
+  const recordRecoveredWork = query(`
     INSERT INTO stage_session_work_history
     SELECT 'recovered', ?1, ?2, ?3, ?4, ?5, ?6, r.revision
     FROM (SELECT 1) LEFT JOIN stage_interval_revisions r ON (r.host, r.session_id) = (?1, ?2)`);
-  const priorRevisionReads = db.query<PriorIntervalRevision, [number, number]>(`
+  const priorRevisionReads = query<PriorIntervalRevision, [number, number]>(`
     SELECT h.host, h.session_id AS sessionId, h.revision
     FROM stage_session_work_history h JOIN session_work_coverage w USING (host, session_id)
     CROSS JOIN generation g
@@ -1354,12 +1385,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
       )
     ORDER BY h.host, h.session_id`);
-  const recordPriorSpan = db.query("INSERT INTO stage_previous_work_spans VALUES (?, ?, ?, ?)");
-  const savedTranscriptSpan = db.query<{ from: number; last: number }, [string, string]>(`
+  const recordPriorSpan = query("INSERT INTO stage_previous_work_spans VALUES (?, ?, ?, ?)");
+  const savedTranscriptSpan = query<{ from: number; last: number }, [string, string]>(`
     SELECT from_at AS "from", to_at - 1 AS last FROM session_spans
     WHERE host = ? AND session_id = ?
       AND EXISTS (SELECT 1 FROM generation WHERE session_spans_generation_id = id)`);
-  const replacementCandidates = db.query<
+  const replacementCandidates = query<
     WorkReplacementCandidate & { since: number },
     [number | null, number, number]
   >(`
@@ -1376,53 +1407,51 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       WHERE h.measuring_again = 0 AND (h.disposition = 'retained' OR (?3 AND h.disposition = 'recovered'))
     )
     SELECT * FROM candidates WHERE since < ?2 ORDER BY host, sessionId`);
-  const markReplacement = db.query(
+  const markReplacement = query(
     "UPDATE stage_session_work_history SET measuring_again = 1 WHERE host = ? AND session_id = ?"
   );
   // Each read session's interval extent, `[host, session, first, last]`, until certification.
   const extents = new Map<string, [string, string, number, number]>();
   // `busy` is 1 when a reader kept the checkpoint from finishing, so the WAL was not truncated.
-  const walCheckpoint = db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
-  const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const keepDispatchMarks = db.query(`INSERT INTO stage_markers SELECT ${tableColumns.markers}
+  const walCheckpoint = query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)");
+  const marker = query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const keepDispatchMarks = query(`INSERT INTO stage_markers SELECT ${tableColumns.markers}
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
     ON CONFLICT (issue_key, id) DO NOTHING`);
-  const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
-  const publishReplicaNotices = db.query(`INSERT INTO coverage (source, state, detail)
+  const coverage = query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  const publishReplicaNotices = query(`INSERT INTO coverage (source, state, detail)
     SELECT source, 'unknown', ? FROM (
       SELECT source FROM replica_coverage_notices
       UNION SELECT source FROM replica_pending_reads
       UNION SELECT source FROM replica_retained_sessions
     )`);
-  const hasUnverifiedSurfaceReads = db.query(
+  const hasUnverifiedSurfaceReads = query(
     `SELECT 1 FROM surface_preparations p LEFT JOIN surface_replica_reads r USING (surface)
      WHERE p.generation_id IS NOT NULL AND p.generation_id IS NOT r.generation_id LIMIT 1`
   );
   // The projects the generation knows, whose stage marks the writer reads one at a time.
-  const knownProjects = db.query<{ project: string }, []>(
-    "SELECT DISTINCT project FROM stage_issues"
-  );
-  const memberIssueKeys = db.query<{ issue_key: string }, []>(
+  const knownProjects = query<{ project: string }, []>("SELECT DISTINCT project FROM stage_issues");
+  const memberIssueKeys = query<{ issue_key: string }, []>(
     "SELECT DISTINCT issue_key FROM stage_memberships"
   );
   // A project's issues, which the stage visits read takes in parts. An issue known only
   // through a membership has no row in `stage_issues` until this refresh's issue step ends.
-  const refusedIssues = db.query<
+  const refusedIssues = query<
     { issue_key: string; project: string; refused_at: number; revision: string },
     []
   >("SELECT issue_key, project, refused_at, revision FROM stage_issues_refused");
-  const projectIssueKeys = db.query<{ issue_key: string }, [string]>(
+  const projectIssueKeys = query<{ issue_key: string }, [string]>(
     `SELECT issue_key FROM stage_issues WHERE project = ?1
     UNION
     SELECT issue_key FROM stage_memberships WHERE substr(issue_key, 1, length(?1) + 1) = ?1 || '-'
     ORDER BY issue_key`
   );
-  const missingStageMarks = db.query<{ project: string; since: number }, []>(
+  const missingStageMarks = query<{ project: string; since: number }, []>(
     "SELECT project, since FROM stage_marks_missing"
   );
   // Readers count these per selection. The causes are the keys of `uncountedWork` in selection.ts.
-  const clearUncountedWork = db.query("DELETE FROM uncounted_work");
-  const uncountedWork = db.query(`INSERT INTO uncounted_work
+  const clearUncountedWork = query("DELETE FROM uncounted_work");
+  const uncountedWork = query(`INSERT INTO uncounted_work
     SELECT m.host, m.session_id, CASE
       WHEN f.host IS NOT NULL THEN 'recovery_unavailable'
       WHEN r.refused = 1 THEN 'refused' WHEN r.certified = 1 THEN 'unmeasured' ELSE 'waiting' END
@@ -1432,11 +1461,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     WHERE f.host IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM session_work_coverage w WHERE w.host = m.host AND w.session_id = m.session_id
     )`);
-  const stampUncountedWork = db.query("UPDATE generation SET uncounted_work_generation_id = ?");
+  const stampUncountedWork = query("UPDATE generation SET uncounted_work_generation_id = ?");
   let refreshing = false;
   let publishMs: number | null = null;
 
-  const stampIndexes = db.query(`INSERT INTO timeline_index_generation VALUES (1, ?)
+  const stampIndexes = query(`INSERT INTO timeline_index_generation VALUES (1, ?)
     ON CONFLICT(singleton) DO UPDATE SET generation_id = excluded.generation_id`);
   function prepareTimelineIndexes(id: string, full: boolean) {
     publishActivityIndex(db, full);
@@ -1691,6 +1720,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = "reading the surface settings";
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
+        stageTables(db);
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
         db.run("DELETE FROM stage_activity_boundary");

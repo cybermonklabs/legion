@@ -4,7 +4,7 @@ import { sessionsSchema } from "../../shared/timeline";
 import { createHandler } from "../http";
 import type { Sources } from "../sources/types";
 import { migrations, refresh, routes } from "../surfaces/timeline";
-import { openModel } from "./index";
+import { openModel, stageTables } from "./index";
 import { publishWorkSums } from "./work-sums";
 
 const host = "example-host";
@@ -20,6 +20,7 @@ function publishChangedSession({ member, covered, replacement }: StagedWork) {
   const model = openModel(":memory:");
   const { db } = model;
   try {
+    stageTables(db);
     db.run("INSERT INTO work_hours VALUES (?, ?, 0, 'model', 'v1', 100, 1, NULL)", [
       host,
       sessionId,

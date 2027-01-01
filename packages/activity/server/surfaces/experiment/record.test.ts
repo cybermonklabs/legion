@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Model } from "../../model";
+import { type Model, stageTables } from "../../model";
 import { migrate } from "../../model/schema";
 import {
   prepareSurfaces,
@@ -211,6 +211,7 @@ const columns = "experiment_id, host, session_id, title, role, started_at, ended
 
 /** Stages the read model's members as the core does, with `experiment` added as a new one. */
 function stageWith(opened: Model, experiment: string) {
+  stageTables(opened.db);
   opened.db.run("DELETE FROM stage_experiment_memberships");
   opened.db.run(
     `INSERT INTO stage_experiment_memberships (${columns}) SELECT ${columns} FROM experiment_memberships`
