@@ -537,6 +537,8 @@ The delete gives up each message that `listener-<machine id>` still owes from be
 
 A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
 Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
+Before an edge listener goes back, bring back the hub and the broker to the release that they ran with that build:
+a later one can refuse the edge listener the record of its own consumer, and then it makes no consumer.
 
 ## Dispatch configuration
 

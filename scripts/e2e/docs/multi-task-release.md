@@ -151,8 +151,8 @@ A check that a release's earlier failure leaves unjudged has no control in that 
 ## The daemon's GitHub grant
 
 On the proxy route every GitHub call of the daemon's and its panes' goes through the airlock proxy of the daemon's own `agent-secrets` run, and works only while that run's grant lasts; past its end the airlock refuses each call, and the broker counts every refusal against the operator's session.
-The run reads the grant's end from the broker as soon as the daemon serves ([`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)'s `airlock_grant_end`), and notes it.
-Its airlock guard then ends the daemon and its tmux server five minutes before that end, or at the first `placeholder after the swap` refusal in the daemon's log, whichever comes first, and the run's next wait ends the run, naming why; a refusal that only a pane meets is not in that log.
+The run reads the grant's end from the broker as soon as the daemon serves ([`lib/airlock.sh`](./lib/airlock.md#libairlocksh)'s `airlock_grant_end`), and notes it.
+Its airlock guard then ends the daemon and its tmux server five minutes before that end, or at the first airlock refusal in the daemon's log ([`airlock_guard`](./lib/airlock.md#libairlocksh) names the forms a refusal takes), whichever comes first, and the run's next wait ends the run, naming why; a refusal that only a pane meets is not in that log.
 The leases the daemon takes from its token command end before the nested grant each names does ([`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)), so a run that ends well before its grant makes no refused call.
 
 ## Evidence and teardown
