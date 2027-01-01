@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,6 +179,17 @@ func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 		list.Children = append(list.Children, item)
 		tree.Children = append(copyOfNode(tree).Children[:1], append([]*pmdoc.Node{list}, tree.Children[4:]...)...)
 	}
+	inTwoLists := func(_ *testing.T, tree *pmdoc.Node) {
+		above, below := copyOfNode(tree.Children[1]), copyOfNode(tree.Children[1])
+		above.Children, below.Children = above.Children[:1], below.Children[1:]
+		freshBlockID(below)
+		tree.Children = slices.Concat(tree.Children[:1], []*pmdoc.Node{above, {Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Between."}}}, below}, tree.Children[2:])
+	}
+	inOneList := func(_ *testing.T, tree *pmdoc.Node) {
+		list := copyOfNode(tree.Children[1])
+		list.Children = append(list.Children, copyOfNode(tree.Children[2]).Children...)
+		tree.Children = slices.Concat(tree.Children[:1], []*pmdoc.Node{list}, tree.Children[3:])
+	}
 	var rows []tornRow
 	for _, items := range [][2]string{{"Check pump", "Check pump twice"}, {"blue sky", "green sea"}} {
 		first, second, changed := items[0], items[1], items[0]+"s"
@@ -189,7 +201,12 @@ func TestACommentOnTwoListItemsThatLeaveTheirListAndComeBack(t *testing.T) {
 		back := tornStep{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Tail.", quote: first + " " + second, names: "bullet_list"}}
 		firstOutByUpload := tornStep{[]tornWrite{byUpload("- "+first+"\n- "+second+"\n", "- "+second+"\n\nBetween.\n\n"+first+"\n")},
 			onePlaceWant{drawn: "Intro. | " + second + " | Between. | " + first + " | Tail.", quote: first + " " + second}}
+		parted := tornStep{[]tornWrite{onPage(inTwoLists)}, out(first, second, first)}
 		rows = append(rows,
+			tornRow{first + ": a paragraph typed between them, and deleted again", markdown, "", []int{1, 2},
+				[]tornStep{parted, {[]tornWrite{deleteBlockAt(2)}, back.want}}, "Intro. | green | Tail."},
+			tornRow{first + ": a paragraph typed between them, deleted again, and the two lists joined", markdown, "", []int{1, 2},
+				[]tornStep{parted, {[]tornWrite{deleteBlockAt(2), onPage(inOneList)}, back.want}}, "Intro. | green | Tail."},
 			tornRow{first + ": never torn, the first out by an upload, and the comment is an orphan", markdown, "", []int{1, 2}, []tornStep{firstOutByUpload}, ""},
 			tornRow{first + ": the second out and back, the first out by an upload, and the comment is an orphan", markdown, "", []int{1, 2},
 				[]tornStep{secondOut, back, firstOutByUpload}, ""},
