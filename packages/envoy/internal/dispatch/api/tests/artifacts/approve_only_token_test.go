@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
@@ -107,9 +109,10 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{TestHooks: true})
 	walked, listed, introspection := 0, 0, 0
 	walking := testserver.ReadOnlyWalkToken{Name: "the approve-only token", Token: rig.ApproveOnly}
-	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {
+	table := dispatchapi.ServerRoutesForTest(rig.Served)
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		response := rig.Serve(walking.Probe(t, rig.Caller, route))
+		response := rig.Serve(walking.Probe(t, rig.Caller, table, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
 		case route.CallerIntrospection:
@@ -151,7 +154,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	const readOnly = "a-read-only-token"
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	deps := rig.Deps
-	deps.ProcessRoles = roles.Of(roles.Rooms)
+	deps.ProcessRoles = rolestest.Of(roles.Rooms)
 	mux := http.NewServeMux()
 	rooms := dispatchapi.RegisterForTest(mux, t.Context(), deps)
 	for token, code := range map[string]string{rig.ApproveOnly: contracts.DispatchApproveOnlyToken, readOnly: contracts.DispatchReadOnlyToken} {
@@ -171,43 +174,54 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 }
 
 // TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks every /api/v2 row the approve list
-// names by state, and sends each state the row declares under the approve-only token: it is refused
-// 403 APPROVE_ONLY_TOKEN exactly when the row's states for the token leave it out, so a state the
-// list does not give the token cannot be reached by naming it. The states are read from each row's
-// union, never listed here. A state the token may not send carries an Idempotency-Key, and none of
-// those keys is claimed: the check runs before the keyed layer. A walk that sent no state the token
-// may send, or none it may not, fails.
+// names by state, a case of an address included, and sends each state the row declares under the
+// approve-only token: it is refused 403 APPROVE_ONLY_TOKEN exactly when the row's states for the
+// token leave it out, so a state the list does not give the token cannot be reached by naming it. The
+// states are read from each row's union, never listed here. A state the token may not send carries an
+// Idempotency-Key, and none of those keys is claimed: the check runs before the keyed layer. A walk
+// that sent no state the token may send, or none it may not, fails.
 // If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	onlyACase := testserver.OnlyACaseOf(t, rig.Served, http.MethodPut, "/asks/{id}/state")
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, onlyACase)
+	table := slices.Concat(dispatchapi.ServerRoutesForTest(rig.Served), requestkit.MountRowForTest(onlyACase))
 	const keys = "approve-only-state-"
 	sent, left := 0, 0
-	for _, route := range dispatchapi.ServerRoutesForTest(rig.Served) {
+	sentToCases, leftByCases := 0, 0
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.ApproveStates == nil {
 			continue
 		}
 		path := testserver.ReadOnlyProbePath(route.Pattern)
 		for _, state := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 			allowed := slices.Contains(route.ApproveStates, state)
-			request := rig.Caller.Presenting(t, route.Method, path, rig.ApproveOnly, testserver.UnionArmBody(t, route, state))
+			asked := testserver.AtPublicAddress(t, table, route, path, testserver.UnionArmBody(t, route, state))
+			request := rig.Caller.Presenting(t, asked.Method, asked.Target, rig.ApproveOnly, asked.Body)
 			if !allowed {
-				request.Header.Set(contracts.IdempotencyKeyHeader, keys+strconv.Itoa(left))
+				request.Header.Set(contracts.IdempotencyKeyHeader, keys+strconv.Itoa(left+leftByCases))
 			}
 			response := rig.Serve(request)
 			if refusedAsApproveOnly(response) == allowed {
 				t.Errorf("%s %s with state %s under the approve-only token = %d %s; refused as approve-only = %v, want %v",
 					route.Method, route.Pattern, state, response.Code, response.Body.String(), !allowed, allowed)
 			}
-			if allowed {
-				sent++
-			} else {
-				left++
+			counted := &left
+			switch {
+			case allowed && route.Ref.Entry:
+				counted = &sentToCases
+			case allowed:
+				counted = &sent
+			case route.Ref.Entry:
+				counted = &leftByCases
 			}
+			*counted++
 		}
 	}
-	if sent == 0 || left == 0 {
-		t.Fatalf("the walk sent %d states the token may send and %d it may not; want both above zero", sent, left)
+	if sent == 0 || left == 0 || sentToCases == 0 || leftByCases == 0 {
+		t.Fatalf("the walk sent %d states the token may send and %d it may not, and to the cases of an address %d and %d; want each above zero",
+			sent, left, sentToCases, leftByCases)
 	}
 	var claimed int
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from request_keys where idempotency_key like $1`, keys+"%").Scan(&claimed); err != nil {

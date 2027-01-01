@@ -357,11 +357,20 @@ type shownFrame struct {
 		Role      string `json:"role"`
 		At        int64  `json:"at"`
 		Tie       string `json:"historyTie"`
+		EventKind string `json:"eventKind"`
 		Streaming bool   `json:"streaming"`
 		Delivery  string `json:"dispatchMessageId"`
-		Sender    string `json:"sender"`
-		Model     string `json:"model"`
-		Images    []struct {
+		Author    struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"author"`
+		State struct {
+			Name   string `json:"name"`
+			Reason string `json:"reason"`
+			At     int64  `json:"at"`
+		} `json:"state"`
+		Model  string `json:"model"`
+		Images []struct {
 			MimeType string `json:"mimeType"`
 			Bytes    int    `json:"bytes"`
 			Cursor   string `json:"cursor"`
@@ -451,11 +460,14 @@ func (s *screen) text() string {
 		if m.Delivery != "" {
 			fmt.Fprintf(&out, " (message %s)", m.Delivery)
 		}
-		if m.Sender != "" {
-			fmt.Fprintf(&out, " (from %s)", m.Sender)
+		if m.Author.Kind != "" {
+			fmt.Fprintf(&out, " (%s %s)", m.Author.Kind, m.Author.ID)
+		}
+		if m.State.At != 0 {
+			fmt.Fprintf(&out, " (%s)", strings.TrimSpace(m.State.Name+" "+m.State.Reason))
 		}
 		if strings.HasPrefix(m.ID, "e:") {
-			out.WriteString(" (event)")
+			fmt.Fprintf(&out, " (%s)", strings.TrimSpace("event "+m.EventKind))
 		}
 		if m.Streaming {
 			out.WriteString(" (streaming)")

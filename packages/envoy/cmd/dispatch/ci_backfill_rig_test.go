@@ -471,6 +471,14 @@ func (r *backfillRig) exec(sql string, args ...any) {
 	}
 }
 
+func (r *backfillRig) cover(sha string) {
+	r.t.Helper()
+	r.exec(coverHead, backfillRepo, sha)
+}
+
+const coverHead = `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery)
+	select max(generation), lower($1), $2, now(), 'backfill:lane_start_cover:rig' from ci_lane_controls where op = 'activate'`
+
 func (r *backfillRig) openPR(number int, sha string) {
 	r.t.Helper()
 	r.openPRIn(backfillRepo, number, sha)

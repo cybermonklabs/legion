@@ -15,13 +15,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { borderDefault } from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -356,7 +350,6 @@ export function AgentIssuePicker({
       options={issueOptions}
       searchLabel="Issue"
       triggerAriaLabel="Choose issue"
-      triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
       value={issueKey}
     >
       Issue: {issueKey === "" ? "No issue" : committedLabel}
