@@ -89,6 +89,7 @@ func TestNoOtherCallWaitsBehindTheSignIns(t *testing.T) {
 			relay := row.relay(t, r.cluster.URLs()[1])
 			p := r.startReplica(relay.URL())
 			p.takes(stores.ReadShares()[stores.SignIn]-1, stores.SignIn, p.calls.settings.Places.Take)
+			p.takes(512, stores.SignIn, p.calls.settings.Places.TakeWrite)
 			release := make(chan struct{})
 			relay.HoldNext(release)
 			signedIn := make(chan error, signIns)

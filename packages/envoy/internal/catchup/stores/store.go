@@ -67,7 +67,7 @@ func Request[T any](ctx context.Context, conn *nats.Conn, places *Places, kind K
 
 func (s *Store) publish(ctx context.Context, call func() (uint64, error)) (uint64, error) {
 	value, _, err := bus.Bounded(ctx, s.conn, func() (uint64, error) {
-		place, err := s.places.TakeWrite(ctx)
+		place, err := s.places.TakeWrite(ctx, s.kind)
 		if err != nil {
 			return 0, err
 		}

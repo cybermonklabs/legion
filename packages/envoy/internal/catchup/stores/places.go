@@ -12,7 +12,7 @@ import (
 // Kind identifies API reads with their own fixed capacity.
 type Kind uint8
 
-// The API read kinds have disjoint places; writes use a separate bound.
+// The API read kinds have disjoint places; writes use bounds of their own.
 const (
 	HeartbeatMail Kind = iota
 	Mail
@@ -30,16 +30,19 @@ const (
 
 var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
 
+const writePlaces = 512
+
 // ErrNoPlace means that this request kind had no free place within one second.
 var ErrNoPlace = errors.New("stores: no request place became free within one second")
 
 // Places belongs to one service replica and is shared by its successive storage connections.
-// Presence writes keep their existing bound outside this type.
+// The presence of a heartbeat keeps its bound outside this type.
 type Places struct {
-	kinds      [kindCount]chan struct{}
-	writes     chan struct{}
-	snapshotMu sync.Mutex
-	snapshots  map[string]*storeSnapshots
+	kinds        [kindCount]chan struct{}
+	signInWrites chan struct{}
+	otherWrites  chan struct{}
+	snapshotMu   sync.Mutex
+	snapshots    map[string]*storeSnapshots
 }
 
 // Place is held until the request ends. Release must be called exactly once.
@@ -50,9 +53,9 @@ type Place struct {
 // ReadShares returns the fixed API read shares, indexed by Kind.
 func ReadShares() [kindCount]int { return readLimits }
 
-// NewPlaces reserves each read kind's fixed capacity and 512 independent write places.
+// NewPlaces reserves each read kind's fixed capacity, 512 places for the writes of sign-ins and 512 for all other writes.
 func NewPlaces() *Places {
-	p := &Places{writes: make(chan struct{}, 512)}
+	p := &Places{signInWrites: make(chan struct{}, writePlaces), otherWrites: make(chan struct{}, writePlaces)}
 	for kind, limit := range readLimits {
 		p.kinds[kind] = make(chan struct{}, limit)
 	}
@@ -68,12 +71,16 @@ func (p *Places) Take(ctx context.Context, kind Kind) (Place, error) {
 	return takePlace(ctx, held)
 }
 
-// TakeWrite takes one of the non-presence write places without borrowing a read place.
-func (p *Places) TakeWrite(ctx context.Context) (Place, error) {
-	if p == nil || p.writes == nil {
+// TakeWrite takes a write place for kind without borrowing a read place. Sign-ins have places of their own, so that
+// those that write at one time keep no other write out.
+func (p *Places) TakeWrite(ctx context.Context, kind Kind) (Place, error) {
+	if p == nil || p.otherWrites == nil {
 		return Place{}, errors.New("stores: no write places were supplied")
 	}
-	return takePlace(ctx, p.writes)
+	if kind == SignIn {
+		return takePlace(ctx, p.signInWrites)
+	}
+	return takePlace(ctx, p.otherWrites)
 }
 
 func takePlace(ctx context.Context, held chan struct{}) (Place, error) {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
@@ -269,7 +270,7 @@ func callerOf(msg *nats.Msg, verb string) (caller calls.Caller, replies string, 
 func (s *Service) writeSignIn(ctx context.Context, p *logins, session string, record native.Presence) error {
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
-	place, err := s.requestPlaces.TakeWrite(ctx)
+	place, err := s.requestPlaces.TakeWrite(ctx, stores.SignIn)
 	if err != nil {
 		return err
 	}

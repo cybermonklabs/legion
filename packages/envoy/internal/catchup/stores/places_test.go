@@ -30,13 +30,32 @@ func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {
 		done, err := places.Take(t.Context(), stores.Readiness)
 		require.NoError(t, err)
 		done.Release()
-		write, err := places.TakeWrite(t.Context())
+		write, err := places.TakeWrite(t.Context(), stores.Mail)
 		require.NoError(t, err)
 		write.Release()
 		began := time.Now()
 		_, err = places.Take(t.Context(), stores.HeartbeatMail)
 		require.ErrorIs(t, err, stores.ErrNoPlace)
 		require.Equal(t, time.Second, time.Since(began))
+	})
+}
+
+func TestTheWritesOfSignInsKeepNoOtherWriteOut(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		places := stores.NewPlaces()
+		for range 512 {
+			held, err := places.TakeWrite(t.Context(), stores.SignIn)
+			require.NoError(t, err)
+			defer held.Release()
+		}
+		_, err := places.TakeWrite(t.Context(), stores.SignIn)
+		require.ErrorIs(t, err, stores.ErrNoPlace)
+		began := time.Now()
+		other, err := places.TakeWrite(t.Context(), stores.Change)
+		require.NoError(t, err)
+		defer other.Release()
+		require.Zero(t, time.Since(began))
 	})
 }
 
