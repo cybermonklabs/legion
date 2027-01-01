@@ -1,0 +1,99 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { CodexHost } from "./host-records-codex-host";
+import { freeze, inspect, signal } from "./host-records-codex-process";
+import { shownRows } from "./host-records-codex-rollout";
+import type { CodexScenarios } from "./host-records-codex-scenarios";
+import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
+import { type Json, Refusal, until } from "./host-records-runtime";
+
+const ENDS_MS = 60_000;
+/** The agent reads the host's lines at a tool call. A word that already has the agent use a tool keeps its own. */
+const withATool = (words: string): string => (words.startsWith("HOST-RECORDS-FOLLOW:") ? words : `${words} HOST-RECORDS-TOOL:${randomUUID()}:1`);
+
+/** Ends Codex itself by SIGTERM, and then clears what the case started beside it. */
+async function stopsInOrder(host: CodexHost): Promise<Json> {
+  const pid = host.engine();
+  const from = Date.now();
+  try {
+    process.kill(pid, "SIGTERM");
+    await until("Codex to end by itself", () => ([undefined, "Z"].includes(inspect(pid)?.state) ? true : undefined), ENDS_MS).catch((error: unknown) => {
+      throw new Refusal(`Codex did not end at SIGTERM: ${String(error).slice(0, 600)}`);
+    });
+    await until("the plugin's process to end by itself", () => (host.pluginProcesses().length === 0 ? true : undefined), ENDS_MS).catch((error: unknown) => {
+      throw new Refusal(`The plugin's process outlives Codex: ${String(error).slice(0, 600)}`);
+    });
+    const ended = { ms: Date.now() - from };
+    console.log(`native-stop-in-order ${JSON.stringify(ended)}`);
+    return ended;
+  } finally {
+    await host.kill();
+  }
+}
+
+/** Codex in a terminal. Codex names a thread only once a person has written in it, so the broker hears of it then. */
+function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
+  servicesOf(scenarios);
+  const { rig, relay, model } = scenarios;
+  const host = scenarios.host(dir);
+  const requests = (words: string): number => model.requests.filter(({ whole }) => whole.includes(words)).length;
+  const registers = (): Promise<number> => registersForThePodOf(rig.realServices!, { dir: host.dir, id: host.machine }, host.thread);
+  const log = (): string => JSON.stringify(host.pluginState().said).slice(-3_000);
+  return {
+    rig,
+    relay,
+    dir: host.dir,
+    id: () => host.thread,
+    begin: async () => {
+      await host.start(undefined, false);
+      await registers();
+    },
+    resume: () => host.resume(false),
+    prompt: (words) => host.prompt(withATool(words)),
+    kill: () => host.kill(),
+    stopInOrder: () => stopsInOrder(host),
+    heldTurn: async () => {
+      const busy = marker("holds-the-turn");
+      model.hold(busy);
+      const release = (): void => model.release(busy);
+      try {
+        await host.type(busy);
+        await until("the agent to be in a turn", () => (requests(busy) > 0 ? true : undefined), 120_000, log);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return release;
+    },
+    clear: async (goesOn) => {
+      // Codex takes no /new in a running turn, so the person ends the turn first. The plugin stands still for that time, or it would hand the message to the old conversation.
+      const standing = host.pluginProcesses().map(({ pid }) => pid);
+      const goOn = async (): Promise<void> => {
+        for (const pid of standing) if (inspect(pid)?.state === "T") signal(pid, "SIGCONT");
+      };
+      const clearedAt = Date.now();
+      let session: string;
+      try {
+        for (const pid of standing) await freeze(pid);
+        await host.interrupt();
+        goesOn();
+        await host.emptyComposer();
+        session = await host.newSession(false, goOn);
+      } finally {
+        await goOn();
+      }
+      const answeredAfterMs = Date.now() - clearedAt;
+      return { session, clearedAt, registeredAt: await registers(), answeredAfterMs };
+    },
+    rows: async (session) => shownRows(host.allRollouts().filter(({ thread }) => thread === session), "").map(({ text }) => text),
+    records: async (session) => (session === host.thread ? host.records() : []),
+    requests,
+    log,
+    capture: (label) => host.capture(label),
+  };
+}
+
+export const codexGapsOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => gapsOnNative(codexNative(scenarios, dir), () => codexNative(scenarios, join(dir, "another-new-session")));
+export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string): Promise<void> => endsUnreadOnNative(codexNative(scenarios, dir));
+export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));
