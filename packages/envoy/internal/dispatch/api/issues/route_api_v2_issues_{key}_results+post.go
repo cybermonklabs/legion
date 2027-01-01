@@ -28,6 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
 			"If the pin matches but the block index still holds different words after one retry, the request " +
 			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
+			"A check named without a version gets the same answer while the index does not hold its words in the newest " +
+			"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+			"a check named by its block id alone gets that answer too: name it with its document. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + ", request_id, where named, step/<Legion step record id> " +
 			"or delivery/<delivery id> with an id of 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and - " +
@@ -69,7 +72,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Refusals:    checkResultRefusals(core.OwnerBusyRefusal, core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 		RefusalForm: core.RefusalProblem,
 	}
 })

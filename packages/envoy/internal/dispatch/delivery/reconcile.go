@@ -195,6 +195,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
+	ctx = store.WithBackgroundPass(ctx)
 	if !r.HasApp() {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return
@@ -213,7 +214,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	coverageCtx, cancelCoverage := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), time.Minute)
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	r.pruneChangeLog(ctx)
@@ -300,6 +301,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
+	recordRead("move attributions to earlier deploys", r.reconcileDeployAttributionRepair(ctx))
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
 	} else if written > 0 {

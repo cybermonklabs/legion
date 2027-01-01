@@ -45,7 +45,6 @@ func ServersOf(stream string) (ServerSet, error) {
 		"KV_" + PresenceBucket,
 		"KV_" + PrivacyAnswerBucket,
 		"KV_" + PrivateProjectsBucket,
-		"KV_" + WaitingItemsBucket,
 		"KV_" + WebhookHandledBucket,
 		"KV_" + WebhookRedeliveryBucket,
 		"KV_" + legiontasks.Bucket,

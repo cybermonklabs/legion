@@ -50,6 +50,7 @@ type Session struct {
 	PodUID           string
 	resumesBySession bool
 	ReadsWorkspace   bool
+	TaskWorktrees    bool
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
@@ -77,7 +78,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -162,8 +164,6 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
-		case shimwire.LauncherSavedReport:
-			go s.savedReport(serving, value)
 		default:
 			return
 		}
@@ -302,25 +302,29 @@ func (s *Session) Ready() bool {
 	}
 }
 
+// Await returns the pod's current launcher once it has told its state, and waits for one until ctx ends.
 func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string) (*Session, error) {
 	for {
-		d.mu.Lock()
-		session := d.sessions[token]
-		d.mu.Unlock()
-		if session != nil && session.PodUID == podUID {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		session := d.forPod(token, podUID)
+		var told <-chan struct{}
+		if session != nil {
 			select {
 			case <-session.ready:
-				session.mu.Lock()
-				closed := session.closed
-				session.mu.Unlock()
-				if !closed {
+				if session.Ready() {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 					return session, nil
 				}
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			default:
+				told = session.ready
 			}
 		}
 		select {
+		case <-told:
 		case <-time.After(25 * time.Millisecond):
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -328,9 +332,14 @@ func (d *Launchers) Await(ctx context.Context, token claim.Token, podUID string)
 	}
 }
 
-func (d *Launchers) request(ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
-	session, err := d.Await(ctx, token, podUID)
-	if err != nil {
+func (d *Launchers) request(awaiting, ctx context.Context, token claim.Token, podUID string, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
+	session, err := d.Await(awaiting, token, podUID)
+	if err != nil && ctx.Err() == nil {
+		if current := d.forPod(token, podUID); current != nil && current.Ready() {
+			session = current
+		}
+	}
+	if session == nil {
 		return nil, nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
 	}
 	return d.RequestSession(ctx, session, frame, id)
@@ -342,6 +351,10 @@ func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame 
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
 		return nil, nil, errors.New("launcher connection closed")
+	}
+	if err := ctx.Err(); err != nil {
+		session.mu.Unlock()
+		return nil, nil, err
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
@@ -411,10 +424,12 @@ func (d *Launchers) Current(session *Session) bool {
 }
 
 type StartRefusal struct {
-	token      claim.Token
-	generation uint64
-	reason     string
-	session    shimwire.SessionRefusal
+	token               claim.Token
+	generation          uint64
+	reason              string
+	session             shimwire.SessionRefusal
+	waitsFor            string
+	CheckoutUnavailable bool
 }
 
 func (e StartRefusal) Error() string {
@@ -427,6 +442,9 @@ func (e StartRefusal) Unwrap() error {
 		return runtime.ErrSessionFileMissing
 	case shimwire.SessionStoreUnreachable:
 		return runtime.ErrSessionStore
+	}
+	if e.waitsFor != "" {
+		return runtime.ErrReportsWait
 	}
 	return nil
 }
@@ -444,7 +462,8 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		return fmt.Errorf("launcher %s start: got %T", token, answer)
 	}
 	if !result.OK {
-		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session}
+		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
+			waitsFor: result.WaitsFor, CheckoutUnavailable: result.CheckoutUnavailable}
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)
@@ -456,7 +475,14 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 func SliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *Launchers) Stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
-	answer, session, err := d.request(ctx, token, podUID, command, command.ID)
+	return d.StopAwaiting(ctx, ctx, token, podUID, command)
+}
+
+// StopAwaiting is Stop whose wait for the pod's launcher to connect ends at awaiting,
+// while the stop it sends to a connected launcher and the wait for its answer end at ctx.
+// When awaiting ends while ctx is live, it still sends the stop through the pod's current launcher if that launcher has told its state.
+func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
+	answer, session, err := d.request(awaiting, ctx, token, podUID, command, command.ID)
 	if err != nil {
 		return err
 	}

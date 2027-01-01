@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+PROJECT_KEY_PATTERN='[A-Z][A-Z0-9]{1,9}'
+ISSUE_KEY_PATTERN="$PROJECT_KEY_PATTERN-[1-9][0-9]*"
+
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
   if [ -n "${LOADTEST_DIE_FILE:-}" ]; then
@@ -8,7 +11,7 @@ die() {
   exit 1
 }
 
-note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
+note() { printf '%s: %s\n' "${0##*/}" "$*" >&2 || :; }
 
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"

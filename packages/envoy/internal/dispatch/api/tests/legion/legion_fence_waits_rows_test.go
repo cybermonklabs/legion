@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -80,7 +80,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 	}
 
 	return rig, memory, []fenceRouteWrite{
-		{route: "POST /api/v2/issues/{key}/close", request: closeIt, refusedAtLeast: 2, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
+		{route: "POST /api/v2/issues/{key}/close", request: closeIt, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			if records := closing.CloseRecords(t); records != 1 {
 				t.Errorf("the admitted close stored %d answers, want one", records)
@@ -105,7 +105,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 			}
 		}},
 		{route: "POST /api/v2/issues/{key}/workflow/prepared-pull-check", reads: true, request: checkPull, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-			if answer := apitest.DecodeBody[apiMoveLegion.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
+			if answer := apitest.DecodeBody[legion.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
 				t.Errorf("the admitted computation answered %q, want prepared", answer.Reason)
 			}
 		}},

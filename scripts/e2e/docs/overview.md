@@ -67,8 +67,8 @@ A kind proof's test driver containers on the kind network get `--cpus 2 --memory
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 PostgreSQL and NATS containers that the kind proof scripts start with `docker run` use the service limits above.
 Kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
-The exceptions to the 2g rule are the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `role-profile-kind.sh`.
-The first two driver containers get `--cpus 4 --memory 12g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
+The exceptions to the 2g rule are the driver containers of `first-message-pod-kind.sh`, `issue-create-production-kind.sh`, `project-release-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `role-profile-kind.sh`.
+The first three driver containers get `--cpus 4 --memory 12g`: each runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it.
 A cold build of that driver, `go -C packages/daemon test -c -tags e2e ./internal/daemon` with the default compiler flags, peaks at about 8.2 GiB of anonymous memory, so the limit is 12g.
 The other driver containers build nothing: they run binaries their scripts build on the host before the containers start.
 `claude-plugin-layout-kind.sh`'s driver container gets `--cpus 4 --memory 6g`: its driver boots the daemon twice and runs NATS and the listener beside it.

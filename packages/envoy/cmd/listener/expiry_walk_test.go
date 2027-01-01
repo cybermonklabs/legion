@@ -107,7 +107,7 @@ func expiryRelayOn(t *testing.T, url string, options ...bus.ConnectOption) *rela
 // it relays and reconciles none of the rig's sessions.
 func activeElsewhere(standby *sessionRelays) *sessionRelays {
 	elsewhere := &sessionRelays{machineID: "expiry-elsewhere", sessions: standby.sessions, logger: standby.logger}
-	elsewhere.setOwned(true)
+	elsewhere.setOwned(endlessTerm())
 	return elsewhere
 }
 
@@ -368,7 +368,7 @@ func (r *expiryRig) leave(t *testing.T) {
 func (r *expiryRig) attach(t *testing.T, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
 	standIn := startSessionStandIn(t, r.url, r.sessionID, answer)
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 	return standIn
 }
 
@@ -379,7 +379,7 @@ func (r *expiryRig) runSessions(t *testing.T, sessionIDs ...string) []*sessionSt
 	for i, sessionID := range sessionIDs {
 		standIns[i] = startSessionStandIn(t, r.url, sessionID, answerReceived)
 	}
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 	return standIns
 }
 
@@ -1551,11 +1551,14 @@ func (s *expiryStopCase) asking(t *testing.T) *causePause {
 
 func (s *expiryStopCase) endRelay(t *testing.T) {
 	t.Helper()
+	s.rig.relays.framesMu.Lock()
+	relay := s.run.relay
+	s.rig.relays.framesMu.Unlock()
 	s.handover.release()
 	awaitEnded(t, s.run)
 	s.rig.relays.framesMu.Lock()
-	_, retained := s.rig.relays.records[s.run.relay]
-	ended, done := s.run.relay.ended, len(s.run.relay.done)
+	_, retained := s.rig.relays.records[relay]
+	ended, done := relay.ended, len(relay.done)
 	s.rig.relays.framesMu.Unlock()
 	if !ended || retained || done != 0 {
 		t.Fatalf("the returned relay is ended %t, retained %t, with %d answered streams, want its record and answers removed", ended, retained, done)
@@ -2475,7 +2478,7 @@ func TestALossIsToldOnlyWhereTheSessionMayReadTheMessage(t *testing.T) {
 			t.Parallel()
 			clock := &edgeClock{}
 			access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
-			access.relays.setOwned(false)
+			access.relays.clearOwned(nil)
 			rig := expiryRigOn(t, access.relayRig)
 			token := access.namedToken(privIntruder, "INFRA")
 			rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -2522,7 +2525,7 @@ func TestALostGitHubMessageIsToldOnlyWhereTheProjectHoldsItsRepository(t *testin
 			url := expiryURL(t)
 			relay := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
 			edge := newEdgeRigServingOn(t, edgeTestProjects(t), relay, func(relays *sessionRelays) { relays.clock = newAheadClock() })
-			edge.relays.setOwned(false)
+			edge.relays.clearOwned(nil)
 			rig := expiryRigOn(t, edge.relayRig)
 			token := edge.personToken(expirySession, "PRIV")
 			rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {

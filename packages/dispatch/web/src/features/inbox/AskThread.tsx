@@ -60,7 +60,8 @@ import { RepliesHead } from "../threads/RepliesHead";
 import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
@@ -161,9 +162,7 @@ const AskReply = memo(function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       {failures}
-      <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
-      >
+      <p className={`mt-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         {}
         <span>
           <AgentName actor={comment.author} inline />
@@ -220,13 +219,13 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
-const REPLY_WORDS = {
+export const REPLY_WORDS = {
   failed: "Could not post your reply.",
   made: "posted",
   what: "your reply",
 } as const;
 
-function replySubject(askId: string): string {
+export function replySubject(askId: string): string {
   return `reply:${askId}`;
 }
 
@@ -253,7 +252,7 @@ export function UnsentBox({
   }
   return (
     <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
+      className={`rounded-lg border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >
       <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
@@ -345,11 +344,11 @@ export function AskReplyComposer({
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment, _write, retriedHere) => {
+    onKeptSuccess: (comment, _write, { pressedHere }) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
-      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
+      if (pressedHere && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
@@ -420,6 +419,8 @@ export function AskReplyComposer({
       })
     );
   };
+
+  const retryKept = submit.kept?.retry;
 
   return (
     <form
@@ -510,18 +511,19 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={() => {
-              const kept = submit.kept;
-              if (kept !== undefined) press("reply", kept.retry);
-            }}
+            onRetry={retryKept && (() => press("reply", retryKept))}
           />
         )
       ) : (
         <QueryError
           message={replyRefusal(submit)}
-          onRetry={() => {
-            if (!replyHeld()) press("reply", submit.retry);
-          }}
+          onRetry={
+            retryCanHelp(submit.error)
+              ? () => {
+                  if (!replyHeld()) press("reply", submit.retry);
+                }
+              : undefined
+          }
           retrying={sending}
         />
       )}
@@ -529,7 +531,8 @@ export function AskReplyComposer({
   );
 }
 
-export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
+export const AFTER_RULED_THREAD =
+  "before:hidden before:border-t before:border-line before:pb-4 [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:before:block";
 
 export interface AskThreadProps {
   ask: Ask;
