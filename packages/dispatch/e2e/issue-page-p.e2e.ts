@@ -483,6 +483,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
       await patchIssue(seeded.key, { labels: TWENTY_LABELS.slice(0, drawnAtDesktop) });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
+      for (const name of ["Approve", "Request changes"]) {
+        await expect(
+          issueHeader(page).getByRole("button", { exact: true, name }),
+          `${name} is not drawn beside the labels before their room is read`
+        ).toBeVisible();
+      }
       await expect(headerLabels(page)).toHaveCount(drawnAtDesktop);
       await expect(labelsLeft(page)).toHaveCount(0);
       const lastThatFits = await labelFillingTheRoom(page, 4);
