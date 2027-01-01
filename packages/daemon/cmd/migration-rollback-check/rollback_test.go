@@ -2010,13 +2010,13 @@ var taskwayRecord = acceptedMigration{
 // the first published release to ship it, has it (blob 70cf357e): the file whose audit taskwayRecord
 // holds. Since it is a copy, an edit of the embedded migration, such as a comment, does not change the
 // fixture. Do not edit the copy, not even its comments or the link on its line 10 to a page that #19038
-// deleted. An edit of the copy, of the SHA-256 that taskwayRecord holds, of taskwayBlobSHA256 or of
-// taskwayBlobID fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design,
-// which says which literals to restore or set (taskwayFixtureFixes). An edit of the copy alone or of the
-// record's SHA-256 alone also fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path
-// and TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord. An edit of the copy also fails
+// deleted. An edit of the copy or of the SHA-256 that taskwayRecord holds fails
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design, which says which
+// literal to restore or set (taskwayFixtureFixes). An edit of the copy alone or of the record's SHA-256
+// alone also fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path and
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord. An edit of the copy also fails
 // TestTheTaskwayFixtureCheckSaysWhichLiteralToSet, which holds the copy's SHA-256 and blob ID in
-// constants of its own, whatever the other three literals hold.
+// constants of its own, whatever taskwayRecord holds.
 const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
@@ -2062,34 +2062,23 @@ create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_
   for each statement execute function legion_tree_fence();
 `
 
-// taskwayBlobSHA256 and taskwayBlobID name blob 70cf357e, which taskwaySQL copies: its SHA-256 and its
-// git blob ID. taskwayRecord holds the SHA-256 in a literal of its own. taskwayFixtureFixes takes the
-// copy to be the blob by its blob ID, against a constant of its own, and then names each of these three
-// literals that differs from the copy.
-const (
-	taskwayBlobSHA256 = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990"
-	taskwayBlobID     = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
-)
-
 // gitBlobID is the ID that git gives a blob that holds text.
 func gitBlobID(text string) string {
 	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(text), text)))
 	return hex.EncodeToString(sum[:])
 }
 
-// taskwayFixtureFixes says which literals to restore or set when sql (taskwaySQL), recordSHA256
-// (taskwayRecord's) and the two names of blob 70cf357e, blobSHA256 and blobID, do not all agree with
-// blob 70cf357e, and returns "" when they do. It takes the copy to be the blob only when the copy's
-// blob ID is the blob's, which it holds in its own constant blob. A copy that is not the blob is to be
-// restored from it, and the advice names nothing else: the two SHA-256 literals can be checked only
-// against the restored copy, and the function checks blobID, too, only once the copy is the blob, on
-// the next run. When the copy is the blob, each of the other three that differs from it is to be set
-// to the copy's value. So, while blob holds the ID of blob 70cf357e, for an edit of any one of the four
-// literals, or of any several of them, the advice is right, and no advice leads to accepting an edited
-// copy.
-func taskwayFixtureFixes(sql, recordSHA256, blobSHA256, blobID string) string {
-	// blob is the ID of blob 70cf357e, the released copy that the fixture pins. It is not taken from
-	// blobID, so that a copy edited together with all three other literals is still not the blob. The
+// taskwayFixtureFixes says which literal to restore or set when sql (taskwaySQL) or recordSHA256
+// (taskwayRecord's) does not agree with blob 70cf357e, and returns "" when both do. It takes the copy
+// to be the blob only when the copy's blob ID is the blob's, which it holds in its own constant blob.
+// A copy that is not the blob is to be restored from it, and the advice names nothing else: the
+// function holds no SHA-256 of its own, so it checks the record against the copy only once the copy
+// is the blob, on the next run. When the copy is the blob and the record differs from it, the record
+// is to be set to the copy's SHA-256. So, while blob holds the ID of blob 70cf357e, for an edit of the
+// copy, of the record or of both, the advice is right, and no advice leads to accepting an edited copy.
+func taskwayFixtureFixes(sql, recordSHA256 string) string {
+	// blob is the ID of blob 70cf357e, the released copy that the fixture pins. No other literal of
+	// the fixture holds it, so a copy edited together with the record is still not the blob. The
 	// advice is right only while blob holds that ID. Set to another blob's ID, such as main's e16648e2,
 	// the advice restores that blob; with another last character, "git show 70cf357e" changes nothing
 	// and the advice loops; with other first eight characters, git show finds no object. The package
@@ -2098,24 +2087,16 @@ func taskwayFixtureFixes(sql, recordSHA256, blobSHA256, blobID string) string {
 	const blob = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
 	name := blob[:8]
 	sum, id := fileSum(sql), gitBlobID(sql)
-	var fixes []string
-	if id != blob {
-		fixes = append(fixes, "taskwaySQL is not blob "+name+": restore it from the blob (git show "+name+"), then run the test again to check the other literals")
-	} else {
-		if id != blobID {
-			fixes = append(fixes, "taskwayBlobID is wrong: set it to "+id+", the blob ID of taskwaySQL, which is blob "+name)
-		}
-		if sum != blobSHA256 {
-			fixes = append(fixes, "taskwayBlobSHA256 is wrong: set it to "+sum+", the SHA-256 of blob "+name+", which taskwaySQL is by its blob ID")
-		}
-		if recordSHA256 != sum {
-			fixes = append(fixes, "taskwayRecord's fileSHA256 is wrong: set it to "+sum+", the SHA-256 of blob "+name)
-		}
-	}
-	if len(fixes) == 0 {
+	var fix string
+	switch {
+	case id != blob:
+		fix = "taskwaySQL is not blob " + name + ": restore it from the blob (git show " + name + "), then run the test again to check the other literals"
+	case recordSHA256 != sum:
+		fix = "taskwayRecord's fileSHA256 is wrong: set it to " + sum + ", the SHA-256 of blob " + name
+	default:
 		return ""
 	}
-	return fmt.Sprintf("taskwaySQL has SHA-256 %s and blob ID %s, taskwayRecord holds %s, taskwayBlobSHA256 is %s and taskwayBlobID is %s. %s", sum, id, recordSHA256, blobSHA256, blobID, strings.Join(fixes, ". "))
+	return fmt.Sprintf("taskwaySQL has SHA-256 %s and blob ID %s, taskwayRecord holds %s. %s", sum, id, recordSHA256, fix)
 }
 
 // taskwayMigrations is what the fixture's tests read in place of migrations.All: taskwaySQL under
@@ -2294,8 +2275,8 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
 // hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
 // and that record with another version, path or SHA-256, which the comparison must each refuse. The
-// subtest of the unchanged record first checks that taskwaySQL, taskwayRecord and the two names of blob
-// 70cf357e agree, and when they do not, says which literal to restore or set.
+// subtest of the unchanged record first checks that taskwaySQL and taskwayRecord agree with blob
+// 70cf357e, and when they do not, says which literal to restore or set.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2308,7 +2289,7 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		}
 	}
 	t.Run("the taskway record", func(t *testing.T) {
-		if fixes := taskwayFixtureFixes(taskwaySQL, taskwayRecord.fileSHA256, taskwayBlobSHA256, taskwayBlobID); fixes != "" {
+		if fixes := taskwayFixtureFixes(taskwaySQL, taskwayRecord.fileSHA256); fixes != "" {
 			t.Fatal(fixes)
 		}
 		if problems := recordMismatches(taskwayCopy, taskwayMigrations, taskwayRecord); len(problems) > 0 {
@@ -2336,14 +2317,14 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 }
 
 // TestTheTaskwayFixtureCheckSaysWhichLiteralToSet runs taskwayFixtureFixes on taskwaySQL, and on a copy
-// with the edit #19038 made to the migration's line 10, with none, one or several of the other three
-// literals changed, and wants each message in full. Those three inputs, and each SHA-256 and blob ID
-// the messages hold, are this test's own constants, not taskwayRecord's fileSHA256, taskwayBlobSHA256
-// or taskwayBlobID. That is on purpose: the constants check the copy a second time, so an edit of
-// taskwaySQL fails this test (its count of the link, or its case "all four agree") whatever the
-// fixture's other literals hold. With blob in place, a test that took them from the fixture would still
-// fail on an edit of the copy. What these constants add is that their check does not depend on blob,
-// the constant in taskwayFixtureFixes: an edit of blob, alone or with the copy, also fails this test.
+// with the edit #19038 made to the migration's line 10, each with the record's SHA-256 unchanged or
+// changed, and wants each message in full. The record's SHA-256 it passes, and each SHA-256 and blob
+// ID the messages hold, are this test's own constants, not taskwayRecord's fileSHA256. That is on
+// purpose: the constants check the copy a second time, so an edit of taskwaySQL fails this test (its
+// count of the link, or its case "nothing changed") whatever taskwayRecord holds. With blob in place,
+// a test that took them from the fixture would still fail on an edit of the copy. What these constants
+// add is that their check does not depend on blob, the constant in taskwayFixtureFixes: an edit of
+// blob, alone or with the copy, also fails this test.
 func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2351,11 +2332,7 @@ func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 		blobID    = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
 		editedSum = "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a"
 		editedID  = "e16648e2104d68fb9bb0d07888b976a74d169433"
-		otherSum  = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf991"
-		otherID   = "70cf357ee072c7dbb2b2b397c6e151bcb33a0808"
 		restore   = "taskwaySQL is not blob 70cf357e: restore it from the blob (git show 70cf357e), then run the test again to check the other literals"
-		setID     = "taskwayBlobID is wrong: set it to " + blobID + ", the blob ID of taskwaySQL, which is blob 70cf357e"
-		setSum    = "taskwayBlobSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e, which taskwaySQL is by its blob ID"
 		setRecord = "taskwayRecord's fileSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e"
 	)
 	link := " (docs/kubernetes/the-ways-back-a-rollback-runs.md)"
@@ -2363,29 +2340,20 @@ func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 		t.Fatalf("taskwaySQL holds the link of line 10 %d times, want 1", n)
 	}
 	edited := strings.Replace(taskwaySQL, link, "", 1)
-	head := func(sum, id, record, bs, bi string) string {
-		return "taskwaySQL has SHA-256 " + sum + " and blob ID " + id + ", taskwayRecord holds " + record + ", taskwayBlobSHA256 is " + bs + " and taskwayBlobID is " + bi + ". "
+	head := func(sum, id, record string) string {
+		return "taskwaySQL has SHA-256 " + sum + " and blob ID " + id + ", taskwayRecord holds " + record + ". "
 	}
 	for _, tc := range []struct {
-		name, sql, record, blobSHA256, blobID, want string
+		name, sql, record, want string
 	}{
-		{"all four agree", taskwaySQL, blobSum, blobSum, blobID, ""},
-		{"the copy changed", edited, blobSum, blobSum, blobID, head(editedSum, editedID, blobSum, blobSum, blobID) + restore},
-		{"the record changed", taskwaySQL, editedSum, blobSum, blobID, head(blobSum, blobID, editedSum, blobSum, blobID) + setRecord},
-		{"the copy and the record changed to agree", edited, editedSum, blobSum, blobID, head(editedSum, editedID, editedSum, blobSum, blobID) + restore},
-		{"taskwayBlobSHA256 changed alone", taskwaySQL, blobSum, otherSum, blobID, head(blobSum, blobID, blobSum, otherSum, blobID) + setSum},
-		{"taskwayBlobID changed alone", taskwaySQL, blobSum, blobSum, otherID, head(blobSum, blobID, blobSum, blobSum, otherID) + setID},
-		{"both names changed", taskwaySQL, blobSum, otherSum, otherID, head(blobSum, blobID, blobSum, otherSum, otherID) + setID + ". " + setSum},
-		{"the copy and taskwayBlobSHA256 changed to agree", edited, blobSum, editedSum, blobID, head(editedSum, editedID, blobSum, editedSum, blobID) + restore},
-		{"the copy and taskwayBlobID changed to agree", edited, blobSum, blobSum, editedID, head(editedSum, editedID, blobSum, blobSum, editedID) + restore},
-		{"the copy and the record and taskwayBlobSHA256 changed to agree", edited, editedSum, editedSum, blobID, head(editedSum, editedID, editedSum, editedSum, blobID) + restore},
-		{"the copy and the other three changed to agree", edited, editedSum, editedSum, editedID, head(editedSum, editedID, editedSum, editedSum, editedID) + restore},
-		{"the record and taskwayBlobID changed", taskwaySQL, otherSum, blobSum, otherID, head(blobSum, blobID, otherSum, blobSum, otherID) + setID + ". " + setRecord},
-		{"the record and taskwayBlobSHA256 changed", taskwaySQL, otherSum, otherSum, blobID, head(blobSum, blobID, otherSum, otherSum, blobID) + setSum + ". " + setRecord},
+		{"nothing changed", taskwaySQL, blobSum, ""},
+		{"the copy changed", edited, blobSum, head(editedSum, editedID, blobSum) + restore},
+		{"the record changed", taskwaySQL, editedSum, head(blobSum, blobID, editedSum) + setRecord},
+		{"the copy and the record changed to agree", edited, editedSum, head(editedSum, editedID, editedSum) + restore},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := taskwayFixtureFixes(tc.sql, tc.record, tc.blobSHA256, tc.blobID); got != tc.want {
+			if got := taskwayFixtureFixes(tc.sql, tc.record); got != tc.want {
 				t.Errorf("taskwayFixtureFixes =\n%s\nwant\n%s", got, tc.want)
 			}
 		})
