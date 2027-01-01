@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -68,18 +69,18 @@ func TestLoad(t *testing.T) {
 	for _, tc := range []struct {
 		name, key, source string
 		readable          Readable
-		readSet           ReadSet
+		readSet           issues.RankReadSet
 	}{
 		{"two unfinished links, stops at done", "CORE-1", "CORE-3", public,
-			ReadSet{map[string]int64{"CORE-1": 11, "CORE-2": 12, "CORE-3": 13}, map[string]int64{"CORE": 50}}},
+			issues.RankReadSet{Issues: map[string]int64{"CORE-1": 11, "CORE-2": 12, "CORE-3": 13}, Projects: map[string]int64{"CORE": 50}}},
 		{"public dependent of another project", "CORE-6", "PUB-1", public,
-			ReadSet{map[string]int64{"CORE-6": 16, "PUB-1": 31}, map[string]int64{"CORE": 50, "PUB": 60}}},
+			issues.RankReadSet{Issues: map[string]int64{"CORE-6": 16, "PUB-1": 31}, Projects: map[string]int64{"CORE": 50, "PUB": 60}}},
 		{"a private dependent the caller cannot read lends no rank", "CORE-7", "CORE-7", public,
-			ReadSet{map[string]int64{"CORE-7": 17}, map[string]int64{"CORE": 50}}},
+			issues.RankReadSet{Issues: map[string]int64{"CORE-7": 17}, Projects: map[string]int64{"CORE": 50}}},
 		{"a public dependent the caller cannot read lends no rank", "CORE-6", "CORE-6", Readable{projects: []string{"CORE"}},
-			ReadSet{map[string]int64{"CORE-6": 16}, map[string]int64{"CORE": 50}}},
+			issues.RankReadSet{Issues: map[string]int64{"CORE-6": 16}, Projects: map[string]int64{"CORE": 50}}},
 		{"a private dependent the caller reads lends its rank", "CORE-7", "PRIV-1", every,
-			ReadSet{map[string]int64{"CORE-7": 17, "PRIV-1": 41}, map[string]int64{"CORE": 50, "PRIV": 70}}},
+			issues.RankReadSet{Issues: map[string]int64{"CORE-7": 17, "PRIV-1": 41}, Projects: map[string]int64{"CORE": 50, "PRIV": 70}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			starting := []string{tc.key}
@@ -95,7 +96,7 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("%s ranks %+v, want only a rank of PRIV marked private", tc.key, got)
 			}
 			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
-			if !reflect.DeepEqual(answer.Bands, []BandEntries{{All, []string{}, starting}}) {
+			if !reflect.DeepEqual(answer.Bands, []issues.RankBand{{Band: All, Returned: []string{}, Starting: starting}}) {
 				t.Fatalf("got bands %v, want the one band all", answer.Bands)
 			}
 			if !maps.Equal(answer.ReadSet.Issues, tc.readSet.Issues) || !maps.Equal(answer.ReadSet.Projects, tc.readSet.Projects) {
@@ -124,9 +125,9 @@ func TestLoad(t *testing.T) {
 			t.Fatalf("Load: unread = %+v, error = %v", loaded.Unread, err)
 		}
 		answer := BuildAnswer("CORE", nil, starting, holding, []string{"CORE-6"}, loaded)
-		want := []BandEntries{{All, []string{}, []string{"CORE-6", "CORE-7"}}}
+		want := []issues.RankBand{{Band: All, Returned: []string{}, Starting: []string{"CORE-6", "CORE-7"}}}
 		if !reflect.DeepEqual(answer.Bands, want) || answer.First != "CORE-6" ||
-			!reflect.DeepEqual(answer.Holders, []Holder{{Issue: "CORE-7", BelowFirst: true}}) {
+			!reflect.DeepEqual(answer.Holders, []issues.RankHolder{{Issue: "CORE-7", BelowFirst: true}}) {
 			t.Fatalf("answer %+v, want bands %+v and the P0 holder below CORE-6", answer, want)
 		}
 	})
@@ -539,7 +540,7 @@ func TestADecisionKeysRevisionsByIssueAndProject(t *testing.T) {
 		  ('INF-1', 'INF', 1, 'subject', '{"kind":"user","id":"alice"}', 'a', 2),
 		  ('OTH-1', 'OTH', 1, 'dependent', '{"kind":"user","id":"alice"}', 'a', 0);
 		insert into issue_links (issue_key, kind, target_key) values ('OTH-1', 'blocked_by', 'INF-1')`)
-	read := func() ReadSet {
+	read := func() issues.RankReadSet {
 		t.Helper()
 		loaded, err := Load(t.Context(), snapshot(t, db), "INF", nil, []string{"INF-1"}, nil, Readable{projects: []string{"INF", "OTH"}})
 		if err != nil || loaded.Unread != nil {
