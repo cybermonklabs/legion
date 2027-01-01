@@ -637,7 +637,18 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 	if n.Name != caseLowerUnchecked {
 		lowerPost = post(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
 	}
-	lowerUnmet, topUnmet := requiredUnmet(n.RequiredReads, lower.Head, call.CalledAt, t), requiredUnmet(n.RequiredReads, topHead, call.CalledAt, t)
+	unmetAt := func(what, head string) string {
+		switch unmet, found := requiredUnmet(n.RequiredReads, head, call.CalledAt, t); {
+		case unmet == "":
+			return ""
+		case !found:
+			return fmt.Sprintf("no read of %s's head %s by its call at %s shows %s passed", what, head, calledAt, unmet)
+		default:
+			return fmt.Sprintf("the last read of %s's head %s by its call at %s does not show %s passed", what, head, calledAt, unmet)
+		}
+	}
+	lowerUnmet := unmetAt(fmt.Sprintf("the lower layer #%d", lower.Number), lower.Head)
+	topUnmet := unmetAt(fmt.Sprintf("the top layer #%d", top.Number), topHead)
 	switch {
 	case call.Number != top.Number || call.SHA != top.Head:
 		return fmt.Sprintf("the call named #%d at %s, not the top layer #%d at its tested head %s", call.Number, call.SHA, top.Number, top.Head)
@@ -658,9 +669,9 @@ func negativeSetup(n *negativeCase, bot string, t githubStackTarget) string {
 	case topPost != "":
 		return topPost
 	case lowerUnmet != "":
-		return fmt.Sprintf("no read of the lower layer #%d's head %s by its call at %s shows %s passed", lower.Number, lower.Head, calledAt, lowerUnmet)
+		return lowerUnmet
 	case topUnmet != "":
-		return fmt.Sprintf("no read of the top layer #%d's head %s by its call at %s shows %s passed", top.Number, topHead, calledAt, topUnmet)
+		return topUnmet
 	case call.MergeMethod != negativeMethod(n.Name):
 		return fmt.Sprintf("the call asked merge_method %q", call.MergeMethod)
 	}

@@ -1352,11 +1352,12 @@ retains the collected evidence, including an unsuccessful check.
   `--window-app-id`, with no other required check, no `workflows` rule and no classic protection
   that requires a status check. Other rules refuse the run before its first write, and so does a
   CODEOWNERS GitHub applies that gives any of its files a code owner, or cannot be read: an App's
-  approval cannot be a code owner's. The run posts only `merge-bot`. Before each merge call it
-  reads each head the call needs until `ci` and `merge-window` have passed there from their Apps,
-  for up to 10 minutes, and records that read; a negative case without it is UNKNOWN, since GitHub
-  may have refused it for one of those checks. So the scratch repository needs a workflow that
-  posts `ci` and the window serving it. It also refuses
+  approval cannot be a code owner's. The run posts only `merge-bot`. Before it posts `merge-bot`
+  for a merge call, it reads the check runs of each head the call needs, in passes, until one pass
+  shows `ci` and `merge-window` passed at every head from their Apps, for up to 10 minutes, and
+  records each read. A negative case whose last read of each head before its call does not show
+  both passed is UNKNOWN, since GitHub may have refused it for one of those checks. So the scratch
+  repository needs a workflow that posts `ci` and the window serving it. It also refuses
   before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
   that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
   bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,

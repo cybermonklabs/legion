@@ -6,10 +6,11 @@ body: |-
   `--window-app-id`, and no other check. `merge-bot` from App 5341240 alone no longer passes. A
   missing check, a check from another App or from any App, any other required check, a `workflows`
   rule, and a classic branch protection that requires a status check refuse a live run before its
-  first write and give UNKNOWN on a record. The run posts only the configured check: before each
-  merge call it reads each head the call needs until `ci` and the window's check have passed there
-  from their Apps, for up to 10 minutes, and records the read in `required_reads`. A negative case
-  without such a read before its call is UNKNOWN.
+  first write and give UNKNOWN on a record. The run posts only the configured check: before it posts
+  for a merge call, it reads each head the call needs, in passes, until one pass shows `ci` and the
+  window's check passed at every head from their Apps (completed as success, neutral or skipped),
+  for up to 10 minutes, and records each read in `required_reads`. A negative case whose last read
+  of each head before its call does not show both passed is UNKNOWN.
 time: 2027-01-01T11:17:10Z
 custom:
   Issue: INFRA-7964

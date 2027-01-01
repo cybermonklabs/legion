@@ -36,6 +36,23 @@ The command then stops every read with exit 3 and names the refusal; run it agai
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
+`github-stack` writes: it opens, approves, posts on and merges pull requests in a scratch
+repository, and refuses the repository that `--production-repo` names.
+
+```sh
+go run ./cmd/merge-bot-check github-stack --repo OWNER/SCRATCH --profile cutover \
+  --production-repo OWNER/REPO --main-ref main \
+  --merge-bot-app-id "$MERGE_BOT_APP_ID" --merge-bot-check merge-bot \
+  --ci-app-id "$CI_APP_ID" --window-app-id "$WINDOW_APP_ID" --window-check merge-window \
+  --record stack.json
+```
+
+It takes the author's, the reviewer's and the bot's tokens from `GH_AUTHOR_TOKEN`,
+`GH_REVIEWER_TOKEN` and `GH_TOKEN`. The scratch repository's `main` must require `ci`, the bot's
+check and the window's check, each from its App. The run posts only the bot's check, so a
+workflow must post `ci` and the window must post its check there: before each merge call the run
+waits up to 10 minutes for both.
+
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 In that JSON, `workflow` is the filename under `.github/workflows/`, such as `ci.yaml`.
 The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `skippedJobs`, `setupSteps` and `singleSetupSteps` as arrays of display names.
