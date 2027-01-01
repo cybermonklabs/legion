@@ -1,0 +1,5 @@
+kind: Fixed
+body: "Words that mark one lens on an issue as triggered by another lens there now plan a link between the two lenses, not a new lens. The /api/v2 descriptions say that POST /api/v2/issues/{key}/lenses runs a new lens and that POST /api/v2/issues/{key}/nodes/{id}/pointers links parts that exist."
+time: 2027-01-01T16:13:13Z
+custom:
+  Issue: INFRA-1588
