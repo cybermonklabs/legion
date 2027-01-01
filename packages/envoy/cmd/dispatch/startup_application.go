@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func (startup *startupState) buildAppContext() bool {
+func (startup *startupState) buildAppContext() {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient := startup.appCfg, startup.natsClient
@@ -65,5 +65,4 @@ func (startup *startupState) buildAppContext() bool {
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
-	return true
 }

@@ -51,13 +51,11 @@ const FirstLockTimeout = 2 * time.Second
 // makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
 // each up to IndexBuildLockTimeout. A runner whose release must not wait out a long build leaves
 // that build to a session of its own that gives way to the release's migrations
-// (Locking.GiveWayTo). Nothing stops a build or drop of a boot at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
-// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
-// (indexBuildSettings). Where that is longer than what is left of the app container's startup
-// probe of 30 minutes (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first. pgx's
+// (Locking.GiveWayTo). A drop goes on up to its statement_timeout (buildStatementTimeout: the bound
+// the migration declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build
+// until it ends (indexBuildSettings). Where that is longer than what is left of the time the run
+// has, as the migrate Job's deadline gives it (migrateDeadlineSeconds in
+// packages/envoy/infra/gcp/dispatch.go), the deadline ends the run first. pgx's
 // error-close path sends a CancelRequest before closing the connection, which can end the
 // statement and leave the index INVALID; abrupt process termination cannot run that path, so the
 // backend may run the statement on until it detects the lost connection.

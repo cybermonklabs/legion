@@ -219,7 +219,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD", Required: "no",
 		Description: "Set to `1` to use a shorter keyword-fill hold in failover tests. The processes still take, renew, and lose the hold in PostgreSQL."},
 	{Name: "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", Required: "no",
-		Description: "Set to `1` to have `envoy-dispatch migrate` of a test read `search_items` as larger than the size up to which they build the search indexes, whatever the table's size, so they build none and the serving process builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment."},
+		Description: "Set to `1` to have a test's `envoy-dispatch migrate` read `search_items` as larger than the size up to which it builds the search indexes, whatever the table's size, so it builds none and the serving process builds them in the background once it serves, as on a deployment's large table. For an end-to-end test only, and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_INDEX_RETRY", Default: "`1m0s`", Required: "no",
 		Description: "How long a test process's background build of the search indexes waits before it tries again after a try another session's advisory lock held off or that failed, in place of the minute a deployment waits; a positive Go duration of at most `1m0s`, so a test shortens the retry and never lengthens it."},
 	{Name: "DISPATCH_TEST_LARGE_TABLE_BYTES", Default: fmt.Sprintf("`%d`", store.LargeTableBytes), Required: "no", Integer: positiveInteger,

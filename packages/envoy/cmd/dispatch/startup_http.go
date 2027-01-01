@@ -61,7 +61,7 @@ func (state *startupState) httpServer(handler http.Handler, observer *accesslog.
 }
 
 func (state *startupState) stopEarlyHTTP() {
-	if state.gate.served.Load() == nil {
+	if state.gate != nil && state.gate.served.Load() == nil {
 		drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
 		defer stop()
 		_ = state.server.Shutdown(drain)
