@@ -720,9 +720,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 				flushed <- flush{denial: denial}
 				return
 			}
-			if owner != nil {
-				owner.beforeDefiniteStatusForTest(nc)
-			}
 			flushed <- flush{connected: nc.IsConnected(), received: nc.Stats().InMsgs}
 		}()
 	})
