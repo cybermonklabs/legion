@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -311,7 +312,7 @@ func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
 func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: api.RegisterAuthSecondsForTest(registry)})
+	timed := core.NewAuthTimeForTest(core.AuthTimeFieldsForTest{Seconds: requestkit.RegisterAuthSecondsForTest(registry)})
 	signedIn := httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil)
 	signedIn.AddCookie(sessionCookie(t, apitest.DocumentSocketPerson))
 	before := testserver.AuthCounts(t, registry)
@@ -322,7 +323,7 @@ func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 }
 
 // Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
-// check resolves carries a nil one (whileCallerResolves), and the reads it shares with a
+// check resolves carries a nil one (WhileCallerResolves), and the reads it shares with a
 // request, signInLogin among them, open, name and close their span on whatever it carries.
 //
 // Control: start without its nil guard panics.
@@ -406,19 +407,19 @@ func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
 }
 
 // A request's one observation holds the access work it started, whole, however its handler
-// returned: timeAuth ends the request's context once the handler returns, waits for the spans still
+// returned: TimeAuth ends the request's context once the handler returns, waits for the spans still
 // open, and only then observes. The handler works for 4 s with no span open, then returns 2 s into
 // a read that ends a second after its context does, so the request is answered at 7 s with 3 s
 // spent. A span on work detached from the request (detachedFrom) stays open past the answer and is
 // in neither, and a span opened after the observation adds nothing.
 //
-// Controls: timeAuth observing before it waits (authTime.join) spends 2 s; detachedFrom keeping the
+// Controls: TimeAuth observing before it waits (authTime.join) spends 2 s; detachedFrom keeping the
 // request's timer never answers, since the wait is then for the detached span too.
 func TestARequestsObservationWaitsForItsAccessWorkAndNoDetachedWork(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	served := testserver.DirectServer(core.Deps{})
-	(*api.ServerAuthSecondsForTest(served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	testwait.Bubble(t, func(t testing.TB) {
 		var timed *core.AuthTimeForTest
 		var workers sync.WaitGroup

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -2003,15 +2004,15 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range []struct {
-			order   core.V2OrderForTest
+			order   apiissues.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
-			if board && core.V2OrderRankForTest2(o.order) {
+			if board && apiissues.V2OrderRankForTest2(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, o.query)
@@ -2021,14 +2022,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				return ordered
 			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
-			names := []string{row.name + core.V2OrderNameForTest(o.order)}
+			names := []string{row.name + apiissues.V2OrderNameForTest(o.order)}
 			if plainRoutes {
-				inventory = append(inventory, textRow{name: scope + "_routes" + core.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
-				if core.V2OrderRankForTest2(o.order) {
-					names = []string{scope + "_routed_keys" + core.V2OrderNameForTest(o.order), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: scope + "_routes" + apiissues.V2OrderNameForTest(o.order), target: target, refused: true, expected: row.expected})
+				if apiissues.V2OrderRankForTest2(o.order) {
+					names = []string{scope + "_routed_keys" + apiissues.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := core.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, ordered: true, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2188,16 +2189,16 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			continue
 		}
 		for _, o := range []struct {
-			order   core.V2OrderForTest
+			order   apiissues.V2OrderForTest
 			query   string
 			compare func(a, b apitest.StoredIssueMeta) int
 		}{
-			{core.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{core.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{core.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
+			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
 		} {
 			inventory = append(inventory, textRow{
-				name: row.name + core.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, continued: true, ordered: true, stored: row.stored, drops: row.drops,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2324,7 +2325,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.refused {
 						resp := cred.send(row.target)
 						if len(row.expected(cred)) == 0 {
-							if page := apitest.DecodeBody[core.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+							if page := apitest.DecodeBody[apiissues.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
 							}
 						} else if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
@@ -3075,7 +3076,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(core.ChangedAfterSinceWaitForTest)
+	due := fake.Now().Add(apiissues.ChangedAfterSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, target)
 	answeredEarly := func() {
 		select {
@@ -3978,7 +3979,7 @@ func TestOnlyAReadOfThePlainListReadsThePrioritySide(t *testing.T) {
 	counted := context.WithValue(ctx, apitest.CountedRead{}, true)
 	checks := map[string]bool{}
 	checked.trace.Take()
-	core.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
+	apiissues.ServerPrioritySideDropsForTest(checked.served.Server, counted, []int16{2}, false)
 	statements, _ := checked.trace.Take()
 	if len(statements) == 0 {
 		t.Fatal("prioritySideDrops sent no statement on a server that had not run it")
