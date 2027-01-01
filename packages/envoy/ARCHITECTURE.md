@@ -411,6 +411,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Where several marked texts hold the quote and the named block does not decide between them, the text does not show which one is the copy, so all keep the mark.
   Other marked text stands beside the place and keeps the mark, and where marked text holds the quote, the row then keeps its quote and its block.
   It also keeps its quote where the new one would be that of a text beside the place, which the next settlement would take for a copy.
+  Where the words of a comment are torn apart and only some of them stay in the block that the row names, those become its quote, and the row records beside its anchor each block that holds words of it, with those words (`torn_parts`).
+  Marked text that stands in a recorded block or reads as the recorded words is a part of the comment, and the parts that stand directly beside each other are its place, so the comment stands on all its words again once they are together, also where they changed meanwhile.
+  The row has to record it because the text does not show it: marked text beside a place can be another part of the comment or a changed copy.
+  The id tells them apart, since an edit keeps the id of a block and a pasted block gets a new one, and the words find a part that an upload or a list gave another block.
+  Where neither holds, the text stays out: it keeps its mark beside the place, and the accept of a suggestion is refused.
+  The record goes only in the write that brings the parts together in the quote, so a write that leaves the quote alone, or a deletion that an undo takes back, does not lose it.
+  No answer of the API and no event shows it, and a change of the record alone is told in no event.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
@@ -625,8 +632,37 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An issue's close or reopen, heard on the room bus or found by the stored-state reread, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
+  The process then closes the document's room and arms the settlement that the document owes again, so a close ends no settlement: the documents that a close only marks have nothing else that settles them soon.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+
+- A change that needs a settlement leaves a row in `doc_settlements_pending` in its own transaction.
+  A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.
+  One exception leaves nothing: an update that waited for another one and is stored after it.
+
+- In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
+  A close or an answer can arm hundreds of them at once, and each would hold a connection while it waits for the issue's lock.
+  One that waits in the line holds no connection and opens no document, and another write to the issue gets the lock between two settlements.
+  The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
+  A settlement learns its issue from one short read, and these reads run one at a time in the process too.
+  Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
+  Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
+  It leaves each other copy a row, in one statement, and the settlement of the copy writes the state.
+  The ask repair opens documents only where it withdraws or restores a question.
+  Where a closed issue only owes settlements, it arms them, because to open those documents itself it would hold the issue's lock until it has written into the last of them.
+  A document that cannot be read is indexed with no block, as one without text is, so the length of the latest version tells the two apart.
+  An index whose version was only cleared, as `rebuild-refs` clears every one, still holds the blocks of the latest version, so they read it as up to date.
+  Their query compares each document's blocks with the question ids as one hashed subquery (`in (select unnest(...)) is true`): PostgreSQL prepares the ids of an `= any(...)` again for each document, and without `is true` it can plan a join.
+  The query asks about each document by itself, with a `limit 1`, because PostgreSQL answers a plain `exists` over the list of block ids by reading the block index of every document in Dispatch, while the issue's lock is held.
+
+- A reopen reads the latest version only of the documents where it can move an approval.
+  Those are the documents approved at an earlier version, those that an open or restored approval request names, and those that its own transaction has versioned or reviewed.
+  One query finds them, because a reopen holds the lock of its issue tree, so a statement for each document would hold up every close and reopen in that tree.
+  The query finds the open requests by their issue: the index of requests by document would read its pending list again for each document of the issue.
 
 - Each document process judges its open sockets' pages against the live processes' block schemas again every live window (`docs.RunSchemaAdmission`), and closes a socket whose answer has changed in either direction, so that its page connects again and is judged anew.
   It leaves a socket that is read-only for another reason: its reconnect would get the same answer, and each later check would close it again.
@@ -901,7 +937,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Those callers take turns, and a settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
   The queue of that work holds at most 1,024 rooms and issues, or 24 more than the documents that the limit on their memory can keep open when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
-  A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
+  A settlement that finds its document retired or deleted closes the room when it ends without an error; after an error the room stays for the next attempt, or until the reread closes it.
   Neither a message nor a reread writes the document's editor.
 
 - State changes and document queries use only the room bus, so room coordination reads no membership from `pg_stat_activity` and holds no dedicated PostgreSQL sender connection.
@@ -1277,6 +1313,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  A seal closes a launch number that Dispatch never confirmed, and a sealed number counts as no launch: the launch after it is the first one, or the one right after the last confirmed launch, as if the number had not been used.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
   The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
   For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
@@ -2256,11 +2293,70 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `NextKeptMessage` steps from one kept message of any role to the next (`NextKeptOfAnyRole`), because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
   The session listener sends one such search at a time (`WithKeptSearchesInTurn`), and its drains take what the walks of the process's one loop find, whether or not its sweep runs, since a listener that stands by for the lease serves claims too; Dispatch must not take turns, because the handovers of one role in a batch share a limit of five seconds.
 
-- The listener's drain of a kept lane takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`, `cmd/listener/role_keep_sweep.go`).
-  A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
+- The listener's drain of a kept lane takes the next copy that the listener's last sweep walk found on the lane (`nextKeptCopyOn`, `cmd/listener/role_keep_walks.go`).
+  A walked copy of the lane that the server cannot read fails the pass, and the listener walks again from there, so the next pass knows whether the server cannot read that copy alone or a whole part of the stream (below).
   A walk's end that it cannot read costs only the walk: the drain searches, since every role's drain rests on that one message.
   Where the server cannot read the message that the walk start rests on, the sweep's pass walks from the stream's start, which has no copy before it to hide, to the newest message it was told of (`keptRoleSweep.begin`).
   A pass that finds the stream holds a message there that the server cannot read walks every kept copy too, at WARN, as does each pass after it until one completes: a pass that ended there would leave every role unswept until that message left.
+
+- A part of the notification stream that its leader cannot read, such as one storage block, holds up no kept message behind it.
+  The listener's walk notes the part, and the drain of a lane that may have a message there moves the lane's cursor past it, names it in the cursor as a gap (`bus.KeptGap`), with the claim of a message there whose hand-over or end was under way, and writes one ERROR line.
+  The sweep takes its lanes from the stream's count as well as from its walk, so a role whose only messages lie in the part gets its gap and its line too.
+  Where no kept message that can be read lies behind the part, the part ends at the stream's last message, and that message is the proof that the stream is still the same.
+  Later walks end there too while no more messages are kept and a search from behind it finds none, so the part does not grow with each message of another kind.
+  The stream counts the messages of a lane but not where they lie, so a lane also gets a gap and a line for a message in the part that was handed over before, and for one damaged message elsewhere, unless its newest message can be read and lies before the part.
+  A later walk that reads the part, under another leader or once this one reads it again, lists what lies there, and the lane's next drain hands it over ahead of newer messages.
+  Where this one reads it again, the listener drops each walk that went past the part and the one that still runs, since that one can have gone over the part already while its end still lies before it.
+  The sweep's next walk begins at the start of a gap while a message of it waits for a holder, since a walk that began inside a gap does not say what lies before it.
+  `KeptRoleCursor.Standing` is the only answer to what a lane still owes, for the listener and for each program that takes over a lane or copies it.
+
+- A gap has these limits.
+  Its messages go out from its start on, so where each of two servers cannot read another part of it, those behind an unread part wait for a server that can read that one.
+  A readable message between two unread parts that lie close together can fall into the gap with them, and the ERROR line then names the whole stretch.
+  A cursor names four gaps at most; the lane stops before a fifth part, and one ERROR line and one count for each listener and leader say so.
+  A forward behind the gap that got no answer is settled before the gap's messages, since the cursor holds one claim outside its gaps.
+  With a live holder only the order suffers; with none the gap's messages wait until that later message's keep time is over, an hour as a rule and three hours at most, and until then their senders hear nothing and the role is not woken for them.
+  Dispatch's outbox goes by the cursor's `Kept` alone, so once a gap can be read again a new event can go out ahead of its messages until the lane's next drain.
+  On a listener that has walked nothing, such as a standby, the first event that comes through the role service can go ahead of a gap that can be read again.
+  A listener whose write of a gap got no answer writes the ERROR line and the count at its next drain or sweep of the lane that can read the cursor.
+  Where it stops first, its log holds only the WARN line of its walk, which names the unread part and the server, but neither the role nor a count.
+  The listener knows its own write by the first record after the one that the write expected, since another listener can have written since.
+  It looks for that record a stretch at a time, beside the lane's drain and never in its way, so behind another unread part the line waits until that part can be read.
+
+- Where a lane's cursor record lies in that part too, nobody knows which of the lane's messages up to the part's end were handed over.
+  So the drain writes a new record behind the part, whose gap says where to look for the old one, and those messages are not handed over, do not end by their age and are answered as unread until the old record is read or has left the stream.
+  The server's refusal of a first write names the old record, which the drain then reads alone; where no server named it, a walk that has read as many of the lane's records as the stream counts, with no unread part between the old record and the gap's end, proves which one it is.
+  A server that refuses the new record and names no sequence (nats-io/nats-server#9072) leaves the lane waiting until another server leads.
+  Where no walk has noted a part that holds the record, the sweep's next walk begins at the stream's start, since the record's block can have gone bad after a walk had passed it.
+  The drain writes no new record before walks that have ended, or its own reads, have gone over all that lies behind the last noted part: the old record can lie in a part that nobody has noted yet, and a new one that covers less would hand its messages over twice.
+  A walk that began behind a place says nothing of it, and where a walk read the old record before its block went bad, the drain reads once more from the record's own number on, which finds that block.
+  Where the record alone is damaged, outside each noted part, the lane waits and the listener reports it once.
+
+- A kept message that NATS cannot load alone, and passes over, can stay undelivered: once it can be read again it is handed over only where no later message of its lane was.
+  The listener's sweep compares the stream's count of each lane with what its walks have read since the stream's start, and writes an ERROR line and counts the message once two passes in a row miss it.
+  A pass comes every five minutes, and after a first miss the next one comes at once, at most once between two regular ones.
+  Each listener does so for itself, and again after its restart, a change of the leader or the opening of a part that it had noted, since it keeps in memory what it told.
+  It remembers over a change of the leader which messages it has read, since a sequence is the same on every server, and forgets then how far the former leader was read and what it lacked.
+  It reads a message that a later walk no longer lists once more by its sequence, so one that has left the stream hides no loss, and one that the lane's cursor is done with is none, also where the damage shows only under the next leader.
+  A message that waited when the listener last read it is missing though the cursor has passed it since, unless this listener handed it over, because a drain passes a damaged message with no word.
+  So one that another listener handed over in between, and that then went bad, is told of too.
+  A message that was handed over and went bad before the listener's sweep first read it, as after its restart or after it took the sweep over, counts as missing all the same, since nothing says where it lies.
+  A drain that ends at such a message reports nothing, since each retry of the lane ends there again.
+  A listener keeps the numbers of what it handed over only while it sweeps, since only a sweep asks for them and only a sweep clears them.
+
+- While a part is noted, a damaged message that waited when the listener last read it is known by its number, so it is told of by itself, as without a part.
+  One that the listener had not read before, as after its restart, counts as one of the part where its lane's newest message lies in or behind the part, and the gap's ERROR line is then the one that tells of it.
+  Where the lane's cursor lies behind the part already, no gap is written, so neither the role nor the sender hears of a message that the listener had not read until another server leads or this one gets a new disk; the WARN line on the part says so.
+
+- A damaged message goes untold where the leader changes before two passes in a row have missed it: if a later message of its lane goes out meanwhile and the next leader can read the damaged one, no pass misses it any more, and neither the role nor the sender hears of it.
+  That window is up to five minutes long, since the change can come before any pass has missed the message; a restart of the listener that sweeps, or a move of the sweep, only begins the two passes anew.
+  A second damaged message of a lane goes untold where one that was told of leaves the stream between the same two passes, until the leader changes or the listener restarts, since the listener remembers how many it told of and not which.
+  A damaged message that is the last of its lane, and that the same leader can read again, waits for the role's next claim or message, for a change of the leader, or for a new start or a move of the sweep.
+  Until then the role is not woken for it and its sender does not hear that its hour is over, and where none of these comes it leaves the stream with the ERROR line alone.
+
+- Above 100,000 subjects under the kept messages, cursor records and expiry notices among them, the listener has no count, since NATS lists at most 100,000 in one answer and the listener reads one answer.
+  Then no missing message is told of, and while a part cannot be read, a lane whose cursor lies before the part's end gets nothing from behind it, also with nothing of its own in the part, until another server leads that can read it.
+  One WARN line for each change into that state says so and gives the number of subjects, also where no part is noted.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
@@ -3120,7 +3216,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
   Where NATS lists a message of the lane, or its cursor, and cannot read it, the hand-over goes on all the same, where every other caller treats the read as unfinished.
   So it does for another role's kept message that lies before the lane's next one, because the search for that one reads the kept messages of all roles in turn.
-  A drain needs the same reads, so nothing kept on that lane can reach the holder meanwhile, and one damaged message would stop Dispatch's messages to its role, and to each role whose next kept message lies behind it, until the stream drops it.
+  A drain needs the same reads and goes past what NATS cannot read only once a walk has noted it, so until then nothing kept on that lane can reach the holder, and a wait would stop Dispatch's messages to its role, and to each role whose next kept message lies behind it.
   A drain that meets such a lane reads it again later with the role's lock free, so one damaged message holds up no other lane of the role.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
@@ -3702,7 +3798,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The write keeps the first refusal of that check (`core.FenceRefusal`), and each writer of a refusal then answers `STALE_EPOCH` in place of its own, so code that drops the error of a refused transaction cannot hide it.
   Those writers do not see a `2xx`, so the settlement and the read of the checks that come before a close ask for that refusal, and the close ends there.
   The refusal of a credential that has ended stands (`core.ForgetEndedCaller`), and names no project and no fence.
-  A record that follows the write's outcome, such as the sweep of a closed issue's asks, takes the check too, and its refusal does not change the answer.
+  A record that follows the write's outcome takes the check too, and its refusal does not change the answer.
   The record of a rate limit that GitHub answered takes the check too; outside a close, its refusal alone does not change a `2xx`.
   The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline, each with the second in which a take already sent still gets its answer, but no request values, and its renewal and release stay independent of a refused daemon write.
@@ -4026,8 +4122,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
-  It also turns each kept answer that shows the lost project (`project_standing`) into one that hides it, so nobody sees the project by it while Dispatch is away.
-  An answer that shows a project is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
+  An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
   An answer in the memory of a copy of the broker counts for 30 seconds.
   Within them, one that lets somebody in counts only while the losses of its person and of its project are as many as before its question (`basis.takes` in `internal/cipher/projectaccess`), and otherwise the copy asks Dispatch again.
   So a release, a request and the decision on it, a list, an airlock's connection, a check of the model judge and an enrolment go by no answer from before a loss, also in a copy that was not told of it.
@@ -4051,6 +4148,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both take these locks in the order of their keys and before those of the tokens, and the tokens in the order of their signatures, so none waits for another in a circle.
   They are advisory locks: PostgreSQL lets a new share lock of a row join those that stand, past a writer that waits, so the trades of a busy project could keep its loss out for ever.
   A check of a token asks neither Dispatch nor the counts, so it goes on while Dispatch is away.
+
+- Requests that make or end a login at the secrets broker take the locks that they need in one order: the row of the person's sign-in, the lock of the key (`oauthstore.LockKey`), the row of the login, and then the tokens in the order of their signatures.
+  So two of them at the same moment never wait for each other in a circle.
+  One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
+  That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
@@ -4078,6 +4180,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
+  Sign-ins that ask at the same moment share one read (`logindb.Together`), and so do those that read the writer hold, since each of these reads has few connections and a crowd of services would run out of its time in the wait for one.
+  None takes the answer of a read that began before it asked: the pod can have ended since.
   Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.

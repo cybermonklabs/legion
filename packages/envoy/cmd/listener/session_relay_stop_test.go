@@ -23,7 +23,7 @@ func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
 	setup(rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := prefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -86,7 +86,7 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
 		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
