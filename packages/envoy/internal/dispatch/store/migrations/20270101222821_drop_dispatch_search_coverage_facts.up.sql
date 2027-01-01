@@ -1,4 +1,4 @@
--- 20270101203501_drop_dispatch_search_coverage_facts.up.sql: no program calls dispatch_search_coverage_facts.
+-- 20270101222821_drop_dispatch_search_coverage_facts.up.sql: no program calls dispatch_search_coverage_facts.
 --
 -- It counts the sessions of the roster that the caller sees, for a coverage report that reads with the caller's rights.
 -- The report reads as the tables' owner, and no release has called the function, so a release that serves beside this
