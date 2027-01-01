@@ -166,6 +166,8 @@ const (
 	storedHardBreaks             storedMemoryPart = "hard breaks"
 	storedImagesAndSpans         storedMemoryPart = "images and HTML spans"
 	storedDelimitersAndFootnotes storedMemoryPart = "delimiters and footnote references"
+	storedEscapedUnderscores     storedMemoryPart = "escaped underscores"
+	storedEscapedTildesBrackets  storedMemoryPart = "escaped tildes and brackets"
 )
 
 func storedMemoryPartOf(name string) storedMemoryPart {
@@ -188,6 +190,10 @@ func storedMemoryPartOf(name string) storedMemoryPart {
 		return storedImagesAndSpans
 	case ")_", "a_b*", "footnote references":
 		return storedDelimitersAndFootnotes
+	case `)\_`, `\)\_`, "&#95;a":
+		return storedEscapedUnderscores
+	case `\~a`, `\[a`:
+		return storedEscapedTildesBrackets
 	default:
 		return ""
 	}
@@ -238,28 +244,24 @@ func TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound(t *testin
 	requireStoredPartMemoryBound(t, storedDelimitersAndFootnotes, 3)
 }
 
-func TestStoredEscapesStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredEscapedUnderscoresStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredMemoryBound(t, escapedAdmittedBuilds(), false)
+	requireStoredEscapesMemoryBound(t, storedEscapedUnderscores, 3)
+}
+
+func TestStoredEscapedTildesAndBracketsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredEscapesMemoryBound(t, storedEscapedTildesBrackets, 2)
+}
+
+func requireStoredEscapesMemoryBound(t *testing.T, part storedMemoryPart, want int) {
+	t.Helper()
+	requireStoredMemoryBound(t, buildsOfPart(t, escapedAdmittedBuilds(), "stored-document", storedMemoryPartOf, part, want), false)
 }
 
 func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {
 	t.Helper()
-	builds := heaviestAdmittedBuilds()
-	selected := builds[:0]
-	for _, build := range builds {
-		of := storedMemoryPartOf(build.name)
-		if of == "" {
-			t.Fatalf("no stored-document test for %q", build.name)
-		}
-		if of == part {
-			selected = append(selected, build)
-		}
-	}
-	if len(selected) != want {
-		t.Fatalf("stored-document part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
-	}
-	requireStoredMemoryBound(t, selected, true)
+	requireStoredMemoryBound(t, heaviestBuildsOf(t, "stored-document", storedMemoryPartOf, part, want), true)
 }
 
 func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool) {
@@ -311,13 +313,18 @@ func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool)
 			dispatchSlots.reserve(t, len(uses))
 			group := atOnce(t)
 			group.start(uses...)
-			group.wait()
-			for _, use := range uses {
-				t.Logf("%s: cold %s, %d MiB above idle", shape.name, use.name, use.peak>>20)
-				if use.peak > requestMemoryBound {
-					t.Errorf("a cold %s of %s held %d MiB above idle, want at most %d MiB", use.name, shape.name, use.peak>>20, requestMemoryBound>>20)
+			defer func() {
+				for _, use := range uses {
+					if !use.joined || use.err != nil {
+						continue
+					}
+					t.Logf("%s: cold %s, %d MiB above idle", shape.name, use.name, use.peak>>20)
+					if use.peak > requestMemoryBound {
+						t.Errorf("a cold %s of %s held %d MiB above idle, want at most %d MiB", use.name, shape.name, use.peak>>20, requestMemoryBound>>20)
+					}
 				}
-			}
+			}()
+			group.wait()
 			if shape.name == coldReadShapeName {
 				seedDB, _ := stored.open(t)
 				requireSeededCopyIsTheUpload(t, seedDB, artifactID, withSentinelWord(t, shape.markdown))

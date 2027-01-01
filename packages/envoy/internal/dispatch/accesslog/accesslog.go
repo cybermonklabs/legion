@@ -115,8 +115,8 @@ const (
 	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
 	// page_token and continuation=true: a first page that asks to keep its list.
 	ContinuationFirst = "first"
-	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
-	// page_token: a later page of a kept list.
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds a
+	// page_token that is no place in an order (NotePlacePage): a later page of a kept list.
 	ContinuationLater = "later"
 )
 
@@ -141,6 +141,8 @@ type recorder struct {
 	envoyStoredAt          time.Time
 	pluginReceiptAcceptMS  float64
 	advancesForm           string
+	listQueryKeys          string
+	placePage              bool
 	searchKey              string
 	searchShape            string
 	searchFallback         string
@@ -444,6 +446,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	advancesForm := rec.advancesForm
+	listQueryKeys, placePage := rec.listQueryKeys, rec.placePage
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -590,7 +593,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
 		query = r.URL.Query()
 	}
-	if keys := queryKeys(query); keys != "" {
+	if keys := cmp.Or(queryKeys(query), listQueryKeys); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -642,7 +645,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
-	if page := continuationPage(rec.route, query); page != "" {
+	if page := continuationPage(rec.route, query); page != "" && !placePage {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
 	kind, id := caller.charged(address)

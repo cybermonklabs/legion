@@ -1,5 +1,0 @@
--- replaces: 0097_user_threads_messages_trigger.up.sql sha256:66ea0f16a81bbeb626f418b31c7a63a50ed4d78e12a96c58d4b42af77e5a1ee6
--- replaces: 0097_user_threads_messages_trigger.up.sql sha256:5b313cea5a05ab0f0ff39254ffaa40d9c3c2a952f95e7fc59352e6dc299165f9
--- replaces: 0097_user_threads_messages_trigger.up.sql sha256:bda4b9d58a9466584431f5249f44b05a294b120f50b71ebd4133b118423310ef
-create trigger user_threads_message after insert on messages
-  for each row execute function user_threads_message();

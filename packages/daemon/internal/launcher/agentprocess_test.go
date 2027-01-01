@@ -1,8 +1,10 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -15,8 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func agentManager(t *testing.T) *manager {
@@ -41,7 +45,7 @@ func TestTheClientsSocketHasItsDirectoryBehindASymlinkOfTheImage(t *testing.T) {
 	}
 	settings, _, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(dir, "role.md"),
-	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir)
+	}}, []string{"XDG_STATE_HOME=" + t.TempDir()}, dir, "")
 	if err != nil {
 		t.Fatalf("an agent whose roles directory lies behind a symlink of the image does not start: %v", err)
 	}
@@ -76,7 +80,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(role, "role.md"),
 		CallLimits: shimwire.LauncherCallLimits{ToolSeconds: 120, WaitSeconds: 240, ModelSeconds: 480},
 	}}
-	settings, program, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir)
+	settings, program, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, "")
 	if err != nil {
 		t.Fatalf("the launcher does not read the text of the role in its own view: %v", err)
 	}
@@ -87,7 +91,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 		t.Errorf("the runner listens at %s, want the launcher's own path %s", settings.Socket, filepath.Join(dir, agentSocketFile))
 	}
 	command.Agent.RoleTextFile = generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 8) + "/role.md"
-	if _, _, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir); err == nil {
+	if _, _, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, ""); err == nil {
 		t.Error("a start whose text of the role lies outside this role's own files of this generation was taken")
 	}
 	environment := program.Command().Environment
@@ -109,6 +113,7 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	homes := map[string]string{
 		"claude-code": "CLAUDE_CONFIG_DIR=" + filepath.Join(state, "claude"),
 		"codex":       "CODEX_HOME=" + filepath.Join(state, "codex"),
+		"oh-my-pi":    "",
 	}
 	offered := newRig(t).hello.AgentPrograms
 	if len(offered) != len(homes) {
@@ -118,20 +123,75 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 		home := homes[name]
 		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
 			Program: name, Role: "tester", RoleTextFile: role,
-		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir)
+		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused")
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
 		command := program.Command()
-		if command.Argv[0] != "/opt/"+name || !slices.Contains(command.Environment, home) {
+		if command.Argv[0] != "/opt/"+name || home != "" && !slices.Contains(command.Environment, home) || home == "" && !slices.Contains(command.Argv, role) {
 			t.Errorf("%s starts with %+v", name, command)
 		}
 	}
 	if _, _, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: "another", Role: "tester", RoleTextFile: role,
-	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir); err == nil || !strings.Contains(err.Error(), `"another"`) {
+	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, ""); err == nil || !strings.Contains(err.Error(), `"another"`) {
 		t.Errorf("a program that the launcher does not know: %v, want an error that names it", err)
+	}
+}
+
+// The file that the role reads names the session database as the role sees it. The launcher reaches it by
+// its own URL of the generation's proxy.
+func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
+	t.Parallel()
+	dsn, _ := testdb.DSNFile(t, "legion_launcher_ohmypi_test")
+	ctx := context.Background()
+	conn, err := ompsessions.ConnectURL(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if err := ompsessions.CreateTables(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	const conversation = "01a2c60b-8715-702f-93ab-4bafffc372fb"
+	content := `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}` + "\n" +
+		`{"type":"message","id":"205cda59","message":{"role":"user","content":[{"type":"text","text":"What is the role word?"}],"tag":"m-1","attribution":"user"}}` + "\n"
+	if err := ompsessions.Replace(ctx, conn, "/home/legion/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_"+conversation+".jsonl", ompsessions.Absent, []byte(content), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	role := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+	seen := ompsessions.Endpoint{SocketDir: generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 7), Database: "sessions", User: "legion"}
+	if err := os.WriteFile(role, []byte(seen.AgentURL()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, sessions := range map[string]string{"by its own URL": dsn, "by the role's URL": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			command.Agent.Program = shimwire.AgentProgramOhMyPi
+			env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+role)
+			active.sessions = sessions
+			programs := make(chan agentrun.Program, 1)
+			m.cfg.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
+				programs <- program
+				return nil
+			}
+			err := m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
+			var program agentrun.Program
+			select {
+			case program = <-programs:
+			default:
+				t.Fatalf("the run gave the runner no program: %v", err)
+			}
+			shown, err := program.Shows(conversation, []string{"m-1"})
+			if sessions != "" && (shown.ID != "m-1" || err != nil) {
+				t.Errorf("the conversation shows %+v (%v), want m-1", shown, err)
+			}
+			if sessions == "" && err == nil {
+				t.Errorf("the launcher read the database by the URL that only the role can use, and it shows %+v", shown)
+			}
+		})
 	}
 }
 
@@ -188,6 +248,62 @@ func TestEndingTheAgentProgramEndsWhatItStarted(t *testing.T) {
 	_ = running.Close()
 }
 
+// If this regresses, Oh My Pi is killed while it stores the last rows of its conversation, and the next start waits
+// until its lease has expired.
+func TestAProgramThatNeedsTimeToEndGetsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ends, takes time.Duration
+		stored      bool
+	}{
+		"a program that needs the time":  {20 * time.Second, 300 * time.Millisecond, true},
+		"a program that takes too long":  {300 * time.Millisecond, 20 * time.Second, false},
+		"a program that gets none of it": {0, 300 * time.Millisecond, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stored := filepath.Join(t.TempDir(), "stored")
+			script := fmt.Sprintf("trap 'sleep %g; echo all >%s; exit 0' INT; echo ready; while :; do sleep 0.05; done", tc.takes.Seconds(), stored)
+			_, active, running := startedAgent(t, "/bin/sh", "-c", script)
+			active.ends = tc.ends
+			if line, err := bufio.NewReader(running).ReadString('\n'); err != nil || line != "ready\n" {
+				t.Fatalf("the program said %q, %v", line, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			began := time.Now()
+			if err := running.End(ctx); err != nil {
+				t.Fatalf("end the agent program: %v", err)
+			}
+			if took := time.Since(began); took > 15*time.Second {
+				t.Errorf("the end took %s, want it at the program's end or at its bound of %s", took, tc.ends)
+			}
+			if _, err := os.Stat(stored); (err == nil) != tc.stored {
+				t.Errorf("the program stored its last rows = %t (%v), want %t", err == nil, err, tc.stored)
+			}
+			_ = running.Close()
+		})
+	}
+}
+
+func TestOnlyOhMyPiGetsTimeToEnd(t *testing.T) {
+	t.Parallel()
+	for program, want := range map[string]time.Duration{shimwire.AgentProgramOhMyPi: ompEnds, shimwire.AgentProgramClaudeCode: 0} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			command.Agent.Program = program
+			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
+				return nil
+			}
+			_ = m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})
+			if active.ends != want {
+				t.Errorf("%s has %s to end, want %s", program, active.ends, want)
+			}
+		})
+	}
+}
+
 func TestNoSignalOfTheLauncherReachesItsOwnGroup(t *testing.T) {
 	t.Parallel()
 	if err := signalGeneration(0, syscall.SIGTERM); err == nil {
@@ -222,5 +338,51 @@ func TestAStopEndsTheRunsContext(t *testing.T) {
 	case pid := <-signalled:
 		t.Fatalf("the stop signalled pid %d, although the run has no process of its own", pid)
 	default:
+	}
+}
+
+// If this regresses, each stop by the daemon kills Oh My Pi while it still stores its conversation.
+func TestAStopKillsOnlyAProgramThatNeedsNoTime(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ends, grace time.Duration
+		killed      bool
+	}{
+		"a program that needs its time":             {20 * time.Second, 10 * time.Second, false},
+		"a program that needs none":                 {0, 10 * time.Second, true},
+		"a stop that gives less than it would need": {20 * time.Second, time.Millisecond, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := agentManager(t)
+			signals := make(chan syscall.Signal, 4)
+			m.signal = func(_ int, sig syscall.Signal) error {
+				signals <- sig
+				return nil
+			}
+			self, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			life, endRun := context.WithCancel(context.Background())
+			active := &child{generation: 1, process: self, pid: os.Getpid(), ends: tc.ends, endRun: endRun,
+				unproven: make(chan struct{}), done: make(chan struct{})}
+			go func() {
+				<-life.Done()
+				time.Sleep(300 * time.Millisecond)
+				close(active.done)
+			}()
+			if err := m.endGeneration(active, tc.grace); err != nil {
+				t.Fatalf("a stop of a run: %v", err)
+			}
+			close(signals)
+			killed := false
+			for sig := range signals {
+				killed = killed || sig == syscall.SIGKILL
+			}
+			if killed != tc.killed {
+				t.Errorf("the stop killed the program = %t, want %t", killed, tc.killed)
+			}
+		})
 	}
 }

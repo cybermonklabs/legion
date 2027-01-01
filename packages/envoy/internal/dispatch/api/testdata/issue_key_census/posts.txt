@@ -160,10 +160,6 @@ conversations.CreateAgentMessageInput in_reply_to none
 conversations.CreateAgentMessageInput in_reply_to_block none
 conversations.CreateAgentMessageInput occurrence none
 conversations.CreateAgentMessageInput quote none
-conversations.CreateBroadcastInput body none
-conversations.CreateBroadcastInput delivery none
-conversations.CreateBroadcastInput idempotency_key none refused with 400 INVALID_JSON whenever present, since the key is the Idempotency-Key header; never read
-conversations.CreateBroadcastInput session_ids[] none
 conversations.createBroadcastV2Input body none
 conversations.createBroadcastV2Input delivery none
 conversations.createBroadcastV2Input session_ids[] none

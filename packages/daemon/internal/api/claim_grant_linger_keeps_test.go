@@ -52,6 +52,10 @@ func (f *lingerRecords) OpenRetrosOfTree(_ context.Context, _ pgx.Tx, tree strin
 	return open, nil
 }
 
+func (f *lingerRecords) ServesRetroTask(context.Context, pgx.Tx, string, claim.Token) (bool, error) {
+	return false, nil
+}
+
 func (f *lingerRecords) OpenProductionChecksOfIssue(_ context.Context, _ pgx.Tx, issue string) ([]record.ProductionCheck, error) {
 	return f.checks[issue], nil
 }
