@@ -565,6 +565,14 @@ func (p *catalogSnapshotPair) reason() string {
 		"and the newest such one%s", p.newer.name(), p.older.name(), p.newer.snapshot.Started.Sub(p.older.snapshot.Started), catalogPairWindow(), catalogPairNote(p.skipped, p.passed))
 }
 
+func (p *catalogSnapshotPair) ages(at time.Time) string {
+	var ages []string
+	for _, f := range []catalogSnapshotFile{p.newer, p.older} {
+		ages = append(ages, fmt.Sprintf("%s was %s old", f.name(), at.Sub(f.snapshot.Started).Round(time.Second)))
+	}
+	return strings.Join(ages, " and ") + " at " + at.UTC().Format(time.RFC3339)
+}
+
 func (p *catalogSnapshotPair) checkAge(now time.Time) error {
 	for _, f := range []catalogSnapshotFile{p.older, p.newer} {
 		if age := now.Sub(f.snapshot.Started); age > catalogSnapshotMaxAge {
