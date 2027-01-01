@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { hearPresses, InlineTextarea } from "@legion/design/ui";
+import { InlineTextarea } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";

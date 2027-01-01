@@ -47,7 +47,7 @@ export function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 export interface IssueHeaderWrites {
   readonly drafts: IssueDrafts;
   readonly updateIssue: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
-  readonly statusChange: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
+  readonly statusWrite: KeyedWriteResult<Issue, IssueFieldsSave, unknown>;
   readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
   readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
   readonly pinGuard: SubmitGuard;
@@ -55,7 +55,6 @@ export interface IssueHeaderWrites {
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
-  readonly pickStatus: (next: string) => void;
   readonly requestStatus: (next: string) => void;
   readonly statusMove: Pick<IssueStatusMove, "question" | "refusal">;
   readonly parentSaveFailed: boolean;
@@ -126,13 +125,6 @@ export function useIssueHeaderWrites(
       statusMove.onError(error, issueKey, input);
     },
   });
-  const statusChange = useKeyedWrite({
-    ...fieldWrite,
-    inline: true,
-    onError: (error, { input, issueKey }) => {
-      statusMove.onError(error, issueKey, input);
-    },
-  });
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
@@ -191,15 +183,6 @@ export function useIssueHeaderWrites(
   });
   const requestStatus = (next: string) => {
     statusMove.move(next, () =>
-      statusChange.mutate({ input: { status: next }, issueKey: issue.key })
-    );
-  };
-  const pickStatus = (next: string) => {
-    if (next === "done") {
-      requestStatus(next);
-      return;
-    }
-    statusMove.move(next, () =>
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
   };
@@ -217,12 +200,11 @@ export function useIssueHeaderWrites(
         : apiErrorMessage(updateIssue.error, "Could not save parent."),
     parentSaveFailed: updateIssue.isError && updateIssue.variables?.input.parent !== undefined,
     pendingStatus,
-    pickStatus,
     pin,
     pinGuard,
     releaseClaim,
     requestStatus,
-    statusChange,
+    statusWrite,
     statusMove,
     statusSaving,
     togglePin: () =>

@@ -10,7 +10,6 @@ import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
@@ -22,7 +21,6 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 export function IssuePropertiesRow({
@@ -97,7 +95,6 @@ export function IssuePropertiesRow({
     </div>
   );
 }
-
 
 const MOST_SEGMENTS = 12;
 

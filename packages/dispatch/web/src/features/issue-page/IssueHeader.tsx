@@ -21,9 +21,9 @@ import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
-import { useHeaderAncestors } from "./header-ancestors";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
+import { useHeaderAncestors } from "./header-ancestors";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
@@ -70,7 +70,7 @@ export function IssueHeader({
   state: UserIssueState;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const { drafts, pendingStatus, statusChange, updateIssue } = writes;
+  const { drafts, pendingStatus, statusWrite, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const titleBox = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
@@ -93,8 +93,8 @@ export function IssueHeader({
   });
 
   const status = pendingStatus ?? issue.status;
-  const closing = pendingStatus === "done" && statusChange.isPending;
-  const reopening = pendingStatus === "backlog" && statusChange.isPending;
+  const closing = pendingStatus === "done" && statusWrite.isPending;
+  const reopening = pendingStatus === "backlog" && statusWrite.isPending;
 
   const actions: IssueAction[] = [
     {
@@ -107,7 +107,8 @@ export function IssueHeader({
     {
       id: "agents",
       run: () => {
-        menuButton.current = header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
+        menuButton.current =
+          header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
         setFollowingAsked(true);
         setFollowingOpen((open) => !open);
         requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
@@ -132,7 +133,7 @@ export function IssueHeader({
     <HeaderStateLine
       isClosed={isClosed}
       issue={issue}
-      onPickStatus={writes.pickStatus}
+      onPickStatus={writes.requestStatus}
       part={part}
       priorityWrite={priorityWrite}
       status={status}
@@ -187,8 +188,17 @@ export function IssueHeader({
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
         {followingOpen ? (
-          <div className="flex min-w-0 flex-col gap-2 pb-2" data-testid="issue-following" ref={followingBox}>
-            <SubscribersList issueKey={issue.key} open opener={menuButton} subscribers={subscribers} />
+          <div
+            className="flex min-w-0 flex-col gap-2 pb-2"
+            data-testid="issue-following"
+            ref={followingBox}
+          >
+            <SubscribersList
+              issueKey={issue.key}
+              open
+              opener={menuButton}
+              subscribers={subscribers}
+            />
           </div>
         ) : null}
         {isClosed ? (
@@ -270,16 +280,6 @@ export function IssueHeader({
           }
           onRetry={drafts.retry}
           pending={updateIssue.isPending}
-        />
-        <RefusalLine
-          failed={statusChange.isError}
-          message={
-            statusChange.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {})
-              : "Could not update this issue."
-          }
-          onRetry={statusChange.retry}
-          pending={statusChange.isPending}
         />
         <IssueStatusNotes
           issueKey={issue.key}
