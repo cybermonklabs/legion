@@ -295,6 +295,7 @@ func TestAReplicasReviewPinsItsOwnText(t *testing.T) {
 			}
 		}
 		from := original[p.name+"/0"]
+		from.CreatedAt = from.CreatedAt.Add(copyShiftDuration(record.TimeShiftSeconds))
 		if r > 0 {
 			from = copied[p.name+"/0"]
 			from.ID, from.ArtifactID = got.ID, id
