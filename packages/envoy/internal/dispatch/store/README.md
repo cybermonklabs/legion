@@ -1349,7 +1349,7 @@ Until the pass states a post's node, the post resolves by its owner row's read r
 **A moved post's windows are its comment's own.**
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the moved posts owed their windows, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
-The waits for its owner locks have 500 ms in all (`store.MovedPostsLockBound`), which the server enforces; past that it gives every lock back and tries again, for a minute at most.
+The waits for its owner locks have 500 ms in all (`store.BackgroundLockBound`), which the server enforces; past that it gives every lock back and tries again, for a minute at most.
 It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
 It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection, under a lease of its own, `moved-posts`.
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -76,6 +79,61 @@ func PastLockBound(ctx context.Context, err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrLockBound, err)
+}
+
+// BackgroundLockBound is how long a transaction of background work may wait for all its locks
+// together, since a write to a row it has locked waits for the rest of them too. The server ends
+// the transaction there (ErrLockBound).
+const BackgroundLockBound = 500 * time.Millisecond
+
+const (
+	lockBoundBatchLockTimeout = "500ms"
+	lockBoundBatchPatience    = time.Minute
+	lockBoundBatchPause       = 20 * time.Millisecond
+	lockBoundBatchPauseMax    = time.Second
+)
+
+// InLockBoundBatch runs batch in a transaction that it commits. A wait for a lock past half a
+// second, a deadlock, or ErrLockBound from batch gives back every lock the transaction holds and
+// runs batch again in a new one, for a minute at most. batch takes its locks within
+// BackgroundLockBound. of names what the batch is a part of, for the log and the error.
+func InLockBoundBatch(ctx context.Context, pool *Pool, of string, batch func(tx pgx.Tx) error) error {
+	return retryLockBoundBatch(ctx, of, func() error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, lockBoundBatchLockTimeout); err != nil {
+			return fmt.Errorf("bound the lock waits of a batch of %s: %w", of, err)
+		}
+		if err := batch(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+}
+
+func retryLockBoundBatch(ctx context.Context, of string, try func() error) error {
+	began, pause := time.Now(), lockBoundBatchPause
+	for attempt := 1; ; attempt++ {
+		err := try()
+		if err == nil {
+			return nil
+		}
+		state := ReadSQLState(err)
+		if !errors.Is(err, ErrLockBound) && !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.DeadlockDetected) {
+			return err
+		}
+		if stood := time.Since(began); stood >= lockBoundBatchPatience {
+			return fmt.Errorf("a batch of %s met a held lock or ran past half a second %d times in %s: %w", of, attempt, stood.Round(time.Second), err)
+		}
+		slog.Info("dispatch: a batch met a held lock or ran past half a second; it runs again", "of", of, "error", err, "attempt", attempt, "pause", pause)
+		if err := clock.Real().Sleep(ctx, pause); err != nil {
+			return err
+		}
+		pause = min(2*pause, lockBoundBatchPauseMax)
+	}
 }
 
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout

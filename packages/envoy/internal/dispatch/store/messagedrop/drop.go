@@ -62,7 +62,7 @@ const stateOfTables = `
 type limits struct{ try, locks, rest time.Duration }
 
 // A request that waits behind the step for less than the deadlock_timeout of a second is never the one that PostgreSQL ends.
-var served = limits{try: time.Minute, locks: store.MovedPostsLockBound, rest: 2 * time.Second}
+var served = limits{try: time.Minute, locks: store.BackgroundLockBound, rest: 2 * time.Second}
 
 // Drop is one try. With no error, the tables are gone.
 func Drop(ctx context.Context, database *store.Store, commit string) (Comparison, error) {
