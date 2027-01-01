@@ -153,7 +153,10 @@ func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (b
 	}
 	read, rendered := e.read, e.rendered
 	e.read, e.rendered = markedTree{}, nil
-	if read.tree, err = pmdoc.ReadUnsharedAfter(read.tree, fragment, func(block *crdt.YXmlElement) *pmdoc.Node { return kept[block] }); err != nil {
+	again := splitWork("tree-again")
+	read.tree, err = pmdoc.ReadUnsharedAfter(read.tree, fragment, func(block *crdt.YXmlElement) *pmdoc.Node { return kept[block] })
+	again()
+	if err != nil {
 		return true, nil
 	}
 	e.read = read
@@ -226,7 +229,10 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 		edit.drop()
 		return roomPoint{}, pointRead{}, nil
 	}
+	splitCount("tries")
+	reached := splitWork("point")
 	point, read, err := s.pointNow(edit.artifactID, live)
+	reached()
 	if err != nil {
 		return roomPoint{}, pointRead{}, err
 	}
@@ -234,6 +240,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 	if followed {
 		edit.rendered = nil
 		followed, _ = edit.bringForward(func(doc *crdt.Doc) (bool, error) {
+			defer splitWork("apply")()
 			for _, commit := range commits {
 				if err := crdt.ApplyUpdateV1With(doc, commit, nil, crdt.WithoutFormatCleanup()); err != nil {
 					return false, err

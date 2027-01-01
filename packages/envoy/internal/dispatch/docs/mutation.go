@@ -275,7 +275,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
+		readAgain := splitWork("tree-again")
 		read, startErr = s.readMarkedTree(fork)
+		readAgain()
 	}
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 		return writtenOperation{}, startErr
@@ -329,7 +331,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
+	readAfter := splitWork("tree-after")
 	tree, err := s.readForkTree(fork)
+	readAfter()
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout

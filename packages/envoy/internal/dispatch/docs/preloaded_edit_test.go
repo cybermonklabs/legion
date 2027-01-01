@@ -1286,9 +1286,9 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 		name                       string
 		whileCopying, whileLocking func(*commitHooks) *atomic.Pointer[func(string)]
 		between                    func(peer *roomPeer, letter func())
-		givenUp                    bool
+		inCopy, givenUp            bool
 	}{
-		{name: "a letter that the copy holds and one after it", between: func(_ *roomPeer, letter func()) { letter() },
+		{name: "a letter after the edit follows the document and before its copy", inCopy: true,
 			whileCopying: func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.afterOpenCopyFollows }},
 		{name: "letters between the copy and the lock", between: func(_ *roomPeer, letter func()) { letter(); letter() }},
 		{name: "a letter at each look under the lock", between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
@@ -1354,7 +1354,7 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 				}
 				if !row.givenUp && prepared != nil {
 					for index, block := range prepared.Children {
-						if again := block != tree.Children[index]; again != (index == 0) {
+						if again := block != tree.Children[index]; again != (index == 0 && !row.inCopy) {
 							t.Errorf("block %d of the copy was read again under the lock: %t", index, again)
 						}
 					}
