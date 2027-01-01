@@ -1,14 +1,12 @@
-import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import { type AssembledTree, checksServingOnly, type TreeRow } from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import {
-  type ConversationNode,
-  type ConversationPage,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,
@@ -29,6 +27,7 @@ import {
   storedFrom,
   storedRowId,
 } from "./tree-lines";
+import { applyAnswer, type NodePatch, patchRead } from "./tree-read-patch";
 import { TREE_WORDS } from "./tree-words";
 
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
@@ -92,63 +91,6 @@ export interface NodeActs {
   say(row: string, words: string | undefined): void;
   remember(step: UndoStep): void;
   undo(): void;
-}
-
-export type NodePatch = (node: ConversationNode) => ConversationNode;
-
-export function patchRead(
-  client: QueryClient,
-  issueKey: string,
-  patches: ReadonlyMap<string, NodePatch>
-): void {
-  const queryKey = conversationTreeKey(issueKey);
-  const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt;
-  client.setQueryData<InfiniteData<ConversationPage, string | null>>(
-    queryKey,
-    (data) =>
-      data === undefined
-        ? data
-        : {
-            ...data,
-            pages: data.pages.map((page) => ({
-              ...page,
-              nodes: page.nodes.map((node) => patches.get(nodeAddress(node))?.(node) ?? node),
-            })),
-          },
-    { updatedAt }
-  );
-}
-
-function applyAnswer(
-  client: QueryClient,
-  issueKey: string,
-  results: readonly NodeOperationResult[],
-  texts: ReadonlyMap<string, string>
-): void {
-  patchRead(
-    client,
-    issueKey,
-    new Map(
-      results.map((result) => {
-        const text = texts.get(result.address);
-        const patch: NodePatch = (node) =>
-          Number(node.revision) > Number(result.revision)
-            ? node
-            : {
-                ...node,
-                revision: result.revision,
-                state:
-                  result.state === "gone"
-                    ? isRemoved(node.state)
-                      ? node.state
-                      : "rejected"
-                    : result.state,
-                ...(text === undefined ? {} : { text, text_tree: undefined }),
-              };
-        return [result.address, patch];
-      })
-    )
-  );
 }
 
 function resultsOf(answer: unknown): readonly NodeOperationResult[] {
