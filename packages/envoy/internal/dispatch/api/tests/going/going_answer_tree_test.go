@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveGraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -96,6 +98,7 @@ func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			contract := testserver.NewTourContract(t)
 			id := rig.RecordAnswer(t, row.frames...)
 			stored := rig.StoredFrames(t, id)
 			stream := "/api/v2/going-requests/" + id + "/stream"
@@ -104,15 +107,15 @@ func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 				reads = append(reads, "/api/"+version+"/references?"+url.Values{"to": {"dispatch://interaction/" + id}}.Encode())
 			}
 			for _, read := range reads {
-				plain := rig.AnswerFrames(t, read, "", false)
+				plain := rig.AnswerFrames(t, contract, read, "", false)
 				if !reflect.DeepEqual(plain, stored) {
 					t.Errorf("%s without trees gives\n%+v\nwant the stored frames\n%+v", read, plain, stored)
 				}
-				requireAnswerTree(t, read, plain, rig.AnswerFrames(t, read, "", true), row.tree)
+				requireAnswerTree(t, read, plain, rig.AnswerFrames(t, contract, read, "", true), row.tree)
 			}
 			beforeTheEnding := strconv.Itoa(stored[len(stored)-2].Sequence)
 			requireAnswerTree(t, "the stream resumed before its ending",
-				rig.AnswerFrames(t, stream, beforeTheEnding, false), rig.AnswerFrames(t, stream, beforeTheEnding, true), row.tree)
+				rig.AnswerFrames(t, contract, stream, beforeTheEnding, false), rig.AnswerFrames(t, contract, stream, beforeTheEnding, true), row.tree)
 			if again := rig.StoredFrames(t, id); !reflect.DeepEqual(again, stored) {
 				t.Errorf("after the reads the run stores\n%+v\nwant\n%+v", again, stored)
 			}
@@ -148,6 +151,7 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			id := rig.RecordAnswer(t, row.frames...)
+			stored := rig.StoredFrames(t, id)
 			references := "/references?" + url.Values{"to": {"dispatch://interaction/" + id}}.Encode()
 			contract := testserver.NewTourContract(t)
 			for _, read := range []struct {
@@ -167,6 +171,18 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 					if !strings.Contains(body, want) {
 						t.Errorf("%s with trees answers\n%s\nwant it to hold\n%s", read.target, body, want)
 					}
+				}
+				var frames []model.GraphFrame
+				switch read.route {
+				case "":
+					frames = apitest.DecodeBody[apiMoveGraph.GraphReferencesReadForTest](t, answer).Node.Frames
+				case "GET /api/v2/references":
+					frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, answer).Node.Frames
+				default:
+					continue
+				}
+				if last := len(stored) - 1; len(frames) != len(stored) || frames[last].Sequence != stored[last].Sequence || frames[last].Name != stored[last].Name {
+					t.Errorf("%s with trees reads as the frames\n%+v\nwant the run's stored frames\n%+v", read.target, frames, stored)
 				}
 			}
 		})

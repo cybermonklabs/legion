@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 )
 
@@ -29,7 +29,7 @@ func withoutProxy() *http.Transport {
 func RequireReaperOff(t testing.TB) {
 	t.Helper()
 	if value := os.Getenv(reaperOff); value != "true" {
-		t.Fatalf("%s=%q, so testcontainers-go would start its reaper, Ryuk, whose container publishes a host port Docker chooses: run the test with %s=true, as its Bazel target does (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md)", reaperOff, value, reaperOff)
+		t.Fatalf("%s=%q, so testcontainers-go would start its reaper, Ryuk, whose container publishes a host port Docker chooses: run the test with %s=true, as its Bazel target does", reaperOff, value, reaperOff)
 	}
 }
 
@@ -65,8 +65,8 @@ func Address(ctx context.Context, ctr testcontainers.Container, network string) 
 		return "", fmt.Errorf("inspect container %s: %w", ctr.GetContainerID(), err)
 	}
 	if info.NetworkSettings != nil {
-		if endpoint := info.NetworkSettings.Networks[network]; endpoint != nil && endpoint.IPAddress != "" {
-			return endpoint.IPAddress, nil
+		if endpoint := info.NetworkSettings.Networks[network]; endpoint != nil && endpoint.IPAddress.IsValid() {
+			return endpoint.IPAddress.String(), nil
 		}
 	}
 	return "", fmt.Errorf("container %s has no address on the Docker network %s", ctr.GetContainerID(), network)

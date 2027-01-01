@@ -29,6 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,6 +48,7 @@ const (
 
 	accessCaseLastWriter    = "dave@example.com"
 	accessCaseReadSession   = "ses_accesscasesread"
+	accessCaseListSession   = "ses_accesscaseslist"
 	accessCaseReadToken     = "a-read-only-token-of-a-full-member"
 	accessCasePublicX       = "PUBX"
 	accessCasePrivateX      = "PRIVX"
@@ -88,7 +92,7 @@ type accessCasePlace struct {
 	documentComment                                     string
 	thread, documentThread                              string
 	definitionOfAsk, definitionOfDocument               string
-	listAsk, ownerAsk                                   string
+	listAsk, listSession, ownerAsk                      string
 	documentAsk, shortDocumentComment                   string
 	shortAsk, shortComment, shortMessage, shortDocument string
 	sharedAsk                                           string
@@ -113,6 +117,7 @@ func (place accessCasePlace) Fill(pattern string) string {
 		"{definition}", place.definitionOfAsk,
 		"{document_definition}", place.definitionOfDocument,
 		"{list_ask}", place.listAsk,
+		"{list_session}", place.listSession,
 		"{owner_ask}", place.ownerAsk,
 		"{document_ask}", place.documentAsk,
 		"{short_document_comment}", place.shortDocumentComment,
@@ -142,7 +147,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
 		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{
@@ -317,23 +322,25 @@ func (world *accessCaseWorld) placeOf(place accessCasePlace, login string) acces
 
 func (world *accessCaseWorld) seedListAsks(t *testing.T) {
 	t.Helper()
+	world.hidden.listSession, world.shown.listSession = apitest.BrokerTestSession, accessCaseListSession
 	opened := world.Send(t, apitest.NamingToken, http.MethodPost, "/api/v1/issues/"+world.hidden.issue+"/asks", map[string]any{
 		"question": accessCaseListQuestion(apitest.PrivateTestProject),
-		"actor":    map[string]any{"kind": "session", "id": apitest.BrokerTestSession},
+		"actor":    map[string]any{"kind": "session", "id": world.hidden.listSession},
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	})
 	apitest.RequireTaken(t, "open the private project's list ask", opened, http.StatusCreated)
 	world.hidden.listAsk = apitest.DecodeBody[model.Ask](t, opened).ID
-	world.shown.listAsk = testserver.OpenAskAs(t, world.Handler, world.shown.issue, apitest.BrokerTestSession, accessCaseListQuestion(apitest.BrokerTestProject))
-	for _, ask := range []string{world.shown.listAsk, world.hidden.listAsk} {
+	world.shown.listAsk = testserver.OpenAskAs(t, world.Handler, world.shown.issue, world.shown.listSession, accessCaseListQuestion(apitest.BrokerTestProject))
+	for _, place := range []accessCasePlace{world.shown, world.hidden} {
+		ask, session := place.listAsk, place.listSession
 		answered := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
 			map[string]any{"text": "The way is kept."}, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "answer the list ask "+ask, answered, http.StatusOK)
 		if tag, err := world.Database.Pool.Exec(context.Background(), `
 			update events set published_destinations = array[$2::text], published_at = now()
 			where type = 'ask.answered' and payload->>'id' = $1
-		`, ask, contracts.LegacyAgentSubject(apitest.BrokerTestSession)); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, apitest.BrokerTestSession, tag, err)
+		`, ask, contracts.LegacyAgentSubject(session)); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("mark the answer of %s delivered to %s: %s, %v", ask, session, tag, err)
 		}
 	}
 	askedOf := func(issue, of string) string {
@@ -407,7 +414,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 func (world *accessCaseWorld) seedLens(t *testing.T) {
 	t.Helper()
 	testserver.WriteReasoningAs(t, world.Database, world.hidden.issue, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson},
-		core.NewLensForTest(accessCasePrivateLens, "trade-off", *core.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
+		issuekit.NewLensForTest(accessCasePrivateLens, "trade-off", *graphkit.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindIssue, Id: world.hidden.issue}), "", nil))
 }
 
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
@@ -427,7 +434,7 @@ func (world *accessCaseWorld) writeHiddenVersion(t *testing.T, summary string) {
 func (world *accessCaseWorld) seedCase12(t *testing.T) {
 	t.Helper()
 	for _, project := range []string{accessCasePublicX, accessCasePrivateX} {
-		created := world.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+		created := world.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project})
 		apitest.RequireTaken(t, "create project "+project, created, http.StatusCreated)
 		for nth := 1; nth <= 3; nth++ {
 			key := world.Issue(t, project, fmt.Sprintf("The %s issue %d", project, nth), nil)

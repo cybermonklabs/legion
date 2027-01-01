@@ -2,13 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const deliveryRankTriggerOwners = 20261229063508
@@ -147,14 +144,6 @@ func asOutsiderOfThePrivateProject(t *testing.T, tx pgx.Tx) {
 	deliveryRankExec(t, tx, `select set_config('dispatch.viewer_sees', 'PUB', true), set_config('dispatch.viewer_open', 'true', true)`, "set local role dispatch_app")
 }
 
-func wantDeliveryRankRefusal(t *testing.T, what string, err error) {
-	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
-		t.Errorf("%s: %v, want SQLSTATE %s", what, err, pgerrcode.InsufficientPrivilege)
-	}
-}
-
 func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -178,7 +167,7 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 				giveCallersRights(t, tx, test.function)
 				asOutsiderOfThePrivateProject(t, tx)
 				_, err := tx.Exec(t.Context(), deliveryRankSQL(test.write))
-				wantDeliveryRankRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 			if !test.movesOrders() {
 				return
@@ -191,6 +180,27 @@ func TestARequestsWriteMovesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 					t.Errorf("with the rights of its caller and the tables open the write stores %q, want no move of the private project's order", stored)
 				}
 			})
+		})
+	}
+}
+
+// A planned merge whose task passed with no commit holds no blocked_by wait while the pass stands:
+// the report's task_decision, written after the report row, and a failure round that fails the
+// attempt each move the waiters' orders.
+func TestARunsDecisionMovesTheOrderOfItsBlockersWaiters(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedDeliveryRankRows(t, database)
+	reported := `insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks) values ('PUB-1', '@b1', 1, 'Done', 'pass', '', '{}')`
+	for _, write := range []string{
+		`update workflow_run_reports set task_decision = 'pass' where issue_key = 'PUB-1'`,
+		`insert into workflow_task_failure_rounds (issue_key, inputs, members, failed, reports) values ('PUB-1', '{}', '{}', array['@b1']::uuid[], '{}')`,
+	} {
+		inDeliveryRankTx(t, database, reported, func(tx pgx.Tx) {
+			deliveryRankExec(t, tx, write, "set constraints all immediate")
+			if stored := deliveryRankRows(t, tx); stored != bothOrdersMoved {
+				t.Errorf("%s stores %q, want %q", write, stored, bothOrdersMoved)
+			}
 		})
 	}
 }
@@ -217,7 +227,7 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	})
 	inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
 		giveCallersRights(t, tx, "delivery_rank_commit_inputs()")
-		wantDeliveryRankRefusal(t, "the commit while its function has the rights of the writer", stage(tx))
+		wantInsufficientPrivilege(t, "the commit while its function has the rights of the writer", stage(tx))
 	})
 }
 
@@ -272,7 +282,7 @@ func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 		inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
 			asOutsiderOfThePrivateProject(t, tx)
 			_, err := tx.Exec(t.Context(), call)
-			wantDeliveryRankRefusal(t, call, err)
+			wantInsufficientPrivilege(t, call, err)
 		})
 	}
 }

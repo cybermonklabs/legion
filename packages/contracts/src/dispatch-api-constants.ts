@@ -471,7 +471,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * in `packages/envoy/internal/dispatch/api/usecases/request_keys.go`): most `POST` and `PATCH` routes,
  * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
  * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
  * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of
@@ -483,7 +483,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
  * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
  * again - unless the first attempt's write committed, for which most routes answer
- * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v2/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
  * the caller's read check as it stands now: where the caller cannot read the row, Dispatch answers
@@ -529,6 +529,29 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+export const UNKEYED_V2_ROUTES: readonly string[] = [
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+  "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
+  "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
+  "/api/v2/projects/{key}/legion/daemon",
+  "/api/v2/projects/{key}/privacy-state/acks/{store}",
+  "/api/v2/settings/delivery",
+];
+
+export function putOrDeleteReadsKey(path: string): boolean {
+  if (!path.startsWith("/api/v2/")) return false;
+  const [route = ""] = path.split("?");
+  const sent = route.split("/");
+  return !UNKEYED_V2_ROUTES.some((pattern) => {
+    const segments = pattern.split("/");
+    return (
+      segments.length === sent.length &&
+      segments.every((segment, at) => segment.startsWith("{") || segment === sent[at])
+    );
+  });
+}
 
 /** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
 export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
@@ -586,9 +609,23 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const ISSUE_CHECKS_CHANGED = "ISSUE_CHECKS_CHANGED";
+export const ISSUE_CHECKS_NOT_PASSING = "ISSUE_CHECKS_NOT_PASSING";
+export const ISSUE_CHECKS_UNREADABLE = "ISSUE_CHECKS_UNREADABLE";
+export const ISSUE_CLOSE_BASIS_CHANGED = "ISSUE_CLOSE_BASIS_CHANGED";
+
+/** Whether Dispatch's status and code identify an attempt that refused to close the issue. */
+export function isIssueCloseRefusal(status: number, code: string | undefined): boolean {
+  return (
+    (status === 409 && (code === ISSUE_CHECKS_NOT_PASSING || code === ISSUE_CLOSE_BASIS_CHANGED)) ||
+    (status === 503 && (code === ISSUE_CHECKS_CHANGED || code === ISSUE_CHECKS_UNREADABLE))
+  );
+}
+
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+export const CARRY_BY_IMPLEMENTER = "CARRY_BY_IMPLEMENTER";
 
 /** Maximum Unicode characters in the one-line reason for carrying a pass. */
 export const RESULT_CARRY_REASON_MAX = 300;
@@ -602,9 +639,11 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
  * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer, as for a
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
- * turned on. The page and the `dispatch` command both retry by this rule. The page
- * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
- * Dispatch's refusal, before consulting this rule.
+ * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
+ * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), and a close's
+ * `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's checks failed). The command takes an
+ * answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -824,9 +863,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -858,6 +902,13 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
+
+/** `SearchResponse.degraded` when a search ran its meaning half without one of its
+ *  slices: a document or comment slice whose project's graph was missing or not yet read into
+ *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
+ *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`
+ *  names which. Every other part of the search ran. Takes precedence over `indexes_building`. */
+export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
@@ -898,7 +949,7 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
  *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
  *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
  *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
- *  value is `undefined` is not carried, which is how both clients build a request out of
+ *  value is `undefined` is not carried, which is how a client builds a request out of
  *  optional filters, and the keys are read from the request itself, so a member added later
  *  routes itself. */
 export function everyBuildReadsSearch(request: object): boolean {
@@ -963,9 +1014,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
  * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut. Of
- * the `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * and names the cut rather than answering with the present.
+ * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -1005,18 +1055,29 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code of a document socket whose page the live processes no longer admit. The close
- * waits at most a second for the frame in flight, so a slow peer can read an abnormal close (1006)
- * instead. Hocuspocus reconnects on this code to have the page's admission judged again. Use it,
- * after document deletion, on the open socket of a page without the `document-delete` capability,
- * because that page destroys its editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved
- * typing. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * The close code of a document socket whose page the live processes no longer admit, or that they
+ * alone held read-only and now admit. The close waits at most a second for the frame in flight, so
+ * a slow peer can read an abnormal close (1006) instead. Hocuspocus reconnects on this code to have
+ * the page's admission judged again. Use it, after document deletion, on the open socket of a page
+ * without the `document-delete` capability, because that page destroys its editor on
+ * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing. Generated into Go as
+ * `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
 /** The reason the document websocket closes with `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`.
  *  Generated into Go as `contracts.DocumentAdmissionRevokedCloseReason`. */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
+
+/**
+ * The attributes of an image that `schema_creatable` leaves out, although a build creates them: the
+ * link around a picture and its title. An editor built before them drops them from its copy of a
+ * document and takes no text with them, so it is judged by the document: it is read-only where one
+ * held a linked picture when its page connected, and writes everywhere else. This is an exception
+ * for these two. The number guards every other element, and an attribute whose loss costs text does
+ * not belong here. Generated into Go as `contracts.UncountedImageAttributes`.
+ */
+export const UNCOUNTED_IMAGE_ATTRIBUTES = ["link", "linkTitle"] as const;
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry, such as
@@ -1110,6 +1171,16 @@ export function jitteredDelay(ms: number): number {
 export const NO_ROUTE_RETRY_LONGEST_MS =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
+ *  comment's take alone can reach a process of a build without its route, so it alone has time for
+ *  the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
+
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`
  * recognises is made again after each of `NO_ROUTE_RETRY_DELAYS_MS`, jittered (`jitteredDelay`)
@@ -1162,6 +1233,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

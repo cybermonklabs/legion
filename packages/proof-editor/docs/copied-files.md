@@ -35,15 +35,22 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 13. `src/lib.ts` installs `referenceDecorationsPlugin`, routes the handle's new `setReferences` through `./reference-decorations`, and re-exports its `EditorReferences`, `ReferenceCandidate` and `ReferenceTarget`; `src/lib.css` holds the rules that draw a reference's title on one line, cut with an ellipsis, and hide the stored text under it.
 
-14. `src/dispatch-marks.ts`'s `dispatchAsk` schema declares `excludes: ''`, so two readers' asks may cover the same text; `removeAskMark` removes that mark's instance by id, not every `dispatchAsk` over its range, and the parse runner closes its own span of nested asks, not every open ask.
+14. `src/dispatch-marks.ts`'s `dispatchAsk` schema declares `excludes: ''`, so two readers' asks may cover the same text, and the parse runner closes its own span of nested asks, not every open ask.
 
 15. `src/dispatch-mark-events.ts` reads the mark a click or a hover names from `./record-mark-target` instead of taking the innermost mark span.
 
 16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, which marks nothing for an empty or stale range or a read-only view, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+    `act`, `positionBar` and `lastRange` take a list of ranges (`TextRanges` from `./selected-text`, legion's own), which `selectedText` reads: one for each selected table cell that holds a word, or the selection's own.
+    `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `./record-mark-retype`, since upstream's `deleteMark` does not see a comment with an empty body; `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
+    The bar hides Suggest, and `act` refuses it, for two or more selected cells.
+    `src/dispatch-marks.ts`'s `MarkAction` and the handle's `remarkMark` and `focusComment` in `src/lib.ts` take `"apart"` as a placement, for a quote of more than one table cell, and `focusComment` goes to the first of a mark's ranges.
+    `src/lib.css` draws the background of a selected table cell (`.selectedCell`), and none for the browser's own selection in it, so that every selected cell looks the same.
+    `src/tests/dispatch-action-bar-position.test.ts` passes `positionBar` a list, and has a case for the box over several ranges.
 
 17. Comments on a read-only document.
     `src/lib.ts`'s `readOnly` option and `setReadOnly` give way to the `access` option and `setAccess` (`'edit' | 'comment' | 'read'`), which make the view editable for `'edit'` alone and hand the mode to the bar's own `setAccess`.
     The bar hides itself on a read-only view unless its access is `'comment'` and the selection holds text, and then offers Comment alone, which writes no mark and reports a `quote-comment` action with the selection's range.
+    Where text that is not selected stands between the selected cells, it reports nothing and says why in the bar, through `createCellsApartNotice` from `./cells-apart-notice`, legion's own, until the selection changes; `src/lib.css` sets the width of that sentence.
     The bar's touch focus loss (`editorLostFocus`) hides it on an editable view alone.
     `src/dispatch-marks.ts`'s `MarkAction` carries the `quote-comment` kind.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double declares `editable: true`, its element double declares `hidden`, and it has a case for a touch view that turns read-only with comment access after losing focus.
@@ -373,7 +380,6 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.ts` installs `linkedImageSchemas(opts.nativeLinkPath)` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
     That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
-    Where the page's manifest may not create the link yet (`createsImageLinks`), `installCreationGate` (27) makes a paste and a suggestion's accept read the picture without it (`withoutImageLinks`, `withoutImageLinkRules`); `setMarkdown`, the collab sync and the headless engine still read it, so a stored link stays.
     A copy out of Chromium holds the browser's own drawing of a picture that did not load right after that picture; the drawing does not count as content of the link, so the picture keeps the link, and a parse rule of the image leaves out the drawing's words.
     Table-cell HTML paste in `src/clipboard-paste.ts` also applies `withoutImageLinkMarks` after parsing each cell, since that path reparses HTML after the clipboard plugin's slice transform.
 
@@ -390,7 +396,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 101. A copy of a record's marked words, beside 9.
      `src/lib.ts` installs `recordMarkCopiesPlugin` from `./record-mark-copies` and `compositionPastePlugin` from `./composition-paste` right after `recordMarkHistoryPlugin`, with a comment naming both modules.
      It imports `editorViewOptionsCtx` from `@milkdown/core` and, in its last `config`, sets the view's own `clipboardTextSerializer` to that module's `copiedText`, over the schema, the editor's serializer and the names of `opts.blockSchema`'s typed blocks, with a comment saying why: the copy's plain text writes each typed block's id and no comment, suggestion or ask span.
-     A pasted cell keeps a record's mark where the record marked the same words in the cell that it replaces, or where the paste replaces every word of the record; one repetition of the pasted cells keeps it in the second case.
+     A paste or a drop keeps a record's mark only where no other text of the document carries it, and only where it moves or replaces text under that mark or brings it from this editor's own last copy or cut.
+     A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
+     The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left and no block that is not drawn yet holds the mark: where the cut words are back, the paste is a second copy.
+     A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
 
 102. `src/editor/schema/block-ids.ts`'s doc comment on `BLOCK_ID_ATTR` states the one rule for a duplicated id, a cut's move with it, which the block-id plugin and the document service's `EnsureBlockIDs` both follow.
      The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
@@ -412,6 +421,6 @@ Each spec differs from its source by these edits alone: it is a plain spec in pl
 
 ## The three schema copies of the pinned tarball
 
-`src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball (`proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz`, `docs/upstream.md`), not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
+`src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball (`proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz`, `docs/upstream.md`), not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
 Each differs from its source by these edits alone: each schema is a plain spec (`proofSuggestionSpec`, `proofCommentSpec`, `proofFlaggedSpec`, `proofApprovedSpec`, `proofAuthoredSpec`, listed in `proofMarkSpecs`; `frontmatterSpec`; `codeBlockSpecExt`) in place of a `$markSchema` or `$nodeSchema` plugin; the `$markAttr` and `$nodeAttr` contexts, which nothing set, are gone, with their spread in each `toDOM`; `frontmatter.ts` exports its spec alone; `code-block-ext.ts` drops `stripProofFromMeta`, which nothing called, the unused `childOffset` parameter of `extractProofMarks`' loop, the unused `Mark` import, and the `meta` its writer computed and never used, reads `btoa`, `atob` and `Buffer` through typed casts, and writes a fence's `meta` only when the block holds marks; the source's comments are gone, as `tools/uncomment` strips them; and the type annotations (30) and Biome's formatting.
 The live editor wraps the same objects in `./milkdown-plugins` (95).

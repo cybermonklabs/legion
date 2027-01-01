@@ -83,9 +83,11 @@ type Groups struct {
 	StoreTime   time.Time
 }
 
-// Group is the record of one group.
+// Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
+// group that does not move.
 type Group struct {
 	Side         Side
+	From         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 }
@@ -106,9 +108,11 @@ type Marks interface {
 	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
 }
 
-// Projects says whether a project is public. It is Unknown while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
+// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
+	Named(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

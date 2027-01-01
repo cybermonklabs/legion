@@ -3,11 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
@@ -37,6 +38,7 @@ export interface VersionViewProps {
   definePlace: DefinitionPlace | undefined;
   highlight: Highlight | undefined;
   issueKey: string | null;
+  keepsDrawnOnRefusal?: boolean;
   keyScope: "document" | "inbox";
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
@@ -51,6 +53,7 @@ export function VersionView({
   definePlace,
   highlight,
   issueKey,
+  keepsDrawnOnRefusal = false,
   keyScope,
   owner,
   servedAsk,
@@ -67,7 +70,7 @@ export function VersionView({
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
-  const { define, popover: definition } = useDocumentDefine(
+  const { define, definition } = useDocumentDefine(
     root,
     definePlace === undefined ? undefined : { ...definePlace, version },
     asks,
@@ -198,7 +201,10 @@ export function VersionView({
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
   }
-  if (markdown === undefined) {
+  if (
+    markdown === undefined ||
+    (!keepsDrawnOnRefusal && versionQuery.isError && isReadRefusal(versionQuery.error))
+  ) {
     return <p>Could not load this document version.</p>;
   }
 
@@ -217,7 +223,7 @@ export function VersionView({
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
       )}
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       <article aria-label="Document" className="dispatch-doc" data-read-only="true">
         <div ref={root} />
         {}

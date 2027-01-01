@@ -198,7 +198,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
 		cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
-		if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		if !telemetry.Run(ctx, cfg, telemetrytest.Unlocked, clock.Real(), time.Hour) {
 			t.Fatal("a worker's boot did not end its migrations")
 		}
 		return telemetry.NewSnapshot(cfg)
@@ -303,7 +303,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	}
 	name := func(project, repository string) {
 		t.Helper()
-		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+		if _, err := process.tryCall(http.MethodPatch, "/api/v2/projects/"+project, fmt.Sprintf(`{"default_repository":%q}`, repository), http.StatusOK); err != nil {
 			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
 		}
 	}
@@ -401,8 +401,8 @@ func TestARepositoryCountsHiddenOnlyWhenEveryCheckEndsByTheDeadline(t *testing.T
 }
 
 // A worker that starts while a replica is silent waits for it in the migrations' first statement,
-// and tries again without end. That replica joins after the first migrations: each statement waits
-// for every replica, and with two of them the migrations take most of a case's time limit.
+// and tries again without end. The first replica starts with the migrated store, and the other joins
+// it here: the migrations take most of a case's time limit.
 // Control: a worker that keeps the projects only once the migrations end shows legion_reader the
 // rows of a repository a private project names here.
 func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testing.T) {
@@ -434,7 +434,6 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	if err != nil {
 		t.Fatalf("read the engine of the events database: %v", err)
 	}
-	onSilent("DROP DATABASE events SYNC")
 	if !telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), time.Hour) {
 		t.Fatal("the first worker's boot did not end its migrations")
 	}

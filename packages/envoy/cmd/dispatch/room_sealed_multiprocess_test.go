@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 type roomTap struct {
@@ -36,9 +35,8 @@ type capturedRoomMessage struct {
 	plain []byte
 }
 
-// The processes run without the Postgres room channels and without the reread, and B drops the head
-// signals while the relay is under test, because each would bring over an edit whose relay the
-// replays had spoiled.
+// The processes run without the reread, and B drops the head signals while the relay is under test,
+// because each would bring over an edit whose relay the replays had spoiled.
 func TestOnlyDispatchReadsAndWritesARoom(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -46,7 +44,6 @@ func TestOnlyDispatchReadsAndWritesARoom(t *testing.T) {
 	tap := tapRooms(t, pair)
 	pair.startSettling(t, map[string]string{
 		"DISPATCH_TEST_ROOM_REREAD":          "off",
-		"DISPATCH_TEST_ROOM_DROP_LEGACY":     strings.Join(legacyRoomStateChannels, ","),
 		"DISPATCH_TEST_ROOM_QUERY_DEADLINE":  clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		"DISPATCH_TEST_STORE_DELIVERY_LIMIT": testwait.UntilGiveUp(t).String(),
 	}, time.Hour, time.Hour)
@@ -66,7 +63,7 @@ func requireReplayedRelayChangesNothing(t *testing.T, pair *dispatchPair, tap *r
 	const captured, later = " Captured on the wire.", " Typed after the replays."
 	room := openRotationRoom(t, pair, project, pair.a)
 	alice := pair.b.openEditorAs(t, "alice", room.artifactID, markdown(room.bob))
-	quiet := processRoomFaults{DropLegacy: legacyRoomStateChannels, RereadOff: true}
+	quiet := processRoomFaults{RereadOff: true}
 	relayAlone := quiet
 	relayAlone.DropReceived = []string{string(roombus.KindSignal)}
 	setProcessRoomFaults(t, pair.b, relayAlone)
@@ -140,7 +137,7 @@ func requireReplayedAnswerIsNotTaken(t *testing.T, pair *dispatchPair, tap *room
 	awaitReceived(t, room.bob, added)
 	awaitReceived(t, alice, added)
 
-	pair.a.holdPersistenceUntilFlush(t, room.artifactID)
+	pair.a.holdPersistenceUntilRelease(t, room.artifactID)
 	deleteParagraph(t, room.bob, "pear")
 	barrier := map[string]any{"barrier": "bob's delete of the pear"}
 	if err := room.bob.SetAwareness(bobAwarenessClient, barrier); err != nil {
@@ -181,12 +178,7 @@ func tapRooms(t *testing.T, pair *dispatchPair) *roomTap {
 	}
 	tap.flush(t)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive(roomKeysInfo))
-	if err != nil {
-		t.Fatalf("connect the room tap: %v", err)
-	}
-	t.Cleanup(func() { _ = rooms.Close() })
-	testwait.Eventually(t, "the room tap to connect", rooms.Connected)
+	rooms := connectRoomBus(t, pair.nats, "tap", auth.SingleSigningKey(multiprocessSigningKey))
 	every, err := envoybus.RoomPattern("*", "*")
 	if err != nil {
 		t.Fatalf("name every room subject: %v", err)
