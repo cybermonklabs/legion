@@ -187,9 +187,10 @@ RELATED_TESTS = {
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
-# The comparison base's own rules, with their inputs and outputs, and its BUILD files: base_readers selects each small
-# test of this graph that reads a changed input, so a change selects the tests of other packages that build from it.
-READER_GRAPH = '//... + buildfiles(//...)'
+# The comparison base's own rules, with their inputs and outputs, and the BUILD file of each of its packages, also of a
+# package with no rule (buildfiles of each target, not only of each rule): base_readers selects each small test of this
+# graph that reads a changed input, so a change selects the tests of other packages that build from it.
+READER_GRAPH = '//... + buildfiles(//...:*)'
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
@@ -572,11 +573,20 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
+def query_word(pattern):
+    """The target pattern as one word of Bazel's query language, quoted where an unquoted word cannot hold it."""
+    if re.fullmatch(r'[A-Za-z0-9*/@.\-_:$~\[\]]+', pattern):
+        return pattern
+    if '"' in pattern:
+        sys.exit(f'Cannot query {pattern!r} safely')
+    return f'"{pattern}"'
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
-    patterns = [f'//{package}:*' for package in sorted(packages)]
-    patterns.extend(sorted(extra_tests))
+    patterns = [query_word(f'//{package}:*') for package in sorted(packages)]
+    patterns.extend(query_word(label) for label in sorted(extra_tests))
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
@@ -644,7 +654,7 @@ def base_readers(base, inputs, before, changed):
     changed packages once, into the test's own package: the test, or a rule of its package that it reads, reads a
     target of a changed package that the input reaches. A test that reaches the input only through a third package is
     left to Main cache, which runs each affected small test after the merge; a path through another repository's
-    target is no path here."""
+    target is no path here, and a .bzl file that a package loads is an input only of the rules that name it."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     command = [bazel, 'query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
                '--output=streamed_jsonproto', '--noproto:locations', '--proto:rule_inputs_and_outputs',
@@ -716,13 +726,17 @@ def refuse_missing_extra_tests(missing):
 
 def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
     """Bazel's rows for a query, each as its text and its object: from the comparison base's Bazel when cwd is the
-    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup)."""
+    base's checkout, else from the tested checkout's Bazel with Build and test's startup options (head_startup). The
+    query goes in a --query_file, so no limit on the length of one argument limits the packages that it names."""
     bazel = (os.environ.get('LEGION_TARGET_BAZEL') if cwd else None) or os.environ.get('BAZEL') or 'bazel'
-    rows = subprocess.check_output([
-        bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
-        '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
-        *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
-    ], cwd=cwd, text=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        query_file = Path(scratch, 'query')
+        query_file.write_text(query + '\n')
+        rows = subprocess.check_output([
+            bazel, *([] if cwd else head_startup()), 'query', '--package_path=%workspace%', '--nokeep_going',
+            '--order_output=no', '--output=streamed_jsonproto', f'--proto:output_rule_attrs={attrs}',
+            *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, f'--query_file={query_file}',
+        ], cwd=cwd, text=True)
     return [(row, json.loads(row)) for row in rows.splitlines()]
 
 
@@ -1158,6 +1172,7 @@ def select(base, head, mode='required'):
             compared |= reached
         if file_inputs:
             readers = base_readers(base, file_inputs, before, changed)
+            compared |= readers
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached - readers
@@ -1178,8 +1193,6 @@ def select(base, head, mode='required'):
         unlisted = related - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        for label in sorted(readers - labels):
-            print(f'Not a small nonmanual test in the tested commit, so not run: {label}', file=sys.stderr)
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())

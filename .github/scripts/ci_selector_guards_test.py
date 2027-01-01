@@ -18,14 +18,17 @@ import sys
 from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
-Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
-if sys.argv[-1] == '//... + buildfiles(//...)':
+args = [Path(arg.partition('=')[2]).read_text().strip() if arg.startswith('--query_file=') else arg
+        for arg in sys.argv[1:]]
+Path('query').write_text('\n'.join(args) + '\n')
+query = args[-1]
+if query == '//... + buildfiles(//...:*)':
     for build in sorted(Path().rglob('BUILD*')):
         if build.name in ('BUILD', 'BUILD.bazel') and build.is_file():
             package = '' if build.parent == Path() else build.parent.as_posix()
             print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:{build.name}'}}))
     sys.exit()
-pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
+pool = re.search(r'set\(([^)]*)\)', query)[1]
 for package in re.findall(r'//([^\s:]*):\*', pool):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
     for kind, name, tags in rules.get(package, []):
@@ -35,7 +38,7 @@ for label, name, sizes in (('//:gazelle_test', 'gazelle', 'attr(size, "^small$"'
                            ('//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test', 'notes',
                             'attr(size,')):
     found = Path(__file__).with_name(name)
-    if label in pool.split() and sizes in sys.argv[-1] and found.is_file() and found.read_text().strip():
+    if label in pool.split() and sizes in query and found.is_file() and found.read_text().strip():
         print(found.read_text().strip())
 '''
 
@@ -72,22 +75,31 @@ class RequiredFixture(unittest.TestCase):
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
+# The selector passes a query in a file: read it as the last argument.
+for arg do
+    case $arg in --query_file=*) set -- "$@" "$(cat "${arg#--query_file=}")" ;; esac
+done
 printf "%s\n" "$@" > query
 emit() {
     rows=$(cat "$1")
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
-    *'buildfiles(//...)')
+    *'buildfiles(//...:*)')
         if [ -f graph ]; then emit graph; else emit results; fi
         ;;
     *'attr(size,'*)
         emit results
+        # The tested commit's rows of readers, for a query of small tests that names the reader's package.
         if [ -f readers ]; then
-            while IFS= read -r row || [ -n "$row" ]; do
-                label=${row#*'"name": "//'}
-                case "$*" in *"//${label%%:*}:*"*) printf '%s\n' "$row" ;; esac
-            done < readers
+            case "$*" in
+                *'attr(size, "^small$"'*)
+                    while IFS= read -r row || [ -n "$row" ]; do
+                        label=${row#*'"name": "//'}
+                        case "$*" in *"//${label%%:*}:*"*) printf '%s\n' "$row" ;; esac
+                    done < readers
+                    ;;
+            esac
         fi
         case "$*" in
             *'//bazel/go:check_go_'*)
@@ -226,6 +238,29 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
+                    base = head
+
+    def test_a_build_file_that_comes_or_goes_changes_the_packages_that_give_and_take_its_files(self):
+        # The inputs of Bazel's graphs: a changed file of its package, or a whole package where the change can alter
+        # each of its targets.
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('lib/BUILD.bazel')
+        self.write('lib/a.go')
+        self.write('lib/sub/b.go')
+        base = self.commit()
+        cases = (
+            ('a changed file', lambda: self.write('lib/a.go', 'changed'), {('lib', 'a.go')}),
+            ('an added file', lambda: self.write('lib/c.go'), {('lib', None)}),
+            ('a new package', lambda: self.write('lib/sub/BUILD.bazel'), {('lib', None), ('lib/sub', None)}),
+            ('a removed package', lambda: (self.root / 'lib/sub/BUILD.bazel').unlink(),
+             {('lib/sub', None), ('lib', None)}),
+        )
+        with contextlib.chdir(self.root):
+            for name, change, expected in cases:
+                with self.subTest(change=name):
+                    change()
+                    head = self.commit()
+                    self.assertEqual(expected, inputs(base, head)[-2])
                     base = head
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
@@ -550,10 +585,11 @@ class RequiredTest(RequiredFixture):
 
     def reader_fixture(self):
         """Four packages of the comparison base: a library, tests of two other packages that build from it, directly
-        and through a generated file of their own package, and a package with a test that reads that generated file
-        from a third package and a test that reads nothing of the library. Each head changes the library's package."""
+        and through a generated file of their own package (a name that a query quotes), and a package with a test that
+        reads that generated file from a third package and a test that reads nothing of the library. Each head changes
+        the library's package."""
         topology, second, table, other = ('packages/envoy/topology', 'packages/envoy/internal/topology',
-                                          'packages/envoy/internal/table', 'packages/envoy/internal/other')
+                                          'packages/envoy/internal/table+gen', 'packages/envoy/internal/other')
         for package in (topology, second, table, other):
             self.write(package + '/BUILD.bazel')
         for path in (topology + '/topology.go', topology + '/README.md', other + '/other.go'):
@@ -590,14 +626,15 @@ class RequiredTest(RequiredFixture):
         workspace = self.comparison(own)
         self.graph(workspace, (topology, second, table, other), rules)
         readers = [f'//{second}:topology_second_part_test', f'//{table}:table_test']
-        # The tested commit's Bazel lists these rows only for a query that names the reader's package.
+        # Bazel lists these rows only for a query that names the reader's package.
         reader_rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (second, table)) + ''.join(
             f'{kind} rule {label}\n' for kind, label, *_ in rules if kind.endswith('_test') and
             label.startswith((f'//{second}:', f'//{table}:')))
         vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
         tested = [f'//{topology}:topology_test', *vets]
         manual = {f'//{second}:by_hand_test': ['manual']}
-        self.results(reader_rows, manual, path='readers')
+        for path in ('readers', workspace / 'readers'):
+            self.results(reader_rows, manual, path=path)
         for name, expected in (
             ('changed', ['//:gazelle_test', *readers, *tested]),
             ('deleted', ['//:gazelle_test', *readers, *tested]),
@@ -614,11 +651,15 @@ class RequiredTest(RequiredFixture):
                               f'packages: {found}\n', result.stderr)
                 # A test that reaches the library only through a third package's generated file is Main cache's.
                 self.assertNotIn(f'//{other}:through_table_test', result.stderr)
+        # Both queries name the reader package whose name holds a plus in quotes.
+        for tree in (self.root, workspace):
+            self.assertIn(f'"//{table}:*"', (tree / 'query').read_text())
+        # A reader that the tested commit makes manual is a demotion of a required test, as in its own package.
         self.git('checkout', '-q', '--detach', heads['changed'])
         self.results(reader_rows, {**manual, readers[0]: ['manual']}, path='readers')
-        result = self.select(heads['changed'], own)
-        self.assertEqual(sorted(['//:gazelle_test', readers[1], *tested]), result.stdout.splitlines())
-        self.assertIn(f'Not a small nonmanual test in the tested commit, so not run: {readers[0]}', result.stderr)
+        self.results(f'source file //{second}:BUILD.bazel\ngo_test rule {readers[0]}\n', path='present')
+        result = self.select(heads['changed'], own, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {readers[0]}\n', result.stderr)
         self.assertEqual('', self.select(heads['changed'], f'source file //{topology}:BUILD.bazel\n',
                                          mode=('larger',)).stdout)
 

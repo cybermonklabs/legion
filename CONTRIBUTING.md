@@ -31,9 +31,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - The selector also selects each small, non-manual test of another package that reads a changed file in Bazel's graph of the comparison base.
   It asks the base's Bazel once for the base's own rules with their inputs and outputs (`READER_GRAPH` in `.github/scripts/ci-required.py`), and a test reads a file where a path of those inputs leads from the file to the test and leaves the changed packages once, into the test's own package.
   So a change to a Go package selects the tests of the packages that import it, and a change to a file that a generated file of another package is built from selects that package's tests that read the generated file; a test that reaches the change only through a third package runs in `Main cache` after the merge.
-  An added file, or a changed, added or deleted `BUILD` file, counts as a change to each target of its package; a changelog entry counts as no change.
+  An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A path through a target of another repository is no path here, and a file that only a repository rule or a module file reads selects no test this way.
-  The step's log names each test that this adds (`Reads a changed input:`); one that the tested merge no longer lists as a small, non-manual test is named there and not run.
+  A `.bzl` file is an input only where a rule names it: a package that only loads a changed `.bzl` file does not select its tests this way, though the graph of the `packages/dispatch` tests below does.
+  The step's log names each test that this adds (`Reads a changed input:`).
+  Such a test is required as a test of a changed package is: the selection fails if the tested merge keeps its label but not as a small, non-manual test.
   The selection fails if the graph holds no `BUILD` file of a changed package that the base has.
 
 - The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.

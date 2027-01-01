@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, the required `ci` check runs the changed modules' vets, the small, non-manual tests in each changed Bazel package, and those in other packages that read a changed file in Bazel's graph of the comparison base (`CONTRIBUTING.md`, under "Pull requests and merging", says how).
+On a GitHub pull request, the required `ci` check runs the changed modules' vets, the small, non-manual tests in each changed Bazel package, and those in other packages that build straight from a changed package, not through a third package, in Bazel's graph of the comparison base (`CONTRIBUTING.md`, under "Pull requests and merging", says how).
 The comparison base's `.github/scripts/ci-required.py` also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
 A build failure stops that job's remaining tests.
 A test failure does not: the job's other selected tests still run within its time limit.
