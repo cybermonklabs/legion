@@ -1071,7 +1071,7 @@ const TokenExpiresHeaderForTest = TokenExpiresHeader
 
 var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 
-var V1LegacyRegistryForTest = V1LegacyRegistry
+var V1LegacyRegistryForTest = v1LegacyRegistry
 
 func V2QueryForTest[T any](r *http.Request) T { return V2Query[T](r) }
 

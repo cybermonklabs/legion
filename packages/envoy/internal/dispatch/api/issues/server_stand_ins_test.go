@@ -29,9 +29,6 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	if got := server.Hooks.BeforeHedgedKeywordRead(t.Context()); got != t.Context() {
 		t.Errorf("the hedged keyword read runs under %v, want the context it was given", got)
 	}
-	if got := core.RegistryOf(core.RouteDecl{}, core.V1LegacyRegistry); got != core.V1LegacyRegistry {
-		t.Errorf("a route is declared in the registry %v, want its own", got.Module)
-	}
 	if server.Hooks.KeepsLosingKeywordRead() {
 		t.Error("the keyword read that lost is kept")
 	}

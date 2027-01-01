@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -25,6 +26,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
+// before any request.
+type GoingArgumentError struct {
+	Action string
+	Reason string
+}
+
+func (e GoingArgumentError) Error() string {
+	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
+}
 
 func (s *Server) GoingCandidateRead(ctx context.Context, doer core.GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte

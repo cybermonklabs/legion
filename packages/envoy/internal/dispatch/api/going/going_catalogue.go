@@ -230,17 +230,6 @@ var GoingCLIOnly = struct {
 	Action: "dispatch_issue_update", Argument: "remove_external_link",
 }
 
-// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
-// before any request.
-type GoingArgumentError struct {
-	Action string
-	Reason string
-}
-
-func (e GoingArgumentError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
-}
-
 func GoingRequestBody(entry core.GoingAction, route core.GoingRoute, arguments goingtools.Arguments) goingtools.Arguments {
 	unsent := make(map[string]bool, len(route.Path))
 	for _, argument := range route.Path {
