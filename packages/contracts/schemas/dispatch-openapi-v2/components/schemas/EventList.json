@@ -3,7 +3,7 @@
   "properties": {
     "items": {
       "items": {
-        "$ref": "#/components/schemas/Event"
+        "$ref": "#/components/schemas/ScopedEvent"
       },
       "type": [
         "array",
@@ -13,10 +13,18 @@
     "limit": {
       "type": "integer"
     },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands, or null on the last page.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "offset": {
       "type": "integer"
     },
     "total": {
+      "description": "Always null: to count the log costs far more than a page of it.",
       "type": [
         "null",
         "integer"
@@ -27,7 +35,8 @@
     "items",
     "total",
     "limit",
-    "offset"
+    "offset",
+    "next"
   ],
   "type": "object"
 }

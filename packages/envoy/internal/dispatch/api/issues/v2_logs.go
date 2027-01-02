@@ -64,7 +64,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	basis, err := s.IssueEventBasis(r.Context(), selection, arguments)
+	basis, err := s.IssueEventBasis(r.Context(), s.Deps.Store.Pool, selection, arguments)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

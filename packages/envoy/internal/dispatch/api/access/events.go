@@ -63,7 +63,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.eventLogEnd(r.Context())
+	through, err := s.EventLogEnd(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
