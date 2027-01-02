@@ -29,7 +29,7 @@ var NameProject = routing.Declare(Operations, routing.Operation[NameProjectInput
 	Huma: huma.Operation{Method: http.MethodPut, Path: "/projects/{key}/scratch-name", Description: "Name a project."},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindSingleton,
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2,
 		Refusals: []apicode.Refusal{undeclaredKey, projectMissing},
 	},
 })
