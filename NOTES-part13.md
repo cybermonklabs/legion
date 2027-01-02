@@ -14,11 +14,11 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 
 ## `ENVOY_LOGIN_WITHOUT_CIPHER`, the half that needs part 6 alone
 
-- Branch `legion/INFRA-9351.wip-alone-nocipher`, d2d6f3ba81b8885f91c2435febe2d07babd19d69, on `81c4b37fbe2aa5f839c9681c7638e59b0a963c3c`, which joins `main` and part 5 into `7272ddb67381` of `legion/INFRA-9351.login-judge-program`. The red variants are on `7272ddb67381` itself.
+- Branch `legion/INFRA-9351.wip-alone-nocipher`, 0e2206562f7e2244c9950020c7a341168e38ad45, on `3b6293eb561e771a44e8eaa9a206071ad94de071` (`legion/INFRA-9351.wip-judge-prog-join`), which joins `main` and part 5 into `7272ddb67381` of `legion/INFRA-9351.login-judge-program`. The red variants are on `7272ddb67381` itself.
 - It has: the setting; `ENVOY_LOGIN_DATABASE_ID` may be missing with it, and the copy then warns with the id that it found; look 2 passes where the answer names no database; a log line at the start; two rows and a section in the guide; the fragment; one live test with the real program, `TestTheProgramJoinsWithoutCipher`.
 - The program waits for its tables and starts after `envoy-login migrate`: that half of `TestTheCommandMakesTheTables` is in the live test, since only the whole program shows it.
 - Red variants: `wip-alone-nocipher-red1` (the setting does nothing) and `wip-alone-nocipher-red2` (look 2 lets a broker without an id pass, and does not compare with the copy's own database; a wrong word in the setting is taken; the guide lacks the row).
-- Red at the base `81c4b37fbe2a` without this change, for part 6's builder: `TestTheGuideListsEachSettingOfTheProgram` (`BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` is in neither list of the guide) and `//docs/site:broker_reference_test` (`broker-refgen` doesn't look for a setting's name in `settingsfields`, where `BROKER_NATS_PATH_POOL_SIZE` is now).
+- Red at the base before its correction (`81c4b37fbe2a`), repaired by part 6's builder in `3b6293eb561e`: `TestTheGuideListsEachSettingOfTheProgram` (`BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` is in neither list of the guide) and `//docs/site:broker_reference_test` (`broker-refgen` doesn't look for a setting's name in `settingsfields`, where `BROKER_NATS_PATH_POOL_SIZE` is now).
 - To move it to another base: `alone/p13/a.py <unpacked base> <new directory>` writes every file anew, and stops where a text is not there once.
 
 ## Left for when part 7 B has a branch
@@ -47,3 +47,14 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 - `envoy-login migrate` opens as a pull request of its own once part 5 is on `main`. Its body text is `alone/migrate-body.md` (marks `@HEAD@` and `@MAIN@`). The fragment and the lines in `operate.md` are in `d995799e431193d3302121195c4aa3ca029d6727` already.
 - Plan version 23 is in force. Its part 13 A differs from version 17 only in who builds B.
 - Order of what is left of 13 A: the part that needs part 6 alone (the setting, `ENVOY_LOGIN_DATABASE_ID` may be missing, look 2, the guide's row, the fragment), then the part that needs 7 B (look 1 for a service only, the two refused settings, no note of the copying).
+## Runs of 2 January
+
+The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when the pod is gone. Start each new one with `LEGION_REMOTE_TEST_SRC_BUNDLE=off`, after the push.
+
+- part 2, `3a54e28e38bb`, all labels: `20270102T092930Z-3a54e28e38bb-247f`, running at 09:30Z.
+- part 2, `e569947f2a1a`: `20270102T085657Z-e569947f2a1a-ae72`, green but for the `cipherd` shards, which did not compile.
+- part 2, red without the change: `20270102T082637Z-9206449c1891-ea73`, the two rows with `ACCOUNT_NOT_LISTED`.
+- 13 A, `0e2206562f7e`, all labels: launched at 09:30Z. `gs://theorem-build-io/out/legion/` has it under `20270102T09...Z-0e2206562f7e-....`.
+- 13 A on the join before its correction: `20270102T090220Z-d2d6f3ba81b8-ee21`, with the two faults of the base alone.
+- 13 A, red without the setting: `20270102T083225Z-c55df60f779b-9def`.
+- 13 A, the second faulty variant `0eaba07ec441` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): not run yet.
