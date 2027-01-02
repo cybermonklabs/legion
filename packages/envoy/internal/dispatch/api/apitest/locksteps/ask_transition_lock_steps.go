@@ -25,7 +25,7 @@ func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 				Hold: apitest.HoldNewNode, At: apitest.NodeWriteStatement,
 				Takes: []apitest.TableLock{{Table: "graph_nodes", Mode: apitest.RowExclusiveMode}},
 			},
-			askRowLockedStep(&r.Issue),
+			r.askRowWrittenStep(),
 			r.eventAppendStep(),
 			r.plainTupleAppendStep(),
 		},

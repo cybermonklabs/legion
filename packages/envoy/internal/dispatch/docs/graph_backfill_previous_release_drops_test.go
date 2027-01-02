@@ -29,6 +29,7 @@ type blockLinkRow struct {
 func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	const slug = "dropped"
@@ -42,8 +43,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
-
 	drainBlockIndex(t, service, "version 1")
 	var refKey string
 	if err := database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(&refKey); err != nil {

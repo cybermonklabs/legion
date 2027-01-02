@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const SettledRowStatement = "select state from asks where id = $1::uuid for no key update"
+const SettledRowStatement = "update asks set state = $2,"
 
 func RunOwnerLockStep(issue *string) StoreStep {
 	return StoreStep{

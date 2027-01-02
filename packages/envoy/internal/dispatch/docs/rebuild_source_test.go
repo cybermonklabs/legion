@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -638,7 +637,9 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 	if err != nil {
 		t.Fatalf("encode the withdrawal: %v", err)
 	}
-	facts.ExecItems(t, database.Pool, `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution)
+	if _, err := database.Pool.Exec(context.Background(), `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution); err != nil {
+		t.Fatalf("withdraw the ask: %v", err)
+	}
 	beforeRebuild(service)
 
 	report, _, err := rebuildDocument(t, service, artifactID, nil)

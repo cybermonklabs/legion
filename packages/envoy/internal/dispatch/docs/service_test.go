@@ -258,7 +258,7 @@ func TestSettlementIndexesRetractsAndRestoresTypedAskBlocks(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	var resolutionKind string
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		select a.state, v.resolution->>'kind' from asks a join ask_answers v on v.ask_id = a.id where a.id = $1
+		select state, resolution->>'kind' from asks where id = $1
 	`, askID).Scan(&state, &resolutionKind); err != nil {
 		t.Fatalf("read retracted ask: %v", err)
 	}
@@ -3479,8 +3479,7 @@ func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 		var state string
 		var storedAnswer []byte
 		if err := service.store.Pool.QueryRow(context.Background(), `
-			select a.state, v.answer from asks a join ask_answers v on v.ask_id = a.id
-			where a.block_artifact_id = $1 and a.block_id = $2
+			select state, answer from asks where block_artifact_id = $1 and block_id = $2
 		`, artifactID, "ask-lists").Scan(&state, &storedAnswer); err != nil {
 			t.Fatalf("%s: load ask row: %v", stage, err)
 		}
@@ -4979,7 +4978,7 @@ func blockAskFollows(t *testing.T, service *Service, artifactID, blockID, sessio
 	if err := service.store.Pool.QueryRow(context.Background(), `
 		select exists(
 			select 1
-			from ask_follows f
+			from ask_followers f
 			join asks a on a.id = f.ask_id
 			where a.block_artifact_id = $1 and a.block_id = $2 and f.session_id = $3
 		)

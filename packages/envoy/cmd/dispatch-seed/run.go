@@ -34,8 +34,6 @@ type seedRun struct {
 
 	tableRow string
 
-	askStateFill bool
-
 	upkeepTriggers upkeepTriggerSwitch
 
 	subject subjects
@@ -82,11 +80,6 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	r.form = form
-	if err = r.database.Pool.QueryRow(ctx, `
-		select exists (select from pg_trigger where tgrelid = 'graph_tuples'::regclass and tgname = 'item_state_fill')
-	`).Scan(&r.askStateFill); err != nil {
-		return fmt.Errorf("look for the trigger that fills the state of a question: %w", err)
-	}
 	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {
 		return err
 	}

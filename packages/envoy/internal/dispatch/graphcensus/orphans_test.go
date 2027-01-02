@@ -357,7 +357,7 @@ func TestTheObjectPassStopsAtItsBatchBound(t *testing.T) {
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, backfillBatch+1)
+	seedOrphanIssueWithAsks(t, database, backfillBatch+1)
 	first, err := WriteOwedObjectNodes(ctx, database, 1)
 	if err != nil || first.Rows != backfillBatch || !first.More {
 		t.Fatalf("a pass of one batch answered %+v (%v), want %d rows and More", first, err, backfillBatch)
@@ -373,7 +373,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 1)
+	seedOrphanIssueWithAsks(t, database, 1)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
@@ -397,7 +397,7 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 		`)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the issue, the two documents no pass can write and the one it can: %v", err)
+		t.Fatalf("seed the issue, the two documents no pass can write and the ask: %v", err)
 	}
 	passes := []struct {
 		rows int64
@@ -420,16 +420,16 @@ func TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore(t *testing.T) {
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "ORPH-2"); err != nil || !held || node.Project != "ORPH" {
 		t.Errorf("after the passes the node of issue ORPH-2 is %+v (held %t, %v), want it in ORPH", node, held, err)
 	}
-	var written int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'artifact' and project_key = 'ORPH'`).Scan(&written); err != nil || written != 1 {
-		t.Errorf("after the passes %d document node(s) name ORPH (%v), want the one document's", written, err)
+	var askNodes int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'ask' and project_key = 'ORPH'`).Scan(&askNodes); err != nil || askNodes != 1 {
+		t.Errorf("after the passes %d ask node(s) name ORPH (%v), want the one ask's", askNodes, err)
 	}
 }
 
 func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 1)
+	seedOrphanIssueWithAsks(t, database, 1)
 	writeEveryOwedNode(t, database)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -491,7 +491,7 @@ func TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock(t *testing.T) {
 func TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 0)
+	seedOrphanIssueWithAsks(t, database, 0)
 	writeEveryOwedNode(t, database)
 	const movedRows = 20
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -552,31 +552,33 @@ func TestAFailingKindHoldsBackNoOtherKind(t *testing.T) {
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 1)
+	seedOrphanIssueWithAsks(t, database, 1)
+	const post = "33333333-3333-4333-8333-0000000000aa"
 	for _, statement := range []string{
-		`insert into issues (key, project_key, number, title, created_by, rank) values ('ORPH-2', 'ORPH', 2, 'Two', '{"kind":"user","id":"alice"}', 'V')`,
-		`create function refuse_issue_nodes() returns trigger language plpgsql as $$
-		 begin raise exception 'the test refuses the nodes of issues'; end $$`,
-		`create trigger refuse_issue_nodes before insert on graph_nodes for each row
-		 when (new.kind = 'issue') execute function refuse_issue_nodes()`,
+		`select set_config('dispatch.mirroring', 'on', true);
+		 insert into comments (id, issue_key, author, body, moved) values ('` + post + `', 'ORPH-1', '{"kind":"user","id":"alice"}', 'A message.', true)`,
+		`create function refuse_ask_nodes() returns trigger language plpgsql as $$
+		 begin raise exception 'the test refuses ask nodes'; end $$`,
+		`create trigger refuse_ask_nodes before insert on graph_nodes for each row
+		 when (new.kind = 'ask') execute function refuse_ask_nodes()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the second issue and refuse the nodes of issues: %v\n%s", err, statement)
+			t.Fatalf("seed the carried post and refuse ask nodes: %v\n%s", err, statement)
 		}
 	}
 	pass, err := WriteOwedObjectNodes(ctx, database, 0)
 	if err == nil {
-		t.Fatalf("the pass with the nodes of issues refused answered %+v and no error, want the issue's failure", pass)
+		t.Fatalf("the pass with ask nodes refused answered %+v and no error, want the asks' failure", pass)
 	}
-	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/d-0001-md"); readErr != nil || !held {
-		t.Errorf("after the pass the document holds a node %t (%v), want it written beside the failing issue: %v", held, readErr, err)
+	if _, held, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, post); readErr != nil || !held {
+		t.Errorf("after the pass the carried post holds a node %t (%v), want it written beside the failing asks: %v", held, readErr, err)
 	}
 }
 
 func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 0)
+	seedOrphanIssueWithAsks(t, database, 0)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
@@ -622,7 +624,7 @@ func TestARowWhoseNodeStandsInAnotherProjectHoldsBackNoOtherRow(t *testing.T) {
 func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedOrphanIssueWithDocuments(t, database, 0)
+	seedOrphanIssueWithAsks(t, database, 0)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	at := time.Now().UTC().Add(-time.Hour)
 	const comment = "44444444-4444-4444-8444-0000000000aa"
@@ -671,7 +673,7 @@ func TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject(t *test
 	}
 }
 
-func seedOrphanIssueWithDocuments(t *testing.T, database *store.Store, documents int) {
+func seedOrphanIssueWithAsks(t *testing.T, database *store.Store, asks int) {
 	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -688,12 +690,11 @@ func seedOrphanIssueWithDocuments(t *testing.T, database *store.Store, documents
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			select 'ORPH-1', 'ORPH', 'd-' || lpad(n::text, 4, '0') || '-md', 'Document ' || n, 'doc', '{"kind":"user","id":"alice"}'
-			from generate_series(1, $1) n
-		`, documents)
+			insert into asks (issue_key, author, question)
+			select 'ORPH-1', '{"kind":"user","id":"alice"}', 'Question ' || n from generate_series(1, $1) n
+		`, asks)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the issue and its documents: %v", err)
+		t.Fatalf("seed the issue and its asks: %v", err)
 	}
 }

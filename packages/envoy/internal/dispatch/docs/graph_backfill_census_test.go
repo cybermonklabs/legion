@@ -37,6 +37,7 @@ type blockState struct {
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	documents := make([]string, 0, backfilledDocuments)
@@ -54,8 +55,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
-
 	ticks := drainBlockIndex(t, service, "seed")
 	t.Logf("the seed's own indexing took %d tick(s)", ticks)
 	before := blockStates(t, database)

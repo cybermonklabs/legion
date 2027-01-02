@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func (t *statementTracer) ownerLockedTrips(since int) (int, bool) {
@@ -973,9 +972,11 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 				t.Fatalf("name the block of the ask's anchor: %v", err)
 			}
 			if row.closed {
-				facts.ExecItems(t, service.store.Pool, `
+				if _, err := service.store.Pool.Exec(ctx, `
 					update asks set state = 'answered', answer = '{"selected":[],"text":"Yes.","user":"alice","at":"2026-01-01T00:00:00Z"}' where id = $1
-				`, id)
+				`, id); err != nil {
+					t.Fatalf("answer the ask: %v", err)
+				}
 			}
 			if !row.opened {
 				if _, err := service.store.Pool.Exec(ctx, `delete from events where type = 'ask.opened' and payload->>'id' = $1`, id); err != nil {
