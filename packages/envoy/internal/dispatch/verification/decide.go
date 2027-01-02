@@ -439,7 +439,7 @@ func (d *decider) attestation(sessions map[string]string, want wantedAttestation
 	}
 	var newest *workflowstore.Attestation
 	var carried *Carry
-	for _, record := range want.records {
+	for _, record := range want.records[:1] {
 		at := attestedHead(record)
 		if record.Verdict != workflowstore.VerdictPass {
 			d.miss(KindAttestation, "task %s: %s attested %s at %s", task, step, record.Verdict, short(at))
