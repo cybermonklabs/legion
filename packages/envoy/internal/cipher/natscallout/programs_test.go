@@ -11,12 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -172,4 +177,47 @@ func TestProgramsSignInOnlyWhereTheAccountsOfAgentsAreNamed(t *testing.T) {
 	settings.Programs = &Programs{GoogleProjects: []string{"example-project"}}
 	_, err := Start(t.Context(), settings, Deps{})
 	require.ErrorContains(t, err, "no account is named that agents' pods run as")
+}
+
+func TestAProgramThatSignsInAtTheNewServersIsAnsweredByTheReadService(t *testing.T) {
+	t.Parallel()
+	const readService = "system:serviceaccount:example-ns:example-read-service"
+	keys := testnats.NewCalloutKeys(t)
+	server, url := testnats.StartConfig(t, testnats.WithCalloutKeys(t, "../../../infra/core/testdata/authorization-native.golden", keys), []string{"-DV", "-js"}, false)
+	settings := serviceSettings(t, url, keys)
+	var err error
+	settings.Services, err = config.ParseNATSServices("catchup-answer/-/*="+readService, boot.Settings{})
+	require.NoError(t, err)
+	settings.Programs = examplePrograms()
+	token, now := signedFor(t, programCluster, programAccount), time.Now()
+	startService(t, url, keys, Deps{NeedsLayout: true, ServiceToken: serviceTokens(map[string]platformToken{
+		"read-service-token": {account: readService, issued: now, expiry: now.Add(time.Hour)},
+		token:                {account: programAccount, issued: now, expiry: now.Add(time.Hour)},
+	})}, Decide)
+
+	name, err := program.Name(programCluster, programAccount)
+	require.NoError(t, err)
+	contextID, err := program.Rights(name).ContextID(name)
+	require.NoError(t, err)
+	call, err := native.SessionServiceSubject(native.SessionCallVerbList, name, contextID)
+	require.NoError(t, err)
+	answers, err := native.SessionServiceReplyPrefix(name, contextID)
+	require.NoError(t, err)
+
+	reads := connectWith(t, url, nats.UserInfo(natscred.CatchupAnswerUser, "read-service-token"), "")
+	_, err = reads.QueueSubscribe(bus.CatchupSessionSubjects, natsgrant.CatchupQueue, func(m *nats.Msg) { _ = m.Respond([]byte("the answer")) })
+	require.NoError(t, err)
+	require.NoError(t, reads.Flush())
+	follows := connectWith(t, url, nats.UserInfo(natscred.ProgramUser, token), answers)
+	answer, err := follows.RequestWithContext(testwait.Context(t), call, []byte("{}"))
+	require.NoError(t, err)
+	require.Equal(t, "the answer", string(answer.Data))
+
+	list, err := server.Connz()
+	require.NoError(t, err)
+	accounts := map[string]string{}
+	for _, conn := range list.Conns {
+		accounts[conn.AuthorizedUser] = conn.Account
+	}
+	require.Equal(t, natslayout.ProgramsAccount, accounts["program/"+name], "the accounts of the connections: %v", accounts)
 }
