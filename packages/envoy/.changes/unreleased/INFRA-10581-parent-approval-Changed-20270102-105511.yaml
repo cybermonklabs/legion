@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
   A parent architect's approval of a child's test plan (`dispatch parent-approve`) now takes an
-  agreed check that only becomes CI's: it gains a `ci_check` it lacked, drops its `run`, and keeps
-  to the rules of a check that CI proves, while its words, `negative_control`, `when` and its other
-  attributes stay what the parent approved. Before, such a check was refused with
-  `parent_approval_needs_person`, so a person had to approve the child's test plan again.
+  agreed check that only becomes CI's: it held a `run`, gains a `ci_check` it lacked, drops that
+  `run`, and keeps to the rules of a check that CI proves, while its words, `negative_control`,
+  `when` and its other attributes stay what the parent approved. Before, such a check was refused
+  with `parent_approval_needs_person`, so a person had to approve the child's test plan again. A
+  check that held no `run` and gains a `ci_check` still needs a person.
 time: 2027-01-02T10:55:11Z
 custom:
   Issue: INFRA-10581-parent-approval

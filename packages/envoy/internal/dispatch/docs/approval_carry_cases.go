@@ -89,10 +89,10 @@ var movedProseCase = carryCase{
 	},
 }
 
-// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
-// which no other case carries, carries over them too: editing only execution instructions needs no
-// new approval.
-var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
+// executionCarryCases are the edits of how a document's work runs: a check's run, a check that
+// becomes CI's in place of its run, and moved prose. A parent architect's approval, which no other
+// case carries, carries over them too: editing only execution instructions needs no new approval.
+var executionCarryCases = []carryCase{checkBecomesCICase, checkRunCase, movedProseCase}
 
 var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkBecomesCICase, checkRunCase, movedProseCase}
 
@@ -234,8 +234,9 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 }
 
 // CheckKeepsApprovedAssertion accepts an unchanged check, one that only adds a mark it lacked, and
-// one that only becomes CI's: it gains a ci_check it lacked, keeps to the rules of a check proved by
-// CI, and so drops its run, with its words, its negative control and its other attributes unchanged.
+// one that only becomes CI's: it held a run, gains a ci_check it lacked, keeps to the rules of a
+// check proved by CI, and so drops its run, with its words, its negative control and its other
+// attributes unchanged.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
 	shown = withoutGainedCICheck(shown, approved)
@@ -244,7 +245,7 @@ func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 
 func withoutGainedCICheck(node, approved *pmdoc.Node) *pmdoc.Node {
 	earlier, now := CheckAttributesOf(approved), CheckAttributesOf(node)
-	if CarriesCICheck(earlier) || !CarriesCICheck(now) || CICheckRule(now) != "" || introducesCIOK(now, "") {
+	if earlier.Run == "" || CarriesCICheck(earlier) || !CarriesCICheck(now) || CICheckRule(now) != "" || introducesCIOK(now, "") {
 		return node
 	}
 	shown := *node

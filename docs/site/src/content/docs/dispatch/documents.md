@@ -396,17 +396,17 @@ that version restores the approved text or when every change since that version 
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
 - A check block that becomes CI's:
-  it gains a `ci_check` it lacked, drops its `run`, and keeps to the rules of a check that CI proves.
+  it held a `run`, gains a `ci_check` it lacked, drops that `run`, and keeps to the rules of a check that CI proves.
   Its words, `negative_control`, `when` and every other attribute stay what was approved.
-  A `ci_check` that names `ci-ok` is no such change.
+  A `ci_check` that names `ci-ok` is no such change, and neither is a `ci_check` given to a check that held no `run`.
 - The `run` of a check block that version holds, which says how the check is run, such as the name
   of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
   attribute stay what was approved, and a check added or removed is no such change.
 - Prose outside the blocks, such as queue instructions, moved to another place with its words
   unchanged. Prose added, removed or reworded is no such change.
 
-A parent architect's approval carries forward only over the last two: a changed `run` or moved
-prose. Editing only execution instructions needs no new approval.
+A parent architect's approval carries forward only over the last three: a check that becomes CI's,
+a changed `run`, or moved prose. Editing only execution instructions needs no new approval.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
@@ -435,13 +435,13 @@ Use `dispatch parent-approve` as the parent issue's architect when a child's spe
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
-It can also make an agreed check CI's: give it a `ci_check` and drop its `run`, with its words and negative control unchanged.
+It can also make an agreed check CI's: give it a `ci_check` in place of the `run` it held, with its words and negative control unchanged.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
-(above). The standing approval read excludes
+history. A newer draft does not inherit this approval, except over a check that becomes CI's, a
+changed `run` or moved prose (above). The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.
