@@ -17,3 +17,53 @@ Words under test: "[words: text, sentence 10] [words: text, sentence 11]"
   - Pass logs: `/work/faults/coverage/logs/v-stop-resume.kept-spec-decision.log` (PASS 4.49 s) and `/work/faults/coverage/logs/v-stop-resume.admit-approval.log` (PASS 5.57 s).
 - `none` row `TestFreshSpecApprovalLeavesTheRootParkedUntilThePersonsTodo`: also a name no commit held. Its sentence "an approval alone starts no backlogged work" is asserted by `TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval`, `packages/daemon/internal/admit/issue_stop_test.go:846`: lines 876-879 require the root to stand at the same generation, still stopped by itself, after the approval and a daemon todo ("want the same stopped run"), lines 883-886 require a new generation with no stop only after the person's own todo, and lines 887-891 require every member to stay held. That test is already treatment row 30 of this TSV (target `//packages/daemon/internal/admit:admit_test_shard_5`) with its control row 31, so no row is added for it; the `none` row is dropped as replaced. Pass log: `/work/faults/coverage/logs/v-stop-resume.admit-approval.log`.
 - Plainly, what nothing asserts: no test asserts the literal words "an approval on a parked root does not change status", because the product does the opposite on purpose. `packages/daemon/internal/workflow/gate.go:583-590` queues `record.PersonHandoverStatusWrite("todo", <observed status>)`, carrying the approval's event sequence, whenever a person approves the primary document of a handed-over parked root (`intake.DispatchArtifact.MayQueueHandover`, `packages/daemon/internal/intake/facts.go:521-531`). `TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval` asserts that queued write exists (lines 862-872, "approval of %s's primary spec queued no todo naming its event sequence %d"), and `TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval` (`parked_decision_test.go:820`, line 848) asserts the handover write is the only status write. The approval therefore does ask Dispatch for a status change; what no approval does alone is start a session, and that is what the rows above cover. `TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree` (`packages/daemon/internal/workflow/person_handover_test.go:485`) covers the other branch: when the root's status changed after the approval, nothing is queued and the decision is kept instead. The owner of this check should decide whether the words must change or the product must.
+
+## Joined scenario test
+
+## Tests
+- Joined story, check-cases and main: packages/daemon/internal/daemon/stop_resume_joined_test.go,
+  TestAStoppedRootKeepsItsLiveTasksUntilBacklogAndResumesOnlyOnThePersonsTodo (prefix srj). Real scratch
+  Dispatch, controlled runtime, two roots R (the story) and P (the eligible start, then the Icebox root).
+- Approval variant, PR #23348 head only: packages/daemon/internal/daemon/stopped_root_approval_joined_test.go,
+  TestAPersonsApprovalOfAParkedRootsSpecWaitsForThePersonsTodo, subtests backlog and icebox (prefix sra).
+  Its rows enter the map when #23348 is on main.
+
+## Sentence to assertion (final joined file lines)
+1. The quiet agent and its sibling stay active until Backlog: premise polls 380-398 (both live, quiet past
+   the former timers); the idle pass queues nothing, 411.
+2. The launcher ends both original launches: Release of each exact original process and claim queued with
+   its session kept, 530 (quiet) and 535 (in-turn sibling and review); durable launch end and process gone, 544.
+3. Tasks stay in the plan: 562.
+4. No replacement during Backlog, restart and answer: 570 (after Backlog, restart and answer).
+5. Former task stop refused without reading the body: 423, 426; attempt and launch unchanged, 433.
+6. Edit leaves the running attempt, next attempt takes text and model: 449, 458; next attempt 733.
+7. After the person's todo, unfinished work continues at its task and finished implementation does not rerun:
+   679, 690, 733, 746.
+8. Pause keeps the live agent: 494, 499.
+9. Resume starts no backlogged work: 589, 592, 598; eligible start held during pause, 577.
+10. Answer on parked roots: Backlog R, 628-641; Icebox P, 778-794. Approval on the parked Icebox root: no
+    ask, 807 (check-cases stops at the gap below). Approval in Backlog and Icebox on the PR head: variant 146,
+    150, 153, then the person's todo resumes it, 175.
+11. Resumed architect receives the retained answer: 664, 667.
+
+## Controls (joined test, check-cases; cluster round 2 on the final file)
+Cluster round 2 (build cluster runs 20270102T125925Z-<ref>-<id>): check-cases base PASSED 36.9 s
+(20270102T125925Z-ff22037b769a-dedc), main base PASSED 42.1 s (20270102T125925Z-0f57045f095c-3d1a), both under 60 s.
+- 1 (1.patch, census diff, broader Expect): red at 411, expect-match (20270102T125925Z-ab557b4f2ad7-fd9b).
+- 2: red at the edit hold 453, expect-match (20270102T125925Z-f97be5b5dcb3-35bb).
+- 3: red at 494, expect-match (20270102T125925Z-7c80ac79d7fb-7e5d).
+- 6: red at 423, expect-match (20270102T125925Z-55e41bb2d50d-19fa).
+- 7: red at 679, expect-match (20270102T125925Z-3613ce405c35-9327).
+- 8 (8.patch, census diff, Expect gains one alternative for the readmitted issue): red at the resume
+  hold 587 (message built at 592), expect-match (20270102T125925Z-e37c8f773d4f-ef06). The faulty resume lifts
+  the stop but launches nothing.
+- 4 and 5: not yet proven on the joined test. With each census patch the test stays green: the claims are
+  still released (a Release call of the exact original process) by another path after the Backlog end
+  request changes nothing. Their census rows stay until a plant on the path this story takes is proven.
+- 9 on the PR head (9.pr23348.patch opens the three guards of #23348): red at variant 160 in both subtests,
+  expect-match (20270102T121647Z-e2db32305442-45e3); PR base PASSED 19.9 s (20270102T121647Z-d7aee7eba83f-09fd).
+
+## Finds
+- check-cases: packages/daemon/internal/workflow/gate.go:583-590 queues a todo write on a person's approval
+  of a parked root (the existing runner-none gap row stays). PR #23348 closes it.
+- No other product gap found.
