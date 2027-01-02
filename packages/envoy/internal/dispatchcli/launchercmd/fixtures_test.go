@@ -171,7 +171,7 @@ func (f *fixture) serveDispatch(w http.ResponseWriter, r *http.Request) {
 		drop(w)
 		return
 	}
-	if call.Login != "Worker "+f.session && !(call.Path == "/api/v2/issues/DSP-1" && call.Login == "Worker caller") {
+	if call.Login != "Worker "+f.session && !((call.Path == "/api/v2/issues/DSP-1" || call.Path == "/api/v1/issues/DSP-1/artifacts") && call.Login == "Worker caller") {
 		http.Error(w, `{"code":"LOGIN","error":"wrong fixture login"}`, http.StatusForbidden)
 		return
 	}
@@ -187,6 +187,8 @@ func (f *fixture) serveDispatch(w http.ResponseWriter, r *http.Request) {
 		}
 	case call.Method == "GET" && call.Path == "/api/v2/issues/DSP-1":
 		_, _ = fmt.Fprintf(w, `{"key":"DSP-1","artifacts":[{"id":%q,"slug":"plan-md","name":"plan.md"}]}`, fixtureArtifact)
+	case call.Method == "GET" && call.Path == "/api/v1/issues/DSP-1/artifacts" && call.Query == "include_deleted=true":
+		_, _ = fmt.Fprintf(w, `[{"id":%q,"slug":"older-md","name":"older.md"}]`, fixtureArtifact)
 	case call.Method == "PUT" && strings.HasPrefix(call.Path, "/api/v2/issues/DSP-1/"):
 		if f.dispatchMode == "temporary" {
 			http.Error(w, `{}`, http.StatusServiceUnavailable)
