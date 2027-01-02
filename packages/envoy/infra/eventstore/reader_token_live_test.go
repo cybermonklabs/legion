@@ -63,7 +63,7 @@ func redpandaConnect(t *testing.T) string {
 	return filepath.Join(root, filepath.FromSlash(runfile))
 }
 
-func startTokenReader(t *testing.T, binary, hubURL, password string) *readerLog {
+func startTokenReader(t *testing.T, binary, hubURL, password string) (*readerLog, func()) {
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "redpanda-connect.yaml")
 	require.NoError(t, os.WriteFile(config, []byte(eventstore.ReaderTokenConfig()), 0o600))
@@ -85,14 +85,33 @@ func startTokenReader(t *testing.T, binary, hubURL, password string) *readerLog 
 	log := &readerLog{}
 	reader.Stdout, reader.Stderr = log, log
 	require.NoError(t, reader.Start())
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		_ = reader.Wait()
+	})
+	t.Cleanup(func() {
+		stop()
 		if t.Failed() {
 			t.Logf("the reader's log:\n%s", log.text(password))
 		}
 	})
-	return log
+	return log, stop
+}
+
+func (l *readerLog) refusedEach(secret string, labels ...string) bool {
+	for _, label := range labels {
+		refused := false
+		for line := range strings.Lines(l.text(secret)) {
+			if strings.Contains(strings.ToLower(line), "authorization violation") && strings.Contains(line, "label="+label+" ") {
+				refused = true
+				break
+			}
+		}
+		if !refused {
+			return false
+		}
+	}
+	return true
 }
 
 func TestRedpandaConnectReadsBothDurablesWithTheTokenReadersConfigurationAndEnvironment(t *testing.T) {
@@ -129,14 +148,15 @@ func TestRedpandaConnectReadsBothDurablesWithTheTokenReadersConfigurationAndEnvi
 	}
 
 	refused := "refused-token-" + rand.Text()
-	refusedLog := startTokenReader(t, binary, hub.URL(), refused)
-	testwait.WithinPolling(t, readerPhaseBound, testwait.Poll, "the hub's refusal of the reader with a token it does not hold, in the reader's log", func() bool {
-		return strings.Contains(strings.ToLower(refusedLog.text(refused)), "authorization violation")
+	refusedLog, stopRefused := startTokenReader(t, binary, hub.URL(), refused)
+	testwait.WithinPolling(t, readerPhaseBound, testwait.Poll, "the hub's refusal of each of the reader's two inputs with a token it does not hold, in the reader's log", func() bool {
+		return refusedLog.refusedEach(refused, "clickhouse_notifications", "clickhouse_ci")
 	})
+	stopRefused()
 	require.Equal(t, map[string]uint64{"clickhouse-notifications": 0, "clickhouse-ci": 0}, delivered(), "control: a refused reader read a durable")
 	require.False(t, refusedLog.holds(refused), "the refused reader's log holds its token")
 
-	startTokenReader(t, binary, hub.URL(), token)
+	_, _ = startTokenReader(t, binary, hub.URL(), token)
 	testwait.WithinPolling(t, readerPhaseBound, testwait.Poll, "a delivery to each of the reader's two durables", func() bool {
 		counts := delivered()
 		return counts["clickhouse-notifications"] > 0 && counts["clickhouse-ci"] > 0

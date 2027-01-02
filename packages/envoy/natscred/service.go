@@ -204,7 +204,9 @@ func (c *serviceCredential) login(o *nats.Options) error {
 	o.UserJWT = func() (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		return "", readErr
+		err := readErr
+		readErr = nil
+		return "", err
 	}
 	return nil
 }

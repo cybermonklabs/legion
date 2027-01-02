@@ -117,8 +117,9 @@ check nothing:
   --first-deployment   also require that the server holds no notification stream and no bucket
 
   --nats URL           the NATS server, as a user that may read and create the buckets'
-                       streams: the environment's credential (NATS_NKEY_SEED_FILE or
-                       NATS_NKEY_SEED), or the buckets service that one of the next two signs in
+                       streams: the environment's credential (NATS_NKEY_SEED_FILE,
+                       NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE),
+                       or the buckets service that one of the next two signs in
   --token-file PATH    sign in through the auth service as the buckets service with the token
                        this file holds, read again at each login, such as an AWS role token
                        that a sidecar renews
@@ -750,22 +751,56 @@ type googleToken struct {
 	ctx      context.Context
 	audience string
 
-	mu     sync.Mutex
-	cached string
+	mu         sync.Mutex
+	cached     string
+	refreshing bool
 }
 
 func (g *googleToken) Read() (string, error) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if expiry, err := natscred.ExpiryOf(g.cached); err == nil && time.Until(expiry) > natscred.ServiceRenewBefore {
-		return g.cached, nil
+	cached, left := g.cached, time.Duration(0)
+	if expiry, err := natscred.ExpiryOf(cached); err == nil {
+		left = time.Until(expiry)
 	}
-	token, err := natscred.ReadServiceGoogle(g.ctx, g.audience, "--google-audience")
+	if left > 0 {
+		if left <= natscred.ServiceRenewBefore && !g.refreshing {
+			g.refreshing = true
+			go g.refresh()
+		}
+		g.mu.Unlock()
+		return cached, nil
+	}
+	g.mu.Unlock()
+	token, err := g.read()
 	if err != nil {
 		return "", err
 	}
-	g.cached = token
+	g.mu.Lock()
+	g.keep(token)
+	g.mu.Unlock()
 	return token, nil
+}
+
+func (g *googleToken) refresh() {
+	token, err := g.read()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refreshing = false
+	if err == nil {
+		g.keep(token)
+	}
+}
+
+func (g *googleToken) read() (string, error) {
+	return natscred.ReadServiceGoogle(g.ctx, g.audience, "--google-audience")
+}
+
+func (g *googleToken) keep(token string) {
+	newer, err := natscred.ExpiryOf(token)
+	if older, held := natscred.ExpiryOf(g.cached); err == nil && held == nil && !newer.After(older) {
+		return
+	}
+	g.cached = token
 }
 
 type firstToken struct {

@@ -3,6 +3,7 @@
 package natscred_test
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -89,6 +90,28 @@ func TestAFailedReadOnOneConnectionIsNotClearedByAnotherConnectionsRead(t *testi
 	require.NoError(t, err, "control: the connection whose read succeeded goes on")
 }
 
+func TestAFailedReadEndsOnlyItsOwnAttemptSoTheNextServersURLCredentialSignsIn(t *testing.T) {
+	t.Parallel()
+	unread := errors.New("the first server's token cannot be read")
+	option, _ := natscred.Service(&scriptedReader{reads: []func() (string, error){
+		func() (string, error) { return "", unread },
+		func() (string, error) { return "", errors.New("the token was read a second time") },
+	}})
+	_, first := testnats.Start(t)
+	password := "url-password-" + rand.Text()
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: "other", Password: password, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}})
+	second := "nats://other:" + password + "@" + strings.TrimPrefix(hub.URL(), "nats://")
+	conn, err := nats.Connect(first+","+second, option, nats.DontRandomize(), nats.NoReconnect(), nats.Timeout(10*time.Second))
+	if err != nil {
+		require.NotContains(t, err.Error(), password)
+		t.Fatalf("the second server's URL credential did not sign in after the first server's token read failed: %v", err)
+	}
+	defer conn.Close()
+	require.Equal(t, strings.Replace(second, password, "xxxxx", 1), conn.ConnectedUrlRedacted(), "control: the connection is to the second server")
+}
+
 func TestAServiceTokenFileSwappedForANamedPipeIsRefusedWithoutAWait(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -102,8 +125,19 @@ func TestAServiceTokenFileSwappedForANamedPipeIsRefusedWithoutAWait(t *testing.T
 	pipe := filepath.Join(dir, "pipe")
 	require.NoError(t, syscall.Mkfifo(pipe, 0o600))
 	require.NoError(t, os.Rename(pipe, file))
-	read := make(chan error, 1)
+	read, ended := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() {
+		if writer, err := os.OpenFile(file, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = writer.Close()
+		}
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Error("the read of the named pipe did not end within 5s of a writer opening it")
+		}
+	})
 	go func() {
+		defer close(ended)
 		_, err := reader.Read()
 		read <- err
 	}()

@@ -238,6 +238,7 @@ type countingProxy struct {
 	mu                           sync.Mutex
 	open                         []net.Conn
 	closed                       bool
+	running                      sync.WaitGroup
 }
 
 func startCountingProxy(t *testing.T, target string) *countingProxy {
@@ -247,7 +248,6 @@ func startCountingProxy(t *testing.T, target string) *countingProxy {
 		t.Fatalf("listen for the counting proxy: %v", err)
 	}
 	p := &countingProxy{url: "nats://" + listener.Addr().String()}
-	var running sync.WaitGroup
 	t.Cleanup(func() {
 		_ = listener.Close()
 		p.mu.Lock()
@@ -256,17 +256,17 @@ func startCountingProxy(t *testing.T, target string) *countingProxy {
 			_ = conn.Close()
 		}
 		p.mu.Unlock()
-		running.Wait()
+		p.running.Wait()
 	})
 	address := strings.TrimPrefix(target, "nats://")
-	running.Go(func() {
+	p.running.Go(func() {
 		for {
 			client, err := listener.Accept()
 			if err != nil {
 				return
 			}
 			p.dials.Add(1)
-			running.Go(func() { p.relay(t, client, address) })
+			p.running.Go(func() { p.relay(t, client, address) })
 		}
 	})
 	return p
@@ -288,7 +288,7 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	if !p.hold(client) {
 		return
 	}
-	server, err := net.Dial("tcp", address)
+	server, err := net.DialTimeout("tcp", address, 5*time.Second)
 	if err != nil {
 		t.Errorf("the counting proxy could not reach %s: %v", address, err)
 		return
@@ -297,10 +297,10 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	if !p.hold(server) {
 		return
 	}
-	go func() {
+	p.running.Go(func() {
 		_, _ = io.Copy(client, server)
 		_ = client.Close()
-	}()
+	})
 	var seen []byte
 	buf := make([]byte, 32<<10)
 	counted := false
@@ -395,7 +395,7 @@ func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsConte
 func silentHub(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	var logins atomic.Int64
-	url := acceptHeld(t, func(conn net.Conn) {
+	url, _ := acceptHeld(t, func(conn net.Conn) {
 		if _, err := io.WriteString(conn, `INFO {"server_id":"silent","server_name":"silent","version":"2.10.0","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
 			return
 		}
@@ -418,22 +418,23 @@ func silentHub(t *testing.T) (string, *atomic.Int64) {
 	return url, &logins
 }
 
-func heldListener(t *testing.T) string {
+func heldListener(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
 	return acceptHeld(t, nil)
 }
 
-func acceptHeld(t *testing.T, serve func(net.Conn)) string {
+func acceptHeld(t *testing.T, serve func(net.Conn)) (string, *atomic.Int64) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	var (
-		held    sync.Mutex
-		closed  bool
-		conns   []net.Conn
-		running sync.WaitGroup
+		held     sync.Mutex
+		closed   bool
+		conns    []net.Conn
+		running  sync.WaitGroup
+		accepted atomic.Int64
 	)
 	t.Cleanup(func() {
 		_ = listener.Close()
@@ -451,6 +452,7 @@ func acceptHeld(t *testing.T, serve func(net.Conn)) string {
 			if err != nil {
 				return
 			}
+			accepted.Add(1)
 			held.Lock()
 			if closed {
 				held.Unlock()
@@ -464,7 +466,7 @@ func acceptHeld(t *testing.T, serve func(net.Conn)) string {
 			}
 		}
 	})
-	return "nats://" + listener.Addr().String()
+	return "nats://" + listener.Addr().String(), &accepted
 }
 
 func TestTheBucketsServiceRunsCreateAndCheckWithItsTokenFile(t *testing.T) {
@@ -492,6 +494,7 @@ func TestTheBucketsServiceRunsCreateAndCheckWithItsTokenFile(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // metadataServer sets GCE_METADATA_HOST with t.Setenv.
 func TestTheBucketsServiceRunsCreateWithItsGoogleIdentityToken(t *testing.T) {
 	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
 	const audience = "https://buckets.example"
@@ -546,6 +549,48 @@ func TestALoginAfterTheFirstPresentsTheGoogleTokenItHoldsWhileTheMetadataServerI
 	}
 }
 
+func TestALoginNearTheGoogleTokensEndPresentsItWhileASlowReadFetchesTheNextOne(t *testing.T) {
+	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
+	const audience = "https://buckets.example"
+	const slow = 6 * time.Second
+	ending, renewed := platformToken(time.Now().Add(9*time.Minute)), platformToken(time.Now().Add(time.Hour))
+	var asked atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1) == 1 {
+			_, _ = fmt.Fprint(w, ending)
+			return
+		}
+		select {
+		case <-time.After(slow):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = fmt.Fprint(w, renewed)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+	_, url := testnats.Start(t)
+	reader := &googleToken{ctx: t.Context(), audience: audience}
+	nc := connectAsBucketsWith(t, url, reader)
+	relogged := nc.Conn.StatusChanged(natsgo.CONNECTED)
+	defer nc.Conn.RemoveStatusListener(relogged)
+
+	if err := nc.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	const bound = 4 * time.Second
+	if _, ok := testwait.Within(relogged, bound); !ok {
+		t.Fatalf("the connection did not log in again within %s of a reconnect while its token has 9 minutes left and the metadata server takes %s, past the NATS handshake's 5 s", bound, slow)
+	}
+	testwait.WithinPolling(t, slow+loginBound, testwait.Poll, "the token read beside the login to hold the renewed token", func() bool {
+		token, err := reader.Read()
+		return err == nil && token == renewed
+	})
+	if n := asked.Load(); n != 2 {
+		t.Fatalf("the metadata server was asked %d times, want twice: the first read, and one read of the next token however many logins and reads asked meanwhile", n)
+	}
+}
+
 func TestTheBucketsServiceReadsItsTokenAgainAtEachLogin(t *testing.T) {
 	t.Parallel()
 	first, second := "buckets-token-"+rand.Text(), "buckets-token-"+rand.Text()
@@ -587,6 +632,7 @@ func TestTheBucketsKeeperLogsInAgainWithARenewedTokenBeforeTheLoginEnds(t *testi
 	}
 }
 
+//nolint:paralleltest // metadataServer sets GCE_METADATA_HOST with t.Setenv.
 func TestAServiceTokenFlagRefusesANATSURLThatCarriesACredential(t *testing.T) {
 	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
 	const audience = "https://buckets.example"
@@ -631,6 +677,7 @@ func TestAServiceTokenFlagRefusesANATSURLThatCarriesACredential(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // metadataServer sets GCE_METADATA_HOST with t.Setenv.
 func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
 	const audience = "https://buckets.example"
@@ -825,7 +872,7 @@ func TestATokenReadThatFailsSendsNoLoginToAHubThatTakesAnyPassword(t *testing.T)
 
 func TestACreateAgainstAHubThatNeverAnswersEndsWithItsContext(t *testing.T) {
 	t.Parallel()
-	url := heldListener(t)
+	url, accepted := heldListener(t)
 	file := filepath.Join(t.TempDir(), "token")
 	writeToken(t, file, "buckets-token-"+rand.Text())
 	const bound = 2 * time.Second
@@ -843,6 +890,9 @@ func TestACreateAgainstAHubThatNeverAnswersEndsWithItsContext(t *testing.T) {
 	got, ok := testwait.Within(ended, bound+slack)
 	if !ok {
 		t.Fatalf("create against a hub that never answers ran on %s past its %s context", slack, bound)
+	}
+	if n := accepted.Load(); n == 0 {
+		t.Fatalf("the listener accepted no connection, so the run ended before any dial (%d after %s)\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stderr)
 	}
 	if got.code != 1 || got.stdout != "" || !strings.Contains(got.stderr, context.DeadlineExceeded.Error()) {
 		t.Fatalf("create against a hub that never answers = %d after %s, want 1 and its context's end\nstdout: %s\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stdout, got.stderr)

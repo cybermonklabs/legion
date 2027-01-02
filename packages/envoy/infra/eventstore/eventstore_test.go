@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -213,7 +214,7 @@ func inputsWithoutTheTokenLogin(config string) ([]string, error) {
 	var without []string
 	for _, input := range parsed.Input.Broker.Inputs {
 		auth, _ := input.NATSJetStream["auth"].(map[string]any)
-		if input.NATSJetStream == nil || fmt.Sprint(auth) != fmt.Sprint(want) {
+		if input.NATSJetStream == nil || !reflect.DeepEqual(auth, want) {
 			without = append(without, input.Label)
 		}
 	}

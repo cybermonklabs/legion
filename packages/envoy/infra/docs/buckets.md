@@ -81,10 +81,11 @@ A `--nats` URL of another form that `natsurl` refuses exits 1, with the same mes
 
 The first login presents the token that the command read for these checks.
 A later login reads the token again.
-With `--google-audience`, a later login presents the token it read last
-while that token has more than 10 minutes left (`natscred.ServiceRenewBefore`),
-and asks the metadata server only after that.
-So a slow metadata server does not hold a reconnect past the NATS handshake's 5 s.
+With `--google-audience`, a later login presents the token it read last while that token has not expired.
+Once 10 minutes or less are left (`natscred.ServiceRenewBefore`), a login starts one read of the next token beside it and does not wait for that read.
+The NATS client reads the password inside the handshake, under a 5 s socket deadline,
+so a slow metadata server does not make a reconnect fail.
+Only a login with no token left that has not expired waits for the metadata server.
 Each read of a token file opens the file without waiting and refuses a file of more than 64 KiB;
 where the read fails, or the path is then no regular file,
 the command sends the hub no login at all, not one with an empty password, and tries again at the next reconnect.
