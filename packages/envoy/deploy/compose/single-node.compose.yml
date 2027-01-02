@@ -15,10 +15,20 @@ services:
     command:
       - single-node
       - init
-      - --owner=65534:65534
+      - --user=buckets:61101
+      - --user=stores:61102
+      - --user=listener:61103
+      - --passwd=/run/machine/passwd
+      - --image-tag=${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
       - --stores-seed=/run/envoy/stores-seed
       - --hub-logins=/run/envoy/hub-logins
     volumes:
+      - type: bind
+        source: /etc/passwd
+        target: /run/machine/passwd
+        read_only: true
+        bind:
+          create_host_path: false
       - stores-seed:/run/envoy/stores-seed
       - hub-logins:/run/envoy/hub-logins
 
@@ -55,6 +65,7 @@ services:
 
   buckets:
     <<: *envoy-infra
+    user: "61101:61101"
     depends_on:
       nats:
         condition: service_healthy
@@ -69,6 +80,7 @@ services:
 
   stores:
     <<: *envoy-infra
+    user: "61102:61102"
     depends_on:
       nats:
         condition: service_healthy
@@ -90,6 +102,7 @@ services:
 
   listener:
     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see single-node.env.example)}
+    user: "61103:61103"
     network_mode: host
     depends_on:
       nats:

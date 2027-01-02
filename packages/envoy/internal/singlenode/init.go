@@ -11,24 +11,31 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/nats-io/nkeys"
 )
 
-const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --stores-seed <dir> --hub-logins <dir>
+const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --hub-logins <dir>
   init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
   each start of the setup: a later run keeps that login.
-  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by --owner. Where the
-    file is there and holds no seed of a user, init ends with an error and changes nothing.
+  --user is the number that a service of the setup runs under, its user and its group alike. init
+    makes nothing where two services have one number, or where --passwd, the machine's /etc/passwd,
+    gives one of the numbers to a user of the machine. It sees no user that only a directory service
+    knows.
+  --image-tag is the release of the setup's listener. init refuses latest.
+  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by the number of the
+    service stores. Where the file is there and holds no seed of a user, init ends with an error and
+    changes nothing.
   --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
     login above by its public key, and the one that every connection with no credential gets. Both
     may do everything. init writes the file again where its text differs from that.
-  Exit codes: 0 done; 1 a file could not be read or written; 2 usage.
+  Exit codes: 0 done; 1 init refused the machine or the tag, or could not read or write a file; 2
+    usage.
 `
 
 const (
+	storesService = "stores"
+
 	seedFile   = "stores.seed"
 	loginsFile = "logins.conf"
 )
@@ -52,7 +59,10 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	}
 	flags := flag.NewFlagSet("init", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	ownerText := flags.String("owner", "", "")
+	services := users{}
+	flags.Func("user", "", services.add)
+	passwd := flags.String("passwd", "", "")
+	tag := flags.String("image-tag", "", "")
 	seedDir := flags.String("stores-seed", "", "")
 	loginsDir := flags.String("hub-logins", "", "")
 	switch err := flags.Parse(args[1:]); {
@@ -63,14 +73,16 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	case flags.NArg() > 0:
 		return usage(fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
-	case *seedDir == "" || *loginsDir == "":
-		return usage("--stores-seed and --hub-logins are required")
+	case *passwd == "" || *tag == "" || *seedDir == "" || *loginsDir == "":
+		return usage("--passwd, --image-tag, --stores-seed and --hub-logins are required")
+	case services[storesService] == 0:
+		return usage("--user names no number for " + storesService)
 	}
-	o, err := parseOwner(*ownerText)
+	err := errors.Join(fixedRelease(*tag), services.free(*passwd))
+	if err == nil {
+		err = start(services, *seedDir, *loginsDir, stdout)
+	}
 	if err != nil {
-		return usage("--owner: " + err.Error())
-	}
-	if err := start(o, *seedDir, *loginsDir, stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
 		return 1
 	}
@@ -79,17 +91,8 @@ func Command(args []string, stdout, stderr io.Writer) int {
 
 type owner struct{ uid, gid int }
 
-func parseOwner(value string) (owner, error) {
-	uid, gid, found := strings.Cut(value, ":")
-	u, uidErr := strconv.ParseUint(uid, 10, 31)
-	g, gidErr := strconv.ParseUint(gid, 10, 31)
-	if !found || uidErr != nil || gidErr != nil {
-		return owner{}, fmt.Errorf("%q is not <uid>:<gid>, two numbers", value)
-	}
-	return owner{int(u), int(g)}, nil
-}
-
-func start(o owner, seedDir, loginsDir string, log io.Writer) error {
+func start(services users, seedDir, loginsDir string, log io.Writer) error {
+	o := owner{services[storesService], services[storesService]}
 	if err := own(seedDir, o, 0o700); err != nil {
 		return err
 	}

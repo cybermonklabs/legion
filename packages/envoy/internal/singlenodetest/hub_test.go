@@ -38,6 +38,7 @@ func (m *mount) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type service struct {
+	User    string
 	Command []string
 	Volumes []mount
 }
@@ -118,11 +119,14 @@ func (m machine) init(t *testing.T) {
 	t.Helper()
 	args := m.command(t, "init")
 	require.Equal(t, "single-node", args[0])
-	for i, arg := range args {
-		if strings.HasPrefix(arg, "--owner=") {
-			args[i] = fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid())
+	if own := os.Getuid(); own != 0 {
+		for i, arg := range args {
+			if strings.HasPrefix(arg, "--user=stores:") {
+				args[i] = fmt.Sprintf("--user=stores:%d", own)
+			}
 		}
 	}
+	args = append(args, "--passwd=/dev/null", "--image-tag=105.0.0")
 	var out bytes.Buffer
 	require.Zero(t, singlenode.Command(args[1:], &out, &out), out.String())
 }
@@ -140,6 +144,30 @@ func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *
 	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
 	server, stop = testnats.StartOptions(t, opts)
 	return server, testnats.Connect(t, server.ClientURL()), stop
+}
+
+func TestInitKnowsTheNumberOfEachService(t *testing.T) {
+	t.Parallel()
+	setup := newMachine(t)
+	numbers := map[string]string{}
+	for _, arg := range setup.services["init"].Command {
+		if value, found := strings.CutPrefix(arg, "--user="); found {
+			service, number, _ := strings.Cut(value, ":")
+			numbers[service] = number + ":" + number
+		}
+	}
+	for name, run := range setup.services {
+		switch name {
+		case "init":
+			require.Equal(t, "0:0", run.User)
+		case "nats":
+			require.Empty(t, run.User, "the server owns what an earlier setup's server wrote as root")
+		default:
+			require.NotEmpty(t, run.User, "%s has no number of its own", name)
+			require.Equal(t, numbers[name], run.User, "init does not check the number of %s", name)
+		}
+	}
+	require.Len(t, numbers, len(setup.services)-2, "init checks the number of a service that the setup does not have")
 }
 
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
