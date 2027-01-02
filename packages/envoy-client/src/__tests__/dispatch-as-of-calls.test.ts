@@ -12,6 +12,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askListAnswer, askReadAnswer } from "../../test/ask-answers";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
+import { pageOf } from "../../test/page-answer";
+import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -390,12 +392,12 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/asks"],
+    routes: ["GET /api/v2/issues/{key}/asks"],
     kind: "answers",
     calledBy: ["read: an issue's ask by an id prefix", "read: an issue's ask by its block id"],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/asks"],
+    routes: ["GET /api/v2/artifacts/{id}/asks"],
     kind: "answers",
     calledBy: ["read: a project document's ask by an id prefix", "doc-read: a project document"],
   },
@@ -776,10 +778,12 @@ function answerFor(
       return answer(id === MESSAGE ? MESSAGE_READ : undefined);
     case "GET /api/v1/messages/{id}/history":
       return answer(id === MESSAGE ? HISTORY : undefined);
-    case "GET /api/v1/issues/{key}/asks":
-      return Response.json([ISSUE_ASK]);
-    case "GET /api/v1/artifacts/{id}/asks":
-      return Response.json(id === RUNBOOK ? [PROJECT_ASK] : []);
+    case "GET /api/v2/issues/{key}/asks":
+      return Response.json(routeAnswer(route, pageOf([ISSUE_ASK], { searchParams: query })));
+    case "GET /api/v2/artifacts/{id}/asks":
+      return Response.json(
+        routeAnswer(route, pageOf(id === RUNBOOK ? [PROJECT_ASK] : [], { searchParams: query }))
+      );
     case "GET /api/v2/asks/{id}": {
       const found = ASKS.find((candidate) => candidate.id === id);
       return answer(

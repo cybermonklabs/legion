@@ -60,6 +60,10 @@ const issueTwoAsks: CensusAsk[] = [
   questionAsk("question-before", "2026-10-01T09:30:00.000Z", reader),
 ];
 
+function pageOf(items: readonly CensusAsk[]): Response {
+  return Response.json({ items, total: items.length, limit: 200, offset: 0 });
+}
+
 function stubDispatch(): string {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -69,8 +73,8 @@ function stubDispatch(): string {
       if (url.pathname === "/api/v1/issues") {
         return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
       }
-      if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
-      if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
+      if (url.pathname === "/api/v2/issues/TEST-1/asks") return pageOf(issueOneAsks);
+      if (url.pathname === "/api/v2/issues/TEST-2/asks") return pageOf(issueTwoAsks);
       if (url.pathname === "/api/v1/issues/TEST-1/events") {
         return Response.json(url.searchParams.get("after") === "0" ? issueOneEvents : []);
       }

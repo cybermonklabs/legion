@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import {
+  type AskWithTrees,
   DISPATCH_AS_OF_ABSENT_HEADER,
   type OpenAsksResponse,
   parseAsOfAbsent,
@@ -32,6 +33,7 @@ const ASKER = "session-open-asks-live";
 const ACTOR = { kind: "session", id: ASKER } as const;
 const MIXED = "ASKMIXED";
 const MANY = "ASKMANY";
+const CLOSED = "ASKCLOSED";
 const TEST_MS = 120_000;
 const CALLERS = ["a person", "an agent", "a daemon", "a reader bound to a past time"] as const;
 
@@ -45,6 +47,8 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
   let credentials: Readonly<Record<Caller, RequestCredential>> | undefined;
   let before = "";
   let missing = "";
+  let issue = "";
+  let document = "";
   const asks: string[] = [];
 
   const { asMachine, asPerson, createIssue, runAs } = dispatchCliLive({
@@ -166,6 +170,8 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
     asks.push(first, onDocument, inherits, answered);
     before = (await clientOf("a person").openAsksForProject(MIXED)).as_of;
     missing = `dispatch://${own.key}/ask/11111111-2222-4333-8444-555555555555`;
+    issue = own.key;
+    document = artifact.id;
     await asMachine("PATCH", `/api/v2/asks/${first}`, { question: "Reworded?", actor: ACTOR });
     await answer(inherits);
     await ask(`/api/v2/issues/${own.key}/asks`, "Opened after the past time?");
@@ -211,6 +217,31 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       ({ last_reply: last }) =>
         last && { author: last.author, created_at: new Date(last.created_at).toISOString() }
     );
+
+  const usedOfOwned = (
+    ask: Pick<
+      AskWithTrees | AskV2,
+      | "anchor"
+      | "answer"
+      | "author"
+      | "block_artifact"
+      | "block_id"
+      | "created_at"
+      | "id"
+      | "question"
+      | "state"
+    >
+  ) => ({
+    id: ask.id,
+    state: ask.state,
+    question: ask.question,
+    author: ask.author,
+    created_at: ask.created_at,
+    anchor: ask.anchor,
+    answer: ask.answer,
+    block_id: ask.block_id,
+    block_artifact: ask.block_artifact,
+  });
 
   const withoutAges = (printed: string): string => printed.replace(/^- .*? · /gm, "- ");
 
@@ -272,6 +303,34 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       }
     );
 
+    test.each(["all", "open", "answered"] as const)(
+      "reads the same asks, %s, of an issue and of a document, in the same order",
+      async (state) => {
+        useRowGuard(TEST_MS);
+        const client = clientOf(caller);
+        for (const [route, list] of [
+          [`issues/${issue}`, (read?: ReadCut) => client.listIssueAsks(issue, state, read)],
+          [
+            `artifacts/${document}`,
+            (read?: ReadCut) => client.getArtifactAsks(document, state, read),
+          ],
+        ] as const) {
+          const [oldCut, newCut] = cuts();
+
+          const old = await oldRead<AskWithTrees[]>(
+            caller,
+            `/api/v1/${route}/asks?state=${state}`,
+            oldCut
+          );
+          const read = await list(newCut);
+
+          expect(old.length > 0).toBe(state !== "answered");
+          expect(read.map(usedOfOwned)).toEqual(old.map(usedOfOwned));
+          expect(newCut?.line()).toBe(oldCut?.line());
+        }
+      }
+    );
+
     test("reads the same ask, with the same thread, printed the same", async () => {
       useRowGuard(TEST_MS);
       for (const id of asks) {
@@ -314,6 +373,32 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
     }
     expect(read.code).toBe(1);
     expect(read.stdout + read.stderr).toContain("ASK_NOT_FOUND");
+  });
+
+  test("an open question on a closed issue is among the open asks of its issue, and not among those of its project", async () => {
+    useRowGuard(TEST_MS);
+    await asPerson("POST", "/api/v2/projects", { key: CLOSED, name: `${CLOSED} project` });
+    const { key } = await createIssue(CLOSED, "Closed under its open question");
+    const actor = { kind: "session", id: "session-closed-issue-live" };
+    const open = await ask(`/api/v2/issues/${key}/asks`, "Still open?", { actor });
+    await held(stack).readDatabase(
+      (database) =>
+        database`update issues set status = 'done', closed_at = now() where key = ${key}`
+    );
+
+    for (const caller of ["a person", "an agent", "a daemon"] as const) {
+      const old = await oldRead<AskWithTrees[]>(
+        caller,
+        `/api/v1/issues/${key}/asks?state=open`,
+        undefined
+      );
+      const ofIssue = await clientOf(caller).listIssueAsks(key, "open");
+      const ofProject = await clientOf(caller).openAsksForProject(CLOSED);
+
+      expect(old.map(({ id }) => id)).toEqual([open]);
+      expect(ofIssue.map(({ id }) => id)).toEqual([open]);
+      expect(ofProject.asks).toEqual([]);
+    }
   });
 
   test("an ask that stays open comes out once when a dozen around the page's edge are answered between the pages", async () => {

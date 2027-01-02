@@ -128,8 +128,9 @@ function dispatch(
           ],
         });
       case "GET /api/v1/issues/DSP-42/comments":
-      case "GET /api/v1/issues/DSP-42/asks":
         return json([]);
+      case "GET /api/v2/issues/DSP-42/asks":
+        return json({ items: [], total: 0, limit: 200, offset: 0 });
       case "GET /api/v1/issues/DSP-42/artifacts":
         return json([
           listed("doc-spec", "spec", "spec.md", "doc"),

@@ -92,8 +92,9 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       return Response.json({ ...RUNBOOK, versions: [VERSION] });
     case "GET /api/v2/projects/DSP/artifacts":
       return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+    case "GET /api/v2/artifacts/runbook-3/asks":
+      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
     case "GET /api/v1/issues/DSP-1/artifacts":
-    case "GET /api/v1/artifacts/runbook-3/asks":
     case "GET /api/v1/artifacts/runbook-3/comments":
       return Response.json([]);
     case "GET /api/v1/artifacts/runbook-3/versions/2":
@@ -288,6 +289,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     expect(stdout).toBe("# Runbook\n\n\nApproval: approved v2 by alice at 2026-11-01T00:00:00Z\n");
     expect(code).toBe(0);
     expect(routes("GET /api/v2/artifacts/")).toEqual([
+      "GET /api/v2/artifacts/runbook-3/asks?limit=200&offset=0",
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=0",
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=200",
     ]);

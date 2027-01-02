@@ -1,12 +1,21 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { type AskMembers, askListAnswer, askListResponse } from "../../test/ask-answers";
+import {
+  type AskMembers,
+  askListAnswer,
+  askListResponse,
+  ownedAsksResponse,
+} from "../../test/ask-answers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import { formatOpenAsksSummary } from "../dispatch-commands/render-item";
-import { AnswerCut, DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
+import { executeDispatchTool } from "../dispatch-execute";
+import { AnswerCut, type AsOfRead, DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
+import { messageFor } from "../errors";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
+const SERVER = "https://dispatch.example";
 const AS_OF = "2026-12-04T08:00:00Z";
 const START = Date.parse("2026-12-01T08:00:00Z");
 
@@ -44,12 +53,9 @@ function dispatchOf(answer: (url: URL, request: number) => Response) {
         ? answer(url, calls.length)
         : Response.json({ code: "NOT_FOUND", error: url.pathname }, { status: 404 }),
   });
-  const client = new DispatchClient(
-    "https://dispatch.example",
-    bearerCredential(fixtureSecret("dsp")),
-    fetchImpl,
-    { retryNoRoute: false }
-  );
+  const client = new DispatchClient(SERVER, bearerCredential(fixtureSecret("dsp")), fetchImpl, {
+    retryNoRoute: false,
+  });
   return { client, queries: () => calls.map(({ url }) => Object.fromEntries(url.searchParams)) };
 }
 
@@ -258,3 +264,160 @@ test("a past time says which person and which question it does not know, and nam
   const [, , , line] = formatOpenAsksSummary(open, undefined, { asOf: AS_OF }).split("\n");
   expect(line).toContain(`asked of (left out at ${AS_OF}) · left out at ${AS_OF} · `);
 });
+
+const OWNED_LISTS: readonly [
+  string,
+  string,
+  (client: DispatchClient, read?: AsOfRead) => Promise<readonly { readonly id: string }[]>,
+][] = [
+  [
+    "an issue",
+    "/api/v2/issues/CORE-1/asks",
+    (client, read) => client.listIssueAsks("CORE-1", "open", read),
+  ],
+  [
+    "a document",
+    "/api/v2/artifacts/doc-1/asks",
+    (client, read) => client.getArtifactAsks("doc-1", "open", read),
+  ],
+];
+
+test.each(OWNED_LISTS)(
+  "the asks of %s are read whole, each page at the same address and the same past time",
+  async (_of, path, list) => {
+    for (const read of [{}, { asOf: AS_OF }]) {
+      const { calls, fetchImpl } = fakeDispatchFetch({
+        handler: ({ url }) => {
+          const page = ownedAsksResponse(rows(1, 236), url);
+          page.headers.set(DISPATCH_AS_OF_HEADER, AS_OF);
+          return page;
+        },
+      });
+      const credential = bearerCredential(fixtureSecret("dsp"));
+
+      const asks = await list(new DispatchClient(SERVER, credential, fetchImpl), read);
+
+      expect(idsOf(asks)).toEqual(idsOf(rows(1, 236)));
+      const asked = { state: "open", limit: "200", ...("asOf" in read ? { as_of: AS_OF } : {}) };
+      expect(
+        calls.map(({ url }) => ({ path: url.pathname, ...Object.fromEntries(url.searchParams) }))
+      ).toEqual([
+        { path, ...asked, offset: "0" },
+        { path, ...asked, offset: "199" },
+      ]);
+    }
+  }
+);
+
+async function refusedRun(
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+  handler: (route: string) => Response
+) {
+  const { calls, fetchImpl } = fakeDispatchFetch({
+    handler: ({ method, url }) => handler(`${method} ${url.pathname}`),
+  });
+  const refusal = await executeDispatchTool({
+    tool,
+    args: { ...args },
+    cwd: "/workspace",
+    host: "omp",
+    sessionId: "ses-1",
+    config: {
+      enabled: true,
+      url: SERVER,
+      credential: bearerCredential(fixtureSecret("dsp")),
+      error: null,
+    },
+    env: {},
+    exec: async () => ({ code: 1, stdout: "", stderr: "" }),
+    sleep: async () => {},
+    fetchImpl,
+  }).then(
+    ({ text }) => `printed: ${text}`,
+    (error: unknown) => messageFor(error)
+  );
+  return { calls, refusal };
+}
+
+const refused = (status: number, code: string) =>
+  Response.json({ code, error: "the server's words" }, { status });
+
+const MADE_LATER = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+for (const [time, args, cut] of [
+  ["--as-of", { as_of: AS_OF }, null],
+  ["a token that carries a time", {}, AS_OF],
+] as const) {
+  test.each([
+    ["its id", MADE_LATER],
+    ["a prefix of its id", MADE_LATER.slice(0, 8)],
+    ["the id of its block", "which-store"],
+  ])(
+    `an ask read by %s with ${time}, of an issue that was made later, says that there is no such issue`,
+    async (_by, id) => {
+      const { calls, refusal } = await refusedRun(
+        "dispatch_read",
+        { ref: `dispatch://CORE-9/ask/${id}`, ...args },
+        (route) => {
+          if (route === "GET /api/v1/whoami") return Response.json({ ...WHOAMI_NO_CUT, cut });
+          return refused(404, route.includes("/issues/") ? "ISSUE_NOT_FOUND" : "ASK_NOT_FOUND");
+        }
+      );
+
+      expect(refusal).toContain("this Dispatch holds no issue CORE-9");
+      const reads = calls.filter(({ url }) => url.pathname !== "/api/v1/whoami");
+      expect(reads.map(({ url }) => url.pathname)).toContain("/api/v2/issues/CORE-9/asks");
+      expect(reads.map(({ url }) => url.searchParams.get("as_of"))).toEqual(reads.map(() => AS_OF));
+    }
+  );
+}
+
+const SPEC = { id: "doc-1", slug: "spec", name: "spec.md", kind: "doc", primary: true };
+
+for (const [status, code] of [
+  [404, "ISSUE_NOT_FOUND"],
+  [403, "AS_OF_TOKEN_NOT_SERVED"],
+] as const) {
+  test.each([
+    ["doc-edit", "dispatch_doc_edit", { ops: [{ op: "delete", block: "which-store" }] }],
+    ["request-approval", "dispatch_request_approval", { summary: "The design is ready." }],
+  ])(
+    `%s writes nothing when the asks of its blocks are refused ${code} to a token that carries a time`,
+    async (_name, tool, args) => {
+      const { calls, refusal } = await refusedRun(
+        tool,
+        { issue: "CORE-9", artifact: "spec", ...args },
+        (route) => {
+          switch (route) {
+            case "GET /api/v2/issues/CORE-9":
+              return Response.json({
+                key: "CORE-9",
+                primary_artifact_id: SPEC.id,
+                artifacts: [
+                  {
+                    ...SPEC,
+                    approval: { state: "draft", latest_version: 4, carries_version: null },
+                  },
+                ],
+              });
+            case "GET /api/v2/artifacts/doc-1":
+              return Response.json({
+                blocks: [{ id: "which-store", type: "ask", from: 0, to: 90 }],
+              });
+            case "GET /api/v1/artifacts/doc-1/versions/4":
+              return Response.json({ number: 4, markdown: "# Design" });
+            case "GET /api/v2/issues/CORE-9/asks":
+              return refused(status, code);
+            default:
+              return refused(403, "READ_ONLY_TOKEN");
+          }
+        }
+      );
+
+      expect(refusal).toContain(`${code}: `);
+      expect(calls.map(({ url }) => url.pathname)).toContain("/api/v2/issues/CORE-9/asks");
+      expect(calls.filter(({ method }) => method !== "GET")).toEqual([]);
+    }
+  );
+}
