@@ -564,20 +564,20 @@ grep -qF "The plan review approved plan.md" "$work/out" ||
   fail approval "the plan review approves the plan" "$(<"$work/out")"
 pass approval "the plan review approved $root's plan at version $version"
 artifact_id approval "$root" plan.md
-get "/api/v1/artifacts/$artifact/reviews"
+get "/api/v2/artifacts/$artifact/reviews"
 want_status 200 approval "the plan's reviews answer"
 expect approval "the plan carries one approved plan review" \
   "$(jq -cn --argjson v "$version" '[["approved", "plan_review", $v]]')" \
-  '[.[] | [.state, .kind, .version]]'
+  '[.items[] | [.state, .kind, .version]]'
 
 artifact_id approval "$root" spec.md
-send POST "/api/v1/artifacts/$artifact/plan-reviews" \
+send POST "/api/v2/artifacts/$artifact/plan-reviews" \
   "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}, version: 1}')"
 want_status 409 approval "a plan review of a spec"
 expect approval "a plan review of a spec is refused NOT_PLAN_DOCUMENT" '"NOT_PLAN_DOCUMENT"' '.code'
 
 artifact_id approval "$root" plan.md
-send POST "/api/v1/artifacts/$artifact/approval-requests" \
+send POST "/api/v2/artifacts/$artifact/approval-requests" \
   "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}, summary: "Approve the plan."}')"
 want_status 409 approval "an approval request on a plan"
 expect approval "an approval request on a plan is refused PLAN_APPROVED_BY_REVIEW" \
@@ -600,7 +600,7 @@ grep -qF 'Approve spec.md (version 1) and verification.md (version 1)?' "$work/o
 pass review "one request's question names spec.md and verification.md at their versions"
 
 if [[ -z "$dev_login" ]]; then
-  skip review "a person's approval records a review on each document: DEV_SIGNIN_LOGIN is unset; POST /api/v1/artifacts/{id}/reviews needs a person's credential holding the approve scope, and only a server with dev sign-in mints that person's cookie"
+  skip review "a person's approval records a review on each document: DEV_SIGNIN_LOGIN is unset; a review needs a person's credential holding the approve scope, and only a server with dev sign-in mints that person's cookie"
   skip review "a request naming the spec alone records nothing on the Verification document: DEV_SIGNIN_LOGIN is unset"
 else
   curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$(q "$dev_login")" \
@@ -609,7 +609,7 @@ else
   pass review "signed $dev_login in at the dev sign-in route"
 
   artifact_id review "$both" spec.md
-  person_send POST "/api/v1/artifacts/$artifact/reviews" '{"state":"approved"}'
+  person_send POST "/api/v2/artifacts/$artifact/reviews" '{"state":"approved"}'
   want_status 201 review "$dev_login approves the spec of $both"
   pass review "$dev_login approved $both's spec, answering the request that named both"
   for document in spec.md verification.md; do
@@ -619,13 +619,13 @@ else
     jq -j .markdown "$work/body" >"$work/approved-$document"
     h1="$(sha256sum "$work/approved-$document" | cut -d' ' -f1)"
     expect review "$document version read names its own bytes" "\"$h1\"" '.sha256'
-    person_send GET "/api/v1/artifacts/$artifact/reviews"
+    person_send GET "/api/v2/artifacts/$artifact/reviews"
     want_status 200 review "$both's $document reviews answer"
     expect review "$both's $document carries one approved person's review" \
-      '[["approved","person",1]]' '[.[] | [.state, .kind, .version]]'
+      '[["approved","person",1]]' '[.items[] | [.state, .kind, .version]]'
     expect review "$both's $document review names the sha256 of the bytes approved" \
-      "\"$h1\"" '.[0].content_sha256'
-    expect review "$both's $document review was hashed at approval" '"insert"' '.[0].content_sha256_source'
+      "\"$h1\"" '.items[0].content_sha256'
+    expect review "$both's $document review was hashed at approval" '"insert"' '.items[0].content_sha256_source'
   done
 
   artifact_id review "$both" spec.md
@@ -639,9 +639,9 @@ else
   h2="$(jq -j .markdown "$work/body" | sha256sum | cut -d' ' -f1)"
   [[ "$h2" != "$h1" ]] || fail review "different version bytes have different hashes" "$h1 = $h2"
   expect review "version 2 read names its own bytes" "\"$h2\"" '.sha256'
-  person_send GET "/api/v1/artifacts/$artifact/reviews"
+  person_send GET "/api/v2/artifacts/$artifact/reviews"
   want_status 200 review "the person's review still answers after the edit"
-  expect review "the review does not follow the latest bytes" "\"$h1\"" '.[0].content_sha256'
+  expect review "the review does not follow the latest bytes" "\"$h1\"" '.items[0].content_sha256'
   get "/api/v1/artifacts/$artifact"
   want_status 200 review "the changed document answers"
   expect review "an unapproved edit leaves the approval stale" '"stale"' '.approval.state'
@@ -655,18 +655,18 @@ else
   pass review "the CLI's latest-version content differs from its stale approval"
 
   artifact_id review "$other" spec.md
-  person_send POST "/api/v1/artifacts/$artifact/reviews" '{"state":"approved"}'
+  person_send POST "/api/v2/artifacts/$artifact/reviews" '{"state":"approved"}'
   want_status 201 review "$dev_login approves the spec of $other"
   pass review "$dev_login approved $other's spec, answering the request that named it alone"
-  get "/api/v1/artifacts/$artifact/reviews"
+  get "/api/v2/artifacts/$artifact/reviews"
   want_status 200 review "$other's spec reviews answer"
   expect review "$other's spec carries the approved review" '[["approved","person",1]]' \
-    '[.[] | [.state, .kind, .version]]'
+    '[.items[] | [.state, .kind, .version]]'
   artifact_id review "$other" verification.md
-  get "/api/v1/artifacts/$artifact/reviews"
+  get "/api/v2/artifacts/$artifact/reviews"
   want_status 200 review "$other's verification.md reviews answer"
   expect review "a request naming the spec alone records nothing on the Verification document" \
-    '[]' '[.[] | [.state, .kind, .version]]'
+    '[]' '[.items[] | [.state, .kind, .version]]'
 fi
 
 

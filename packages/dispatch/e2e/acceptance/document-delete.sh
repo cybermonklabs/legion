@@ -283,8 +283,8 @@ written() {
 
 asks_path() {
   case "$1" in
-    issue:*) printf '/api/v1/issues/%s/asks' "${1#issue:}" ;;
-    project:*) printf '/api/v1/artifacts/%s/asks' "$2" ;;
+    issue:*) printf '/api/v2/issues/%s/asks?limit=200' "${1#issue:}" ;;
+    project:*) printf '/api/v2/artifacts/%s/asks?limit=200' "$2" ;;
   esac
 }
 
@@ -292,7 +292,7 @@ indexed() {
   get "$(asks_path "$1" "$2")"
   [[ "$status" == 200 ]] || return 1
   ask="$(jq -r --arg d "$2" --arg b "$3" \
-    'first(.[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
+    'first(.items[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
   [[ -n "$ask" ]]
 }
 
@@ -301,9 +301,9 @@ ask_of() {
 }
 
 ask_reads() {
-  get "/api/v1/asks/$1"
+  get "/api/v2/asks/$1"
   want_status 200 "$row" "$3"
-  expect "$row" "$3" "$2" '[.ask.state, .ask.resolution.kind]'
+  expect "$row" "$3" "$2" '[.state, .resolution.kind]'
 }
 
 linked() {
@@ -337,7 +337,7 @@ document() {
   ask_of "$owner" "$id" "$block"
   doc_ask="$ask"
   comment_on "$owner" "$id" "$slug"
-  request person POST "/api/v1/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
+  request person POST "/api/v2/artifacts/$id/reviews" '{"state": "approved", "reason": "It reads well."}'
   want_status 201 "$row" "$person reviews $name"
   review="$(jq -er '.id' "$work/body")" || fail "$row" "$person reviews $name" "no id: $(body)"
   pass "$row" "$person approved $name ($review)"
@@ -1145,7 +1145,7 @@ marks_leave_out() {
 }
 
 anchor_ask() {
-  send POST "/api/v1/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/asks" "$(jq -cn --arg s "$2" --argjson w "$(writer)" \
     '{question: "Which store keeps the records?", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   want_status 201 "$row" "ask anchored to $2"
   anchored_ask="$(jq -er '.id' "$work/body")" || fail "$row" "ask anchored to $2" "no id: $(body)"
@@ -1341,7 +1341,7 @@ row_ask_block() {
 row_approval() {
   tree
   upload "issue:$key" "Spare notes"
-  send POST "/api/v1/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
+  send POST "/api/v2/artifacts/$doc_id/approval-requests" "$(jq -cn --argjson w "$(writer)" \
     '{actor: $w, summary: "Approve the notes."}')"
   want_status 201 "$row" "open an approval request of Spare notes"
   local request_ask

@@ -188,7 +188,7 @@ send POST "/api/v1/projects/$project/artifacts" "$(jq -cn --argjson a "$(actor)"
 want_status 201 "$section" "upload a project document"
 node_names_project "$section" artifact "$(jq -r .artifact.ref_key "$work/body")"
 
-send POST "/api/v1/issues/$key/asks" "$(jq -cn --argjson a "$(actor)" '{question: "Does every node name its project?", actor: $a}')"
+send POST "/api/v2/issues/$key/asks" "$(jq -cn --argjson a "$(actor)" '{question: "Does every node name its project?", actor: $a}')"
 want_status 201 "$section" "open an ask"
 ask="$(jq -r .id "$work/body")"
 [[ "$ask" =~ $uuid_shape ]] || fail "$section" "open an ask" "the answer's id is '$ask', not a uuid"

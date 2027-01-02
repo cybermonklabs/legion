@@ -630,7 +630,7 @@ want_value G10 "no delivered_to, authored_by or other tuple but its base attribu
   "select count(*) from graph_tuples where (from_id = '$message' or to_id = '$message')
      and kind not in ('visibility', 'state', 'project', 'parties')"
 
-send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/asks" "$(jq -cn --arg s "$session" \
   '{question: "Which sessions does the store hold?", actor: {kind: "session", id: $s}}')"
 want_status 201 G11 "open an ask"
 ask="$(jq -er '.id' "$work/body")" || fail G11 "open an ask" "no ask id: $(body)"
@@ -638,8 +638,8 @@ followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
 unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
 readonly followed_session unseen_session
 for follower in "$session" "$followed_session"; do
-  request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
-  [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||
+  request "person:$person" PUT "/api/v2/asks/$ask/followers/$follower"
+  [[ "$status" == 200 ]] ||
     fail G11 "follow the ask as $follower" "HTTP $status: $(body)"
 done
 pass G11 "both sessions follow the ask"

@@ -206,11 +206,11 @@ readonly transcript="$(await_session_file)"
 if [[ "$mode" == E4 ]]; then
   readonly ask_id="$(await_new_ask "$previous_ask_ids")"
   curl --fail-with-body --silent --show-error \
-    -X POST \
+    -X PUT \
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
-    --data "{\"selected\":[\"$answer_option\"],\"expected_edited_at\":null}" \
-    "$DISPATCH_URL/api/v1/asks/$ask_id/answer" >/dev/null
+    --data "{\"state\":\"answered\",\"selected\":[\"$answer_option\"],\"expected_edited_at\":null}" \
+    "$DISPATCH_URL/api/v2/asks/$ask_id/state" >/dev/null
   await_steer 'ask.answered'
   printf 'E4 passed: ask %s answered as %s; transcript %s\n' "$ask_id" "$answer_option" "$transcript"
 else
