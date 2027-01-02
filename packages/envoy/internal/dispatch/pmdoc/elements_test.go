@@ -266,6 +266,64 @@ func TestAnEscapeWeighsAnElement(t *testing.T) {
 	}
 }
 
+func crowdedPieces(marks, units int) string {
+	return "a " + openAnchors(marks) + strings.Repeat("x*y*", units)
+}
+
+// mostCrowdedUnits is the most units of crowdedPieces that fit in the limit: the paragraph and its
+// first text weigh 4, a tag 2, and a unit its two texts, its emphasis and the marks past the
+// eighth on each text, where the emphasis is one mark more.
+func mostCrowdedUnits(marks int) int {
+	return (MaxDocumentElements - 4 - 2*marks) / (3 + max(0, marks-8) + max(0, marks+1-8))
+}
+
+func TestEachMarkPastTheEighthOnAPieceOfAWriteWeighsAnElement(t *testing.T) {
+	t.Parallel()
+	for _, marks := range []int{0, 7, 8, 9, 99} {
+		units := mostCrowdedUnits(marks)
+		for _, reader := range openMarkReaders() {
+			if reader.name == "table row" || reader.name == "bounded rendering" {
+				continue
+			}
+			if _, err := reader.parse(crowdedPieces(marks, units)); err != nil {
+				t.Errorf("%s: %d units under %d marks: %v, want them read", reader.name, units, marks, err)
+			}
+			if _, err := reader.parse(crowdedPieces(marks, units+1)); !errors.Is(err, ErrTooManyElements) {
+				t.Errorf("%s: %d units under %d marks: %v, want ErrTooManyElements", reader.name, units+1, marks, err)
+			}
+		}
+	}
+	past := crowdedPieces(99, mostCrowdedUnits(99)+1)
+	if _, _, err := parseTableRows("| "+past+" |", 1, nil, NewWriteBudget()); !errors.Is(err, ErrTooManyElements) {
+		t.Errorf("a table row under 99 marks: %v, want ErrTooManyElements", err)
+	}
+	_, err := ParseForWrite("a\n\n"+past, nil)
+	if want := "passing that at line 3; "; !errors.Is(err, ErrTooManyElements) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "each mark past 8 on one piece of text 1") {
+		t.Errorf("crowded pieces in the second paragraph: %v, want ErrTooManyElements saying %q and the weight", err, want)
+	}
+}
+
+func TestTheMarksThatAStoredDocumentHoldsWeighNothing(t *testing.T) {
+	t.Parallel()
+	stored, err := ParseRendering(crowdedPieces(99, 2*mostCrowdedUnits(99)))
+	if err != nil {
+		t.Fatalf("read the stored document: %v", err)
+	}
+	if last := stored.Children[0].Children[len(stored.Children[0].Children)-1]; len(last.Marks) != 100 {
+		t.Fatalf("the stored document's last text is under %d marks, want 100", len(last.Marks))
+	}
+	markdown, err := Render(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseForWrite(markdown, stored); err != nil {
+		t.Errorf("the document sent back as it was read: %v, want it taken", err)
+	}
+	if size := MeasureDocument(markdown); size.TooHeavy() {
+		t.Errorf("the document measures %+v, want it under the limit, so an edit can grow it", size)
+	}
+}
+
 func TestInlineHTMLWeighsTwoElements(t *testing.T) {
 	t.Parallel()
 	spans := (MaxDocumentElements - 3) / 5

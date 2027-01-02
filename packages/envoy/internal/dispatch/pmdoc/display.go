@@ -90,7 +90,8 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	source := []byte(markdown)
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
+	budget := NewWriteBudget()
+	root, context, err := displayRoot(body, unclosedFrontmatter, budget)
 	if err != nil {
 		visit.literal()
 		return literalDocument(markdown)
@@ -98,7 +99,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	spans := displaySpans(body, root)
 	visit.spans(rest, spans)
 	visit.parsed(root, body, 0)
-	children, err := displayChildren(body, root, context, mode)
+	children, err := displayChildren(body, root, context, budget, mode)
 	if err == nil {
 		visit.drawn(root, body, 0)
 	} else {
@@ -128,7 +129,7 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	return root, context, nil
 }
 
-func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
+func displayChildren(body []byte, root ast.Node, context parser.Context, budget *WriteBudget, mode DisplayMode) ([]*Node, error) {
 	if padding, _ := context.Get(tablePaddingErrorKey).(error); padding != nil {
 		return nil, padding
 	}
@@ -142,8 +143,8 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
-	if refusal, found := openMarksRefusal(root, body); found {
-		return nil, refusal
+	if err := budget.spendDisplayMarks(root, body); err != nil {
+		return nil, err
 	}
 	doc, err := parseBlock(root, body, footnoteLabels(root), 0)
 	if err != nil {
@@ -196,7 +197,7 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
 		visit.parsed(root, part, offset)
-		if children, err := displayChildren(part, root, context, mode); err == nil {
+		if children, err := displayChildren(part, root, context, budget, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children
 		}

@@ -27,6 +27,7 @@ var ErrTooManyElements = errors.New("document too large to store")
 type elementCount struct {
 	limit, made          int
 	nodes                int
+	displayMarks         int
 	linkLimit, linkBytes int
 }
 
@@ -38,6 +39,7 @@ type parseCount struct {
 	write    *elementCount
 	at, last int
 	stopped  bool
+	marks    bool
 	server   int
 	parent   ast.Node
 	children int
@@ -49,7 +51,7 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, at: -1, server: server, marks: pc.Get(boundedMarksKey) != nil}
 	pc.Set(elementCountKey, count)
 	return count
 }
@@ -99,7 +101,12 @@ const (
 	imageWeight             = 3
 	footnoteReferenceWeight = 2
 	escapeWeight            = 1
+	crowdingMarkWeight      = 1
 )
+
+const uncountedPieceMarks = 8
+
+func crowdingWeight(marks int) int { return crowdingMarkWeight * max(0, marks-uncountedPieceMarks) }
 
 func nodeWeight(node ast.Node, source []byte) int {
 	weight := elementWeight(node)
@@ -181,6 +188,7 @@ var weighed = []struct {
 	{"an autolink", autolinkWeight},
 	{"a footnote reference", footnoteReferenceWeight},
 	{"an escape", escapeWeight},
+	{fmt.Sprintf("each mark past %d on one piece of text", uncountedPieceMarks), crowdingMarkWeight},
 	{"each piece of inline syntax, mark and line of text", inlineWeight},
 }
 
@@ -241,7 +249,20 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 			p.at = nodeOffset(node)
 			return
 		}
+		if p.marks && holdsInline(node) && !p.weighMarks(node, source) {
+			return
+		}
 	}
+}
+
+func (p *parseCount) weighMarks(textblock ast.Node, source []byte) bool {
+	return eachOpenMark(textblock, source, 0, nil, func(node ast.Node, marks int, _ *openAnchorMark) bool {
+		if !isPiece(node) || p.write.spend(crowdingWeight(marks)) {
+			return true
+		}
+		p.at = nodeOffset(node)
+		return false
+	})
 }
 
 func (p *parseCount) refusal(source []byte, firstLine int) error {

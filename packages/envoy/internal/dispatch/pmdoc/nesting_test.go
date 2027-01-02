@@ -640,6 +640,68 @@ func TestReadForDisplayShowsABlockWithMoreMarksOpenThanTheBoundAsItsText(t *test
 	}
 }
 
+func TestReadForDisplayShowsABlockWhosePiecesHoldTooManyMarksAsItsText(t *testing.T) {
+	t.Parallel()
+	const spans = 256
+	longID := func(units int) string {
+		return `a <span data-proof="comment" data-id="` + strings.Repeat("i", MaxDisplayLinkBytes/spans) + `">` + strings.Repeat("x*y*", units)
+	}
+	for _, test := range []struct {
+		name   string
+		block  func(units int) string
+		within int
+	}{
+		{name: "marks past the eighth on each piece", within: mostCrowdedUnits(99) - 1, block: func(units int) string { return crowdedPieces(99, units) }},
+		{name: "a span's long attribute on each piece", within: spans / 2, block: longID},
+	} {
+		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody, DisplayAnswer} {
+			t.Run(fmt.Sprintf("%s/mode %d", test.name, mode), func(t *testing.T) {
+				for _, units := range []int{test.within, test.within + 2} {
+					block := test.block(units)
+					shown := block
+					if units == test.within {
+						shown = "a " + strings.Repeat("xy", units)
+					}
+					doc := ReadForDisplay("**before**\n\n"+block+"\n\n**after**\n", mode)
+					if err := doc.Validate(); err != nil {
+						t.Fatalf("%d units: the display read is outside the schema: %v", units, err)
+					}
+					if len(doc.Children) != 3 {
+						t.Fatalf("%d units: the display read holds %s, want three paragraphs", units, BlockNames(doc.Children))
+					}
+					if got := TextContent(doc.Children[1]); got != shown {
+						t.Errorf("%d units: the block shows %.80q, want %.80q", units, got, shown)
+					}
+					for index, text := range map[int]string{0: "before", 2: "after"} {
+						if beside := doc.Children[index].Children; len(beside) != 1 || beside[0].Text != text || !HasMark(beside[0], "strong") {
+							t.Errorf("%d units: the block beside it lost its formatting: %+v", units, beside)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestBlocksWithCrowdedPiecesShareTheLimitAndTakeNoneOfItFromTheOthers(t *testing.T) {
+	t.Parallel()
+	half := crowdedPieces(99, mostCrowdedUnits(99)/2)
+	doc := ReadForDisplay(strings.Repeat(half+"\n\n", 3)+strings.Repeat("**a**\n\n", 2000), DisplayBody)
+	if len(doc.Children) != 2003 {
+		t.Fatalf("the display read holds %d blocks, want 2003", len(doc.Children))
+	}
+	for index, literal := range []bool{false, false, true} {
+		if got := TextContent(doc.Children[index]) == half; got != literal {
+			t.Errorf("block %d is shown as its text: %t, want %t", index, got, literal)
+		}
+	}
+	for index, block := range doc.Children[3:] {
+		if len(block.Children) != 1 || !HasMark(block.Children[0], "strong") {
+			t.Fatalf("the ordinary block %d lost its formatting: %+v", index, block.Children)
+		}
+	}
+}
+
 func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	chain := func(textLevel int) *Node {

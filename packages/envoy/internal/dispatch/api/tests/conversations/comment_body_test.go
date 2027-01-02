@@ -305,7 +305,7 @@ func TestCommentBodyUnderTheTreesHeaderCarriesItsTreesAndTheETagASaveTakes(t *te
 	}
 }
 
-func TestABlockWithMoreMarksOpenThanTheBoundIsPlainInACommentAndRefusedInAnUpload(t *testing.T) {
+func TestABlockWithTooManyMarksIsPlainInACommentAndRefusedInAnUpload(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Marks open at one place", "before")
@@ -313,61 +313,76 @@ func TestABlockWithMoreMarksOpenThanTheBoundIsPlainInACommentAndRefusedInAnUploa
 		return "a " + strings.Repeat(`<span data-proof="comment">`, marks) + "b"
 	}
 
+	crowded := func(pieces int) string {
+		return "a " + strings.Repeat(`<span data-proof="comment">`, 99) + strings.Repeat("x*y*", pieces/2)
+	}
+
 	t.Run("comment", func(t *testing.T) {
 		for _, test := range []struct {
-			marks         int
-			shown, quoted string
-		}{{100, "a b", "a b"}, {101, block(101), `<span data-proof="comment">b`}} {
-			body := block(test.marks) + "\n\n**after**"
+			name, block, shown, quoted string
+		}{
+			{"100 marks open", block(100), "a b", "a b"},
+			{"101 marks open", block(101), block(101), `<span data-proof="comment">b`},
+			{"99 marks open over 600 pieces", crowded(600), "a " + strings.Repeat("xy", 300), "a x"},
+			{"99 marks open over 800 pieces", crowded(800), crowded(800), `<span data-proof="comment">x`},
+		} {
+			body := test.block + "\n\n**after**"
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 			if comment.Body != body {
-				t.Fatalf("the comment with %d marks open holds %q, want %q", test.marks, comment.Body, body)
+				t.Fatalf("the comment with %s holds %q, want %q", test.name, comment.Body, body)
 			}
 			read := apitest.TreesRequest(t, handler, "/api/v2/comments/"+comment.ID+"/body", true)
 			encoded, ok := apitest.ValueAt(t, read, "body_tree")
 			if !ok {
-				t.Fatalf("the comment with %d marks open carries no body_tree: %s", test.marks, read.Body.String())
+				t.Fatalf("the comment with %s carries no body_tree: %s", test.name, read.Body.String())
 			}
 			tree, err := pmdoc.DecodeDisplayTree(encoded)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(tree.Children) != 2 {
-				t.Fatalf("the comment with %d marks open shows %s, want two paragraphs", test.marks, pmdoc.BlockNames(tree.Children))
+				t.Fatalf("the comment with %s shows %s, want two paragraphs", test.name, pmdoc.BlockNames(tree.Children))
 			}
 			if got := pmdoc.TextContent(tree.Children[0]); got != test.shown {
-				t.Errorf("the block with %d marks open shows %q, want %q", test.marks, got, test.shown)
+				t.Errorf("the block with %s shows %q, want %q", test.name, got, test.shown)
 			}
 			if after := tree.Children[1].Children; len(after) != 1 || after[0].Text != "after" || !pmdoc.HasMark(after[0], "strong") {
-				t.Errorf("the block after the one with %d marks open lost its formatting: %+v", test.marks, after)
+				t.Errorf("the block after the one with %s lost its formatting: %+v", test.name, after)
 			}
 			quoting := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 				apitest.WithQuote(map[string]any{"body": "On these words.", "reply_to": comment.ID}, "reply_to_block", "b1", test.quoted, -1), "alice")
 			if quoting.Code != http.StatusCreated {
-				t.Errorf("a reply quoting %q of the block with %d marks open: status=%d body=%s, want 201", test.quoted, test.marks, quoting.Code, quoting.Body.String())
+				t.Errorf("a reply quoting %q of the block with %s: status=%d body=%s, want 201", test.quoted, test.name, quoting.Code, quoting.Body.String())
 				continue
 			}
-			apitest.RequireQuoted(t, fmt.Sprintf("the reply to the block with %d marks open", test.marks), quoting.Body.Bytes(),
+			apitest.RequireQuoted(t, "the reply to the block with "+test.name, quoting.Body.Bytes(),
 				testserver.CreatedID(t, quoting), apitest.Quoting(test.quoted, 0))
 		}
 	})
 
 	t.Run("upload", func(t *testing.T) {
-		upload := func(name string, marks int) *httptest.ResponseRecorder {
+		upload := func(name, text string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
-				"name": name, "content": block(marks) + "\n",
+				"name": name, "content": text + "\n",
 			}, "alice")
 		}
-		if taken := upload("at-the-bound.md", 100); taken.Code != http.StatusCreated {
+		if taken := upload("at-the-bound.md", block(100)); taken.Code != http.StatusCreated {
 			t.Errorf("an upload with 100 marks open: status=%d body=%s, want 201", taken.Code, taken.Body.String())
 		}
-		refused := upload("past-the-bound.md", 101)
+		if taken := upload("below-the-limit.md", crowded(600)); taken.Code != http.StatusCreated {
+			t.Errorf("an upload with 99 marks open over 600 pieces: status=%d body=%s, want 201", taken.Code, taken.Body.String())
+		}
+		crowdedOut := upload("past-the-limit.md", crowded(800))
+		if code, text := testserver.RefusalOf(t, crowdedOut); code != apicode.CapExceededTooLarge.Name() || !strings.Contains(text, "more than 65536 elements") {
+			t.Errorf("an upload with 99 marks open over 800 pieces: status=%d code=%s error=%q, want %s for its elements", crowdedOut.Code, code, text, apicode.CapExceededTooLarge.Name())
+		}
+		refused := upload("past-the-bound.md", block(101))
 		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.InvalidMarkdown.Name() ||
 			!strings.Contains(text, "line 1 starts text nested inside more than 100 inline marks") {
 			t.Errorf("an upload with 101 marks open: status=%d code=%s error=%q, want 400 INVALID_MARKDOWN for its marks", refused.Code, code, text)
 		}
-		if stored := apitest.CountRows(t, database, `select count(*) from artifacts where name = $1`, "past-the-bound.md"); stored != 0 {
-			t.Errorf("the refused upload stored %d artifacts, want none", stored)
+		if stored := apitest.CountRows(t, database, `select count(*) from artifacts where name = any($1)`, []string{"past-the-bound.md", "past-the-limit.md"}); stored != 0 {
+			t.Errorf("the refused uploads stored %d artifacts, want none", stored)
 		}
 	})
 }

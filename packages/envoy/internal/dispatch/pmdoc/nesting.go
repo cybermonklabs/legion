@@ -90,51 +90,124 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 }
 
 func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found bool) {
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		first := node.FirstChild()
-		if !entering || first == nil || first.Type() != ast.TypeInline {
-			return ast.WalkContinue, nil
+	eachTextblock(root, func(block ast.Node) bool {
+		if opensPastMarkBound(block, source) {
+			refusal, found = openMarksError(block, source), true
 		}
-		if opensPastMarkBound(node, source, 0, 0) {
-			refusal, found = nestingError{line: textblockLine(node, source), inline: true, open: true}, true
-			return ast.WalkStop, nil
-		}
-		return ast.WalkSkipChildren, nil
+		return !found
 	})
 	return refusal, found
 }
 
-func opensPastMarkBound(parent ast.Node, source []byte, nesting, anchors int) bool {
+func openMarksError(textblock ast.Node, source []byte) nestingError {
+	return nestingError{line: textblockLine(textblock, source), inline: true, open: true}
+}
+
+func opensPastMarkBound(textblock ast.Node, source []byte) bool {
+	return !eachOpenMark(textblock, source, 0, nil, func(_ ast.Node, marks int, _ *openAnchorMark) bool {
+		return marks <= maxInlineNesting
+	})
+}
+
+func holdsInline(node ast.Node) bool {
+	first := node.FirstChild()
+	return node.Type() != ast.TypeInline && first != nil && first.Type() == ast.TypeInline
+}
+
+func eachTextblock(root ast.Node, visit func(ast.Node) bool) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || !holdsInline(node) {
+			return ast.WalkContinue, nil
+		}
+		if !visit(node) {
+			return ast.WalkStop, nil
+		}
+		return ast.WalkSkipChildren, nil
+	})
+}
+
+// openAnchorMark is the innermost open annotation span of a place in a text, with the number of the
+// spans open there and the bytes of all their attributes.
+type openAnchorMark struct {
+	below        *openAnchorMark
+	depth, bytes int
+}
+
+func (a *openAnchorMark) open(mark Mark) *openAnchorMark {
+	bytes := 0
+	_, _ = mark.Attrs.mapStrings(mark.Type, true, func(value string) string {
+		bytes += len(value)
+		return value
+	})
+	if a == nil {
+		return &openAnchorMark{depth: 1, bytes: bytes}
+	}
+	return &openAnchorMark{below: a, depth: a.depth + 1, bytes: a.bytes + bytes}
+}
+
+func (a *openAnchorMark) close() *openAnchorMark {
+	if a == nil {
+		return nil
+	}
+	return a.below
+}
+
+func (a *openAnchorMark) marks() int {
+	if a == nil {
+		return 0
+	}
+	return a.depth
+}
+
+func (a *openAnchorMark) attributeBytes() int {
+	if a == nil {
+		return 0
+	}
+	return a.bytes
+}
+
+// eachOpenMark visits the inline nodes under parent in order, each with the marks that are open at
+// its content, until a visit answers false, and reports whether none did. An annotation span is a
+// pair of sibling tags, so it stays open over the siblings after it and ends with the node that holds it.
+func eachOpenMark(parent ast.Node, source []byte, nesting int, anchors *openAnchorMark, visit func(node ast.Node, marks int, anchors *openAnchorMark) bool) bool {
 	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
 		if link, ok := child.(*ast.Link); ok {
 			if _, whole := wholeImage(link); whole {
 				continue
 			}
 		}
+		within := nesting
 		switch current := child.(type) {
 		case *ast.Image:
+			continue
 		case *ast.AutoLink:
-			if nesting+1+anchors > maxInlineNesting {
-				return true
-			}
+			within++
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			if closesAnchor(value) {
-				anchors = max(0, anchors-1)
-			} else if _, opens := parseAnchorMark(value); opens {
-				anchors++
-			}
-			if nesting+anchors > maxInlineNesting {
-				return true
+				anchors = anchors.close()
+			} else if mark, opens := parseAnchorMark(value); opens {
+				anchors = anchors.open(mark)
 			}
 		default:
-			if child.FirstChild() == nil {
-				continue
-			}
-			if nesting+1+anchors > maxInlineNesting || opensPastMarkBound(child, source, nesting+1, anchors) {
-				return true
+			if child.HasChildren() {
+				within++
 			}
 		}
+		if !visit(child, within+anchors.marks(), anchors) {
+			return false
+		}
+		if child.HasChildren() && !eachOpenMark(child, source, within, anchors, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPiece(node ast.Node) bool {
+	switch node.(type) {
+	case *ast.Text, *ast.String, *ast.AutoLink:
+		return true
 	}
 	return false
 }

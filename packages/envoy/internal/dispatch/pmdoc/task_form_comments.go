@@ -78,7 +78,7 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 }
 
 func holdsOnlyTheTaskForm(paragraph ast.Node, source []byte) bool {
-	if opensPastMarkBound(paragraph, source, 0, 0) {
+	if opensPastMarkBound(paragraph, source) {
 		return false
 	}
 	content, err := parseInline(paragraph, source, nil, nil)

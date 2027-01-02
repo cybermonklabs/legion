@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In a document upload or edit, each inline mark past the eighth on one piece of text counts as an element towards the limit of 65,536.
+  Display reads show a block whose pieces hold more marks than that limit allows as its original text and keep the formatting of the other blocks.
+time: 2027-01-02T12:40:00Z
+custom:
+  Issue: INFRA-8402

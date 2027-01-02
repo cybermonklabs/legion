@@ -46,3 +46,37 @@ func joinsTextBefore(node ast.Node) bool {
 	before, follows := node.PreviousSibling().(*ast.Text)
 	return text && follows && !before.HardLineBreak()
 }
+
+// spendDisplayMarks refuses a part of a text whose marks a display read does not draw: marks open at
+// one place past the bound, marks that crowd its pieces past what the elements read so far leave of
+// the limit, or annotation spans whose attributes, drawn with each piece, pass the bound of its
+// links. A refused part spends nothing.
+func (b *WriteBudget) spendDisplayMarks(root ast.Node, source []byte) error {
+	crowding, bytes := b.elements.displayMarks, b.elements.linkBytes
+	var refusal error
+	eachTextblock(root, func(block ast.Node) bool {
+		eachOpenMark(block, source, 0, nil, func(node ast.Node, marks int, anchors *openAnchorMark) bool {
+			if marks > maxInlineNesting {
+				refusal = openMarksError(block, source)
+				return false
+			}
+			if !isPiece(node) {
+				return true
+			}
+			crowding += crowdingWeight(marks)
+			if !joinsTextBefore(node) {
+				bytes += anchors.attributeBytes()
+			}
+			if b.elements.made+crowding > b.elements.limit || bytes > b.elements.linkLimit {
+				refusal = ErrTooManyElements
+				return false
+			}
+			return true
+		})
+		return refusal == nil
+	})
+	if refusal == nil {
+		b.elements.displayMarks, b.elements.linkBytes = crowding, bytes
+	}
+	return refusal
+}

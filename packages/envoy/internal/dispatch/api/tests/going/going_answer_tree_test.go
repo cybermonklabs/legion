@@ -69,6 +69,7 @@ func requireAnswerTree(t *testing.T, read string, plain, frames []model.GraphFra
 func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
+	crowded := "a " + strings.Repeat(`<span data-proof="comment">`, 99) + strings.Repeat("x*y*", 400)
 	for _, row := range []struct {
 		name   string
 		frames []going.Event
@@ -89,6 +90,12 @@ func TestTheFrameThatEndsAnAnswerCarriesTheTreeOfTheWholeAnswer(t *testing.T) {
 		{"an answer that a person stopped after it showed text",
 			[]going.Event{going.Text("It is"), going.Fault(going.AnswerStopped)},
 			answerTreeOf([]string{"It is"})},
+		{"an answer with more marks on its pieces than the limit",
+			[]going.Event{going.Text(crowded), going.Text("\n\n**after**"), going.End(2, 0)},
+			map[string]any{"type": "doc", "content": []any{
+				map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": crowded}}},
+				map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "after", "marks": []any{map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}}}}},
+			}}},
 		{"an answer that failed with no text",
 			[]going.Event{going.Wait(time.Time{}), going.Fault(contracts.GoingErrorAnswerFailed)}, nil},
 		{"an answer whose replacement had no text",

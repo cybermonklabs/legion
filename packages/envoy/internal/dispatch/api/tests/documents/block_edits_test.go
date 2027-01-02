@@ -113,6 +113,40 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	refusedAsBlockHTML("delete leaving a second unreadable block", edit(map[string]any{"op": "delete", "find": "qux "}))
 }
 
+func TestADocumentWithManyCommentsOnAParagraphIsSentBackAndEdited(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	const comments = 12
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Many comments", "Intro.\n\nThe *first* and the **second** word.\n")
+	for index := range comments {
+		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+			"body": fmt.Sprintf("Comment %d.", index), "anchor": map[string]any{"artifact": "spec", "quote": "The first and the second word."},
+		}, "alice")
+	}
+	marked := func(when string) {
+		t.Helper()
+		if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Count(listed.Body.String(), `"orphaned":false`) < comments {
+			t.Errorf("%s: %s, want the %d comments on their words", when, listed.Body.String(), comments)
+		}
+	}
+	marked("before the document is sent back")
+	read := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+	sent := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": "spec.md", "content": read, "precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	}, "alice")
+	if sent.Code != http.StatusOK && sent.Code != http.StatusCreated {
+		t.Fatalf("the document sent back as it was read: status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	marked("after the document is sent back")
+	edited := apitest.EditDocument(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{{"op": "replace", "find": "second", "with": "last"}}})
+	if edited.Code != http.StatusOK {
+		t.Fatalf("an edit of the commented paragraph: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	if text, want := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), strings.Replace(read, "second", "last", 1); text != want {
+		t.Errorf("after the edit the document reads %q, want %q", text, want)
+	}
+}
+
 func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

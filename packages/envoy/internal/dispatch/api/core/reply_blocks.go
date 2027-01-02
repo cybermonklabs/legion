@@ -39,7 +39,7 @@ func (block *NamedBlock) SetQuote(text string, quote *string, occurrence *int) e
 		text = pmdoc.PieceMarkdown(text)
 	}
 	doc, err := pmdoc.ParseBounded(text)
-	if errors.Is(err, pmdoc.ErrOpenMarks) {
+	if errors.Is(err, pmdoc.ErrOpenMarks) || errors.Is(err, pmdoc.ErrTooManyElements) {
 		doc, err = pmdoc.ReadForDisplay(text, pmdoc.DisplayBody), nil
 	}
 	if err != nil {
