@@ -21,16 +21,21 @@ import (
 // look at the body both make. A member matches its name in the same case alone. A member given twice,
 // of which encoding/json takes the last, and text that Dispatch cannot store are refused.
 func ReadJSON(data []byte, into any) error {
-	err := jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
-		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(false), jsonv2.MatchCaseInsensitiveNames(false),
-		json.ReportErrorsWithLegacySemantics(false))
-	if err != nil {
+	if err := ReadJSONWithNUL(data, into); err != nil {
 		return err
 	}
 	if place, _, found := nuljson.NulInJSON("", data); found {
 		return fmt.Errorf("%s holds %s", place, unstorable)
 	}
 	return nil
+}
+
+// ReadJSONWithNUL is ReadJSON for an operation whose handler checks the text (BodyForm.TextChecked): it
+// leaves U+0000 to the handler, whose refusal can say more than the read's.
+func ReadJSONWithNUL(data []byte, into any) error {
+	return jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
+		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(false), jsonv2.MatchCaseInsensitiveNames(false),
+		json.ReportErrorsWithLegacySemantics(false))
 }
 
 // RefuseBody is the refusal of a body that ReadJSON refused with err, for the chain, which reads the body
