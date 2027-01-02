@@ -228,7 +228,7 @@ func Recipients(comments string) string {
 // hold many leavers and many replies: written is materialized, as Postgres would otherwise inline
 // it into the rejoin test and read the comments again for each leave. The two times are written on
 // one clock (clock_timestamp()), and a tie keeps the leave, as the API reads it
-// (threadFollowState.leaveStands). It reads no document credit, so no row a credit read refuses
+// (threadFollowState.LeaveStands). It reads no document credit, so no row a credit read refuses
 // can fail it.
 func Leaves(threads string) string {
 	return `

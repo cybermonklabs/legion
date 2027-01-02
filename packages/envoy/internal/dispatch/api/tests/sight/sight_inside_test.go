@@ -132,7 +132,8 @@ func (in *sightInside) ofAnother(target string, row any) bool {
 		return agent != "" && fields[by] != nil && !slices.Contains(in.agents, agent)
 	}
 	reasons, _ := fields["reasons"].([]any)
-	return in.reader.limited && (of(follower, "topics") || of(holder, "recorded_at") || of(follower, "legion") && len(reasons) == 0)
+	ofAThread := of(follower, "how") || len(fields) == 2 && of(follower, "since")
+	return in.reader.limited && (ofAThread || of(follower, "topics") || of(holder, "recorded_at") || of(follower, "legion") && len(reasons) == 0)
 }
 
 func (in *sightInside) wrote(message any) bool {
@@ -326,6 +327,13 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		return `{"id":"comment-1","recipient":"` + recipient + `","owed_at":"now"}`
 	}
 	follows := func(agent string) string { return `{"session_id":"` + agent + `","topics":["HIDDEN-1"]}` }
+	reached := func(agent string) string {
+		return `{"followers":[{"session_id":"` + agent + `","title":"","how":"explicit"}]}`
+	}
+	asked := func(agent string) string {
+		return page(`{"id":"comment-1","thread":{"followers":[` + agent + `]}}`)
+	}
+	followsAsk := func(agent string) string { return `{"session_id":"` + agent + `","since":"now"}` }
 	holds := func(agent string) string { return `{"role":"planner","session":"` + agent + `","recorded_at":"now"}` }
 	titled := func(agent, title string) string {
 		return `{"kind":"session","session_id":"` + agent + `","title":` + title + `}`
@@ -403,6 +411,14 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"somebody else's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(others)), guest, 200, page(), nil},
 		{"the reader's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), guest, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},
 		{"the same less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), agent, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},
+		{"somebody else's agent that follows a comment's thread", "/api/v2/comments/comment-1/followers", reached(others), guest, 200, `{"followers":[]}`, nil},
+		{"the reader's agent that follows a comment's thread", "/api/v2/comments/comment-1/followers", reached(own), guest, 200, `{"followers":[]}`, []string{own, "session_id " + own}},
+		{"another agent that follows a comment's thread, to an agent that is no limited member's", "/api/v2/comments/comment-1/followers", reached(own), agent, 200, `{"followers":[]}`,
+			[]string{own, "session_id " + own}},
+		{"somebody else's agent that follows a question", "/api/v2/issues/HIDDEN-1/ask-threads", asked(followsAsk(others)), guest, 200, asked(``), nil},
+		{"the reader's agent that follows a question", "/api/v2/issues/HIDDEN-1/ask-threads", asked(followsAsk(own)), guest, 200, asked(``), []string{own, "session_id " + own}},
+		{"somebody else's agent in a row that says more than since when", "/api/v2/agents", page(`{"session_id":"` + others + `","since":"now","state":"planted"}`), guest, 200, page(),
+			[]string{others, "planted", "session_id " + others}},
 		{"somebody else's agent that holds a role", "/api/v2/issues/HIDDEN-1/events", page(holds(others)), guest, 200, page(), nil},
 		{"the reader's agent that holds a role", "/api/v2/issues/HIDDEN-1/events", page(holds(own)), guest, 200, page(), []string{own}},
 		{"the title of somebody else's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(others, `"planted"`)), guest, 200, page(titled(others, `null`)), nil},
