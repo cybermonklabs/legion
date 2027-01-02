@@ -54,6 +54,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			append(controllerOrders(stdout, own), newControllerExecCommand(stderr))...,
 		),
 		newWorkerShimCommand(stdout, own),
+		newPaneHostCommand(stdout, own),
 		newLauncherCommand(stdout, stderr),
 		newClaudeBridgeCommand(stdout, stderr),
 		newCodexBridgeCommand(stdout, stderr),

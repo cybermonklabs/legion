@@ -52,20 +52,21 @@ func hostOpNames() []string {
 	return names
 }
 
-func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
+func newPaneHostCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "host <op>",
-		Short:  "make one act of the daemon as the pane's own Unix user (the daemon runs it through the operator's sudo rule)",
+		Use:    "pane-host <op>",
+		Short:  "make one act of the daemon as the pane's own Unix user, or run a pane's launcher (the daemon runs it, through the operator's sudo rule where there is a pane user)",
 		Hidden: true,
 		Args:   hostWords,
 	}
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		if err := hostOp(ctx, args, os.Stdin, stdout); err != nil {
-			redact.PrintRefusal(stderr, "legion worker-shim host "+args[0], err)
+			redact.PrintRefusal(stderr, "legion pane-host "+args[0], err)
 			return 1
 		}
 		return 0
 	})
+	cmd.AddCommand(newLauncherCommand(stdout, stderr))
 	return cmd
 }
 
@@ -414,7 +415,7 @@ func (s *hostSession) warmCodegraph(_ context.Context, asked paneuser.Request) e
 }
 
 func startTheCodegraphBuild(wanted paneuser.WarmCodegraphRequest) error {
-	argv := []string{"worker-shim", "host", paneuser.OpWarmCodegraphRun, wanted.Dir}
+	argv := []string{"pane-host", paneuser.OpWarmCodegraphRun, wanted.Dir}
 	if wanted.Repairer != "" {
 		argv = append(argv, wanted.Repairer)
 	}
