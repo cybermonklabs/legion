@@ -33,6 +33,7 @@ go_library(
         "search_bm25_sql.go",
         "search_bounds.go",
         "search_builtin.go",
+        "search_condition_kinds.go",
         "search_condition_rows.go",
         "search_engine.go",
         "search_exact_key.go",
