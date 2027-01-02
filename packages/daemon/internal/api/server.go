@@ -227,6 +227,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	s := newServer(opts)
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
+		// arch: receives id=agent-daemon-control at="Legion daemon"
+		// arch: receives id=dispatch-daemon-state at="Legion daemon"
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	if opts.WorkerStream != nil {

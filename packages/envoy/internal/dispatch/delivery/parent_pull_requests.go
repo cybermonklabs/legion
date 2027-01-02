@@ -419,7 +419,10 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 			row.repo, row.number, row.urlRepo); err != nil {
 			return parentRowMove{}, err
 		}
-		_, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo)
+		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
+			return parentRowMove{}, err
+		}
+		_, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, row.urlRepo, row.number)
 		return parentRowMove{done: true}, err
 	}
 	moves, err := rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number)
