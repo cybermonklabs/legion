@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,29 +80,4 @@ func ImportedPullsToRead(ctx context.Context, q store.Queryer, issue string) ([]
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-func (w *TaskWorkflow) convertedMergerOccupies(source *TaskAttempt) bool {
-	pull := w.RecordedResultPull(source)
-	if pull == nil {
-		return false
-	}
-	for i := range w.Attempts {
-		merger := &w.Attempts[i]
-		launch := merger.LatestLaunch()
-		if launch == nil || merger.Definition.PullRequest != pull.Number ||
-			!strings.EqualFold(merger.Definition.Repository, pull.Repository) || !w.ConvertedMerger(merger) {
-			continue
-		}
-		if p := launch.Placement; p != nil && !(report.ResultPullRequest{RepositoryID: p.RepositoryID, PullID: p.PullID}).MatchesIdentity(pull.RepositoryID, pull.PullID) {
-			continue
-		}
-		slot := w.Slot(merger.TaskKey)
-		held := slot != nil && slot.Attempt == merger.ID && slot.ClosedAt == nil && !slot.Cancelled &&
-			(merger.Report == nil || merger.Decision == report.TaskWaiting)
-		if held || !launch.Retired && launch.EndedAt == nil && launch.ScopeEndedAt == nil {
-			return true
-		}
-	}
-	return false
 }
