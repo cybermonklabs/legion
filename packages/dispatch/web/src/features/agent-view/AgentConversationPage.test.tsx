@@ -2553,6 +2553,28 @@ test("a person's !command output that Dispatch stored draws as a terminal block 
   expect(row.textContent).not.toContain("The command ended with exit status 1.");
 });
 
+test("a command that the launcher runs keeps the person's row while it runs and when it has ended", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", "!  cat missing.txt"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "!cat missing.txt", "m1")],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const own = () => thread.queryAllByTestId("agent-message-user").map((row) => row.textContent);
+  await waitFor(() => expect(own()).toEqual([expect.stringContaining("cat missing.txt")]));
+  expect(thread.queryByTestId("agent-terminal")).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, at, SHELL_REPORT, "m1"));
+  const terminal = await thread.findByTestId("agent-terminal");
+  expect(within(terminal).getByTestId("agent-terminal-output").textContent).toBe(
+    "cat: missing.txt: No such file or directory"
+  );
+  expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
+  expect(own()).toHaveLength(1);
+});
+
 test.each([
   ["tagged with a message Dispatch has not given yet", "m1"],
   ["with no message of Dispatch", undefined],
