@@ -219,6 +219,16 @@ func (s *taskStart) holdsQueued() bool {
 		cmp.Or(p.Entry, p.PhaseAssignmentEntry) == cmp.Or(s.queued.Entry, s.queued.PhaseAssignmentEntry)
 }
 
+func (s *taskStart) canReadImportedRoleType() bool {
+	if s.queued.ID == "" || s.queued.Claim != string(s.c.Token) || s.c.Issue != s.issue ||
+		s.launch.Claim != s.c.Token || s.outside || s.otherReservation || s.launch.EndedAt != nil {
+		return false
+	}
+	p := s.c.Pending
+	return p == nil || s.holdsQueued() || p.ID == s.queued.ID && p.TaskLaunch != nil &&
+		*p.TaskLaunch == s.launch.TaskLaunch && p.TaskLaunchProof == s.launch.TaskLaunchProof
+}
+
 func (s *taskStart) readDispatchLaunch() {
 	s.session = s.launch.Session
 	for _, prior := range s.attempt.Launches {
@@ -413,8 +423,7 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	}
 	spec.Way = &s.way
 	var priorType func() (string, error)
-	if s.queued.ID != "" && s.queued.Claim == string(s.c.Token) && s.launch.Launch == 1 &&
-		(s.c.Pending == nil || s.holdsQueued()) {
+	if s.canReadImportedRoleType() {
 		priorType = func() (string, error) {
 			return s.w.importedQueuedSessionRoleType(ctx, s.issue, s.attempt, s.c)
 		}

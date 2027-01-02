@@ -1262,6 +1262,8 @@ func resolvedTaskRole(ctx context.Context, builder supervise.Specs, worker super
 	return resolved, err == nil, err
 }
 
+var errConflictingRetainedRoleType = errors.New("the previous session has conflicting recorded role types")
+
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string, priorType func() (string, error)) (reason, roleType string, err error) {
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
@@ -1274,19 +1276,26 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && (launch.Definition.RolePrompt == nil || priorType != nil) {
+		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)
 		}
 	}
 	recordedType := worker.SessionRun.RoleType
-	if roleType != "" && recordedType == "" && priorType != nil && !claim.IsBuiltin(role) {
+	if ok && recordedType == "" && priorType != nil && !claim.IsBuiltin(role) {
 		recordedType, err = priorType()
+		if errors.Is(err, errConflictingRetainedRoleType) {
+			return err.Error(), "", nil
+		}
 		if err != nil {
 			return "", "", err
 		}
 	}
-	if roleType != "" && recordedType != roleType && !(claim.IsBuiltin(role) && recordedType == "") {
-		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, recordedType), "", nil
+	requiredType := roleType
+	if requiredType == "" && ok && recordedType != "" && priorType != nil && !claim.IsBuiltin(role) {
+		requiredType = string(resolved.def.Type)
+	}
+	if requiredType != "" && recordedType != requiredType && !(claim.IsBuiltin(role) && recordedType == "") {
+		return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", requiredType, recordedType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
 		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), "", nil
@@ -1471,7 +1480,7 @@ func (w *workflowRuntime) importedQueuedSessionRoleType(ctx context.Context, iss
 	if err != nil || original == nil {
 		return "", err
 	}
-	if len(original.Launches) != 0 || original.TeamRun != attempt.TeamRun || original.Task != attempt.Task ||
+	if original.Report != nil || len(original.Launches) != 0 || original.TeamRun != attempt.TeamRun || original.Task != attempt.Task ||
 		attempt.PlanID != importUUID(stage.ID, "plan") || original.PlanVersion == nil || *original.PlanVersion != attempt.PlanVersion ||
 		original.Role != string(worker.Role) {
 		return "", nil
@@ -1480,50 +1489,74 @@ func (w *workflowRuntime) importedQueuedSessionRoleType(ctx context.Context, iss
 	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
 		return "", err
 	}
-	typ := retainedServedRoleType(source, worker)
-	if original.Type != "" && original.Type != typ {
+	typ, processGeneration, conflicting := retainedServedRoleType(source, worker)
+	if typ == "" && !conflicting {
 		return "", nil
+	}
+	if processGeneration != worker.Generation {
+		if worker.State != supervise.StateQueued || worker.Locator != nil {
+			return "", nil
+		}
+		if launched, err := w.bootStore.ClaimProcessLaunchedAfter(ctx, worker.Token, processGeneration); launched || err != nil {
+			return "", err
+		}
+	}
+	if conflicting || original.Type != "" && original.Type != typ {
+		return "", errConflictingRetainedRoleType
 	}
 	return typ, nil
 }
 
-func retainedServedRoleType(source legacyTaskWorkflow, worker supervise.Claim) string {
+func retainedServedRoleType(source legacyTaskWorkflow, worker supervise.Claim) (string, uint64, bool) {
 	var generation, entry int64
+	var processGeneration uint64
 	for _, kept := range source.Claims {
 		if kept.Token != string(worker.Token) {
 			continue
 		}
 		if entry != 0 || kept.Session == "" || kept.Session != worker.Session || kept.Generation == 0 ||
-			kept.Generation != worker.Generation || kept.EndedGeneration == kept.Generation ||
+			kept.Generation > worker.Generation || kept.EndedGeneration == kept.Generation ||
 			kept.Role != string(worker.Role) || kept.ServingGeneration <= 0 || kept.ServedEntry <= 0 {
-			return ""
+			return "", 0, false
 		}
-		generation, entry = kept.ServingGeneration, kept.ServedEntry
+		generation, entry, processGeneration = kept.ServingGeneration, kept.ServedEntry, kept.Generation
 	}
 	if entry == 0 {
-		return ""
+		return "", 0, false
 	}
-	var served *store.LegacyTaskRun
+	var roleType string
+	conflicting := false
 	for i := range source.Runs {
 		run := &source.Runs[i]
-		if run.Claim != string(worker.Token) || run.Generation != generation || run.Entry != entry {
+		if run.Claim != string(worker.Token) || run.Generation != generation || run.Entry != entry || run.Role != string(worker.Role) {
 			continue
 		}
-		if served != nil || run.State != "ended" || run.Kind != "step" || run.Role != string(worker.Role) ||
-			run.Record.Type == "" || run.Record.Session != "" && run.Record.Session != worker.Session ||
+		if run.State != "ended" || run.Kind != "step" || run.Record.Type == "" ||
+			run.Record.Session != "" && run.Record.Session != worker.Session ||
 			run.PlanVersion == nil || *run.PlanVersion <= 0 {
-			return ""
+			return "", 0, false
 		}
-		served = run
-	}
-	if served != nil {
+		if run.Record.Session == "" && !worker.Abandoned.At.IsZero() &&
+			(run.StartedAt == nil || !run.StartedAt.After(worker.Abandoned.At)) {
+			return "", 0, false
+		}
+		selected := false
 		for _, plan := range source.PlanVersions {
-			if plan.Generation == generation && plan.Version == *served.PlanVersion && plan.Source == "owner" && plan.Artifact != "" {
-				return served.Record.Type
+			if plan.Generation == generation && plan.Version == *run.PlanVersion && plan.Source == "owner" && plan.Artifact != "" {
+				selected = true
+				break
 			}
 		}
+		if !selected {
+			return "", 0, false
+		}
+		conflicting = conflicting || roleType != "" && roleType != run.Record.Type
+		roleType = run.Record.Type
 	}
-	return ""
+	if conflicting {
+		return "", processGeneration, true
+	}
+	return roleType, processGeneration, false
 }
 
 func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {
