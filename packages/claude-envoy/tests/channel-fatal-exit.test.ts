@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { NATS_DIAL_TIMEOUT_MS } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
@@ -12,10 +11,13 @@ import { fakeHost } from "./fake-nats-server"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-const require = createRequire(import.meta.url)
-const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/package.json")))
+const NATS_CORE = dirname(
+  realpathSync(Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir)),
+)
 const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
-const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
+const NATS_CONNECTION = realpathSync(
+  Bun.resolveSync("@legion/envoy-client/nats-connection", import.meta.dir),
+)
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
