@@ -26,7 +26,7 @@ import (
 
 func requestDeliveryClose(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}, "alice")
 }
 
 func currencyBranchRef(branch, tip string, status *atomic.Int32) apitest.GitHubRoute {
@@ -613,7 +613,7 @@ func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
 	t.Parallel()
 	r := holdLandingSources(t)
 	ctx := testwait.Context(t)
-	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": "done"})
+	closes := apitest.StartJSONRequest(t, ctx, r.handler, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]any{"status": "done"})
 	select {
 	case commit := <-r.entered:
 		r.release()

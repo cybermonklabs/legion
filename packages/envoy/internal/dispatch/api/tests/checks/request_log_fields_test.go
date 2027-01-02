@@ -129,9 +129,9 @@ func newRequestReadRig(t *testing.T) (rig failedReadRig, settle func()) {
 
 func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
 	t.Helper()
-	apitest.WantStatus(t, "route the issue", apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+rig.issue,
+	apitest.WantStatus(t, "route the issue", apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+rig.issue,
 		map[string]string{"route": "role:sre"}, "alice"), http.StatusOK)
-	apitest.WantStatus(t, "read the routed issue", apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+rig.issue, nil, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "read the routed issue", apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue, nil, "alice"), http.StatusOK)
 }
 
 func linkAnExpiredGitHubToken(t *testing.T, rig failedReadRig) {

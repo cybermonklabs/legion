@@ -79,7 +79,7 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 	}
 	reopened := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		reopened <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.blocker, map[string]any{"status": "in_progress"}, "alice")
+		reopened <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+rig.blocker, map[string]any{"status": "in_progress"}, "alice")
 	}()
 	testwait.Receive(t, "the reopen of the blocker to hold its locks", held)
 	checked, pid := rig.Check(t)

@@ -37,7 +37,7 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RETA", "Parent", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RETA", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
 	own := apitest.RecordResultAsSession(t, handler, parent.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
@@ -139,7 +139,7 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RETB", "Parent", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
-	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "RETB", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	result := apitest.RecordResultAsSession(t, handler, child.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 
