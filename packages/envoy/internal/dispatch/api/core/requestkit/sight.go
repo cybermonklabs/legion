@@ -11,7 +11,7 @@ func SightReadsPathRow(sight routing.SightClass) bool {
 }
 
 var (
-	AdminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
+	AdminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}", "/projects/{key}/people/{email}"}
 	AccessAccountsReachRows = []string{"/projects/{key}/membership"}
 )
 

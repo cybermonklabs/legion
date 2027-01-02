@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Operations is the module's set.
@@ -136,7 +135,7 @@ func personWrite(refusals ...apicode.Refusal) routing.Policy {
 
 func personRemoval() routing.Policy {
 	policy := personWrite(approvalInFlight)
-	policy.OwnerRules = []ownerrule.Rule{store.OwnerRecordsReachedProjects}
+	policy.OwnerRules = []ownerrule.Rule{ownerrule.RecordsReachedProjects}
 	return policy
 }
 

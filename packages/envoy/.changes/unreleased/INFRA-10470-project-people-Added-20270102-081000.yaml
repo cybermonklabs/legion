@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `PUT` and `DELETE /api/v2/projects/{key}/people/{email}` put a person on a project's list and take them off it, for its owner and for an administrator.
+  They answer the project's access, and refuse what `/api/v2/projects/{key}/access/persons/{email}` refuses. That address stays, and the same callers may use both.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-10470

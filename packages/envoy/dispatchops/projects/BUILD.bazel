@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],

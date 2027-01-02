@@ -8,9 +8,7 @@ const OwnerCreatesProject ownerrule.Rule = "create a project before its viewer s
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess ownerrule.Rule = "manage a project's access as its owner or administrator"
 
-// OwnerRecordsReachedProjects records which sessions reached a project when a person loses it. The rules for sessions read
-// that record, and no request may write it. The caller gets nothing of it back.
-const OwnerRecordsReachedProjects OwnerRule = "record the projects that the sessions of a person who loses one reached"
+const OwnerRecordsReachedProjects = ownerrule.RecordsReachedProjects
 
 // OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
 // may read the column its index covers, and no request may read search_items. Each candidate comes from a function that

@@ -134,6 +134,7 @@ checks.putSpecSourceInput branch none
 path acks/{store} none
 path members/{email} none
 path persons/{email} none
+path people/{email} none
 path projects/{key} none
 path spec-sources/{owner} none
 path spec-sources/{repo} none

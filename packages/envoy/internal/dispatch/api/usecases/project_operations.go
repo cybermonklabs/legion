@@ -27,6 +27,8 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(projects.Read, handle.read, routing.Hooks{}),
 		routing.Bind(projects.SetSource, handle.setSource, writes),
 		routing.Bind(projects.RemoveSource, handle.removeSource, writes),
+		routing.Bind(projects.AddPerson, handle.addPerson, writes),
+		routing.Bind(projects.RemovePerson, handle.removePerson, writes),
 	}
 }
 
@@ -139,6 +141,27 @@ func (h projectHandlers) removeSource(ctx context.Context, in *projects.RemoveSo
 	}
 	s := &checks.Server{Server: h.server()}
 	return nil, s.RemoveProjectSource(ctx, actor, in.Key, in.Owner, in.Repo)
+}
+
+func (h projectHandlers) addPerson(ctx context.Context, in *projects.PersonInput) (*projects.AccessAnswer, error) {
+	return h.changePerson(ctx, in, (&apiaccess.Server{Server: h.server()}).AddProjectPerson)
+}
+
+func (h projectHandlers) removePerson(ctx context.Context, in *projects.PersonInput) (*projects.AccessAnswer, error) {
+	return h.changePerson(ctx, in, (&apiaccess.Server{Server: h.server()}).RemoveProjectPerson)
+}
+
+func (h projectHandlers) changePerson(ctx context.Context, in *projects.PersonInput,
+	change func(ctx context.Context, by model.Actor, key, email string) (model.ProjectAccess, error)) (*projects.AccessAnswer, error) {
+	by, err := in.Callers().Person()
+	if err != nil {
+		return nil, err
+	}
+	answer, err := change(ctx, by.(model.Actor), in.Key, in.Email)
+	if err != nil {
+		return nil, err
+	}
+	return &projects.AccessAnswer{Body: answer}, nil
 }
 
 // sourceRemover is the writer that the body names, else the person of a credential that acts for one, else the

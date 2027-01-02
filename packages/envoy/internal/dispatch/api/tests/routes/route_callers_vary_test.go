@@ -468,9 +468,9 @@ var callerHandlerChecks = []callerHandlerCheck{
 			return v.Send(t, send, v.built.Target)
 		}},
 	{code: apicode.ProjectOwnerRequired, check: "the access writes' hold of the caller to the project's owner or an administrator (mayChangeAccess)",
-		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (writeProjectAccess)",
+		why: "the access writes admit every credential that holds person and approve, and only the write's transaction reads the project's owner, under the locks an access write takes (changeProjectAccess)",
 		mounts: []string{"PUT /api/v2/projects/{key}/access", "PUT /api/v2/projects/{key}/access/persons/{email}",
-			"DELETE /api/v2/projects/{key}/access/persons/{email}"},
+			"DELETE /api/v2/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/people/{email}", "DELETE /api/v2/projects/{key}/people/{email}"},
 		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "PUT /api/v2/projects/{key}/access"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			person := v.credentialActor(t, v.built)

@@ -51,6 +51,14 @@ func accessTourSteps() []TourStep {
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/people/{email}", Status: http.StatusOK,
+			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/people/{email}", Status: http.StatusOK,
+			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/members", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}

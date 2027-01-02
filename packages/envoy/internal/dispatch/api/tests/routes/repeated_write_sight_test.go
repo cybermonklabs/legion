@@ -123,8 +123,10 @@ var stepsSentByAToken = []string{
 
 var stepsStillTaken = []string{
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
+	"DELETE /api/v2/projects/{key}/people/{email}",
 	"PUT /api/v2/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
+	"PUT /api/v2/projects/{key}/people/{email}",
 }
 
 // stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.

@@ -10,7 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-const v2ProjectSource = "/api/v2/projects/{key}/sources/{owner}/{repo}"
+const (
+	v2ProjectSource = "/api/v2/projects/{key}/sources/{owner}/{repo}"
+	v2ProjectPerson = "/api/v2/projects/{key}/people/{email}"
+)
+
+var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
+	// Another full member of the deployment is no owner of the project.
+	"PUT " + v2ProjectPerson,
+	"DELETE " + v2ProjectPerson,
+})
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"DELETE " + v2ProjectSource: {
@@ -19,6 +28,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"PUT " + v2ProjectSource: {
 		{Name: "a blank branch", Change: refusalBody("architecture", map[string]any{"branch": "  "}), Code: apicode.SourceInput},
 		{Name: "neither part", Change: refusalBody("architecture", nil), Code: apicode.SourceInput},
+	},
+	"DELETE " + v2ProjectPerson: {
+		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.ProjectAccessInput},
+	},
+	"PUT " + v2ProjectPerson: {
+		{Name: "an email that names nobody", Change: refusalPath("email", "nobody"), Code: apicode.ProjectAccessInput},
 	},
 })
 
