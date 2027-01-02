@@ -30,6 +30,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchops/askcounts",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/dispatchops/askcounts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -51,8 +52,8 @@ func (query agentsV2Query) shape() (shape core.ReadShape) {
 
 type agentRow struct {
 	core.AgentResponse
-	Pod  *apilegion.AgentPod `json:"pod,omitempty"`
-	Asks *apiinbox.AskCounts `json:"asks,omitempty"`
+	Pod  *apilegion.AgentPod  `json:"pod,omitempty"`
+	Asks *askcounts.AskCounts `json:"asks,omitempty"`
 }
 
 type agentsPage struct {
@@ -230,7 +231,7 @@ func (s *Server) addAsks(w http.ResponseWriter, r *http.Request, person model.Ac
 		s.logUnread(r.Context(), w, "dispatch: cannot count the open asks of a person by session", err)
 		return false
 	}
-	bySession := make(map[string]apiinbox.AskCounts, len(counts))
+	bySession := make(map[string]askcounts.AskCounts, len(counts))
 	for _, count := range counts {
 		bySession[count.SessionID] = count.AskCounts
 	}

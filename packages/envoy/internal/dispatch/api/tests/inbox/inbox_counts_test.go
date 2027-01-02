@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/askcounts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,13 +33,13 @@ import (
 )
 
 type inboxCountsCase struct {
-	Name         string                            `json:"name"`
-	Viewer       string                            `json:"viewer"`
-	Now          time.Time                         `json:"now"`
-	Project      string                            `json:"project"`
-	Asks         []inboxCountsTableAsk             `json:"asks"`
-	WaitingCount int                               `json:"waiting_count"`
-	Sessions     []apiinbox.SessionAskCountForTest `json:"sessions"`
+	Name         string                      `json:"name"`
+	Viewer       string                      `json:"viewer"`
+	Now          time.Time                   `json:"now"`
+	Project      string                      `json:"project"`
+	Asks         []inboxCountsTableAsk       `json:"asks"`
+	WaitingCount int                         `json:"waiting_count"`
+	Sessions     []askcounts.SessionAskCount `json:"sessions"`
 }
 
 type inboxCountsTableAsk struct {
@@ -271,7 +273,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 
 			inbox := inboxOf("/api/v1/inbox")
 			waitingCount := read("/api/v2/me/asks/waiting-count")
-			var bySession apiinbox.SessionAskCountsReadForTest
+			var bySession askcounts.SessionAskCountsRead
 			if err := json.Unmarshal(read("/api/v2/me/asks/by-session"), &bySession); err != nil {
 				t.Fatalf("decode the per-session read as %s: %v", login, err)
 			}
@@ -297,7 +299,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 				t.Errorf("GET /api/v2/me/asks/by-session as %s answered %s, want %s: sessionAskCounts over the rows the Inbox lists %s",
 					login, got, want, login)
 			}
-			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry apiinbox.SessionAskCountForTest) bool {
+			hasPrivateSession := slices.ContainsFunc(bySession.Sessions, func(entry askcounts.SessionAskCount) bool {
 				return entry.SessionID == privateAsker
 			})
 			if hasPrivateSession != (login == "alice") {
@@ -455,13 +457,13 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 	if got := apitest.DecodeBody[apiinbox.AsksWaitingCountForTest](t, count).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
-	var counted []apiinbox.SessionAskCountForTest
+	var counted []askcounts.SessionAskCount
 	if len(want) > 0 {
-		counted = []apiinbox.SessionAskCountForTest{{SessionID: session, AskCounts: apiinbox.AskCounts{WaitingOnYou: waiting, IssueKeys: issueKeys}}}
+		counted = []askcounts.SessionAskCount{{SessionID: session, AskCounts: askcounts.AskCounts{WaitingOnYou: waiting, IssueKeys: issueKeys}}}
 	}
 	bySession := read("/api/v2/me/asks/by-session")
-	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/by-session"), bySession)
-	if got := apitest.DecodeBody[apiinbox.SessionAskCountsReadForTest](t, bySession).Sessions; !slices.EqualFunc(got, counted, func(a, b apiinbox.SessionAskCountForTest) bool {
+	contract.Hold(t, apptest.TableRoute(t, "GET /api/v2/me/asks/by-session"), bySession)
+	if got := apitest.DecodeBody[askcounts.SessionAskCountsRead](t, bySession).Sessions; !slices.EqualFunc(got, counted, func(a, b askcounts.SessionAskCount) bool {
 		return a.SessionID == b.SessionID && a.WaitingOnYou == b.WaitingOnYou && slices.Equal(a.IssueKeys, b.IssueKeys)
 	}) {
 		t.Errorf("per-session counts: %+v, want %+v", got, counted)
