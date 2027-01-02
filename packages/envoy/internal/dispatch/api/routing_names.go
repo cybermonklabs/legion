@@ -10,8 +10,7 @@ type (
 )
 
 const (
-	DefaultRefusalDescription = routing.DefaultRefusalDescription
-	SchemaPrefix              = routing.SchemaPrefix
+	SchemaPrefix = routing.SchemaPrefix
 )
 
 var (
@@ -29,7 +28,6 @@ var (
 	OperationID     = routing.OperationID
 	RecipientAnswer = routing.RecipientAnswer
 	SchemaName      = routing.SchemaName
-	StatusResponse  = routing.StatusResponse
 	UnionBody       = routing.UnionBody
 	UnionSchema     = routing.UnionSchema
 )
