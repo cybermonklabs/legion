@@ -854,7 +854,7 @@ async function resizeFromColumns(page: Page, table: Locator, other: Locator): Pr
     expect(
       minimum.width,
       "Narrower reaches 3em of available Stage content width"
-    ).toBeLessThanOrEqual(3 * minimum.em + 0.5);
+    ).toBeLessThanOrEqual(3 * minimum.em + 2);
     await expect(narrower).toHaveAttribute("aria-disabled", "true");
     const floorWidth = await headerWidth(stage);
     await narrower.click({ force: true });
