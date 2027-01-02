@@ -208,6 +208,9 @@ func (s *Server) DiscoverIssueChecks(
 		for index := range checks {
 			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
+		if err := s.withholdCheckRunTexts(ctx, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
 	}
 	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.
 	if reader != nil && view.resultBases {

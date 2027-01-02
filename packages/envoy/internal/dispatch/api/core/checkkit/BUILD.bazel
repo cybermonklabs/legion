@@ -11,6 +11,7 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
         "check_apply.go",
+        "check_run_text.go",
         "check_states.go",
         "check_states_ci.go",
         "event_names.go",
@@ -46,6 +47,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
@@ -70,6 +72,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
