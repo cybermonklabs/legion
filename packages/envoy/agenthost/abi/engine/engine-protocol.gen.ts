@@ -5,6 +5,7 @@ export const ENGINE_MAX_GENERATION = 9007199254740991 as const
 export const ENGINE_METHODS = ["session/open","session/rebind","session/close","frame/commit"] as const
 export const ENGINE_NOTIFICATIONS = ["frame/deliver","frame/withdraw"] as const
 export const ENGINE_PROTOCOL_MAJOR = 1 as const
+export const ENGINE_TOOL_SESSION_META = "legion/session" as const
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
