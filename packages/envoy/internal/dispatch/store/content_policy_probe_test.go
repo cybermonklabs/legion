@@ -360,11 +360,6 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("prepare %s policy marker %d: %v", table.name, side, err)
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if event, owed := contentSeedEvents[table.name]; owed {
-			if _, err := tx.Exec(ctx, replace.Replace(event)); err != nil {
-				return fmt.Errorf("seed the event behind it: %w", err)
-			}
-		}
 		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			return err
 		}
