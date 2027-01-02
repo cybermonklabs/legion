@@ -4692,11 +4692,10 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 	}
 	var refusal *dispatch.Error
 	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
-		switch refusal.Code {
-		case dispatch.CloseRevisionStale:
+		switch {
+		case refusal.Code == dispatch.CloseRevisionStale:
 			return nil
-		case "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
-			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+		case closeRule(refusal.Code):
 			return w.tellSettledCloseRefused(ctx, snapshot.Issue, refusal)
 		}
 	}
@@ -5134,6 +5133,10 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {
 		return err
 	}
+	refused, err := w.readRefusedClose(ctx, snapshot.Issue)
+	if err != nil {
+		return err
+	}
 	pulls := make([]record.PullRequest, 0, len(snapshot.PullRequests))
 	for _, pull := range snapshot.PullRequests {
 		if pull.Protected {
@@ -5145,6 +5148,9 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 			if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
 				return err
 			}
+		}
+		if held, err := refused.holds(ctx, tx, w.records, snapshot.Issue); err != nil || held {
+			return err
 		}
 		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
 	})

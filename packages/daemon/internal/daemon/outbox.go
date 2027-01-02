@@ -791,6 +791,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		r.log.Error("outbox status write refused by Dispatch and dropped; the issue's later writes go on",
 			"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		if value.Kind == record.CloseStatusRow {
+			if value.Reason == "" && !value.OnlyLooks() {
+				follow, told = automaticCloseRefusalTold(ctx, r, row, value, cause)
+				break
+			}
 			follow, told = closeRefusalTold(r, row, value, cause)
 			break
 		}

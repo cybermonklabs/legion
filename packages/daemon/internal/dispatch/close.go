@@ -51,6 +51,8 @@ type CloseState struct {
 
 type CloseBlocker struct {
 	Rule   string       `json:"rule"`
+	Keys   []string     `json:"keys"`
+	Count  int          `json:"count"`
 	Checks []CloseCheck `json:"checks"`
 }
 
