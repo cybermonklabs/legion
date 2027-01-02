@@ -1423,6 +1423,38 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test.each([
+    [
+      { state: "queued" },
+      "that session is stopped, so its delivery is queued: it gets the post if it runs again within 72 hours",
+    ],
+    [{ state: "pending" }, "its delivery is still on its way"],
+    [{ state: "failed", error: "no live session" }, "its delivery failed: no live session"],
+    [{ state: "failed", error: null }, "its delivery failed: the listener gave no reason"],
+    [undefined, "Dispatch recorded no delivery attempt for it"],
+  ] as const)(
+    "dispatch comment --session says what a first attempt of %j means for the session",
+    async (attempt, told) => {
+      const deliveries =
+        attempt === undefined
+          ? []
+          : [{ attempt: 1, delivery: "aside", session_id: "ses-b", ...attempt }];
+      const dispatch = recordingDispatch(() =>
+        response(commentAt("comment-9", {}, { direct_session_id: "ses-b", deliveries }), 201)
+      );
+
+      const { text } = await sessionCall(
+        "dispatch_comment",
+        { session: "ses-b", body: "Is the dashboard still down?", delivery: "aside" },
+        dispatch.fetchImpl
+      );
+
+      expect(text).toStartWith(
+        `Posted comment comment-9 to session ses-b; ${told}. dispatch read --comment comment-9 reads`
+      );
+    }
+  );
+
   test("dispatch comment --session with --reply-to posts the next post of that conversation", async () => {
     const dispatch = recordingDispatch(() =>
       response(
@@ -1606,6 +1638,25 @@ describe("executeDispatchTool", () => {
       });
     });
   }
+
+  test.each([
+    ["the attempt before one that a stop withdrew", {}, { withdrawn_at: "2027-01-01T00:00:00Z" }],
+    ["the accepted attempt before a later one", { accepted_as: "user_turn" }, {}],
+  ])("a bare --reply-to to a direct post answers %s", async (_, first, second) => {
+    const deliveries = [
+      { attempt: 1, session_id: "ses_reader", ...first },
+      { attempt: 2, session_id: "ses_reader", ...second },
+    ];
+    const dispatch = recordingDispatch((method) =>
+      method === "GET"
+        ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
+        : response(directAnswer("On it."), 201)
+    );
+
+    await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
+
+    expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
+  });
 
   test("a bare --reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
     const dispatch = directPostAnswering(() => response(directAnswer("Checked.\nAll fine."), 201));
@@ -8410,6 +8461,7 @@ describe("executeDispatchTool", () => {
       as_of?: string
     ) => {
       const requests: string[] = [];
+      const postId = /\/(?:comment|message)\/([^#]+)#/.exec(ref)?.[1];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname + target.search);
@@ -8422,7 +8474,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/issues/CORE-1/artifacts/spec/blocks") {
           return response(blocks);
         }
-        if (target.pathname.startsWith("/api/v1/comments/")) return post();
+        if (postId !== undefined && target.pathname === `/api/v1/comments/${postId}`) return post();
         throw new Error(`unexpected request: ${target.pathname}${target.search}`);
       };
       const result = executeDispatchTool({

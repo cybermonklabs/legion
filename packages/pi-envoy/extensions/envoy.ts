@@ -445,11 +445,7 @@ import {
   joinActorWork,
   watchActorWork,
 } from "../src/actor-work";
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -5203,7 +5199,7 @@ function installDelivery(
       }),
       recoverCommand: () => ({
         admitted: Promise.resolve(),
-        effect: recoverCommand(owner, rendered.delivery),
+        effect: recoverCommand(owner, rendered.delivery ?? rendered.lateDelivery),
       }),
       ...(isUserTurnCandidate(rendered) && {
         tellHidden: () =>
@@ -8414,8 +8410,7 @@ function installAgentStream(
     const onNative =
       unfinished &&
       stoppedNatively(unfinished, owner).then((messages) => {
-        stop.withdrawn = () =>
-          namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
+        stop.withdrawn = () => namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
       });
     const taking = [...pendingInputsIn({ owner })].filter(
       (input) => input.state === "reserved" && input.takeEnded === undefined

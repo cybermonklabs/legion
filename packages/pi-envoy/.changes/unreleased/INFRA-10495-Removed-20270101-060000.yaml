@@ -15,6 +15,8 @@ body: |-
 
   A message that Dispatch stored before and that reaches a session late is shown as a plain card,
   with its text and no command. The session does not take it as the person's own turn.
+  An answer that the session had saved for such a message, and could not send before, still goes out.
+  Such a message does not show again when a Stop withdrew it, or the session ended it, before the update.
 time: 2027-01-01T06:00:00Z
 custom:
   Issue: INFRA-10495

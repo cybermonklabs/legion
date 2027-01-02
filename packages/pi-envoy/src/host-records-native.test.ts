@@ -1825,18 +1825,20 @@ describe("a move from the relay to the native path", () => {
       })()
   );
 
-  test.each([
-    { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
-    { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
-    {
-      who: "a person with a skill",
-      mail: () => personMail({ body: "/skill:summary" }),
-      words: "/skill:summary",
-    },
-  ].flatMap((kind) => [
-    { ...kind, comes: "in the same turn", isBusy: true },
-    { ...kind, comes: "after that turn", isBusy: false },
-  ]))(
+  test.each(
+    [
+      { who: "an agent", mail: () => sessionMail("in the turn"), words: "words in the turn" },
+      { who: "a person", mail: () => personMail({ body: "Which turn?" }), words: "Which turn?" },
+      {
+        who: "a person with a skill",
+        mail: () => personMail({ body: "/skill:summary" }),
+        words: "/skill:summary",
+      },
+    ].flatMap((kind) => [
+      { ...kind, comes: "in the same turn", isBusy: true },
+      { ...kind, comes: "after that turn", isBusy: false },
+    ])
+  )(
     "a message of $who that waits in a busy turn as the path moves to the relay, and comes again there $comes, shows once",
     async ({ who, mail, words, isBusy }) =>
       await inRow(async () => {

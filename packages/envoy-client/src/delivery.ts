@@ -10,12 +10,14 @@ import {
   ChildStatusEventPayloadSchema as ChildStatusPayloadSchema,
   CommentEventPayloadSchema as CommentPayloadSchema,
   type CommentRead,
+  type CommentReplyInput,
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryCapability,
   DISPATCH_DOCUMENT_TOPIC_PREFIX,
   DISPATCH_TOPIC_PREFIX,
   type InboundDispatchEvent as DispatchEvent,
   type DispatchPayloadReading,
+  DispatchTargetedCommentDeliverySchema,
   DispatchTargetedCommentPayloadSchema,
   dedupeKeyNamesItsEvent,
   dispatchRecordSubjectParts,
@@ -27,7 +29,6 @@ import {
   legacyAgentSubject,
   MessageDeliveryEventPayloadSchema as MessageDeliveryPayloadSchema,
   MessageEventPayloadSchema as MessagePayloadSchema,
-  type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
   parseRoleClaimKey,
@@ -149,7 +150,7 @@ export type DispatchDelivery = {
   readonly direct?: true;
 };
 
-export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+export type DeliveryReplyArgs = Readonly<Pick<CommentReplyInput, "command_outcome">> & {
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
@@ -351,6 +352,7 @@ export type RenderInboundResult = {
   readonly envelope?: InboundEnvelope;
   readonly dispatchActor?: DispatchEvent["actor"];
   readonly delivery?: DispatchDelivery;
+  readonly lateDelivery?: DispatchDelivery;
   readonly rejectedDelivery?: DispatchDelivery;
   readonly malformedDelivery?: true;
   readonly pictures?: readonly string[];
@@ -995,6 +997,7 @@ export type DispatchFrame =
       readonly quiet: unknown;
       readonly followsThread: unknown;
       readonly delivery: Extract<DispatchPayloadReading, { readonly kind: "event" }>["delivery"];
+      readonly lateDelivery: DispatchDelivery | undefined;
     }
   | {
       readonly rejectedDelivery?: DispatchDelivery;
@@ -1023,6 +1026,28 @@ function withWholeBody(event: DispatchEvent, whole: WholeBody | undefined): Disp
   };
 }
 
+const LateDeliverySchema = /* @__PURE__ */ lazySchema("LateDeliverySchema", () =>
+  z.object({
+    delivery: DispatchTargetedCommentDeliverySchema.pick({ attempt: true, mode: true }),
+  })
+);
+
+function lateDelivery(frame: unknown, event: DispatchEvent): DispatchDelivery | undefined {
+  if (event.type !== "message.created") return undefined;
+  const sent = LateDeliverySchema.safeParse(frame).data?.delivery;
+  const { id, target, body = "" } = MessagePayloadSchema.safeParse(event.payload).data ?? {};
+  if (sent === undefined || id === undefined) return undefined;
+  return {
+    resource: "comment",
+    id,
+    ...sent,
+    replyFields: target == null ? {} : { target },
+    issueKey: event.issue_key,
+    body,
+    ...(event.issue_key === null ? { direct: true as const } : {}),
+  };
+}
+
 export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): DispatchFrame {
   let value: unknown;
   try {
@@ -1034,12 +1059,14 @@ export function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): D
   switch (reading.kind) {
     case "event": {
       const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
+      const event = withWholeBody(reading.event, wholeBody);
       return {
-        event: withWholeBody(reading.event, wholeBody),
+        event,
         notify,
         quiet,
         followsThread,
         delivery: reading.delivery,
+        lateDelivery: lateDelivery(value, event),
       };
     }
     case "recovered": {
@@ -1517,6 +1544,7 @@ export type DispatchEventCard = {
   readonly inReplyTo: string | undefined;
   readonly reply: ReplyHint | undefined;
   readonly delivery: DispatchDelivery | undefined;
+  readonly lateDelivery: DispatchDelivery | undefined;
   readonly targetedPost: Readonly<Record<string, unknown>>;
   readonly payloadSessions: readonly string[];
   readonly pictures: readonly string[];
@@ -1562,6 +1590,7 @@ export function dispatchEventCard(
         : dispatchReplyRef(event, topic, envelope.in_reply_to, comment),
     reply: standing.reply,
     delivery: targeted?.delivery,
+    lateDelivery: frame.lateDelivery,
     targetedPost:
       targeted === undefined
         ? {}
@@ -1840,6 +1869,7 @@ export function renderInbound(
     envelope,
     ...(event === undefined ? {} : { dispatchActor: event.actor }),
     ...(event?.delivery === undefined ? {} : { delivery: event.delivery }),
+    ...(event?.lateDelivery === undefined ? {} : { lateDelivery: event.lateDelivery }),
     ...(unread?.rejectedDelivery === undefined
       ? {}
       : { rejectedDelivery: unread.rejectedDelivery }),
