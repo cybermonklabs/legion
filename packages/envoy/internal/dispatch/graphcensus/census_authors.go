@@ -172,8 +172,8 @@ func commentPeople(authors string) string {
 // proved of a session is read off its alias_of (storedOwners). A node written on the shared
 // bearer, or by a pod on a session its body names, names that session, which is so on both sides;
 // a node whose made_by names only a workload states none, and that workload is on neither.
-var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint}) +
-	` or (held.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("held.id") + `))`)
+var reasoningAuthored = currentAuthors(graphstore.TupleAuthoredBy, `(`+kindIn("held.kind", []string{graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint})+
+	` or (held.kind = '`+refs.BlockNodeKind+`' and `+graphstore.FindingIDSQL("held.id")+`))`)
 
 // goneRunsAuthored is the author every run whose row is gone states now - one the sweep stated gone
 // and removed the rows of an hour after it was asked (api's SweepGoingRequests), or one a process
@@ -182,28 +182,25 @@ var reasoningAuthored = currentAuthors(`(` + kindIn("held.kind", []string{graphs
 // the author went with the run, so the store's own record of the writer stands on the row side, as
 // it does for a reasoning node: an author's node is history and stays, and without this a person
 // whose one write was such a run would read as a node no row projects.
-var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteraction + `' and held.state = '` + graphstore.StateGone + `'`)
+var goneRunsAuthored = currentAuthors(graphstore.TupleAuthoredBy, `held.kind = '`+graphstore.KindInteraction+`' and held.state = '`+graphstore.StateGone+`'`)
 
 // storedAuthors are who wrote the decisions and the readings of every document, and every ask the
 // store names an author of, as (kind, id, at): each a person or a session, whose node the writer
 // writes beside the tie that names it (refs.PlanBlocks, refs.PlanDecisionNodes and
-// graphstore.AskFacts, through graphstore.AuthorFacts). A decision's author is the far end of its
-// decided_by, which its block_refs row projects, and that row is what is read for it. A reading's
-// author is the far end
-// of its authored_by, which no table projects (the tuple table), so the
-// row read for it is the tuple itself, the authored_by each reading's node not gone states now, as
-// graph_edges' tuple arm would answer it. An ask's author is read the same way, off the
-// authored_by every ask node states now: an ask one of whose documents is past the store's bound
-// keeps a row that names no node (graphstore.AskPlaces.Fit), which the ask author arms of
-// commentPeople leave out, while its writer states the ask's node, its authored_by and its
-// author's node all the same. Each names a node the store must hold, so a writer that stated the
-// tie and not the node is a difference here. An ask a build before the store wrote states no
-// authored_by until the backfill marks its row, so it names no author here.
+// graphstore.AskFacts, through graphstore.AuthorFacts). A decision's author is the far end of the
+// decided_by its node, where it is not gone, states now, and a reading's the far end of its
+// authored_by. No table projects either, so what is read for each is the tuple itself. An ask's
+// author is read the same way, off the authored_by every ask node states now: an ask one of whose
+// documents is past the store's bound keeps a row that names no node (graphstore.AskPlaces.Fit),
+// which the ask author arms of commentPeople leave out, while its writer states the ask's node, its
+// authored_by and its author's node all the same. Each names a node the store must hold, so a writer
+// that stated the tie and not the node is a difference here. An ask a build before the store wrote
+// states no authored_by until the backfill marks its row, so it names no author here.
 //
 // A node is history and never goes: a decision or a reading deleted or retyped since takes its
-// row and its current tie away and leaves its author's node standing, so every person and session
-// a block's decided_by or authored_by ever named, asserted or retracted since, is read too, off
-// the store's log (writtenHistory), and so is every person a decision's kept_by ever named: a
+// current tie away and leaves its author's node standing, so every person and session a block's
+// decided_by or authored_by ever named, asserted or retracted since, is read too, off the
+// store's log (writtenHistory), and so is every person a decision's kept_by ever named: a
 // person's Keep (api's keepDecisionNode, and the conversion's Keep it carries onto a section's
 // decision) writes the keeper's node beside it, and a person whose only act is a Keep is held to
 // that node by it alone. So is every person an ask's answered_by or decided_by ever named
@@ -219,14 +216,11 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // goneRunsAuthored) are read here too, so the person and session row sides read them bound as
 // well and read the log for them no more than for the rest.
 var storedAuthors = `
-	select r.to_kind as kind, r.to_id as id, r.created_at as at
-	from block_refs r
-	where r.kind = '` + graphstore.TupleDecidedBy + `'
-	  and r.to_kind in ('` + graphstore.KindPerson + `', '` + graphstore.KindSession + `')
+	` + currentAuthors(graphstore.TupleDecidedBy, `held.kind = '`+refs.BlockNodeKind+`' and held.supertag = '`+refs.DecisionSupertag+`' and held.state <> '`+graphstore.StateGone+`'`) + `
 	union all
-	` + currentAuthors(`held.kind = '`+refs.BlockNodeKind+`' and held.supertag = '`+refs.ReadingSupertag+`'`) + `
+	` + currentAuthors(graphstore.TupleAuthoredBy, `held.kind = '`+refs.BlockNodeKind+`' and held.supertag = '`+refs.ReadingSupertag+`'`) + `
 	union all
-	` + currentAuthors(`held.kind = '`+graphstore.KindAsk+`'`) + `
+	` + currentAuthors(graphstore.TupleAuthoredBy, `held.kind = '`+graphstore.KindAsk+`'`) + `
 	union all
 	` + reasoningAuthored + `
 	union all
@@ -271,14 +265,14 @@ var writtenHistory = `select writer.kind, writer.id, writer.made_at
 		  and t.from_kind = '` + refs.BlockNodeKind + `')`
 
 // currentAuthors is the author every node held of graph_nodes that holders selects states now:
-// the far end of its current authored_by into a person or a session, as (kind, id, at), read
-// through graph_tuples_current, one probe per node.
-func currentAuthors(holders string) string {
-	return `select written.to_kind, written.to_id, written.at
+// the far end of its current tuple of the kind tie (authored_by, or a decision's decided_by) into a
+// person or a session, as (kind, id, at), read through graph_tuples_current, one probe per node.
+func currentAuthors(tie, holders string) string {
+	return `select written.to_kind as kind, written.to_id as id, written.at
 	from graph_nodes held
 	cross join lateral (
 		` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.at, t.asserted`,
-		`t.from_kind = held.kind and t.from_id = held.id and t.kind = '`+graphstore.TupleAuthoredBy+`'
+		`t.from_kind = held.kind and t.from_id = held.id and t.kind = '`+tie+`'
 		  and t.to_kind <> '`+graphstore.KindValue+`' and t.to_kind in ('`+graphstore.KindPerson+`', '`+graphstore.KindSession+`')`) + `
 	) written
 	where ` + holders + ` and written.asserted`
@@ -286,10 +280,10 @@ func currentAuthors(holders string) string {
 
 // storedOwners are the people the server proved own a session that wrote a decision, a reading or
 // an ask (storedAuthors): the write that names such a session ties it to its owner with an
-// alias_of tuple and makes the owner's node with it (graphstore.AuthorFacts). Neither block_refs
-// nor any other table records the actor a decision's author was proved by, so the owner is read as
-// the store holds that tie now, the far end of each alias_of the session states. authors is the
-// relation storedAuthors is read as (censusAuthors or inlineAuthors).
+// alias_of tuple and makes the owner's node with it (graphstore.AuthorFacts). No table records
+// the actor a decision's author was proved by, so the owner is read as the store holds that tie
+// now, the far end of each alias_of the session states. authors is the relation storedAuthors is
+// read as (censusAuthors or inlineAuthors).
 //
 // The probe is keyed by the session and names no far end: an alias_of points at a person and at
 // nothing else, since graphstore's aliases is its one writer, so it states graph_tuples_current's

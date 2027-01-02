@@ -314,26 +314,25 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 
 	var edges []string
 	for _, held := range projections {
-		if held.table != "graph_edges" {
+		if held.table != "graph_ties" {
 			continue
 		}
 		edges = append(edges, held.name)
 		plan := planWithoutSeqScans(t, database, held.rows)
-		if keyed := requireKeyedTupleReads(t, keys, "graph_edges' "+held.name, plan); keyed != 1 {
-			t.Errorf("graph_edges' %s reads graph_tuples through %d keyed scan(s), want 1: the probe of each node's tuples",
+		if keyed := requireKeyedTupleReads(t, keys, "graph_ties' "+held.name, plan); keyed != 1 {
+			t.Errorf("graph_ties' %s reads graph_tuples through %d keyed scan(s), want 1: the probe of each node's tuples",
 				held.name, keyed)
 		}
 		for _, scan := range explaintest.IndexScans(t, plan) {
 			if strings.HasPrefix(scan.Index, "graph_tuples") && !strings.Contains(scan.Cond, "from_id = n.id") {
-				t.Errorf("graph_edges' %s reads %s under the condition %q, want it keyed by each node's id: %s",
+				t.Errorf("graph_ties' %s reads %s under the condition %q, want it keyed by each node's id: %s",
 					held.name, scan, scan.Cond, plan)
 			}
 		}
 	}
-	for _, tie := range []string{graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy,
-		graphstore.TupleFollowedBy, "ask_parent", "ask_anchor"} {
+	for _, tie := range []string{graphstore.TupleDecidedBy, graphstore.TupleFollowedBy, "ask_parent", "ask_anchor"} {
 		if !slices.Contains(edges, tie+edgeSuffix) {
-			t.Errorf("the census holds graph_edges' answer of %v, and not of %s, a tie graph_edges answers", edges, tie)
+			t.Errorf("the census holds graph_ties' answer of %v, and not of %s, a tie graph_ties answers", edges, tie)
 		}
 	}
 }
@@ -362,8 +361,6 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	decision, reading := seeded.document.refKey+"#d1", seeded.document.refKey+"#g1"
 	typedBlock(t, database, seeded.document, decision, refs.DecisionSupertag, graphstore.StateGone)
 	typedBlock(t, database, seeded.document, reading, refs.ReadingSupertag, graphstore.StateGone)
-	dave := model.Actor{Kind: "user", ID: "dave"}
-	writeTestTuples(t, database, []graphstore.Node{graphstore.PersonNode("dave", dave, time.Now().UTC(), graphstore.NoEvent)}, nil)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt,
 		                             changed_version, changed_at, parent_block_id)
@@ -371,13 +368,6 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 		       ($1::uuid, 'g1', $3, 'block', $3, 'reading', '', 'The agent reads it.', 1, now(), 'd1')
 	`, seeded.document.artifactID, decision, reading); err != nil {
 		t.Fatalf("write the rows of the decision and the reading: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-		values ($1::uuid, 'd1', $2, 'person', 'dave', 'decided_by', 1, 'block', $2),
-		       ($1::uuid, 'd1', $2, 'issue', 'CORE-1', 'mentions', 1, 'block', $2)
-	`, seeded.document.artifactID, decision); err != nil {
-		t.Fatalf("write the decision's block_refs rows: %v", err)
 	}
 	requireTheCensusAgrees(t, "the census of a decision and a reading a deferred version removed", storeCensusOf(t, database))
 
@@ -389,10 +379,8 @@ func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	report := storeCensusOf(t, database)
 	const gone = "the row names a node the store holds gone"
 	for kind, at := range map[string]string{
-		"block":                   "block " + decision,
-		"block_ref":               "block_ref " + decision + " mentions -> issue CORE-1",
-		graphstore.TupleDecidedBy: "block_ref " + decision + " decided_by -> person dave",
-		"reading_parent":          "reading " + reading + " part_of -> block " + decision,
+		"block":          "block " + decision,
+		"reading_parent": "reading " + reading + " part_of -> block " + decision,
 	} {
 		if !slices.Contains(censusKind(t, report, kind).ReportedRows, Difference{Cause: gone, At: at}) {
 			t.Errorf("once the document owes nothing the census reads kind %s as %+v, want the row %s under %q",
@@ -552,41 +540,6 @@ func TestTheCensusReadsAReadingInACopyAsTheCopysChildOnlyWhereTheCopyNamesItsAsk
 		t.Fatalf("leave the copy owing a settlement: %v", err)
 	}
 	requireTheCensusAgrees(t, "the census of a copy whose document owes the settlement that claims it", storeCensusOf(t, database))
-}
-
-func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seeded := seedAgreeingStore(t, database)
-	decision := seeded.document.refKey + "#d1"
-	typedBlock(t, database, seeded.document, decision, refs.DecisionSupertag, graphstore.StateLive)
-	far := seeded.document.refKey + "#" + strings.Repeat("x", graphstore.MaxAddressBytes)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt,
-		                             changed_version, changed_at)
-		values ($1::uuid, 'd1', $2, 'block', $2, 'decision', '', 'Keep one.', 1, now())
-	`, seeded.document.artifactID, decision); err != nil {
-		t.Fatalf("write the decision's row: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'd1', $2, 'block', $3, 'shaped', 1)
-	`, seeded.document.artifactID, decision, far); err != nil {
-		t.Fatalf("write the decision's shaped row past the bound: %v", err)
-	}
-	var answered int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_id = $2
-	`, decision, far).Scan(&answered); err != nil || answered != 1 {
-		t.Fatalf("graph_edges answers the shaped row past the bound %d time(s) (%v), want once, so this test would hold nothing", answered, err)
-	}
-	report := storeCensusOf(t, database)
-	requireTheCensusAgrees(t, "the census of a shaped row past the bound", report)
-	for _, kind := range []string{graphstore.TupleShaped, graphstore.TupleShaped + edgeSuffix} {
-		if held := censusKind(t, report, kind); held.PastBound != 1 {
-			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
-		}
-	}
 }
 
 func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {

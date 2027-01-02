@@ -87,36 +87,12 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 		  and exists (select 1 from artifacts a where a.ref_key = split_part(node.id, '#', 1)
 		    and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`
 
-var tieInBound = `octet_length(case when r.node_kind = '` + graphstore.KindAsk + `' then r.node_address else r.from_node end) <= ` +
-	addressBound + ` and octet_length(r.to_id) <= ` + addressBound
-
-func tiePastBound(kind string) string {
-	return `
-		select count(*) from block_refs r
-		where r.kind = '` + kind + `' and not (` + tieInBound + `)`
-}
-
-var tieEdgePastBound = `(octet_length(edge.to_id) > ` + addressBound + `)`
-
-func tieProjection(kind, note string, holders ...string) projection {
-	return projection{
-		name: kind, nodeKind: strings.Join(holders, ", "), table: "block_refs", note: note, emptyAgrees: true,
-		rows: `
-		select 'block_ref ' || r.from_node, r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
-		from block_refs r
-		where r.kind = '` + kind + `' and ` + tieInBound,
-		tuples:    heldTuples(`t.kind = '`+kind+`'`, holders...),
-		pastBound: tiePastBound(kind),
-		rowOwed:   typedRowOwed,
-	}
-}
-
 const edgeSuffix = "_edge"
 
 func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...string) projection {
 	return projection{
-		name: name, nodeKind: strings.Join(holders, ", "), table: "graph_edges", note: note, emptyAgrees: true,
-		rows:      graphEdgesOut(kind, unmarked, holders...),
+		name: name, nodeKind: strings.Join(holders, ", "), table: "graph_ties", note: note, emptyAgrees: true,
+		rows:      graphTiesOut(kind, unmarked, holders...),
 		tuples:    heldTuples(`t.kind = '`+kind+`'`, holders...),
 		pastBound: pastBound,
 	}
@@ -128,12 +104,12 @@ const (
 		where f.ask_id::text = n.id and f.session_id = edge.to_id and f.node_kind is null)`
 )
 
-func graphEdgesOut(kind, unmarked string, holders ...string) string {
+func graphTiesOut(kind, unmarked string, holders ...string) string {
 	read := `
-		select 'graph_edges ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
+		select 'graph_ties ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
 		from graph_nodes n
 		cross join lateral (
-			select e.kind, e.to_kind, e.to_id from graph_edges e
+			select e.kind, e.to_kind, e.to_id from graph_ties e
 			where e.from_kind = n.kind and ` + kindIn("e.from_kind", holders) + `
 			  and e.from_id = n.id and e.kind = '` + kind + `'
 			offset 0

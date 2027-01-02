@@ -654,7 +654,8 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireDroppedBlockGone(t, database, droppedAddress, dropped)
+	requireDroppedBlockGone(t, database, droppedAddress)
+	requireDroppedLinkRetracted(t, database, droppedAddress, dropped)
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Errorf("%d document(s) still hold this build's mark after its drain, want none", marked)
 	}
