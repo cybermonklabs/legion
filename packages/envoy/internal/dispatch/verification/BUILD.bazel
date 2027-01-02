@@ -13,7 +13,6 @@ go_library(
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/workflowstore",
     ],
 )
