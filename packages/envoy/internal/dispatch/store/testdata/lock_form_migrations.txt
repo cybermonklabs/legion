@@ -1,7 +1,7 @@
-# The migrations that hold up the saves or the reads of a standing table in one of the two lock forms: one table under a
-# lock_timeout of at most 3 s, or several at once with nowait. The test
+# The migrations that hold up the saves or the reads of a standing table in one of the lock forms of README.md. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
-# a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+# a holder of its tables. A new migration adds no line here: it gets an empty file of its name in lock_form_migrations.d/.
+# One that stands in neither place takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261229080307_check_result_supersession_keys.up.sql

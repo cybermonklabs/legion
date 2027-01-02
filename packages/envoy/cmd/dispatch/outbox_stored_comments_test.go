@@ -118,7 +118,7 @@ func holdOutboxMarks(t *testing.T, database *store.Store, issue string) (held pg
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, outboxMarkLock).Scan(&backend); err != nil {
+	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock(`+fmt.Sprint(outboxMarkLock)+`)`, pgx.QueryExecModeSimpleProtocol).Scan(&backend); err != nil {
 		t.Fatal(err)
 	}
 	return held, backend
@@ -126,8 +126,7 @@ func holdOutboxMarks(t *testing.T, database *store.Store, issue string) (held pg
 
 // killBeforeMark kills publisher once its record waits on the held mark, and ends that record's
 // backend, which goes on waiting after its client is gone and would commit the mark once the lock
-// is let go. A meaning graph that a server builds waits for blocker's transaction too, as
-// concurrent index builds wait for every older one, and is no record.
+// is let go.
 func killBeforeMark(t *testing.T, database *store.Store, publisher *dispatchProcess, blocker int32) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
 	t.Helper()
 	record := lockwaittest.WaitingOn("advisory") + ` and $1 = any(pg_blocking_pids(pid))`

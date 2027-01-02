@@ -78,8 +78,6 @@ func messageOf(column string) RowSecurityParent {
 
 func sessionOf(column string) RowSecurityParent { return rowOf("agent_sessions", "p.id = t."+column) }
 
-var repositoryOf = rowOf("repo_projects", "p.repo = lower(t.repo)")
-
 func pullRequestOf(number string) RowSecurityParent {
 	return secondProjectOf(rowOf("pull_request_heads", "p.number = t."+number+" and lower(p.repo) = lower(t.repo)"))
 }
