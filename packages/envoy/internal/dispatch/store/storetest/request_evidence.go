@@ -24,7 +24,12 @@ const (
 	calibrationMode = "plans and closed tables only: no function that a control calls was executed, so no control proves what a function's body reads"
 )
 
-func evidenceDirectory() string { return os.Getenv(evidenceVariable) }
+func evidenceDirectory() string {
+	if directory := os.Getenv(evidenceVariable); directory != "" {
+		return directory
+	}
+	return os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+}
 
 type indexEvidence struct {
 	Judged              string                     `json:"judged"`
