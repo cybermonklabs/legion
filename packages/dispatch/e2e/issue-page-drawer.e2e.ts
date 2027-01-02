@@ -593,7 +593,7 @@ test(ROWS.retries, async ({ page }) => {
     async (route) => (refuse.collaborators ? route.fulfill(REFUSED_READ) : route.fallback())
   );
   await page.route(
-    (url) => url.pathname === `/api/v1/issues/${key}/subscribers`,
+    (url) => url.pathname === `/api/v2/issues/${key}/subscribers`,
     async (route) =>
       route.request().method() === "GET" && refuse.subscribers
         ? route.fulfill(REFUSED_READ)
