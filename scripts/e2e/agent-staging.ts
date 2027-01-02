@@ -18,7 +18,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod
   agent-staging.ts do ISSUE say TEXT [ROLE]
-  agent-staging.ts do ISSUE daemon stop|start|restart
+  agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
@@ -41,7 +41,7 @@ const turnWait = 60_000;
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
 type Door = (typeof doors)[number];
-const actions = ["count", "delay", "lose-answer", "status", "hold", "refuse"] as const;
+const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
   owner: string;
@@ -239,6 +239,21 @@ class PassThrough {
     return one;
   }
 
+  private handOn(
+    { upstream }: Entrance,
+    { method, url, headers }: http.IncomingMessage,
+    body: Buffer,
+    record: Published | undefined
+  ) {
+    const to = { host: upstream.hostname, port: upstream.port || 80, method, path: url, headers };
+    const onward = http.request(to, (answer) => {
+      if (record) record.status = answer.statusCode ?? null;
+      answer.resume();
+    });
+    onward.on("error", (error) => console.error("a late message was not handed on:", error));
+    onward.end(body);
+  }
+
   listen() {
     return this.entrances.map((entrance) =>
       entrance.door === "daemon" ? this.streamDoor(entrance) : this.requestDoor(entrance)
@@ -276,7 +291,8 @@ class PassThrough {
     return server.listen(listen);
   }
 
-  private requestDoor({ door, listen, upstream }: Entrance): http.Server {
+  private requestDoor(entrance: Entrance): http.Server {
+    const { door, listen, upstream } = entrance;
     const server = http.createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       let fault: Fault | undefined;
@@ -322,6 +338,12 @@ class PassThrough {
               error: { type: "agent_staging", message: `a fault answers ${fault.value}` },
             })
           );
+        case "late": {
+          const body = Buffer.concat(chunks);
+          fault.waiting.add(() => this.handOn(entrance, request, body, record));
+          response.writeHead(200, { "content-type": "application/json" });
+          return void response.end("{}");
+        }
         case "delay":
           await Bun.sleep(fault.value * 1000);
           break;
@@ -581,6 +603,16 @@ function sessionOf(work: Workflow, agent: string): string | null {
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
+function sessionsOf(work: Workflow, agents: string[]): { all: string[]; runs: boolean } {
+  const launches = work.attempts
+    .flatMap((attempt) => attempt.launches)
+    .filter((launch) => agents.includes(launch.agent_key ?? "") && launch.session);
+  return {
+    all: [...new Set(launches.flatMap((launch) => launch.session || []))],
+    runs: launches.some((launch) => !launch.ended_at),
+  };
+}
+
 function factsOf(report: unknown): (string | number)[] {
   const said = (report ?? {}) as Record<string, string | undefined> & {
     pull_request?: { number?: number };
@@ -694,8 +726,17 @@ function programsIn(processes: Process[]) {
     const tops = own.filter(
       (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
     );
-    const program = [...tops];
     const claude = own.some((each) => each.claude);
+    const leadsToOmp = (each: Process): boolean =>
+      each.name === "omp" || below(each.pid).some(leadsToOmp);
+    const omp: Process[] = [];
+    for (let next = claude ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
+      const direct = omp.length > 0 ? next.filter(({ name }) => name === "omp") : [];
+      const [oldest] = (direct.length > 0 ? direct : next).sort((a, b) => a.pid - b.pid);
+      omp.push(oldest);
+      next = oldest.name === "omp" ? [] : below(oldest.pid).filter(leadsToOmp);
+    }
+    const program = omp.length > 0 ? omp : [...tops];
     if (claude && !tops.some(({ name }) => name === "claude"))
       for (const each of program)
         if (each.name !== "claude")
@@ -706,7 +747,9 @@ function programsIn(processes: Process[]) {
       agent,
       program: claude
         ? "claude-code"
-        : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+        : omp.length > 0
+          ? "omp"
+          : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -765,11 +808,14 @@ type Claim = {
 const findConfig = `f=''; for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
     case $a in *legion*start*) f=$(printf '%s\\n' "$a" | sed -n -e 's/^--config=//p' -e '/^--config$/{n;p;}')
       [ -z "$f" ] || break;; esac; done; [ -n "$f" ] || exit 1`;
+const asOperator = `t=$(sed -n 's/^operator_token_file: *//p' "$f"); [ -n "$t" ] || exit 1
+    exec legion "$@" --config "$f" --operator-token-file "$t"`;
+function operator(...words: string[]): Promise<string> {
+  const script = `${findConfig}; ${asOperator}`;
+  return kubectl("exec", daemonName(), "--", "sh", "-c", script, "sh", ...words);
+}
 async function claimsOf(...only: string[]): Promise<Claim[]> {
-  const script = `${findConfig}; t=$(sed -n 's/^operator_token_file: *//p' "$f"); [ -n "$t" ] || exit 1
-    exec legion claims list --json --config "$f" --operator-token-file "$t" "$@"`;
-  const said = await kubectl("exec", daemonName(), "--", "sh", "-c", script, "sh", ...only);
-  return JSON.parse(said).claims;
+  return JSON.parse(await operator("claims", "list", "--json", ...only)).claims;
 }
 
 function slotOf(claim: Claim, issue: string): string | undefined {
@@ -792,6 +838,12 @@ async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }
   };
 }
 
+function claimedBy(claims: Claim[], issue: string, role: string): string[] {
+  return claims
+    .filter((claim) => claim.role === role || slotOf(claim, issue) === role)
+    .flatMap(({ session }) => session || []);
+}
+
 function startsIn(pod: string, issue: string, claims: Claim[], programs: Program[]) {
   const starts = programs.map((program) => {
     const claim = claims.find((each) => slotOf(each, issue) === program.agent);
@@ -811,9 +863,20 @@ function startsIn(pod: string, issue: string, claims: Claim[], programs: Program
   return starts;
 }
 
+function sessionsDatabase(): string {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+    try {
+      const settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      const named = settings.find((each) => each.startsWith("OMP_SESSION_SQL_DSN_FILE="));
+      if (named) return readFileSync(named.slice(named.indexOf("=") + 1), "utf8").trim();
+    } catch {}
+  throw new Error("no process names the database of the conversations");
+}
+
 type Wanted = { glob: string; file: string };
 async function readTalks(wanted: Wanted[]) {
-  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
   const talk = (text: string) => {
     const ids = new Set<string>();
     for (const line of text.split("\n"))
@@ -825,17 +888,8 @@ async function readTalks(wanted: Wanted[]) {
     const [first] = ids;
     return first === undefined ? null : { first, entries: ids.size };
   };
-  const database = () => {
-    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
-      try {
-        const settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        const named = settings.find((each) => each.startsWith("OMP_SESSION_SQL_DSN_FILE="));
-        if (named) return readFileSync(named.slice(named.indexOf("=") + 1), "utf8").trim();
-      } catch {}
-    throw new Error("no process names the database of the conversations");
-  };
   const stored = async (file: string) => {
-    const sql = new Bun.SQL(database(), { max: 1 });
+    const sql = new Bun.SQL(sessionsDatabase(), { max: 1 });
     try {
       const [row] = await sql`select f.content || coalesce((
           select string_agg(p.content, '' order by p.start_offset)
@@ -868,7 +922,7 @@ async function startsOf(issue: string) {
       const home = `${stateDir.slice(1)}/${program.agent}/claude/projects`;
       return { glob: `${home}/*/${session}.jsonl`, file: "" };
     });
-    const read = `await (${readTalks})(${JSON.stringify(wanted)})`;
+    const read = `${sessionsDatabase}\nawait (${readTalks})(${JSON.stringify(wanted)})`;
     const talks: ({ first: string; entries: number } | null)[] = JSON.parse(
       await inPod(pod, "bun", "-e", read)
     );
@@ -1038,6 +1092,133 @@ function conversationIn(files: [string, string][]): Line[] {
     }
   }
   return lines;
+}
+
+async function readStored(sessions: string[]) {
+  let sql: InstanceType<typeof Bun.SQL> | undefined;
+  const named = (text: string) => {
+    for (const line of text.split("\n", 2))
+      try {
+        const { type, id } = JSON.parse(line);
+        if (type === "session") return String(id).toLowerCase();
+        if (type !== "title") return;
+      } catch {
+        return;
+      }
+  };
+  try {
+    const database = new Bun.SQL(sessionsDatabase(), { max: 1 });
+    sql = database;
+    const textOf = async (session: string, files: { path: string }[]) => {
+      for (const { path } of files) {
+        const [row] = await database`select f.content || coalesce((
+            select string_agg(p.content, '' order by p.start_offset)
+            from public.omp_session_files_parts p where p.path = f.path), '') as text
+          from public.omp_session_files f where f.path = ${path}`;
+        if (row && named(row.text) === session) return row.text;
+      }
+    };
+    const texts = [];
+    for (const session of sessions.map((each) => each.toLowerCase())) {
+      const name = `_${session}.jsonl`;
+      const text =
+        (await textOf(
+          session,
+          await sql`select path from public.omp_session_files_ids i
+            join public.omp_session_files f using (path)
+            where i.session_id = ${session} order by f.mtime_ms desc, path`
+        )) ??
+        (await textOf(
+          session,
+          await sql`select path from public.omp_session_files
+            where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
+        ));
+      if (text) texts.push(text);
+    }
+    console.log(JSON.stringify(texts));
+  } catch (error) {
+    const { code, message } = error as { code?: unknown; message: string };
+    const why = message.startsWith("no process names") ? message : code;
+    throw new Error(`the database of the conversations gives no answer: ${why}`);
+  } finally {
+    await sql?.close();
+  }
+}
+
+type Row = {
+  type?: string;
+  id?: string;
+  copyOf?: string;
+  timestamp?: string;
+  customType?: string;
+  attribution?: string;
+  content?: string | RowPart[];
+  message?: {
+    role?: string;
+    attribution?: string;
+    toolCallId?: string;
+    toolName?: string;
+    stopReason?: string;
+    errorStatus?: number;
+    errorMessage?: string;
+    content?: string | RowPart[];
+  };
+};
+type RowPart = { type?: string; id?: string; name?: string; text?: string; arguments?: unknown };
+function inOrder(sessions: Line[][]): Line[] {
+  return sessions
+    .flatMap((lines) => {
+      let latest = 0;
+      return lines.map((line) => {
+        latest = Math.max(latest, line.at ?? 0);
+        return { line, at: latest };
+      });
+    })
+    .sort((one, other) => one.at - other.at)
+    .map(({ line }) => line);
+}
+function storedIn(text: string): Line[] {
+  const known = new Set<string>();
+  const neverRan = new Set<string>();
+  const partsOf = (content: string | RowPart[] = []) =>
+    typeof content === "string" ? [{ type: "text", text: content }] : content;
+  return text
+    .split("\n")
+    .map((line) => entryOf(line) as Row | undefined)
+    .flatMap((row): Line[] => {
+      const id = row?.copyOf ?? row?.id;
+      if (!row || !id || known.has(id)) return [];
+      const said = row.type === "message" ? row.message : undefined;
+      if (!said && row.type !== "custom_message") return [];
+      known.add(id);
+      const at = row.timestamp ? Date.parse(row.timestamp) / 1000 : null;
+      const parts: RowPart[] = partsOf(said ? said.content : row.content);
+      const words = parts.filter(({ type }) => type === "text").map(({ text }) => text ?? "");
+      const lines = (kind: Line["kind"], name: string, texts: string[]) =>
+        texts.map((text) => ({ at, id, kind, name, text }));
+      if (said?.role === "toolResult") {
+        const call = said.toolCallId ?? "";
+        if (neverRan.has(call)) return [];
+        const text = words.join("\n");
+        return [{ at, id: call, kind: "result", name: said.toolName ?? "", text }];
+      }
+      if (said?.role !== "assistant") {
+        const kind = said ? (said.role ?? "") : (row.customType ?? "custom");
+        const by = (said ?? row).attribution ?? (kind === "user" ? "user" : "");
+        return lines("message", by === "user" ? "" : kind === "user" ? by : kind, words);
+      }
+      if (said.stopReason === "error" || said.stopReason === "aborted") {
+        for (const part of parts) if (part.type === "toolCall") neverRan.add(part.id ?? "");
+        const why = [said.errorStatus, said.errorMessage].filter(Boolean).join(" ");
+        return said.stopReason === "error" ? lines("answer", "", [`API Error: ${why}`]) : [];
+      }
+      return parts.flatMap((part): Line[] => {
+        if (part.type === "text") return lines("answer", "", [part.text ?? ""]);
+        if (part.type !== "toolCall") return [];
+        const text = JSON.stringify(part.arguments ?? {});
+        return [{ at, id: part.id ?? "", kind: "call", name: part.name ?? "", text }];
+      });
+    });
 }
 
 type Deployment = {
@@ -1256,10 +1437,35 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     }
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-      const paths = agentsIn(work, role).map((key) => `-path './${key}/claude/projects/*.jsonl'`);
+      const agents = agentsIn(work, role);
+      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
       const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      if (files.length === 0) throw new Error(`no conversation of the ${role} is on the disk`);
-      return conversationIn(files);
+      const { all, runs } = sessionsOf(work, agents);
+      const claimed = runs
+        ? []
+        : await claimsOf("--issue", issue).then(
+            (claims) => claimedBy(claims, issue, role),
+            (error) => {
+              if (all.length === 0) throw error;
+              return [];
+            }
+          );
+      const missing = [...new Set([...all, ...claimed])].filter(
+        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
+      );
+      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
+      const stored: string[] =
+        missing.length === 0
+          ? []
+          : await inPod(pod, "bun", "-e", read).then(JSON.parse, (error) => {
+              if (files.length > 0 && `${error}`.includes("no process names the database"))
+                return [];
+              throw error;
+            });
+      if (files.length + stored.length === 0)
+        throw new Error(`no conversation of the ${role} is on the disk or in the database`);
+      if (stored.length === 0) return conversationIn(files);
+      return inOrder([conversationIn(files), ...stored.map(storedIn)]);
     }
     case "saved": {
       const pod = await podOf(issue);
@@ -1288,11 +1494,17 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
   }
 }
 
+async function holderOf(issue: string, role: string): Promise<string | undefined> {
+  const claims = await claimsOf("--issue", issue);
+  return claims.find((each) => slotOf(each, issue) === role)?.session;
+}
+
 async function say(issue: string, text: string, role: string) {
   const work = await workOf(issue);
-  const to = agentsIn(work, role)
-    .map((agent) => sessionOf(work, agent))
-    .findLast((session) => session !== null);
+  const to =
+    agentsIn(work, role)
+      .map((agent) => sessionOf(work, agent))
+      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
@@ -1327,7 +1539,7 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
   const [door, action = "", ...rest] = words;
   const [, name, value] =
-    /^(count|lose-answer|hold|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
+    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
       action
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
@@ -1341,6 +1553,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     throw new Error(
       "the door daemon takes count and refuse alone, without --from, --match or --body"
     );
+  if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
   for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
   return {
     owner: issue,
@@ -1407,6 +1620,12 @@ async function call(argv: string[]): Promise<unknown> {
       const [what, who = "", role = "implementer"] = words;
       if (what === "kill") return kill(issue, who, role);
       if (what === "say") return say(issue, who, role);
+      if (what === "daemon" && (who === "pause" || who === "resume")) {
+        const reason =
+          who === "pause" ? ["--reason", `a run of agent-staging.ts for ${issue}`] : [];
+        await operator("project", who, ...reason);
+        return;
+      }
       if (what === "daemon") return turnDaemon(who);
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
@@ -1490,6 +1709,7 @@ async function selfTest() {
     "dispatch status:200",
     "x refuse",
     "daemon hold",
+    "dispatch late",
   ])
     try {
       order(words);
@@ -1618,6 +1838,22 @@ async function selfTest() {
     ]
   );
 
+  const waits = (key: string) => JSON.stringify({ ...direct, idempotency_key: key });
+  const told = (key: string) => through.published.find((one) => one.key === key)?.status;
+  const reached: string[] = [];
+  upstream.on("request", (request) => reached.push(request.url ?? ""));
+  await fault("envoy late", { times: "1" });
+  same("a late message", await send(envoyPort, "/v1/late", waits("g")), "200 {}");
+  same(
+    "the one after it",
+    await send(envoyPort, "/v1/next", waits("h")),
+    `200 POST /v1/next ${waits("h")}`
+  );
+  same("what came before the end", [reached, told("g"), told("h")], [["/v1/next"], null, 200]);
+  through.off("T-1");
+  for (let n = 0; n < 200 && told("g") === null; n++) await Bun.sleep(5);
+  same("what came late", [reached, told("g")], [["/v1/next", "/v1/late"], 200]);
+
   let podsRead = Promise.withResolvers<void>();
   const slow = new PassThrough([{ door: "dispatch", listen: 0, upstream: to(upstream) }], () =>
     podsRead.promise.then(() => new Map())
@@ -1668,6 +1904,19 @@ async function selfTest() {
     entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
     ["dispatch", "daemon"]
   );
+
+  const daemonFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const config = join(daemonFiles, configKey);
+  writeFileSync(config, "project: T\noperator_token_file: /run/token\n");
+  writeFileSync(join(daemonFiles, "legion"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const words = ["project", "pause", "--reason", "two words"];
+  const says = ["sh", "-c", `f=$1; shift; ${asOperator}`, "sh", config, ...words];
+  same(
+    "an order of the operator",
+    (await run(says, { PATH: `${daemonFiles}:${process.env.PATH}` })).split("\n"),
+    [...words, "--config", config, "--operator-token-file", "/run/token", ""]
+  );
+  rmSync(daemonFiles, { recursive: true });
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
   const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
@@ -1729,16 +1978,26 @@ async function selfTest() {
     ...more,
   });
   const pidsOf = (...processes: Process[]) => programsIn(processes).map((each) => each.pids);
+  const plain = { claude: false };
+  const underLegion = [
+    tree(8, 1, "legion", plain),
+    tree(9, 8, "omp", plain),
+    tree(10, 9, "omp", plain),
+    tree(11, 1, "omp daemon brok", plain),
+    tree(4, 8, "bash", plain),
+    tree(7, 4, "omp", plain),
+    tree(12, 8, "omp", plain),
+  ];
   same(
     "the program without what it started",
     [
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
       pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
-      pidsOf(tree(9, 1, "omp", { claude: false }), tree(10, 9, "bash", { claude: false })),
-      programsIn([tree(9, 1, "omp", { claude: false })])[0].program,
+      pidsOf(...underLegion),
+      programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
-    [[[5, 6]], [[6]], [[9]], "omp", "claude-code"]
+    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
@@ -1851,6 +2110,122 @@ async function selfTest() {
       ].join("\n"),
     ],
   ];
+  const omp = (id: string, message: unknown, more = {}) =>
+    JSON.stringify({
+      type: "message",
+      id,
+      timestamp: "1970-01-01T00:00:09.500Z",
+      message,
+      ...more,
+    });
+  const bash = { type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } };
+  const calls = {
+    role: "assistant",
+    content: [{ type: "thinking" }, { type: "text", text: "I look" }, bash],
+  };
+  const only = { role: "assistant", content: [{ ...bash, id: "c2" }] };
+  const cut = (id: string) => [
+    { type: "text", text: "half" },
+    { ...bash, id },
+  ];
+  const skill =
+    '{"type":"custom_message","id":"7b","customType":"skill-prompt","attribution":"user","content":"a skill"}';
+  const kept = [
+    '{"type":"session","id":"s"}',
+    omp("1", { role: "user", attribution: "user", content: [{ type: "text", text: "a task" }] }),
+    omp("2", calls),
+    omp("3", {
+      role: "toolResult",
+      ...{ toolCallId: "c1", toolName: "bash" },
+      content: [
+        { type: "text", text: "one" },
+        { type: "image", data: "x" },
+        { type: "text", text: "two" },
+      ],
+    }),
+    omp("2-copy", calls, { copyOf: "2" }),
+    omp("4-copy", only, { copyOf: "4" }),
+    omp("4-again", only, { copyOf: "4" }),
+    omp("5", { role: "user", attribution: "agent", content: "a job ended" }),
+    omp("6", { role: "developer", content: [{ type: "text", text: "a rule" }] }),
+    '{"type":"custom_message","id":"7","customType":"envoy","content":"a notice"}',
+    skill,
+    omp("8", {
+      ...{ role: "assistant", content: cut("c3"), stopReason: "error" },
+      ...{ errorStatus: 529, errorMessage: "busy" },
+    }),
+    omp("8b", { role: "toolResult", toolCallId: "c3", toolName: "bash", content: "not run" }),
+    omp("8c", { role: "assistant", content: cut("c4"), stopReason: "aborted" }),
+    omp("8d", { role: "assistant", content: "I go on", stopReason: "stop" }),
+    '{"type":"compaction","id":"9","content":"x"}',
+    '{"type":"message","id":"10',
+  ].join("\n");
+  const line = (id: string, kind: string, name: string, text: string, at: number | null = 9.5) => ({
+    ...{ at, id, kind, name, text },
+  });
+  const at = (second: number, id: string) =>
+    omp(id, { role: "user", content: `${second}` }).replace("09.500", `0${second}.000`);
+  const two = [
+    [at(1, "a"), at(4, "b")],
+    [at(2, "a"), skill, at(3, "b")],
+  ].map((of) => of.join("\n"));
+  same(
+    "two sessions of one agent",
+    inOrder(two.map(storedIn)).map(({ text }) => text),
+    ["1", "2", "a skill", "3", "4"]
+  );
+  same("a conversation of Oh My Pi", storedIn(kept), [
+    line("1", "message", "", "a task"),
+    line("2", "answer", "", "I look"),
+    line("c1", "call", "bash", '{"command":"ls"}'),
+    line("c1", "result", "bash", "one\ntwo"),
+    line("c2", "call", "bash", '{"command":"ls"}'),
+    line("5", "message", "agent", "a job ended"),
+    line("6", "message", "developer", "a rule"),
+    line("7", "message", "envoy", "a notice", null),
+    line("7b", "message", "", "a skill", null),
+    line("8", "answer", "", "API Error: 529 busy"),
+    line("8d", "answer", "", "I go on"),
+  ]);
+  same(
+    "the sessions of the agents",
+    sessionsOf(
+      {
+        attempts: [
+          {
+            definition: { role: "implementer" },
+            launches: [
+              { agent_key: "a", session: "s1" },
+              { agent_key: "a", session: "s1" },
+              { agent_key: "a" },
+            ],
+          },
+          { definition: { role: "tester" }, launches: [{ agent_key: "b", session: "s2" }] },
+          { definition: { role: "implementer" }, launches: [{ agent_key: "c", session: "s3" }] },
+        ],
+      },
+      ["a", "c"]
+    ),
+    { all: ["s1", "s3"], runs: true }
+  );
+  const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
+  same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
+  const claimOf = (slot: string, role: string, session?: string) =>
+    ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
+  same(
+    "the sessions of the claims",
+    claimedBy(
+      [
+        claimOf("architect", "architect", "s4"),
+        claimOf("task-1f", "implementer", "s5"),
+        claimOf("task-2f", "implementer"),
+      ],
+      "X-1",
+      "task-1f"
+    ),
+    ["s5"]
+  );
+
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
