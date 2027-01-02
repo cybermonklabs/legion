@@ -33,9 +33,9 @@ import {
   projectAsksWaitingCountQuery,
 } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -1676,8 +1676,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
 
   const failed = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
-    expect(alert).toHaveAttribute("role", "alert");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
@@ -1697,7 +1697,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     appQueryClient()
   );
   try {
-    const alert = await screen.findByText(/^Could not check for an architecture\./);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check for an architecture.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     const { queryKey } = projectArchitectureSourcesQuery("CORE");
     refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));
@@ -1723,7 +1724,8 @@ test.each([
     const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
     const online = onlineManager.isOnline();
     try {
-      const alert = await screen.findByText(/^Could not check for an architecture\./);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not check for an architecture.");
       const retry = within(alert).getByRole("button", { name: "Retry" });
       const answer = Promise.withResolvers<ArchitectureSource[]>();
       page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
@@ -1847,6 +1849,32 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();
+  }
+});
+
+test("Documents offers New document beside Blocked on you while its list loads and after the list failed, and Issues does not", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/documents", undefined, "alice", 1);
+  const list = Promise.withResolvers<never>();
+  page.listProjectArtifacts.mockReturnValue(list.promise);
+  try {
+    const create = await screen.findByRole("button", { name: "New document" });
+    const blocked = await screen.findByRole("link", { name: "Blocked on you · 1" });
+    expect(screen.getByLabelText("Loading project documents")).toBeTruthy();
+    expect(create.compareDocumentPosition(blocked)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(create);
+    await user.paste("Design notes");
+    await act(async () => list.reject(new ApiError(400, { code: "BAD", error: "no list" })));
+    expect(await screen.findByText("Could not load documents.")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    expect(screen.queryByRole("button", { name: "New document" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.getByRole("button", { name: "New document" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });
 

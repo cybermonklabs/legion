@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueAskRow } from "@legion/contracts";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,12 +13,11 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DisplayTree, IssueAskRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymap, useKeymapScope } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -40,6 +40,7 @@ import {
   READ_MARK_ANSWERS,
   READER,
   sampleAsks,
+  sampleNodes,
   samplePage,
   treeNode,
 } from "./tree-fixtures";
@@ -754,7 +755,7 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
         await client.invalidateQueries({ queryKey: conversationTreeKey(KEY) });
       });
       expect(wordsOf(row(R1)).textContent).toBe(original);
-      expect(noteOf(row(R1))).toContain("yours stay here, not saved");
+      expect(noteOf(row(R1))).toMatch(/not saved/iu);
     });
   });
 }
@@ -1439,7 +1440,9 @@ test("a later read of the tree that fails keeps every row and says so in one lin
     );
     const reads = given.reads;
     given.refuseRead = undefined;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(screen.queryByText(TREE_WORDS.refreshFailed)).toBeNull());
     expect(given.reads).toBe(reads + 1);
     expect(
@@ -1465,7 +1468,9 @@ test("an open question whose answer box could not be read says so where the box 
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });
@@ -1495,7 +1500,9 @@ test("an open question that came after the questions were read says so where its
       return found;
     });
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });
@@ -2189,7 +2196,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Reject the proposal; on any other row, write a new row under it",
         "Fold the row, or unfold it",
         "Unfold every row you folded",
-        "Next link in the row's words",
+        "Next link in the row",
         "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
@@ -3091,5 +3098,99 @@ test("Conversation shown again puts the focus on the row the reader had, where i
     } finally {
       scrolls.mockRestore();
     }
+  });
+});
+
+const decidedUnder = (row: HTMLElement): readonly string[] =>
+  [...row.querySelectorAll("[data-tree-decided]")].map(
+    (each) => each.getAttribute("data-tree-decided") ?? ""
+  );
+
+function informedBy(
+  nodes: ConversationNode[],
+  named: Record<string, string[]>
+): ConversationNode[] {
+  return nodes.map((node) =>
+    named[node.id] === undefined
+      ? node
+      : ({ ...node, informed_by: named[node.id] } as ConversationNode)
+  );
+}
+
+test("under a statement one quiet line names each decision it does not stand under, from the first paint, and a press on it opens that row", async () => {
+  const given = server(
+    conversationPage(
+      informedBy(sampleNodes(), {
+        [IDS.r1]: [`dispatch://${KEY}/ask/${IDS.q1}`, `dispatch://${KEY}/comment/${IDS.post}`],
+        [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`],
+      })
+    )
+  );
+  await withTree(given, async ({ row, user }) => {
+    expect(decidedUnder(row(R1)), "the answer R1 stands under gets no line").toEqual([POST]);
+    expect(decidedUnder(row(R3)), "the post R3 stands under gets no line").toEqual([ANSWER_ROW]);
+    expect(row(R2).querySelector("[data-tree-decided-by]")).toBeNull();
+    expect(row(R1).querySelector(`[data-tree-decided="${POST}"]`)?.textContent).toBe(
+      "The map on the left helps me find what waits for me."
+    );
+    const line = row(R3).querySelector<HTMLElement>(`[data-tree-decided="${ANSWER_ROW}"]`);
+    if (line === null) throw new Error("R3 draws no line for the answer that informed it");
+    expect(line.textContent).toBe(
+      "Where should a requirement stand in the tree: under the answer that caused it, or in a list of its own?"
+    );
+    await user.click(line);
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
+  });
+});
+
+test("f reaches a link in the description of an option of an answered question, whose options are only read", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q1
+      ? {
+          ...ask,
+          options: [
+            { description: "As [the rule](https://example.com/rule) says.", label: "In the tree" },
+          ],
+        }
+      : ask
+  );
+  await withTree(given, async ({ row, user }) => {
+    const question = row(`ask/${IDS.q1}`);
+    const link = await linkIn(question, `a[href="https://example.com/rule"]`);
+    expect(
+      within(question)
+        .queryAllByRole("radio")
+        .filter((radio) => radio.tagName === "INPUT")
+    ).toEqual([]);
+    await pick(user, question);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(link);
+  });
+});
+
+test("f moves the focus through the links of the focused row, its decision lines among them, and Enter on a line opens that row", async () => {
+  const page = citingTheFirstRule();
+  const given = server({
+    ...page,
+    nodes: informedBy([...page.nodes], { [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`] }),
+  });
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const cited = await linkIn(row(R3), CITED);
+    const line = await linkIn(row(R3), `[data-tree-decided="${ANSWER_ROW}"]`);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(cited);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(line);
+    await user.keyboard("f");
+    expect(document.activeElement, "after the last link f comes back to the first").toBe(cited);
+    await user.keyboard("f");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
   });
 });

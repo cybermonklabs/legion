@@ -1,17 +1,16 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Comment, IssueAskRow } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment, IssueAskRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
@@ -71,12 +70,78 @@ interface Store {
   refuseReword?: Error;
   refuseRead?: Error;
   rewordTries?: number;
+  refusedAsChanged?: { readonly id: string; readonly key: string; readonly words: string }[];
+  answered?: Map<string, KeyedAnswer>;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
 
 function addressOf(node: ConversationNode): string {
   return `dispatch://${KEY}/${node.kind}/${node.id}`;
+}
+
+type KeyedAnswer =
+  | { readonly asked: string; readonly answer: unknown }
+  | { readonly asked: string; readonly error: unknown };
+
+function wordsRevisionOf(node: ConversationNode): string | undefined {
+  const carries =
+    node.kind === "comment"
+      ? node.state !== "deleted"
+      : node.kind === "ask" && node.answer === undefined && node.resolution === undefined;
+  return carries ? (node.words_revision ?? "0") : undefined;
+}
+
+function asRead(node: ConversationNode): ConversationNode {
+  const { words_revision: _stored, ...read } = node;
+  const at = wordsRevisionOf(node);
+  return at === undefined ? read : { ...read, words_revision: at };
+}
+
+function editWords(
+  store: Store,
+  edit: { readonly id: string; readonly key: string; readonly kind: "comment" | "ask" },
+  words: string,
+  named: unknown
+): { readonly id: string; readonly words_revision: string } {
+  const { id, key, kind } = edit;
+  const node = store.nodes.find((each) => each.kind === kind && each.id === id);
+  const now = node === undefined ? undefined : wordsRevisionOf(node);
+  if (typeof named === "string" && named !== now) {
+    store.refusedAsChanged = [...(store.refusedAsChanged ?? []), { id, key, words }];
+    throw new ApiError(409, {
+      code: "NODE_CHANGED",
+      current_words_revision: now,
+      error: "These words changed meanwhile.",
+      node: `dispatch://${kind}/${id}`,
+    } as never);
+  }
+  const next = String(Number(now ?? "0") + 1);
+  store.reworded = [...(store.reworded ?? []), { id, words }];
+  store.nodes = store.nodes.map((each) =>
+    each.kind === kind && each.id === id ? { ...each, text: words, words_revision: next } : each
+  );
+  return { id, words_revision: next };
+}
+
+function answerOnce(store: Store, key: string, request: unknown, land: () => unknown): unknown {
+  const asked = JSON.stringify(request);
+  const answered = store.answered ?? new Map<string, KeyedAnswer>();
+  store.answered = answered;
+  let before = answered.get(key);
+  if (before === undefined) {
+    try {
+      before = { answer: land(), asked };
+    } catch (error) {
+      before = { asked, error };
+    }
+    answered.set(key, before);
+  }
+  if (before.asked !== asked) {
+    throw new ApiError(422, { code: "KEY_REUSED", error: "The key holds another request." });
+  }
+  if ("error" in before) throw before.error;
+  return before.answer;
 }
 
 function write(store: Store, body: Sent["body"]): { readonly id: string } {
@@ -142,6 +207,7 @@ async function withTree(
     }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
+    http.get("/api/v2/search-results", () => Response.json({ items: [], took_ms: 1 })),
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
@@ -157,13 +223,12 @@ async function withTree(
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     await store.heldRead;
     if (store.refuseRead !== undefined) throw store.refuseRead;
-    return conversationPage(store.nodes);
+    return conversationPage(store.nodes.map(asRead));
   }) as never);
-  const send = spyOn(api, "send").mockImplementation((async (request: {
-    method: string;
-    path: string;
-    body: unknown;
-  }) => {
+  const send = spyOn(api, "send").mockImplementation((async (
+    request: { method: string; path: string; body: unknown },
+    { key }: { readonly key: string }
+  ) => {
     const deleting = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "DELETE" && deleting !== null) {
       const id = decodeURIComponent(deleting[1] ?? "");
@@ -183,10 +248,10 @@ async function withTree(
       if (store.refuseReword !== undefined) throw store.refuseReword;
       await store.held;
       const id = decodeURIComponent(rewording[1] ?? "");
-      const words = (request.body as { readonly question: string }).question;
-      store.reworded = [...(store.reworded ?? []), { id, words }];
-      store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
-      return { id };
+      const body = request.body as { readonly question: string; readonly words_revision?: string };
+      return answerOnce(store, key, request, () =>
+        editWords(store, { id, key, kind: "ask" }, body.question, body.words_revision)
+      );
     }
     const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
@@ -194,10 +259,10 @@ async function withTree(
       if (store.refuseReword !== undefined) throw store.refuseReword;
       await store.held;
       const id = decodeURIComponent(editing[1] ?? "");
-      const words = (request.body as { readonly body: string }).body;
-      store.reworded = [...(store.reworded ?? []), { id, words }];
-      store.nodes = store.nodes.map((node) => (node.id === id ? { ...node, text: words } : node));
-      return { id };
+      const body = request.body as { readonly body: string; readonly words_revision?: string };
+      return answerOnce(store, key, request, () =>
+        editWords(store, { id, key, kind: "comment" }, body.body, body.words_revision)
+      );
     }
     const retracting = /^\/api\/v1\/asks\/([^/]+)\/resolve$/u.exec(request.path);
     if (request.method === "POST" && retracting !== null) {
@@ -769,6 +834,81 @@ for (const [what, stored, request] of [
       expect(readLines(READER.id, KEY)).toEqual([]);
       await act(() => Bun.sleep(50));
       expect(store.reworded).toBeUndefined();
+    });
+  });
+}
+
+for (const [what, stored, path] of [
+  ["post", { id: IDS.post, kind: "comment" }, `/api/v1/comments/${IDS.post}`],
+  ["question", { id: MY_QUESTION, kind: "ask" }, `/api/v2/asks/${MY_QUESTION}`],
+] as const) {
+  test(`an edit of the reader's own ${what} that got no answer goes out again under its own key at the words_revision it was typed over; over words that changed meanwhile it is refused and stores nothing: her words stand in the row's place with the note, also when she leaves the tree and opens it again, until she empties them and the newer words show`, async () => {
+    const mine = "Alice's other words.";
+    const words = what === "post" ? { body: mine } : { question: mine };
+    keepLines(READER.id, KEY, [
+      {
+        after: null,
+        edit: {
+          key: "edit-1",
+          over: [{ text: "The words this browser saved." }],
+          request: { body: { ...words, words_revision: "1" }, method: "PATCH", path },
+          text: mine,
+        },
+        key: "line:edit-1",
+        kind: what,
+        parent: null,
+        savedText: "The words this browser saved.",
+        stored: { ...stored, revision: "1" },
+        text: mine,
+      },
+    ]);
+    const store: Store = {
+      held: undefined,
+      nodes: nodesWithMyQuestion().map((node) =>
+        node.id === stored.id ? { ...node, words_revision: "2" } : node
+      ),
+      sent: [],
+    };
+    const newer = store.nodes.find((node) => node.id === stored.id)?.text ?? "";
+    const id = `${stored.kind}/${stored.id}`;
+    const onServer = () => {
+      expect(store.refusedAsChanged, "the one refused send of the kept edit").toEqual([
+        { id: stored.id, key: "edit-1", words: mine },
+      ]);
+      expect(store.rewordTries, "the refused edit was sent again").toBe(1);
+      expect(store.reworded, "words were written over the newer ones").toBeUndefined();
+      expect(store.nodes.find((node) => node.id === stored.id)?.text).toBe(newer);
+    };
+    const standing = async (row: (id: string) => HTMLElement) => {
+      await waitFor(() =>
+        expect(row("line:edit-1").querySelector("[data-tree-unsaved]")?.textContent).toBe(
+          TREE_WORDS.notes.textChanged
+        )
+      );
+      expect(row("line:edit-1").textContent).toContain(mine);
+      expect(within(row("line:edit-1")).queryByRole("textbox")).toBeNull();
+      expect(readLines(READER.id, KEY).map((line) => line.text)).toEqual([mine]);
+      onServer();
+    };
+    await withTree(store, ({ row }) => standing(row));
+    forgetTreeLineStores();
+    await withTree(store, async ({ row, user }) => {
+      await standing(row);
+      act(() => row("line:edit-1").focus());
+      await user.keyboard("{Enter}");
+      const field = await waitFor(() =>
+        within(row("line:edit-1")).getByRole<HTMLTextAreaElement>("textbox", {
+          name: TREE_WORDS.fieldLabel,
+        })
+      );
+      expect(field.value).toBe(mine);
+      await user.clear(field);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(row(id).textContent).toContain(newer));
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      expect(readLines(READER.id, KEY)).toEqual([]);
+      await act(() => Bun.sleep(50));
+      onServer();
     });
   });
 }

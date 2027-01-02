@@ -494,7 +494,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 				payload["deliveries"] = []any{with(attempt, map[string]any{"target": "role:PRIV:tester", "session_id": nil, "state": "pending"})}
 				delivery["attempt"], delivery["target"] = 1, "role:PRIV:tester"
 			}), contracts.RoleSubject("PRIV", "tester")), unread},
-		verdictCase{"control: today's direct message", own, dispatchFrame(t, "a person's message in the session's own conversation"), framePasses()},
+		verdictCase{"control: a direct message of the release before direct posts", own, dispatchFrame(t, "a person's message in the session's own conversation"), framePasses()},
 		verdictCase{"control: a comment of a listed project's issue", own, withPayload(t, dispatchFrame(t, issueComment),
 			replacedIn(t, issueComment, payloadOf(t, dispatchFrame(t, issueComment)), `"body":"PRIV's comment"`, `"body":"@ses_v please look"`, 1)), framePasses()},
 	)
