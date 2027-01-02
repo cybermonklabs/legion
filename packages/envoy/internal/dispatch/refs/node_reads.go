@@ -55,7 +55,7 @@ func (n resolvedNode) nameCut() (cut mentions.Cut, whole bool) {
 	case n.BlockID != "":
 		return mentions.Cut{}, true
 	}
-	return itemCut(n.text), false
+	return ItemCut(n.text), false
 }
 
 func nodeNames(ctx context.Context, reads *doctext.DisplayReads, nodes []resolvedNode, origins text.Origins) []string {

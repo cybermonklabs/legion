@@ -17,12 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -340,6 +342,7 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
+	Texts      *doctext.Texts
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
@@ -593,9 +596,12 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes := indexing.indexedNodes(version.Blocks)
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, now)
+	texts := indexing.planBlockTexts(index, version.Markdown, nodes, now)
 	if version.MostWrites > 0 && indexing.Writes() > version.MostWrites {
 		return BlockIndexing{}, ErrTooManyBlockWrites
+	}
+	if err := indexing.cutExcerpts(ctx, version.Texts, version.Origins); err != nil {
+		return BlockIndexing{}, err
 	}
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, err
@@ -661,11 +667,10 @@ func (b *BlockIndexing) indexedNodes(blocks []pmdoc.BlockOffset) versionNodes {
 
 // planBlockTexts is the step of a pass that compares each of the version's nodes with the row
 // the index holds of it, reading its text out of markdown: it records on the indexing the blocks
-// whose text this version changed, with their types, sums, excerpts (BlockExcerpt, around the
-// dashboard URLs of origins) and texts, and the blocks it deleted, and answers what the later
-// steps read of them (blockTexts). now is the transaction's now(), the time a row the pass
+// whose text this version changed, with their types, sums and texts, and the blocks it deleted, and
+// answers what the later steps read of them (blockTexts). cutExcerpts then cuts their excerpts. now is the transaction's now(), the time a row the pass
 // inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes versionNodes, now time.Time) blockTexts {
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, nodes versionNodes, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = index.unindexed()
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -718,13 +723,11 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 			joined = previous.joined
 		}
 		held[block.ID] = storedBlock{sum: hexSum, typ: block.Type, joined: joined, node: namedNode(refKey, block.ID, fits)}
-		excerpt := BlockExcerpt(body, origins)
 		if storedAt, other := respellable[block.ID]; other {
-			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
+			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, storedAt: storedAt})
 			delete(respellable, block.ID)
 		}
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, hexSum)
-		b.excerpts = append(b.excerpts, excerpt)
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
 		written = append(written, writtenBlock{fits: fits, inserted: !kept})
 	}
@@ -747,6 +750,25 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		changed[id] = struct{}{}
 	}
 	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}
+}
+
+func (b *BlockIndexing) cutExcerpts(ctx context.Context, texts *doctext.Texts, origins text.Origins) error {
+	cuts := make([]mentions.Cut, len(b.ids))
+	for index := range b.ids {
+		cuts[index] = BlockCut(*b.texts[index])
+	}
+	var err error
+	if b.excerpts, err = texts.Heads(ctx, cuts, origins); err != nil {
+		return fmt.Errorf("cut the excerpts of the blocks of %s: %w", b.refKey, err)
+	}
+	excerptOf := make(map[string]string, len(b.ids))
+	for index, id := range b.ids {
+		excerptOf[id] = b.excerpts[index]
+	}
+	for index, candidate := range b.candidates {
+		b.candidates[index].excerpt = excerptOf[candidate.block.ID]
+	}
+	return nil
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as

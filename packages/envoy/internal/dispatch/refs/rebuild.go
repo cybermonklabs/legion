@@ -505,6 +505,9 @@ func ReindexOwed(
 	if err != nil {
 		return false, err
 	}
+	if err := readStoredAhead(ctx, begin, texts, source.Kind, source.ID, origins); err != nil {
+		return false, err
+	}
 	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
@@ -619,6 +622,9 @@ func ReindexScopeSource(
 	}
 	read, err := sourceRead(kind, id)
 	if err != nil {
+		return false, err
+	}
+	if err := readStoredAhead(ctx, begin, texts, kind, id, origins); err != nil {
 		return false, err
 	}
 	tx, err := begin(ctx)

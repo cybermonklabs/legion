@@ -27,6 +27,6 @@ func (s *Server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, writequeue.Step, error) {
 	return s.PlanItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
-		return refs.EditedTargets(previous, body, s.Deps.Origins, found)
+		return refs.EditedTargets(ctx, s.Deps.Texts, previous, body, s.Deps.Origins, found)
 	}, nil)
 }

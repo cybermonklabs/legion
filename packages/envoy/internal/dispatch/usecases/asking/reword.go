@@ -65,8 +65,10 @@ func (a *Asks) Reword(
 func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
-	wording := edit.of(asks.Ask{})
-	if err := a.readAhead(ctx, model.Ask{Question: wording.Question, Options: wording.Options}); err != nil {
+	if err := a.readHeldAhead(ctx, askID, func(words *model.Ask) {
+		wording := edit.of(asks.Ask{Question: words.Question, Options: words.Options})
+		words.Question, words.Options = wording.Question, wording.Options
+	}); err != nil {
 		return Reworded{}, err
 	}
 	var lock store.OwnerLock
