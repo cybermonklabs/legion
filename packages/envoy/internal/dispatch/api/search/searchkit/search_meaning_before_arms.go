@@ -261,10 +261,11 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                   )
                   select * from issue_row
                 ) i
-                join `+searchAsOfVersionAt("issue", "i.key", store.TextVersionWordsOf("issue", "n")+" as body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
+                join `+searchAsOfVersionAt("issue", "i.key", "n.id, n.event_seq, n.spec_artifact_id, n.spec_version", cut)+` on true
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "$7") + `
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)
+                 and `+store.TextVersionWordsOf("issue", "v")+` = i.present_title`, "$7") + `
 ),
 ` + searchMeaningIssueProjection
 	askProject := searchAsOfAsksOfEveryProject
