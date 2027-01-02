@@ -40,11 +40,17 @@ func SameBefore(a, b Observation) bool {
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it, under each name its record holds a member by, whichever
 // route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared
-// unless an earlier row of its plan that can change it (movesAlso) landed.
+// unless an earlier row of its plan that landed can change it (movesAlso) and writes what those words
+// count: for a change of an issue, the issue itself or one of its asks (now.Asks), or, where
+// only the words on the open issues under it that stop changed, an issue under it (now.Under) or one
+// that it moves into or out of it; for a reply, its thread; for an edit of a document's blocks, the
+// document. Where only the words on the closed issues above it that a reopen reopens changed, each
+// issue they no longer name is one that an earlier row of its plan that landed reopened
+// (Effect.Beside.Reopened). A row that names a comment or a question by its id alone names its
+// issue only through now.Asks and never its document, so the row waits for its person again: a
+// second approval costs less than a write that does beside its change what its person never saw.
 func SameSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
-	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
-		return landing.Plan == plan.Number && landing.Row < row.Number && landing.Row < len(plan.Rows) && movesAlso(plan.Rows[landing.Row])
-	}) {
+	if row.Also != now.Also && !movedAlso(row, now, plan, landings) && !reopenedBefore(row, now, plan, landings) {
 		return false
 	}
 	if IsCall(row.Tool) && !row.Kept() {
@@ -249,4 +255,83 @@ func movesAlso(row Row) bool {
 		})
 	}
 	return false
+}
+
+func movedAlso(row Row, now Observation, plan Plan, landings []Landing) bool {
+	later, _ := parseCall(row.Arguments)
+	root, _ := later.Body["reply_to"].(string)
+	document := pathID(later.Path, "artifacts")
+	onlyStops := slices.Equal(besideStops(row.Also), besideStops(now.Also))
+	return slices.ContainsFunc(landings, func(landing Landing) bool {
+		if landing.Plan != plan.Number || landing.Row >= row.Number || landing.Row >= len(plan.Rows) || !movesAlso(plan.Rows[landing.Row]) {
+			return false
+		}
+		earlier := plan.Rows[landing.Row]
+		call, _ := parseCall(earlier.Arguments)
+		if row.Class != goingtools.Field && root != "" {
+			return pathID(call.Path, "comments") == root || call.Body["reply_to"] == root
+		}
+		if row.Class != goingtools.Field {
+			anchor, _ := call.Body["anchor"].(map[string]any)
+			return document != "" && (pathID(call.Path, "artifacts") == document || anchor["artifact"] == document || anchor["artifact_id"] == document)
+		}
+		issues := []string{earlier.Issue}
+		if landing.Effect != nil {
+			issues = append(issues, landing.Effect.Item)
+		}
+		segments := strings.Split(strings.TrimPrefix(call.Path, "/api/v2/"), "/")
+		question, comment := pathID(call.Path, "asks"), slices.Contains(segments, "comments")
+		if comment {
+			question, _ = call.Body["ask_id"].(string)
+		}
+		if !comment && slices.Contains(issues, row.Issue) || question != "" && slices.Contains(now.Asks, question) {
+			return true
+		}
+		var was struct {
+			Parent *string `json:"parent"`
+		}
+		_ = json.Unmarshal(earlier.Before, &was)
+		parent, _ := call.Body["parent"].(string)
+		tree := append([]string{row.Issue}, now.Under...)
+		under := func(issue string) bool { return issue != "" && slices.Contains(tree, issue) }
+		return onlyStops && segments[0] == "issues" && (len(segments) <= 2 || segments[2] == "state" || segments[2] == "close") &&
+			(slices.ContainsFunc(issues, under) || under(parent) || was.Parent != nil && under(*was.Parent))
+	})
+}
+
+func besideStops(also string) []string {
+	return slices.DeleteFunc(strings.Split(strings.TrimSuffix(strings.TrimPrefix(also, "Also "), "."), " and "), func(part string) bool {
+		return part == "" || strings.HasPrefix(part, "stops ")
+	})
+}
+
+func reopenedBefore(row Row, now Observation, plan Plan, landings []Landing) bool {
+	was, rest := besideReopens(row.Also)
+	is, still := besideReopens(now.Also)
+	if len(was) == 0 || rest != still || slices.ContainsFunc(is, func(key string) bool { return !slices.Contains(was, key) }) {
+		return false
+	}
+	return !slices.ContainsFunc(was, func(key string) bool {
+		return !slices.Contains(is, key) && !slices.ContainsFunc(landings, func(landing Landing) bool {
+			return landing.Plan == plan.Number && landing.Row < row.Number && landing.Effect != nil && landing.Effect.Beside != nil &&
+				slices.Contains(landing.Effect.Beside.Reopened, key)
+		})
+	})
+}
+
+func besideReopens(also string) ([]string, string) {
+	words := strings.TrimSuffix(strings.TrimPrefix(also, "Also "), ".")
+	named, rest, found := strings.Cut(strings.TrimPrefix(words, "reopens "), " above it")
+	if !found || !strings.HasPrefix(words, "reopens ") {
+		return nil, words
+	}
+	return strings.FieldsFunc(strings.ReplaceAll(named, " and ", ","), func(r rune) bool { return r == ',' || r == ' ' }), strings.TrimPrefix(rest, " and ")
+}
+
+func pathID(path, kind string) string {
+	segments := strings.Split(strings.TrimPrefix(path, "/api/v2/"), "/")
+	if at := slices.Index(segments, kind); at >= 0 && at+1 < len(segments) {
+		return segments[at+1]
+	}
+	return ""
 }

@@ -39,6 +39,9 @@ type Holder struct {
 // held as its row was shown, such as the text of each block a block edit changes, read as the
 // person once when the row is planned or shown anew, for the person to see beside the change: an
 // approval reads only the target's record, keeps it, and never compares it or writes it back.
+// Asks and Under are, for a change of an issue whose Also counts them, the ids of the issue's asks
+// and the keys of the issues under it at any depth, closed ones too, as the read found them for
+// SameSinceShown; they are never stored or sent.
 type Observation struct {
 	Item     string                `json:"item"`
 	Issue    string                `json:"issue,omitempty"`
@@ -57,6 +60,8 @@ type Observation struct {
 	Deleted  bool                  `json:"-"`
 	Keeps    goingtools.WriteClass `json:"-"`
 	Tag      string                `json:"-"`
+	Asks     []string              `json:"-"`
+	Under    []string              `json:"-"`
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
