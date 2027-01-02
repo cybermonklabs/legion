@@ -261,6 +261,41 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	}
 }
 
+func TestAListOfMovedSessionsReadsTheServiceRecordOnce(t *testing.T) {
+	t.Parallel()
+	const moved = unrecordedReadsAtOnce + 1
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	sessions := server.DispatchSessions(t)
+	direct := NewDirect(New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t))), sessions, nil, WithNativeFollowers(true))
+	id := func(index int) string { return fmt.Sprintf("ses_moved_%d", index) }
+	for index := range moved {
+		server.RecordMoved(t, id(index))
+	}
+	testwait.Until(t, "the listener to list each moved session", func() (string, bool) {
+		held, err := sessions.Roles(t.Context())
+		return fmt.Sprintf("%+v (%v)", held, err), len(held.Registered) == moved
+	})
+	for index := range moved {
+		if found, err := direct.SessionIncludingStopped(t.Context(), id(index)); found.State != listenerwire.ResolvedStopped || err != nil {
+			t.Fatalf("control: the listener says %+v (%v) of %s, want it stopped", found, err, id(index))
+		}
+	}
+
+	reads := server.ServiceRecordReads(t)
+	if listed, unknown, err := direct.Sessions(t.Context()); len(listed) != 0 || !unknown || err != nil {
+		t.Errorf("Sessions = %+v, absence unknown: %t (%v), want no session, true and no error", listed, unknown, err)
+	}
+	if got := reads(); got != 1 {
+		t.Errorf("a list with %d moved sessions read the service's record %d times, want once", moved, got)
+	}
+	if _, err := direct.Send(t.Context(), SendInput{TargetSession: id(0), Message: "please look", Project: "TEST", ConnectedOnly: true}); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("a send for a running session only ends with %v, want ErrUnavailable, since nobody can say whether it runs", err)
+	}
+	if got := reads(); got != 2 {
+		t.Errorf("with that send the record was read %d times, want the listener's read of it too", got)
+	}
+}
+
 func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
