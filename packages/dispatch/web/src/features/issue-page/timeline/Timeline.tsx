@@ -1043,7 +1043,13 @@ function TimelineChart({
   const strips = agentsParts === undefined ? [] : ["agents"];
   const draw = (part: GanttPart): ReactNode =>
     ("strip" in part ? agentsParts?.[part.kind] : partsOf(part.row.key)?.[part.kind]) ?? null;
-  if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
+  if (
+    own.length === 0 &&
+    outputs.length === 0 &&
+    children.length === 0 &&
+    milestoneRows.length === 0
+  )
+    return null;
   return (
     <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">

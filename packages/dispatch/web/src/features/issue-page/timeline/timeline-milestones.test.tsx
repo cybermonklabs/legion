@@ -650,3 +650,25 @@ test("an opened milestone lists the questions it waits for, each opening the que
     view.unmount();
   }
 });
+
+test("an issue whose only work is its milestones, with member issues and no tasks, still draws the timeline with the milestone row", () => {
+  const view = renderWith(timelineRead([]), [
+    milestone({
+      issue_details: [
+        {
+          closed_at: null,
+          due_date: null,
+          key: "OTHER-2",
+          status: "in_progress",
+          title: "Build the image",
+        },
+      ],
+      issues: ["OTHER-2"],
+    }),
+  ]);
+  try {
+    expect(rowKeys(view)).toEqual(["milestone:m1"]);
+  } finally {
+    view.unmount();
+  }
+});
