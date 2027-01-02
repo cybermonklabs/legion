@@ -27,7 +27,10 @@ func neverEndingLargeCalls(t *testing.T, engine *Engine, ctx context.Context, ca
 			ended <- err
 		}()
 	}
-	testwait.Eventually(t, "two large calls have an instance", func() bool { return len(engine.idle) <= 2 })
+	testwait.Eventually(t, "the large calls run in every place that they may take", func() bool {
+		places := cap(engine.large)
+		return len(engine.large) == places && len(engine.idle) == engine.Instances()-places
+	})
 	return ended
 }
 
