@@ -173,11 +173,17 @@ function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly
   return covering ?? [];
 }
 
+interface OneCall {
+  readonly ids: readonly string[];
+  taken: number;
+  lines: number[];
+}
+
+const oneCall = (ids: readonly string[] = []): OneCall => ({ ids, taken: 0, lines: [] });
+
 export class EngineHost {
   #engine: HeadlessProofEditor;
-  #ids: readonly string[] = [];
-  #taken = 0;
-  #lines: number[] = [];
+  #now = oneCall();
 
   private constructor(engine: HeadlessProofEditor) {
     this.#engine = engine;
@@ -197,7 +203,7 @@ export class EngineHost {
         return (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
       } finally {
         state.handle = handle as unknown as State["handle"];
-        if (host !== undefined) host.#lines = lines;
+        if (host !== undefined) host.#now.lines = lines;
       }
     };
     const engine = await createHeadlessProof({
@@ -218,11 +224,12 @@ export class EngineHost {
   }
 
   #nextId(): string {
-    const id = this.#ids[this.#taken];
+    const { ids, taken } = this.#now;
+    const id = ids[taken];
     if (id === undefined) {
-      throw new Error(`the request brings ${this.#ids.length} block ids, and needs more`);
+      throw new Error(`the request brings ${ids.length} block ids, and needs more`);
     }
-    this.#taken += 1;
+    this.#now.taken += 1;
     return id;
   }
 
@@ -232,7 +239,7 @@ export class EngineHost {
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
     const written = this.#engine.serializeMarkdown(doc);
-    return { markdown: written.replace(/\n$/, ""), lines: this.#lines };
+    return { markdown: written.replace(/\n$/, ""), lines: this.#now.lines };
   }
 
   #readPart(part: UploadPart): { blocks: ProseMirrorNode[]; open: boolean } {
@@ -447,8 +454,15 @@ export class EngineHost {
   }
 
   call(request: EngineRequest, began = clock()): unknown {
-    this.#ids = request.ids ?? [];
-    this.#taken = 0;
+    this.#now = oneCall(request.ids);
+    try {
+      return this.#answer(request, began);
+    } finally {
+      this.#now = oneCall();
+    }
+  }
+
+  #answer(request: EngineRequest, began: number): unknown {
     const steps: Steps = {};
     let at = began;
     const step = (name: string) => {

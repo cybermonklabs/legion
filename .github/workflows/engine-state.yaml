@@ -1,0 +1,43 @@
+name: Engine state
+on:
+  push:
+    branches: [infra-8402/engine-state]
+permissions: {contents: read}
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    name: The engine's targets (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-bazel
+      - run: bazel test --test_output=all //packages/envoy/internal/dispatch/editorengine:editorengine_v8_test
+      - if: success() || failure()
+        run: bazel test --keep_going --test_output=errors //packages/envoy/internal/dispatch/editorengine/... //packages/proof-editor:bun_test_main_3 //:gazelle_test //scripts:all
+  ts:
+    name: The editor's package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: |
+          curl -fsSL https://bun.sh/install | bash -s "bun-v$(tr -d '[:space:]' < .bun-version)"
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - run: cd packages/proof-editor && bun run typecheck
+      - if: success() || failure()
+        run: bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/proof-editor/ knip.jsonc
+      - if: success() || failure()
+        run: bunx knip --no-progress | tail -40
+      - if: success() || failure()
+        run: cd packages/proof-editor && bun test tests/engine-host.test.ts tests/engine-piece.test.ts tests/engine-bundle.test.ts tests/parse-order.test.ts tests/headless-schemas.test.ts
+      - if: success() || failure()
+        run: bun scripts/semantic-line-breaks.ts packages/proof-editor/ARCHITECTURE.md

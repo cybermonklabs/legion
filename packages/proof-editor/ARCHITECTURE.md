@@ -52,6 +52,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A typed block's Markdown holds its id, so a typed block that brings none takes the next of the request's `ids`, and a call whose list is too short fails.
   Every other block without an id comes back without one.
 
+- An answer of the engine's file depends on its request alone.
+  Each call makes its own parser state, writer state, place in the list of block ids and record of lines, and only the schema and the processors are kept, so nothing of one document reaches the next, also after a call that ended in the middle.
+  A new operation keeps to this, and joins the table in `packages/envoy/internal/dispatch/editorengine/state_test.go`, which ends calls in the middle and compares the next answers with those of a new instance.
+
 - A change inside a long block costs what its piece costs, and gives what the whole block gives.
   `src/engine-piece.ts` cuts one piece for each change that stands apart from the others, at spaces that the block's stored Markdown shows as they are, and the engine reads the written pieces back.
   Where it finds no such space, or a piece reads otherwise, it takes the whole block.

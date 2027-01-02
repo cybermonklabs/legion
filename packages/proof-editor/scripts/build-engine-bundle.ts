@@ -14,9 +14,9 @@ const plainEntities: BunPlugin = {
   },
 };
 
-export async function buildEngineBundle(): Promise<string> {
+export async function buildEngineBundle(entry = "src/engine-bundle.ts"): Promise<string> {
   const { logs, outputs, success } = await Bun.build({
-    entrypoints: [join(import.meta.dir, "..", "src", "engine-bundle.ts")],
+    entrypoints: [join(import.meta.dir, "..", entry)],
     target: "browser",
     format: "iife",
     define: { "process.env.NODE_ENV": '"production"' },
@@ -31,11 +31,13 @@ export async function buildEngineBundle(): Promise<string> {
 }
 
 if (import.meta.main) {
-  const { out } = parseArgs({ options: { out: { type: "string" } } }).values;
+  const { entry, out } = parseArgs({
+    options: { entry: { type: "string" }, out: { type: "string" } },
+  }).values;
   if (out === undefined) {
-    console.error("usage: bun scripts/build-engine-bundle.ts --out <path>");
+    console.error("usage: bun scripts/build-engine-bundle.ts [--entry <path in the package>] --out <path>");
     process.exit(2);
   }
-  const bytes = await Bun.write(out, await buildEngineBundle());
+  const bytes = await Bun.write(out, await buildEngineBundle(entry));
   console.log(`wrote ${out} (${bytes} bytes)`);
 }

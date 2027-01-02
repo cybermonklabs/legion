@@ -34,6 +34,26 @@ bun_build(
     out_dir = "answers",
 )
 
+# keep
+bun_build(
+    name = "kept_state",
+    srcs = [
+        "//packages/proof-editor:scripts/build-engine-bundle.ts",
+        "//packages/proof-editor:srcs",
+        "//packages/proof-editor:tests/kept-state-engine.ts",
+    ],
+    command = [
+        "bun",
+        "scripts/build-engine-bundle.ts",
+        "--entry",
+        "tests/kept-state-engine.ts",
+        "--out",
+        "kept_state/engine.js",
+    ],
+    directory = "packages/proof-editor",
+    out_dir = "kept_state",
+)
+
 go_library(
     name = "editorengine",
     srcs = [
@@ -63,6 +83,7 @@ go_test(
         "engine_test.go",
         "large_test.go",
         "limits_test.go",
+        "state_test.go",
     ],
     embed = [":editorengine"],
     shards = 1,  # keep
@@ -83,7 +104,10 @@ go_tagged_test(
     name = "editorengine_v8_test",
     timeout = "short",
     of = "editorengine_test",
-    data = [":answers"],
+    data = [
+        ":answers",
+        ":kept_state",
+    ],
     tag = "editorengine",
     tags = [
         "cpu:4",

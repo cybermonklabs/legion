@@ -373,6 +373,7 @@ exports_files(
     [
         "scripts/build-engine-bundle.ts",
         "scripts/engine-answers.ts",
+        "tests/kept-state-engine.ts",
     ],
     visibility = ["//packages/envoy/internal/dispatch/editorengine:__subpackages__"],
 )

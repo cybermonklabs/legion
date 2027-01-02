@@ -78,11 +78,8 @@ export async function createHeadlessProof(
     wrapSpec: withCountedRunner,
   });
 
-  const buildParser = (
-    softBreaks: SoftBreaks,
-    rawHtml: RawHtml
-  ): ((markdown: string) => ProseMirrorNode) => {
-    const parseProcessor = applyParseRemarkPlugins(unified().use(remarkParse), {
+  const buildParseProcessor = (softBreaks: SoftBreaks, rawHtml: RawHtml) =>
+    applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
       softBreaks,
       typedBlocks: options.readOnly
@@ -91,12 +88,11 @@ export async function createHeadlessProof(
           ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
           : { mode: "none" },
     });
-    return ParserState.create(schema as never, parseProcessor as never) as unknown as (
-      markdown: string
-    ) => ProseMirrorNode;
-  };
 
-  const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
+  const parseProcessors = new Map<
+    `${SoftBreaks} ${RawHtml}`,
+    ReturnType<typeof buildParseProcessor>
+  >();
   const mint = options.blockId ?? mintBlockId;
   const parseMarkdown = (
     markdown: string,
@@ -104,17 +100,13 @@ export async function createHeadlessProof(
     rawHtml: RawHtml = "refuse"
   ): ProseMirrorNode => {
     const policy = `${softBreaks} ${rawHtml}` as const;
-    let parse = parsers.get(policy);
-    if (parse === undefined) {
-      parse = buildParser(softBreaks, rawHtml);
-      parsers.set(policy, parse);
+    let processor = parseProcessors.get(policy);
+    if (processor === undefined) {
+      processor = buildParseProcessor(softBreaks, rawHtml);
+      parseProcessors.set(policy, processor);
     }
-    try {
-      return withoutLeafMarks(withoutRefusedMarks(withBlockIds(parse(markdown), mint)));
-    } catch (error) {
-      parsers.delete(policy);
-      throw error;
-    }
+    const read = ParserState.create(schema as never, processor as never)(markdown);
+    return withoutLeafMarks(withoutRefusedMarks(withBlockIds(read, mint)));
   };
 
   const serializeProcessor = applySerializerRemarkPlugins(unified())
@@ -130,10 +122,8 @@ export async function createHeadlessProof(
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     .use(remarkWithoutEmptyTexts);
-  const serializeMarkdown = SerializerState.create(
-    schema as never,
-    serializeProcessor as never
-  ) as unknown as (doc: ProseMirrorNode) => string;
+  const serializeMarkdown = (doc: ProseMirrorNode): string =>
+    SerializerState.create(schema as never, serializeProcessor as never)(doc);
 
   return { schema, parseMarkdown, serializeMarkdown };
 }
