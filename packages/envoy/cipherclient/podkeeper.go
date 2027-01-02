@@ -27,7 +27,8 @@ const (
 
 // NewPodKeeper is a keeper of the pod's own enrollment at the broker: Start enrols the pod and
 // keeps the enrollment alive, EnrollmentID names it, Lease answers it and its lease's end only
-// while the keeper holds a live lease, and Wait returns once the keeper stops. Callers tell
+// while the keeper holds a live lease, Key is the key it enrols, which signs for that lease
+// whatever PodKeyFile holds by then, and Wait returns once the keeper stops. Callers tell
 // Start's and Wait's failures apart with errors.As on *PodEnrolError and *PodRenewalRefused, and
 // errors.Is on ErrNoPodLock and the context's error.
 func NewPodKeeper(cfg PodKeeperConfig) (*PodKeeper, error) { return internal.NewPodKeeper(cfg) }

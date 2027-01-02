@@ -55,6 +55,9 @@ type PodKeeper struct {
 	mu           sync.Mutex
 	started      bool
 	enrollmentID string
+	// key is the key the keeper enrols, nil until Start enrols; it is the same key for the
+	// keeper's whole life.
+	key *ecdsa.PrivateKey
 	// leaseID is the enrollment the keeper holds live, "" while it holds none, and leaseEnds the
 	// end of its lease as the broker last named it.
 	leaseID   string
@@ -145,6 +148,16 @@ func (k *PodKeeper) Lease() (enrollmentID string, ends time.Time) {
 	return k.leaseID, k.leaseEnds
 }
 
+// Key is the key the keeper enrols, nil before Start enrols. It stays the same key for the
+// keeper's whole life: each enrolment after the broker ends an enrollment enrols it again and
+// writes it back to Dir. Sign with it, not with the key that Dir's PodKeyFile holds: another
+// enrolment can replace or remove that file while the keeper holds a live lease of this key.
+func (k *PodKeeper) Key() *ecdsa.PrivateKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.key
+}
+
 // Wait returns once the keeper stops, after Start: nil once ctx ended, else what stopped it, a
 // failed Start's error or a *PodRenewalRefused, the broker's refusal of a renewal for good.
 func (k *PodKeeper) Wait() error {
@@ -204,7 +217,12 @@ func (k *PodKeeper) keep(ctx context.Context, enrollment PodEnrollment) {
 }
 
 // enrolAgain enrols key until an enrolment succeeds, false once ctx ends. A failed enrolment
-// waits backoff, which then doubles.
+// waits backoff, which then doubles. A refusal because another key's enrollment of the pod is
+// live (409 ALREADY_ENROLLED) waits PodLostKeyPoll instead and leaves backoff as it is, as
+// agent-secrets enroll --pod waits for a lost key: that refusal lasts until the other
+// enrollment's lease ends, and each try logs the pod in again. The keeper asks with no end,
+// where enroll --pod stops after PodLostKeyWait, since it holds no lease meanwhile and Lease says
+// so, and it takes the pod's enrollment back once the other lease ends.
 func (k *PodKeeper) enrolAgain(ctx context.Context, key *ecdsa.PrivateKey, backoff *time.Duration) (PodEnrollment, bool) {
 	for {
 		enrollment, err := k.enrol(ctx, key)
@@ -214,17 +232,22 @@ func (k *PodKeeper) enrolAgain(ctx context.Context, key *ecdsa.PrivateKey, backo
 		if ctx.Err() != nil {
 			return PodEnrollment{}, false
 		}
-		k.log.WarnContext(ctx, "cipherclient: the pod's enrolment failed", "error", err, "retry_in", *backoff)
-		if k.clock.Sleep(ctx, *backoff) != nil {
+		wait := *backoff
+		if podSlotHeld(k.broker.Answer, err) {
+			wait = PodLostKeyPoll
+		} else {
+			*backoff = k.model.NextBackoff(*backoff)
+		}
+		k.log.WarnContext(ctx, "cipherclient: the pod's enrolment failed", "error", err, "retry_in", wait)
+		if k.clock.Sleep(ctx, wait) != nil {
 			return PodEnrollment{}, false
 		}
-		*backoff = k.model.NextBackoff(*backoff)
 	}
 }
 
-// enrol enrols the pod under Dir's lock. key is the key the keeper holds, which an enrolment
-// after ENROLLMENT_NOT_LIVE enrols whatever key.pem holds by then, or is gone; Start gives nil,
-// which enrols the key in Dir or one it makes there.
+// enrol enrols the pod under Dir's lock. key is the key the keeper holds: an enrolment after
+// ENROLLMENT_NOT_LIVE enrols it again, whatever key.pem holds by then and also when key.pem is
+// gone. Start gives nil, which enrols the key in Dir or one it makes there.
 func (k *PodKeeper) enrol(ctx context.Context, key *ecdsa.PrivateKey) (PodEnrollment, error) {
 	if err := os.MkdirAll(k.cfg.Dir, 0o700); err != nil {
 		return PodEnrollment{}, fmt.Errorf("make %s: %w", keeperDirNamed, redact.File(err))
@@ -252,6 +275,7 @@ func (k *PodKeeper) setEnrollment(enrollment PodEnrollment) {
 	defer k.mu.Unlock()
 	k.enrollmentID = enrollment.EnrollmentID
 	k.leaseID, k.leaseEnds = enrollment.EnrollmentID, enrollment.LeaseEnds
+	k.key = enrollment.Key
 }
 
 // renewedTo moves the lease's end to the end a renewal named, where it named one.

@@ -429,8 +429,13 @@ func (r *podEnrolment) readToken() error {
 
 func (r *podEnrolment) keep(enrollment PodEnrollment) (PodEnrollment, error) {
 	if !enrollment.Enrolled {
-		if err := r.ask(PodStepRenew, false, func(ctx context.Context) (err error) {
-			enrollment.LeaseEnds, err = r.Broker.RenewPodEnrollment(ctx, enrollment, enrollment.EnrollmentID, r.token)
+		if err := r.ask(PodStepRenew, false, func(ctx context.Context) error {
+			// A renewal that names no lease end keeps the end the enrolment named, as the keeper's
+			// renewals do.
+			ends, err := r.Broker.RenewPodEnrollment(ctx, enrollment, enrollment.EnrollmentID, r.token)
+			if err == nil && !ends.IsZero() {
+				enrollment.LeaseEnds = ends
+			}
 			return err
 		}); err != nil {
 			return PodEnrollment{}, r.stop(err)
@@ -499,8 +504,14 @@ func (r *podEnrolment) report(line string) {
 }
 
 func (r *podEnrolment) slotHeld(err error) bool {
-	answer, ok := r.Broker.Answer(err)
-	return ok && answer.Status == http.StatusConflict && answer.Code == "ALREADY_ENROLLED"
+	return podSlotHeld(r.Broker.Answer, err)
+}
+
+// podSlotHeld says that err is the broker's 409 ALREADY_ENROLLED: an enrollment of another key
+// of the pod is live, and the broker enrols no other key for the pod until that lease ends.
+func podSlotHeld(answer func(error) (BrokerAnswer, bool), err error) bool {
+	a, ok := answer(err)
+	return ok && a.Status == http.StatusConflict && a.Code == "ALREADY_ENROLLED"
 }
 
 func (r *podEnrolment) launcherRefused(err error) bool {
