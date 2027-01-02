@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# wip.sh : pushes the scratch scripts on the work-in-progress branch
+set -euo pipefail
+cd $TMPDIR/er/work
+C=/legion/workspaces/cybermonklabs/legion/infra-10563.editor-reader
+b=legion/INFRA-10563.editor-reader-wip
+p=$(git -C $C ls-remote origin refs/heads/$b | cut -f1)
+export GIT_INDEX_FILE=$(mktemp -u); trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+git -C $C read-tree $p
+for f in body2.md comment*.md cmp.py commit.sh fuzz.py mine.jsonl mine2.jsonl mine3.jsonl mktest.py testtexts.py paths.txt pack2.gen pack2.sha podsample.sh rem.in.jsonl remote-cmp.sh show.py shr.py where.py why.py wip.sh; do
+  [ -f $f ] && printf '100644 %s\twip/editor-reader/%s\n' "$(git -C $C hash-object -w $PWD/$f)" $f | git -C $C update-index --add --index-info
+done
+export GIT_AUTHOR_NAME="legion-implementer[bot]" GIT_AUTHOR_EMAIL="343353655+legion-implementer[bot]@users.noreply.github.com"
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+w=$(git -C $C commit-tree $(git -C $C write-tree) -p $p -F $PWD/msgw)
+git -C $C push -q origin $w:refs/heads/$b && echo $w
