@@ -69,8 +69,15 @@ func TestTheTextOfEachRoleNamesNoLegionOperation(t *testing.T) {
 		if words := named(text); len(words) != 0 {
 			t.Errorf("%s holds %q, want none of them", name, words)
 		}
-		if name != "the Claude Code part" && name != "the Codex part" && !strings.Contains(text, "`dispatch task start`") {
-			t.Errorf("%s does not name `dispatch task start`", name)
+		if name != "the Claude Code part" && name != "the Codex part" {
+			for _, words := range []string{
+				"on a relaunch, on a wake or after a compaction of your conversation, run `dispatch task start` before you act",
+				"Load `skill://dispatch-first` before you search, record, report or ask in Dispatch. Dispatch is your only way to ask a person.",
+			} {
+				if !strings.Contains(text, words) {
+					t.Errorf("%s does not say %q", name, words)
+				}
+			}
 		}
 		if prefixed := pluginsName.FindString(text); prefixed != "" {
 			t.Errorf("%s names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
@@ -79,7 +86,7 @@ func TestTheTextOfEachRoleNamesNoLegionOperation(t *testing.T) {
 			t.Errorf("%s names a tool of Envoy or not `envoy --help`, and Codex has only the command", name)
 		}
 		if name == "the Claude Code part" {
-			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`", "run `envoy` from `PATH`", "starting with `envoy:` or `Envoy message`",
+			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`", "Run `dispatch` and `envoy` from `PATH`", "starting with `envoy:` or `Envoy message`",
 				"no prefix either: `using-dispatch`, `asking-well`, `dispatch-writing-specs`, `plain-words`, `envoy` and `agent-secrets`"} {
 				if !strings.Contains(text, words) {
 					t.Errorf("%s does not say %q", name, words)
