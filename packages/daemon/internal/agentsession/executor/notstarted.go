@@ -90,7 +90,12 @@ func attemptPath(dir string, session uuid.UUID, call string) string {
 	return filepath.Join(sessionDir(dir, session), call+".attempt")
 }
 
+// keepAttempt keeps a, only in this executor's own record directory: once that directory was
+// replaced, the path may name a successor's, whose kept attempt this would replace.
 func (e *Executor) keepAttempt(session uuid.UUID, call string, a callAttempt) error {
+	if err := e.checkIdentity(); err != nil {
+		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
+	}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return err
@@ -130,8 +135,13 @@ func (e *Executor) keptAttempt(session uuid.UUID, call string) (callAttempt, boo
 	return a, true
 }
 
-// dropAttempt forgets the call's kept attempt once its result is durable.
+// dropAttempt forgets the call's kept attempt once its result is durable, only in this executor's
+// own record directory, as keepAttempt keeps it.
 func (e *Executor) dropAttempt(session uuid.UUID, call string) {
+	if err := e.checkIdentity(); err != nil {
+		e.cfg.Logf("executor: leave the kept attempt of %s: %v", call, err)
+		return
+	}
 	if err := toolwrap.RemoveFile(attemptPath(e.cfg.Dir, session, call)); err != nil {
 		e.cfg.Logf("executor: %v", err)
 	}
@@ -500,15 +510,18 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 	if closed := e.closed(); closed != nil {
 		// The executor closed while the Run was admitted. Nothing forked, and the Run leaves its
 		// record as a process that stopped here would: the next executor drops the starting record
-		// it finds with no toolwrap. A proof this Run already holds is kept first, while Close
-		// still waits for the Run and the directory and this incarnation are intact, so the next
-		// executor ends the call with it and closes a right this Run consumed.
-		if keep {
+		// it finds with no toolwrap. On an orderly Close, a proof this Run already holds is kept
+		// first, while Close still waits for the Run and the directory and this incarnation are
+		// intact, so the next executor ends the call with it and closes a right this Run consumed.
+		// An executor that lost its record directory changes nothing there: the path may now name
+		// a successor's directory, which the old directory's lock does not cover, and a kept or
+		// forgotten attempt would replace or delete the successor's.
+		if keep && e.checkIdentity() == nil {
 			if err := e.keepUnrecorded(r, attempt); err != nil {
 				return fmt.Errorf("%w: %s: %w", closed, r.Call, errors.Join(cause, err))
 			}
 		}
-		return fmt.Errorf("%w: %s: %w", closed, r.Call, cause)
+		return fmt.Errorf("%w: %s: %w", e.closed(), r.Call, cause)
 	}
 	var keepErr error
 	if keep {
