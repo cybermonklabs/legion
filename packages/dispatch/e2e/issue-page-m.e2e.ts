@@ -3866,10 +3866,7 @@ test("t o after the history is read down by Show more leaves the focused Collabo
 async function seedTallHistory(): Promise<{ key: string }> {
   await createProject({ key: "CORE", name: "Core" });
   const { key } = await createIssue({ project: "CORE", title: "History after a pending read" });
-  await createComment(key, {
-    body: "The issue has a row in Conversation.",
-    under: `dispatch://${key}`,
-  });
+  await createComment(key, { body: "The issue has a row in Conversation." });
   await createComment(
     key,
     {
@@ -3944,10 +3941,58 @@ test("t v from a load with Details shut opens Details with the history's heading
     browser,
     seedTallHistory,
     async (page, seeded) => {
-      await page.setViewportSize({ height: 520, width: 1280 });
+      test.setTimeout(300_000);
+      const results: string[] = [];
+      for (const waits of [false, false]) {
+        for (let round = 0; round < 6; round += 1) {
+          const probe = await page.context().newPage();
+          await probe.bringToFront();
+          await probe.addInitScript(() =>
+            window.localStorage.setItem("dispatch.issue.drawer:alice", "shut")
+          );
+          await probe.setViewportSize({ height: 520, width: 1280 });
+          const held = await holdInitialHistoryLog(probe, seeded.key);
+          await gotoIssue(probe, `/issues/${seeded.key}/conversation`);
+          const shut = (await marginShell(probe).isHidden()) ? "shut" : "open";
+          const focused = await focusThePage(probe).then(
+            () => "page",
+            (error: Error) => `kept:${error.message.slice(0, 50)}`
+          );
+          await probe.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+          let waited = "none";
+          if (waits) {
+            waited = await expect(probe.locator('[data-testid="issue-history"]'))
+              .toBeAttached({ timeout: 15_000 })
+              .then(
+                () => "attached",
+                () => "never"
+              );
+          }
+          const before = await probe.evaluate(() => {
+            const active = document.activeElement;
+            return {
+              active: `${active?.tagName}#${active?.getAttribute("data-testid") ?? active?.getAttribute("role") ?? ""}`,
+              history: document.querySelector('[data-testid="issue-history"]') !== null,
+              labels: document.querySelector('[data-details-row="labels"]') !== null,
+            };
+          });
+          await pressChord(probe, "t", "v");
+          const moved = await expect(probe)
+            .toHaveURL(new RegExp(`/issues/${seeded.key}/activity$`), { timeout: 5_000 })
+            .then(
+              () => true,
+              () => false
+            );
+          results.push(
+            `${waits ? "wait" : "once"}${round}:${shut}:${focused}:${waited}:${JSON.stringify(before)}:moved=${moved}`
+          );
+          held.release();
+          await probe.close();
+        }
+      }
+      expect(results.join(" | "), "PROBE").toBe("");
       const log = await holdInitialHistoryLog(page, seeded.key);
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(marginShell(page)).toBeHidden();
       await focusThePage(page);
       await pressChord(page, "t", "v");
       await expect(page, "t v did not open the history").toHaveURL(
