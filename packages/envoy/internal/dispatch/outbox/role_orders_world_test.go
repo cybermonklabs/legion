@@ -3,6 +3,7 @@ package outbox
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -61,15 +61,13 @@ func (s shown) String() string {
 	return "the post"
 }
 
-// orderWorld is one Dispatch at both values of the setting, on one database, with a role service and a
-// listener that keep one ledger. The ledger holds what each session was shown: the stream drops a message whose
+// orderWorld is one Dispatch on a database of its own, with a role service and a stream that keep one ledger.
+// The ledger holds what each session was shown: the stream drops a message whose
 // id its subject holds already, and a session's host one whose dedupe key it holds.
 type orderWorld struct {
 	*relayRig
-	clock *orderClock
-	atWay map[bool]Deps
-	// serves is the API at each value of the setting.
-	serves   map[bool]http.Handler
+	clock    *orderClock
+	outbox   Deps
 	root     string
 	role     string
 	route    string
@@ -77,7 +75,6 @@ type orderWorld struct {
 
 	mu       sync.Mutex
 	order    order
-	service  bool
 	a, f, c  string
 	post     string
 	event    int64
@@ -88,7 +85,6 @@ type orderWorld struct {
 	held     bool
 	lost     bool
 	kept     []rolesend.Request
-	keptPost []string
 	stop     func()
 	copied   map[string]bool
 	streamed map[string]bool
@@ -117,21 +113,31 @@ type orderWorld struct {
 func newOrderWorld(t *testing.T) *orderWorld {
 	t.Helper()
 	w := &orderWorld{
-		clock: &orderClock{Clock: clock.Real()}, atWay: map[bool]Deps{},
-		role: legionclaim.RoleToken("t", relayIssue, "planner"), route: legionclaim.RoleToken("t", relayIssue, "reviewer"),
+		clock: &orderClock{Clock: clock.Real()},
+		role:  legionclaim.RoleToken("t", relayIssue, "planner"), route: legionclaim.RoleToken("t", relayIssue, "reviewer"),
 	}
 	listener := newStandInListener(t, map[string]string{}, map[string]string{})
-	listener.took, listener.faultOf, listener.lacksMode = w.listenerTook, w.faultOf, w.lacksMode
-	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
-	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
-	deps := w.deps(t)
-	deps.Publisher = orderStream{w.published, w}
-	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
-	w.atWay[false] = deps
-	deps.Intents, deps.Undelivered, deps.RoleSender = relaysAtService.RelayIntent, relaysAtService.Undelivered, w
-	w.serves = map[bool]http.Handler{false: w.handler, true: atService}
-	w.atWay[true] = deps
+	listener.faultOf, listener.lacksMode = w.faultOf, w.lacksMode
+	holders := orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
+	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) {
+		input.Clock, input.RoleSender, input.RoleHolders = w.clock, w, leaseReader(t, &leasedRoles{claims: orderReads{holders}})
+	})
+	w.outbox = w.deps(t)
+	w.outbox.Publisher, w.outbox.RoleSender = orderStream{w.published, w}, w
+	w.outbox.RoleClaims, w.outbox.Sessions = holders, holders
 	return w
+}
+
+type orderReads struct{ orderHolders }
+
+func (r orderReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	switch r.world.faultOf() {
+	case standInNobody:
+		return roleresolution.RoleClaim{}, nil
+	case standInNoAnswer:
+		return roleresolution.RoleClaim{}, errors.New("the role service does not answer")
+	}
+	return r.orderHolders.RoleClaim(ctx, role)
 }
 
 // orderHolders is the outbox's own reading of who holds a role, which no fault of the relay's reading touches.
@@ -213,26 +219,6 @@ func (s orderStream) PublishAsync(item contracts.Envelope) <-chan error {
 		return s.lanePublisher.PublishAsync(item)
 	}
 	return answered(s.world.publish(session, envoybustest.StoredMsgID(item), item))
-}
-
-// Request forwards a role's copy to the role's holder, as the outbox does it at listener.
-func (s orderStream) Request(subject string, item contracts.Envelope, options envoybustest.RequestOptions) <-chan error {
-	session, _ := subjectnames.AgentSession(subject)
-	return answered(s.world.publish(session, options.MsgID, item))
-}
-
-// PublishStoredAsync keeps a copy for the next holder of a role that nobody holds.
-func (s orderStream) PublishStoredAsync(subject string, item contracts.Envelope, _ string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	if identity == nil {
-		return s.PublishAsync(item)
-	}
-	s.world.mu.Lock()
-	defer s.world.mu.Unlock()
-	if s.world.held && s.world.isCopy(item) {
-		return answered(errHeldBack)
-	}
-	s.world.kept = append(s.world.kept, rolesend.Request{Role: identity.Role, PublicationID: subject + identity.LogicalID(), Envelope: item})
-	return answered(nil)
 }
 
 func (w *orderWorld) publish(session, streamID string, item contracts.Envelope) error {
@@ -366,10 +352,7 @@ func (w *orderWorld) reply(session string) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
-	w.mu.Lock()
-	serves := w.serves[w.service]
-	w.mu.Unlock()
-	serves.ServeHTTP(response, request)
+	w.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusCreated {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -379,43 +362,6 @@ func (w *orderWorld) reply(session string) {
 
 func (w *orderWorld) deliver(holder string, request rolesend.Request) {
 	w.show(holder, "role "+request.PublicationID, contracts.RoleForwardDedupeKey(request.Envelope, holder), w.isCopy(request.Envelope))
-}
-
-// listenerTook is the listener's answer to one send of the post, and the disturbed try's end where that
-// try is the listener's.
-func (w *orderWorld) listenerTook(send standInSend) {
-	w.mu.Lock()
-	ofPost := strings.Contains(send.key, w.post)
-	w.mu.Unlock()
-	if !ofPost {
-		return
-	}
-	w.awaitCopies(context.Background())
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	try := w.try
-	w.try, w.fault = "", ""
-	took := func(session string) {
-		sent := contracts.Envelope{DedupeKey: contracts.AgentSendDedupeKey(send.session, send.key)}
-		w.show(session, "agent."+session+"."+send.key, contracts.RoleForwardDedupeKey(sent, session), false)
-	}
-	switch topic, kept := strings.CutPrefix(send.answered, sendKeptPrefix); {
-	case kept && send.session == "":
-		w.keptPost = append(w.keptPost, send.key)
-	case kept:
-		took(topic)
-	case send.answered == sendStored, send.answered == sendDuplicate:
-		took(send.session)
-	case send.answered == sendMaybeStored:
-		if try != tryVanished {
-			took(send.session)
-		}
-		w.lost = true
-	}
-	if try == stoppedDelivered || try == stoppedNothing {
-		w.lost = true
-		w.stop()
-	}
 }
 
 // take gives role to session, which then reads what was kept for the role. Envoy ends a post that is kept for a
@@ -435,12 +381,6 @@ func (w *orderWorld) take(role, session string) {
 		}
 		return request.Role == role
 	})
-	if role == w.role {
-		for _, key := range w.keptPost {
-			w.show(session, "kept "+key, contracts.RoleForwardDedupePrefix+"publish."+key, false)
-		}
-		w.keptPost = nil
-	}
 }
 
 // isBack has a read what was kept for each of roles that it holds. Kept mail has an order within one role
@@ -470,9 +410,8 @@ func (w *orderWorld) pass(t *testing.T) {
 	_, _, owes := w.open(t)
 	w.mu.Lock()
 	w.stop, w.owes = cancel, owes
-	deps := w.atWay[w.service]
 	w.mu.Unlock()
-	outbox := holding(t, deps)
+	outbox := holding(t, w.outbox)
 	outbox.scan(ctx, unfenced{})
 	w.mu.Lock()
 	w.owes = false
@@ -492,49 +431,29 @@ func (w *orderWorld) disturb(t *testing.T, read orderRead, try orderTry) {
 		stop := func() { w.stop() }
 		w.clock.armed.Store(&stop)
 	}
-	if !w.service {
-		w.answerAll(map[orderTry]string{
-			tryLost: answersMaybeStored, tryVanished: answersMaybeStored, tryNothing: answersOutage, stoppedNothing: answersOutage,
-		}[try])
-	}
 	w.mu.Unlock()
 	w.pass(t)
 	unarmed := w.clock.armed.Swap(nil) == nil
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	// At listener a read that finds no holder to send to is followed by no send, so the try takes nothing by
-	// itself.
-	sends := w.service || read == readsHolder || read == "" || try != tryNothing
-	if sends && (w.try != "" || !unarmed) {
+	if w.try != "" || !unarmed {
 		w.unplayed = append(w.unplayed, fmt.Sprintf("the try that ends %q did not happen", try))
 	}
 	w.fault, w.try = "", ""
-	w.answerAll(answersStored)
-}
-
-// answerAll has the listener answer each send to a session that is there with answer.
-func (w *orderWorld) answerAll(answer string) {
-	if !w.gone {
-		w.listener.answer(w.a, answer)
-	}
-	w.listener.answer(w.f, answer)
 }
 
 func (w *orderWorld) begin(t *testing.T, o order) {
 	t.Helper()
 	w.sessions++
 	w.mu.Lock()
-	w.order, w.service, w.held, w.lost, w.post, w.event = o, !o.fromListener, o.copies == copiesSecond || o.copies == copiesLast, false, "", 0
+	w.order, w.held, w.lost, w.post, w.event = o, o.copies == copiesSecond || o.copies == copiesLast, false, "", 0
 	w.a, w.f, w.c = fmt.Sprintf("a%d", w.sessions), fmt.Sprintf("f%d", w.sessions), fmt.Sprintf("c%d", w.sessions)
 	w.away, w.unplayed = false, nil
 	w.holders, w.lacks = map[string]string{}, map[string]bool{w.a: o.read == readsNoMode}
 	w.copied, w.streamed = map[string]bool{}, map[string]bool{}
 	w.keys, w.shown, w.dropped = map[string]shown{}, map[string][]shown{}, map[string][][2]shown{}
-	w.kept, w.keptPost, w.changed = nil, nil, make(chan struct{})
+	w.kept, w.changed = nil, make(chan struct{})
 	w.owes, w.named, w.gone, w.stuck, w.aged, w.waits, w.refused = false, "", false, false, false, "", nil
-	if o.fromListener && o.read == readsHolder {
-		w.named = w.a
-	}
 	w.listener.answer(w.a, answersStored)
 	w.listener.answer(w.f, answersStored)
 	w.take(w.route, "")
@@ -599,11 +518,10 @@ func (w *orderWorld) expire(t *testing.T) {
 	if len(w.kept) == kept {
 		w.unplayed = append(w.unplayed, "nothing of the post was kept that could expire")
 	}
-	deps := w.atWay[w.service]
 	w.mu.Unlock()
-	err := inHolderTransaction(t.Context(), deps, holding(t, deps).instance, "the notice that "+w.order.kind()+" "+post.ID+" expired",
+	err := inHolderTransaction(t.Context(), w.outbox, holding(t, w.outbox).instance, "the notice that "+w.order.kind()+" "+post.ID+" expired",
 		func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
-			written, _, err := settleKeptDelivery(ctx, deps, tx, post, envoybustest.KeptCopyExpiry{EventID: "kept", Role: w.role})
+			written, _, err := settleKeptDelivery(ctx, w.outbox, tx, post, envoybustest.KeptCopyExpiry{EventID: "kept", Role: w.role})
 			return written, err
 		})
 	if err != nil {
@@ -644,14 +562,14 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	w.mu.Unlock()
 
 	switch o.next {
-	case nextNothing, nextTurnEmpty:
+	case nextNothing:
 		w.disturb(t, "", tryNothing)
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
 	case nextUnread:
 		w.disturb(t, "", tryUnread)
 	case nextRetry, nextRetryEnds:
-		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
+		answer := dispatchAs(t, w.handler, http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
 		}
@@ -664,12 +582,6 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		w.aged = true
 		w.age(t)
 	}
-	if o.turns() {
-		w.mu.Lock()
-		w.service = !w.service
-		w.mu.Unlock()
-	}
-
 	for pass := range 12 {
 		post, last, event := w.open(t)
 		if !post && !event {

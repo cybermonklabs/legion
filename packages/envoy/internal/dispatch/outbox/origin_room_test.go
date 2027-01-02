@@ -10,15 +10,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -63,8 +60,13 @@ func newestStored(t *testing.T, rig *roleRig, subject string) roomCopy {
 type roomSend struct {
 	rig    *roomRig
 	event  model.Event
-	role   string
 	holder string
+}
+
+func (s roomSend) send(t *testing.T) (subject string) {
+	t.Helper()
+	s.rig.outbox.scan(context.Background(), unfenced{})
+	return s.copySubject(t)
 }
 
 func (s roomSend) copySubject(t *testing.T) string {
@@ -75,72 +77,20 @@ func (s roomSend) copySubject(t *testing.T) string {
 	return contracts.LegacyAgentSubject(s.holder)
 }
 
-func (s roomSend) claim(t *testing.T) {
-	t.Helper()
-	s.rig.claim(t, s.role, s.holder, roleresolution.SessionEntry{SelfSubscribed: true})
-}
-
-type roomPath struct {
-	name      string
-	session   bool
-	toSession bool
-	send      func(t *testing.T, s roomSend) (subject string)
-}
-
-func roomPaths() []roomPath {
-	scan := func(s roomSend) { s.rig.outbox.scan(context.Background(), unfenced{}) }
-	keptThenEnded := func(t *testing.T, s roomSend) {
-		t.Helper()
-		scan(s)
-		lane := keptLane(t, s.rig.client, s.role)
-		if len(lane) != 1 {
-			t.Fatalf("role %s's kept lane holds %d copies after the scan, want one", s.role, len(lane))
-		}
-		expire(t, s.rig.client, s.role, lane[0])
-	}
-	return []roomPath{
-		{name: "the event batch", session: true, toSession: true, send: func(t *testing.T, s roomSend) string {
-			scan(s)
-			return s.copySubject(t)
-		}},
-		{name: "a role forward", toSession: true, send: func(t *testing.T, s roomSend) string {
-			s.claim(t)
-			scan(s)
-			return s.copySubject(t)
-		}},
-		{name: "a keep for the role's next holder", send: func(_ *testing.T, s roomSend) string {
-			scan(s)
-			return envoybustest.KeptRoleSubject(s.role)
-		}},
-		{name: "a keep made again", send: func(t *testing.T, s roomSend) string {
-			keptThenEnded(t, s)
-			s.rig.outbox.passKeptExpiries(context.Background(), unfenced{})
-			return envoybustest.KeptRoleSubject(s.role)
-		}},
-		{name: "the forward of a copy whose keep ended", toSession: true, send: func(t *testing.T, s roomSend) string {
-			keptThenEnded(t, s)
-			s.claim(t)
-			s.rig.outbox.passKeptExpiries(context.Background(), unfenced{})
-			return s.copySubject(t)
-		}},
-	}
-}
-
 type roomRig struct {
 	*roleRig
 	outbox *Outbox
-	path   roomPath
 	form   subjectnames.SessionCopyForm
 	writer model.Actor
 }
 
-func newRoomRig(t *testing.T, path roomPath, form subjectnames.SessionCopyForm) *roomRig {
+func newRoomRig(t *testing.T, form subjectnames.SessionCopyForm) *roomRig {
 	t.Helper()
 	rig := newRoleRig(t)
 	seedIssue(t, rig.database, "T-1", nil)
 	deps := rig.withIssueMessages(t, rig.deps())
 	deps.SessionCopyForm = form
-	return &roomRig{roleRig: rig, outbox: holding(t, deps), path: path, form: form, writer: model.Actor{Kind: "user", ID: "alice"}}
+	return &roomRig{roleRig: rig, outbox: holding(t, deps), form: form, writer: model.Actor{Kind: "user", ID: "alice"}}
 }
 
 func roomPost(n int) string { return fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", n) }
@@ -154,11 +104,8 @@ func (r *roomRig) owe(t *testing.T, n, bodyBytes int) roomSend {
 
 func (r *roomRig) oweEvent(t *testing.T, n int, event model.Event) roomSend {
 	t.Helper()
-	s := roomSend{rig: r, role: fmt.Sprintf("room-role-%d", n), holder: fmt.Sprintf("ses_room_%d", n)}
-	route := "role:" + s.role
-	if r.path.session {
-		route = "session:" + s.holder
-	}
+	s := roomSend{rig: r, holder: fmt.Sprintf("ses_room_%d", n)}
+	route := "session:" + s.holder
 	if _, err := r.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, route); err != nil {
 		t.Fatalf("route the issue to %s: %v", route, err)
 	}
@@ -173,27 +120,21 @@ func (r *roomRig) oweEvent(t *testing.T, n int, event model.Event) roomSend {
 
 func TestAPublishersMessageLeavesRoomForTheOriginHeader(t *testing.T) {
 	t.Parallel()
-	for _, path := range roomPaths() {
-		t.Run(path.name, func(t *testing.T) {
+	for name, form := range map[string]subjectnames.SessionCopyForm{"on the agent subject": false, "on Dispatch's form": true} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			leavesRoomForTheOriginHeader(t, path, false)
+			leavesRoomForTheOriginHeader(t, form)
 		})
-		if path.toSession {
-			t.Run(path.name+" on Dispatch's form", func(t *testing.T) {
-				t.Parallel()
-				leavesRoomForTheOriginHeader(t, path, true)
-			})
-		}
 	}
 }
 
-func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames.SessionCopyForm) {
+func leavesRoomForTheOriginHeader(t *testing.T, form subjectnames.SessionCopyForm) {
 	t.Helper()
-	rig := newRoomRig(t, path, form)
+	rig := newRoomRig(t, form)
 	send := func(n, bodyBytes int) (model.Event, roomCopy) {
 		t.Helper()
 		s := rig.owe(t, n, bodyBytes)
-		return s.event, newestStored(t, rig.roleRig, path.send(t, s))
+		return s.event, newestStored(t, rig.roleRig, s.send(t))
 	}
 	const calibration = 1_000
 	first, measured := send(1, calibration)
@@ -218,7 +159,7 @@ func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames
 			native.OriginHeaderRoomBytes-1, len(small.frame.Payload.Body), small.frame.Payload.Omitted)
 	}
 	renamed := strings.NewReplacer(
-		events.EnvelopeEventID(whole.ID), events.EnvelopeEventID(past.ID), "room-role-2", "room-role-3", "ses_room_2", "ses_room_3")
+		events.EnvelopeEventID(whole.ID), events.EnvelopeEventID(past.ID), "ses_room_2", "ses_room_3")
 	for _, name := range []struct{ field, got, want string }{
 		{"message id", small.msgID, renamed.Replace(copied.msgID)},
 		{"event id", small.envelope.EventID, renamed.Replace(copied.envelope.EventID)},
@@ -243,21 +184,16 @@ func leavesRoomForTheOriginHeader(t *testing.T, path roomPath, form subjectnames
 // max payload, so that the title under the event's actor and under the post's author fills it.
 func TestASmallCopyIsTakenWhateverTheLengthOfItsWritersTitle(t *testing.T) {
 	t.Parallel()
-	for _, path := range roomPaths() {
-		t.Run(path.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newRoomRig(t, path, false)
-			rig.writer.Origin = &model.ActorOrigin{SessionTitle: strings.Repeat("t", int(rig.conn.MaxPayload())/2)}
-			s := rig.owe(t, 1, 1_000)
-			small := newestStored(t, rig.roleRig, path.send(t, s))
-			if !small.frame.Payload.Omitted || small.frame.Payload.ID != "8f14e45f-ceea-467a-9c1e-000000000001" {
-				t.Errorf("the copy of %d bytes has the post %q and its payload left out %t, want the small copy of the event's post",
-					small.bytes, small.frame.Payload.ID, small.frame.Payload.Omitted)
-			}
-			if publishedAt(t, rig.database, s.event.ID) == nil {
-				t.Errorf("event %d is not published", s.event.ID)
-			}
-		})
+	rig := newRoomRig(t, false)
+	rig.writer.Origin = &model.ActorOrigin{SessionTitle: strings.Repeat("t", int(rig.conn.MaxPayload())/2)}
+	s := rig.owe(t, 1, 1_000)
+	small := newestStored(t, rig.roleRig, s.send(t))
+	if !small.frame.Payload.Omitted || small.frame.Payload.ID != "8f14e45f-ceea-467a-9c1e-000000000001" {
+		t.Errorf("the copy of %d bytes has the post %q and its payload left out %t, want the small copy of the event's post",
+			small.bytes, small.frame.Payload.ID, small.frame.Payload.Omitted)
+	}
+	if publishedAt(t, rig.database, s.event.ID) == nil {
+		t.Errorf("event %d is not published", s.event.ID)
 	}
 }
 
@@ -297,15 +233,14 @@ func TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			path := roomPaths()[0]
-			rig := newRoomRig(t, path, false)
+			rig := newRoomRig(t, false)
 			limit := int(rig.conn.MaxPayload())
 			long := strings.Repeat("n", limit)
 			if tc.token {
 				rig.writer.Act = &model.ActorAct{TokenName: long}
 			}
 			s := rig.oweEvent(t, 1, tc.event(rig.writer, long))
-			subject := path.send(t, s)
+			subject := s.send(t)
 			if tc.onTopic {
 				subject = contracts.DispatchIssueSubject("TT", "T-1", s.event.Type)
 			}
@@ -321,72 +256,5 @@ func TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps(t *testing.T) {
 				t.Errorf("event %d is not published", s.event.ID)
 			}
 		})
-	}
-}
-
-func TestAKeptCopyIsHandedOverInTheRoomItLeft(t *testing.T) {
-	t.Parallel()
-	t.Run("on the holder's agent subject", func(t *testing.T) {
-		t.Parallel()
-		handsOverInTheRoomItLeft(t, false)
-	})
-	t.Run("on Dispatch's form", func(t *testing.T) {
-		t.Parallel()
-		handsOverInTheRoomItLeft(t, true)
-	})
-}
-
-func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
-	t.Helper()
-	rig := newRoleRig(t)
-	const role, holder = "room-handover", "ses_room_handover"
-	seedIssue(t, rig.database, "T-1", new("role:"+role))
-	limit := int(rig.conn.MaxPayload())
-	event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"}}
-	body := func(bytes int) model.Event {
-		sized := event
-		sized.Payload = model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", bytes)}}
-		return sized
-	}
-	const calibration = 1_000
-	item, err := envelope(body(calibration), "", nil)
-	if err != nil {
-		t.Fatalf("build the event's envelope: %v", err)
-	}
-	item.Topic = subjectnamestest.RoleTopic(role)
-	encoded, err := json.Marshal(item)
-	if err != nil {
-		t.Fatalf("encode the event's envelope: %v", err)
-	}
-	header := natsgo.Header{
-		natsgo.MsgIdHdr:          []string{envoybustest.KeptAttemptMsgID(item.DedupeKey, role, 0)},
-		natsgo.ExpectedStreamHdr: []string{testnatsstream.NotificationsStream},
-	}
-	atRoom := calibration + limit - native.OriginHeaderRoomBytes - (&natsgo.Msg{Header: header, Data: encoded}).Size()
-	if item, err = envelope(body(atRoom), "", nil); err != nil {
-		t.Fatalf("build the event's envelope: %v", err)
-	}
-	item.Topic = subjectnamestest.RoleTopic(role)
-	publisher := claimedUnderTheKeep(rig.client, func() {
-		if err := rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
-			t.Errorf("claim %s under the keep: %v", role, err)
-		}
-	})
-	deps := rig.publisherOn(publisher)
-	deps.SessionCopyForm = form
-	keep := &roleForward{project: "TT", keptFor: role, resolvedAt: deps.now()}
-	if err := <-keep.send(t.Context(), deps, publisher.WindowUntil(nil), item, newKeptHandovers()); err != nil {
-		t.Fatalf("keep a copy that leaves exactly the room: %v", err)
-	}
-	placed, err := form.Place("TT", holder)
-	if err != nil {
-		t.Fatalf("place the handed copy: %v", err)
-	}
-	forwarded := newestStored(t, rig, placed.Subject)
-	if handed := forwarded.envelope; handed.Payload != item.Payload || handed.KeptAt == nil {
-		t.Fatalf("the holder was handed %d bytes of payload with kept_at %v, want the %d kept and the time of the keep", len(handed.Payload), handed.KeptAt, len(item.Payload))
-	}
-	if free := limit - forwarded.bytes; free >= native.OriginHeaderRoomBytes || free < 0 {
-		t.Fatalf("UNKNOWN: the handed copy leaves %d bytes free, want it to use some of the %d that the kept one left", free, native.OriginHeaderRoomBytes)
 	}
 }

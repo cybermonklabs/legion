@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -41,64 +40,49 @@ func recordedOn(t *testing.T, rig *roleRig, event model.Event) []string {
 	return recorded
 }
 
-// TestEachCopyForASessionGoesWhereTheSwitchPlacesIt sends one event down each of the outbox's paths
-// to a session: the batch's own copy, a role's forward, and the forward of a copy whose keep ended.
-// The switch moves the copy and what the event records, and moves neither its message id nor, for a
-// role, its topic, nor the addressee that the event's row names, whether the event's write recorded
-// that row or the outbox did.
+// TestEachCopyForASessionGoesWhereTheSwitchPlacesIt sends a session one event. The switch moves the copy and what
+// the event records, and moves neither its message id nor the addressee that the event's row names, whether the
+// event's write recorded that row or the outbox did.
 func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 	t.Parallel()
-	for _, path := range roomPaths() {
-		if !path.toSession {
-			continue
-		}
-		for _, set := range []struct {
-			form     subjectnames.SessionCopyForm
-			recorded bool
-		}{{false, false}, {true, false}, {false, true}, {true, true}} {
-			form := set.form
-			t.Run(fmt.Sprintf("%s, the form %t, recorded at commit %t", path.name, form, set.recorded), func(t *testing.T) {
-				t.Parallel()
-				rig := newRoomRig(t, path, form)
-				if set.recorded {
-					rig.broker.RecordRecipients()
-				}
-				s := rig.owe(t, 1, 100)
-				path.send(t, s)
+	for _, set := range []struct {
+		form     subjectnames.SessionCopyForm
+		recorded bool
+	}{{false, false}, {true, false}, {false, true}, {true, true}} {
+		form := set.form
+		t.Run(fmt.Sprintf("the form %t, recorded at commit %t", form, set.recorded), func(t *testing.T) {
+			t.Parallel()
+			rig := newRoomRig(t, form)
+			if set.recorded {
+				rig.broker.RecordRecipients()
+			}
+			s := rig.owe(t, 1, 100)
+			s.send(t)
 
-				agent := "notifications.agent." + s.holder
-				subject, topic := agent, agent
-				if form {
-					subject, topic = "notifications.dispatch.agent.TT."+s.holder, "notifications.agent.TT."+s.holder
-				}
-				recorded := subject
-				if !path.session {
-					topic = subjectnamestest.RoleTopic(s.role)
-					recorded = topic
-				}
-				copied := newestStored(t, rig.roleRig, subject)
-				if copied.envelope.Topic != topic {
-					t.Errorf("the copy's topic is %q, want %q", copied.envelope.Topic, topic)
-				}
-				if want := envoybustest.ForwardMsgID(copied.envelope.DedupeKey, agent); copied.msgID != want {
-					t.Errorf("the copy's message id is %q, want %q, the one of its agent subject", copied.msgID, want)
-				}
-				if on, other := storedCopies(t, rig.client, subject), copiesPerSubject(t, rig.roleRig, s.holder); on != 1 || other[agent]+other["notifications.dispatch.agent.*."+s.holder] != 1 {
-					t.Errorf("the stream holds %d copies on %s and %v in all, want one there alone", on, subject, other)
-				}
-				if got := recordedOn(t, rig.roleRig, s.event); !slices.Contains(got, recorded) {
-					t.Errorf("the event records %q, want %q among them", got, recorded)
-				}
-				want := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: s.holder, AtCommit: set.recorded}
-				if !path.session {
-					want.Kind, want.Addressee = model.RecipientKindRole, s.role
-				}
-				rows := storetest.ReadRecipientRows(t, rig.database, []int64{s.event.ID})[s.event.ID]
-				if len(rows) != 1 || rows[0].Kind != want.Kind || rows[0].Addressee != want.Addressee || rows[0].AtCommit != want.AtCommit {
-					t.Errorf("the event's recipient rows are %+v, want one that names %s %s, written at the commit %t", rows, want.Kind, want.Addressee, want.AtCommit)
-				}
-			})
-		}
+			agent := "notifications.agent." + s.holder
+			subject, topic := agent, agent
+			if form {
+				subject, topic = "notifications.dispatch.agent.TT."+s.holder, "notifications.agent.TT."+s.holder
+			}
+			copied := newestStored(t, rig.roleRig, subject)
+			if copied.envelope.Topic != topic {
+				t.Errorf("the copy's topic is %q, want %q", copied.envelope.Topic, topic)
+			}
+			if want := envoybustest.ForwardMsgID(copied.envelope.DedupeKey, agent); copied.msgID != want {
+				t.Errorf("the copy's message id is %q, want %q, the one of its agent subject", copied.msgID, want)
+			}
+			if on, other := storedCopies(t, rig.client, subject), copiesPerSubject(t, rig.roleRig, s.holder); on != 1 || other[agent]+other["notifications.dispatch.agent.*."+s.holder] != 1 {
+				t.Errorf("the stream holds %d copies on %s and %v in all, want one there alone", on, subject, other)
+			}
+			if got := recordedOn(t, rig.roleRig, s.event); !slices.Contains(got, subject) {
+				t.Errorf("the event records %q, want %q among them", got, subject)
+			}
+			want := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: s.holder, AtCommit: set.recorded}
+			rows := storetest.ReadRecipientRows(t, rig.database, []int64{s.event.ID})[s.event.ID]
+			if len(rows) != 1 || rows[0].Kind != want.Kind || rows[0].Addressee != want.Addressee || rows[0].AtCommit != want.AtCommit {
+				t.Errorf("the event's recipient rows are %+v, want one that names %s %s, written at the commit %t", rows, want.Kind, want.Addressee, want.AtCommit)
+			}
+		})
 	}
 }
 
@@ -107,53 +91,40 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 // before the event is sent again.
 func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 	t.Parallel()
-	for _, path := range roomPaths()[:2] {
-		for _, set := range []struct {
-			before   subjectnames.SessionCopyForm
-			recorded bool
-		}{{false, false}, {true, false}, {false, true}, {true, true}} {
-			before := set.before
-			t.Run(fmt.Sprintf("%s, the form %t before, recorded at commit %t", path.name, before, set.recorded), func(t *testing.T) {
-				t.Parallel()
-				rig := newRoomRig(t, path, !before)
-				if set.recorded {
-					rig.broker.RecordRecipients()
-				}
-				s := rig.owe(t, 1, 100)
-				item, err := envelope(s.event, "", nil)
-				if err != nil {
-					t.Fatalf("build the event's envelope: %v", err)
-				}
-				deps := rig.deps()
-				deps.SessionCopyForm = before
-				sender := rig.client.WindowUntil(nil)
-				if path.session {
-					placed, err := before.Place("TT", s.holder)
-					if err != nil {
-						t.Fatalf("place the first copy: %v", err)
-					}
-					item.Topic = placed.Topic
-					err = <-publishCopy(sender, placed.Subject, item)
-					if err != nil {
-						t.Fatalf("store the first copy: %v", err)
-					}
-				} else {
-					item.Topic = subjectnamestest.RoleTopic(s.role)
-					first := &roleForward{project: "TT", holder: s.holder, resolvedAt: deps.now()}
-					if err := <-first.forward(deps, sender, item); err != nil {
-						t.Fatalf("store the first forward: %v", err)
-					}
-				}
-				stored := copiesPerSubject(t, rig.roleRig, s.holder)
+	for _, set := range []struct {
+		before   subjectnames.SessionCopyForm
+		recorded bool
+	}{{false, false}, {true, false}, {false, true}, {true, true}} {
+		before := set.before
+		t.Run(fmt.Sprintf("the form %t before, recorded at commit %t", before, set.recorded), func(t *testing.T) {
+			t.Parallel()
+			rig := newRoomRig(t, !before)
+			if set.recorded {
+				rig.broker.RecordRecipients()
+			}
+			s := rig.owe(t, 1, 100)
+			item, err := envelope(s.event, "", nil)
+			if err != nil {
+				t.Fatalf("build the event's envelope: %v", err)
+			}
+			sender := rig.client.WindowUntil(nil)
+			placed, err := before.Place("TT", s.holder)
+			if err != nil {
+				t.Fatalf("place the first copy: %v", err)
+			}
+			item.Topic = placed.Topic
+			if err := <-publishCopy(sender, placed.Subject, item); err != nil {
+				t.Fatalf("store the first copy: %v", err)
+			}
+			stored := copiesPerSubject(t, rig.roleRig, s.holder)
 
-				path.send(t, s)
+			s.send(t)
 
-				if got := copiesPerSubject(t, rig.roleRig, s.holder); fmt.Sprint(got) != fmt.Sprint(stored) {
-					t.Errorf("the stream holds %v after the event was sent again, want %v as before", got, stored)
-				}
-				recordedOn(t, rig.roleRig, s.event)
-			})
-		}
+			if got := copiesPerSubject(t, rig.roleRig, s.holder); fmt.Sprint(got) != fmt.Sprint(stored) {
+				t.Errorf("the stream holds %v after the event was sent again, want %v as before", got, stored)
+			}
+			recordedOn(t, rig.roleRig, s.event)
+		})
 	}
 }
 

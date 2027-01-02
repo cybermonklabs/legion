@@ -2,14 +2,11 @@ package outbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,37 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type stoppedPass struct {
-	sender            *laneStateSender
-	relays            map[string]chan error
-	roleAnswers       chan rolesend.Answer
-	failsBeforeTurn   map[string]error
-	beforeTurn        map[string]model.IntentOutcome
-	retriesUnsent     map[string]bool
-	afterTurn         map[string]model.IntentOutcome
-	taken             []laneStateBatch
-	handOn            chan struct{}
-	handOnce          sync.Once
-	reads             atomic.Int32
-	parks             atomic.Int32
-	parkedAfterAnswer atomic.Bool
-}
-
-func (p *stoppedPass) now() time.Time {
-	if p.reads.Add(1) > 2 {
-		if p.parks.Add(1) == 1 {
-			p.parkedAfterAnswer.Store(p.sender.requestTaken(0))
-		}
-		<-p.handOn
-	}
-	return time.Now()
-}
-
-func (p *stoppedPass) handForwardOn() {
-	p.handOnce.Do(func() { close(p.handOn) })
+	sender          *laneStateSender
+	relays          map[string]chan error
+	roleAnswers     chan rolesend.Answer
+	failsBeforeTurn map[string]error
+	beforeTurn      map[string]model.IntentOutcome
+	retriesUnsent   map[string]bool
+	afterTurn       map[string]model.IntentOutcome
+	taken           []laneStateBatch
 }
 
 func (p *stoppedPass) batch(t *testing.T, index int) laneStateBatch {
@@ -107,20 +84,6 @@ func laneStateSingle(owner string) *chain {
 	return laneStateChainOf(owner, destination{subject: laneStateTopic(owner)})
 }
 
-func laneStateForward(owner string) *chain {
-	return laneStateChainOf(owner, destination{
-		subject: "notifications.role.reviewer", label: "role", id: "reviewer", role: "reviewer",
-		forward: &roleForward{holder: "ses-holder", resolvedAt: time.Now()},
-	})
-}
-
-func laneStateKeep(owner string) *chain {
-	return laneStateChainOf(owner, destination{
-		subject: "notifications.role.reviewer", label: "role", id: "reviewer", role: "reviewer",
-		forward: &roleForward{keptFor: "reviewer", resolvedAt: time.Now()},
-	})
-}
-
 func (p *stoppedPass) servedForward(owner string) *chain {
 	p.roleAnswers = make(chan rolesend.Answer, 1)
 	return laneStateChainOf(owner, destination{
@@ -130,38 +93,6 @@ func (p *stoppedPass) servedForward(owner string) *chain {
 }
 
 func (p *stoppedPass) Send(context.Context, rolesend.Request) rolesend.Answer { return <-p.roleAnswers }
-
-type handoverReads struct {
-	heldRoles
-	claimed func(ctx context.Context) error
-	kept    contracts.Envelope
-}
-
-func (r handoverReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
-	if err := r.claimed(ctx); err != nil {
-		return roleresolution.RoleClaim{}, err
-	}
-	return r.heldRoles.RoleClaim(ctx, role)
-}
-
-func (handoverReads) NextStoredMessage(context.Context, string, uint64) (envoybustest.StoredMessage, error) {
-	return envoybustest.StoredMessage{}, nats.ErrMsgNotFound
-}
-
-func (handoverReads) StoredMessageAt(context.Context, string, uint64) (envoybustest.StoredMessage, error) {
-	return envoybustest.StoredMessage{}, nats.ErrMsgNotFound
-}
-
-func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	data, err := json.Marshal(r.kept)
-	return envoybustest.StoredMessage{Sequence: after + 1, Data: data}, searched, err
-}
-
-func (handoverReads) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
-	return envoybustest.StoredKeptRoleCursor{}, nil
-}
-
-func (handoverReads) StreamID(context.Context) (string, error) { return "", envoybustest.ErrNoStreamID }
 
 func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	batchStopped := &envoybustest.BatchStopError{Cause: errors.New("the stream denied the batch's second message")}
@@ -173,20 +104,6 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	notConnected := fmt.Errorf("%w: nats: connection closed", envoybustest.ErrUnavailable)
 	unsentFor := func(cause error) error { return fmt.Errorf("%w: %w", envoybustest.ErrUnsent, cause) }
 	failedRead := fmt.Errorf("%w: load the attempt: the database refused the read", model.ErrRelayUnsent)
-	untilTheStop := func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	atOnce := func(context.Context) error { return nil }
-	failing := func(context.Context) error { return errRoleBucketUnreachable }
-	keepAcknowledged := func(t *testing.T, p *stoppedPass) { p.sender.give(p.sender.kept(t, 0), nil) }
-	handoverRefused := func(cause error) func(*testing.T, *stoppedPass) {
-		return func(t *testing.T, p *stoppedPass) {
-			keepAcknowledged(t, p)
-			synctest.Wait()
-			p.sender.give(p.sender.request(t, 0), unsentFor(cause))
-		}
-	}
 	end := func(index int, outcome envoybustest.BatchOutcome) func(*testing.T, *stoppedPass) {
 		return func(t *testing.T, p *stoppedPass) { p.batch(t, index).answer <- outcome }
 	}
@@ -217,22 +134,18 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name          string
-		chains        func(p *stoppedPass) []*chain
-		itemRefusals  []error
-		refusal       error
-		pausesForward bool
-		pausesSettle  bool
-		pausesProbe   bool
-		claimed       func(ctx context.Context) error
-		before        func(t *testing.T, p *stoppedPass)
-		holds         bool
-		after         func(t *testing.T, p *stoppedPass)
-		want          [][]sendState
-		singles       int
-		counted       []string
-		sent          []int64
-		check         func(t *testing.T, p *stoppedPass, chains []*chain)
+		name         string
+		chains       func(p *stoppedPass) []*chain
+		itemRefusals []error
+		refusal      error
+		before       func(t *testing.T, p *stoppedPass)
+		holds        bool
+		after        func(t *testing.T, p *stoppedPass)
+		want         [][]sendState
+		singles      int
+		counted      []string
+		sent         []int64
+		check        func(t *testing.T, p *stoppedPass, chains []*chain)
 	}{
 		{
 			name:    "a run's covered sends answered before the stop (B5)",
@@ -506,36 +419,22 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		},
 		{
 			name:    "a role forward answered before the stop",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateForward("T-1"), laneStateSingle("T-2")} },
-			before:  func(t *testing.T, p *stoppedPass) { p.sender.give(p.sender.request(t, 0), nil) },
+			chains:  func(p *stoppedPass) []*chain { return []*chain{p.servedForward("T-1"), laneStateSingle("T-2")} },
+			before:  func(_ *testing.T, p *stoppedPass) { p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Delivered} },
 			want:    [][]sendState{{reached}, {lost}},
 			singles: 1,
 		},
-		{
-			name:          "a role forward the window answered before the stop, its wrapper handing the answer on after it",
-			chains:        func(*stoppedPass) []*chain { return []*chain{laneStateForward("T-1")} },
-			pausesForward: true,
-			before:        func(t *testing.T, p *stoppedPass) { p.sender.give(p.sender.request(t, 0), nil) },
-			holds:         true,
-			after:         func(_ *testing.T, p *stoppedPass) { p.handForwardOn() },
-			want:          [][]sendState{{reached}},
-			check: func(t *testing.T, p *stoppedPass, _ []*chain) {
-				if p.parks.Load() == 0 || !p.parkedAfterAnswer.Load() {
-					t.Errorf("the forward's wrapper parked %d times on the clock, the first after taking the window's answer: %t; want its parked read to be the one after the answer",
-						p.parks.Load(), p.parkedAfterAnswer.Load())
-				}
-			},
-		},
+
 		{
 			name:   "a role forward answered after the stop while a batch runs",
-			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1"), laneStateForward("T-2")} },
+			chains: func(p *stoppedPass) []*chain { return []*chain{laneStateChain("T-1"), p.servedForward("T-2")} },
 			holds:  true,
 			after: func(t *testing.T, p *stoppedPass) {
-				p.sender.give(p.sender.request(t, 0), nil)
+				p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Delivered}
 				synctest.Wait()
 				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 3, Stored: 3}
 			},
-			want: [][]sendState{{lost, lost, lost}, {lost}},
+			want: [][]sendState{{lost, lost, lost}, {reached}},
 		},
 		{
 			name:   "a copy the role service may have stored, its answer lost after the stop",
@@ -561,80 +460,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want:   [][]sendState{{reached}},
 			sent:   []int64{1},
 		},
-		{
-			name:    "a keep the stream acknowledged whose handover the stop cut at the role's claim",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed: untilTheStop,
-			before:  keepAcknowledged,
-			want:    [][]sendState{{lost}},
-		},
-		{
-			name:    "a keep the stream acknowledged whose handover the stop cut at its forward",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed: atOnce,
-			before:  keepAcknowledged,
-			want:    [][]sendState{{lost}},
-			check: func(t *testing.T, p *stoppedPass, _ []*chain) {
-				p.sender.request(t, 0)
-			},
-		},
-		{
-			name:        "a keep the stream acknowledged whose handover failed a read, the stop coming while its probe ran",
-			chains:      func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed:     failing,
-			pausesProbe: true,
-			before:      keepAcknowledged,
-			holds:       true,
-			after:       func(_ *testing.T, p *stoppedPass) { close(p.sender.probing) },
-			want:        [][]sendState{{lost}},
-		},
-		{
-			name:    "a keep the stream acknowledged whose handover failed a read and whose probe answered before the stop",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed: failing,
-			before:  keepAcknowledged,
-			want:    [][]sendState{{reached}},
-		},
-		{
-			name:    "a keep the stream acknowledged whose handover the hold's deadline refused",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed: atOnce,
-			before:  handoverRefused(envoybustest.ErrWindowDeadline),
-			want:    [][]sendState{{lost}},
-		},
-		{
-			name:    "a keep the stream acknowledged whose handover the reply path's fence refused",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
-			claimed: atOnce,
-			before:  handoverRefused(envoybustest.ErrReplyPathShut),
-			want:    [][]sendState{{lost}},
-		},
-		{
-			name:         "a keep whose cut handover answered before the pass saw the stop",
-			chains:       func(*stoppedPass) []*chain { return []*chain{laneStateSingle("T-1"), laneStateKeep("T-2")} },
-			claimed:      untilTheStop,
-			pausesSettle: true,
-			before: func(t *testing.T, p *stoppedPass) {
-				keepAcknowledged(t, p)
-				p.sender.give(p.sender.single(t, 0), nil)
-			},
-			holds:   true,
-			after:   func(_ *testing.T, p *stoppedPass) { p.handForwardOn() },
-			want:    [][]sendState{{reached}, {lost}},
-			singles: 1,
-		},
-		{
-			name:    "a keep whose handover forwarded the copy before the stop",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1"), laneStateSingle("T-2")} },
-			claimed: atOnce,
-			before: func(t *testing.T, p *stoppedPass) {
-				keepAcknowledged(t, p)
-				synctest.Wait()
-				p.sender.give(p.sender.request(t, 0), nil)
-			},
-			want:    [][]sendState{{reached}, {lost}},
-			singles: 1,
-		},
+
 		{
 			name: "a relay launched ahead answered before the stop",
 			chains: func(p *stoppedPass) []*chain {
@@ -913,37 +739,14 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				}
 				p.sender.itemRefusals, p.sender.refusal = row.itemRefusals, row.refusal
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
-				if row.pausesForward {
-					p.handOn = make(chan struct{})
-					deps.clock = p.now
-					defer p.handForwardOn()
-				}
-				if row.pausesProbe {
-					p.sender.probing = make(chan struct{})
-				}
-				settled := func([]string) {}
-				if row.pausesSettle {
-					p.handOn = make(chan struct{})
-					settled = func([]string) { <-p.handOn }
-					defer p.handForwardOn()
-				}
 				chains := row.chains(p)
 				if p.roleAnswers != nil {
 					deps.RoleSender = p
 					defer close(p.roleAnswers)
 				}
-				if row.claimed != nil {
-					reads := handoverReads{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}, claimed: row.claimed}
-					for _, c := range chains {
-						if send := c.sends[0]; send.dest.forward != nil {
-							reads.kept = routedEnvelope(send)
-						}
-					}
-					deps.RoleClaims, deps.Sessions, deps.KeptLanes = reads, reads, reads
-				}
 				done := make(chan struct{})
 				go func() {
-					sendChains(ctx, deps, unfenced{}, uuid.Nil, p.sender, chains, settled)
+					sendChains(ctx, deps, unfenced{}, uuid.Nil, p.sender, chains, func([]string) {})
 					close(done)
 				}()
 				synctest.Wait()

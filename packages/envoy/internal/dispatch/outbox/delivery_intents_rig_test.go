@@ -651,10 +651,8 @@ type standInListener struct {
 	sends     []standInSend
 	envelopes int
 
-	// took, where set, runs on each send once it is recorded. faultOf, where set, is what a read of a
-	// role or a session meets in place of its answer (standInNobody, standInNoAnswer), and lacksMode
-	// whether a session advertises no steer.
-	took      func(standInSend)
+	// faultOf, where set, is what a read of a role or a session meets in place of its answer
+	// (standInNobody, standInNoAnswer), and lacksMode whether a session advertises no steer.
 	faultOf   func() string
 	lacksMode func(session string) bool
 }
@@ -925,11 +923,8 @@ func (l *standInListener) sendToRole(ctx context.Context, request rolesend.Reque
 
 func (l *standInListener) record(send standInSend) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.sends = append(l.sends, send)
-	l.mu.Unlock()
-	if l.took != nil {
-		l.took(send)
-	}
 }
 
 // arrive records send as held (sendHeld), and answers its place in the record.

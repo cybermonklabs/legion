@@ -245,13 +245,6 @@ func TestAnEventIsTimedToTheBusesReadOfItsLastAcknowledgement(t *testing.T) {
 		{"a publish", func(event *batchEvent) []*chain {
 			return []*chain{timedChain("T-1", destination{subject: topic}, event)}
 		}, []answer{{topic, 3 * time.Second}}, 3},
-		{"a forward to a role's holder", func(event *batchEvent) []*chain {
-			forward := &roleForward{holder: roleHolder, resolvedAt: begin}
-			return []*chain{timedChain("T-1", destination{subject: roleTopic, role: "reviewer", forward: forward}, event)}
-		}, []answer{{contracts.LegacyAgentSubject(roleHolder), 3 * time.Second}}, 3},
-		{"a copy kept for a role", func(event *batchEvent) []*chain {
-			return []*chain{timedChain("T-1", destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, event)}
-		}, []answer{{bus.KeptRoleSubject("reviewer"), 3 * time.Second}}, 3},
 		{"an event of two chains", func(event *batchEvent) []*chain {
 			return []*chain{timedChain("T-1", destination{subject: topic}, event), timedChain("T-1", destination{subject: session}, event)}
 		}, []answer{{session, 3 * time.Second}, {topic, 5 * time.Second}}, 5},

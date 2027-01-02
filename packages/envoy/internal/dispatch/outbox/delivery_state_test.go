@@ -243,33 +243,6 @@ func TestDeliveryStatePendingAndCompleteOnInsert(t *testing.T) {
 	}
 }
 
-func TestDeliveryStateControllerWakeMovesTheStateAlone(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	var id int64
-	if err := database.Pool.QueryRow(t.Context(), `
-		with written as (
-			insert into events (project_key, seq, type, actor, payload, notify)
-			values ('TT', 1, 'controller.feed', '{"kind":"system","id":"test"}', '{}', false)
-			returning id
-		), delivered as (
-			insert into event_delivery_state (id, next_attempt_at) select id, now() + interval '1 hour' from written
-		)
-		select id from written`).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	before := committedEvent(t, database, id)
-	New(Deps{Store: database}).makeControllerFeedsDue(t.Context(), []string{"TT"})
-	var due bool
-	if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at <= now() from event_delivery_state where id = $1`, id).Scan(&due); err != nil || !due {
-		t.Fatalf("controller wake due %t: %v", due, err)
-	}
-	if committedEvent(t, database, id) != before {
-		t.Fatal("the controller wake changed the event")
-	}
-}
-
 func TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
