@@ -618,6 +618,7 @@ func TestAWriteThatSetsAMemberOnceIsOfferedOnlyOverARecordThatHoldsNoOtherValue(
 				t.Fatalf("build the catalogue: %v", err)
 			}
 			lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
+				ListOf: question.ListOf, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any],
 				Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
 					switch path, _, _ := strings.Cut(target, "?"); path {
 					case "/api/v2/issues/DEMO-1":

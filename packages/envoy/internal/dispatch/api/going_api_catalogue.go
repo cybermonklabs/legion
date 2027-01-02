@@ -204,6 +204,7 @@ func goingAPIOperations(
 		Once:          route.Going.Once,
 		Now:           route.Going.Now,
 		Together:      route.Going.Together,
+		Pull:          goingAPIPull(route.Going.Pull),
 	}
 	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
 		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
@@ -259,6 +260,7 @@ func goingAPIArms(
 		operation.Name = name
 		operation.Body = raw
 		operation.Picks = map[string]any{member: value}
+		operation.Arm = member
 		maps.Copy(operation.Picks, shared.Picks)
 		operation.Needs = arm.Needs
 		operation.Own = cmp.Or(arm.Own, shared.Own)
@@ -316,6 +318,11 @@ func goingAPISince(since goingapi.Since) goingapi.Since {
 		since.Read = method + " " + goingAPIServed(pattern)
 	}
 	return since
+}
+
+func goingAPIPull(head goingapi.PullHead) goingapi.PullHead {
+	head.Read = goingAPIName(head.Read)
+	return head
 }
 
 func goingAPICopied(copied goingapi.Copied) goingapi.Copied {

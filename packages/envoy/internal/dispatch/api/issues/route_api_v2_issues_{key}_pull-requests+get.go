@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
-		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
+		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number, each with the commit at its head as Dispatch last saw it. " +
 			"An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
@@ -30,9 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type issuePullRequestV2 struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
-	State  string `json:"state"`
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	State   string `json:"state"`
+	HeadSHA string `json:"head_sha"`
 }
 
 type pageOfIssuePullRequestV2 struct {
@@ -42,10 +43,10 @@ type pageOfIssuePullRequestV2 struct {
 
 const issuePullRequestsPage = `
 	with credited as materialized (
-		select h.repo, h.number, h.state from pull_request_heads h
+		select h.repo, h.number, h.state, h.head_sha from pull_request_heads h
 		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
 	), selected as (
-		select repo, number, state from credited
+		select repo, number, state, head_sha from credited
 		order by lower(repo), number limit $2 offset $3
 	)
 	select exists (select 1 from issues where key = $1), count(*),

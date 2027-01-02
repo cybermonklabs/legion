@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "head_sha": {
+      "type": "string"
+    },
     "number": {
       "type": "integer"
     },
@@ -14,7 +17,8 @@
   "required": [
     "repo",
     "number",
-    "state"
+    "state",
+    "head_sha"
   ],
   "type": "object"
 }
