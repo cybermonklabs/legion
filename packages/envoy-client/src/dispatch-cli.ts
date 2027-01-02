@@ -5,6 +5,7 @@ import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
+import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -23,6 +24,7 @@ import {
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
+import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -485,6 +487,26 @@ export async function runDispatchCli(
       stderr: (text) => io.stderr(text),
       fetchImpl: io.fetchImpl,
       readText: (path) => io.readText(path, JSON_REQUEST_MAX_BYTES),
+    });
+  }
+
+  const architect = architectCommand(argv);
+  if (architect !== undefined) {
+    return await runArchitectCommand(architect, argv, rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      documentId: async (issue, reference) => {
+        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
+        const resolved = await unhostedDispatch(env, architect);
+        if ("problem" in resolved) throw new Error(resolved.problem);
+        const { url, credential } = resolved.config;
+        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
+          userAgent: io.userAgent,
+        });
+        return await resolveIssueDocumentId(client, issue, reference);
+      },
+      fetchImpl: io.fetchImpl,
     });
   }
 

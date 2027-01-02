@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -216,8 +216,8 @@
+@@ -247,8 +247,8 @@
  func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
  	log := s.Stores.Log
  	s.limit = nil

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/entries.go b/packages/envoy/internal/fanout/fanouttest/entries.go
 --- a/packages/envoy/internal/fanout/fanouttest/entries.go
 +++ b/packages/envoy/internal/fanout/fanouttest/entries.go
-@@ -210,8 +210,5 @@
+@@ -211,8 +211,5 @@
  var ErrNoLeaderWait = errors.New("the servers lack the leader's wait")
  
  func judgeWait(e StreamEntries) error {

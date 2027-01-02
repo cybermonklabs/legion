@@ -51,12 +51,15 @@ test("Go upload expressions evaluate shifts before addition", () => {
 
 test("the TypeScript object and upload request limits equal the Go server limits", () => {
   const object = goBytes(goInitializer("files/store.go", "MaxObjectSize"));
-  const artifact = goBytes(goInitializer("api/core/artifacts.go", "MaxArtifactBlobSize"), {
+  const artifact = goBytes(goInitializer("api/core/wirekit/artifacts.go", "MaxArtifactBlobSize"), {
     "files.MaxObjectSize": object,
   });
   const limits = { MaxArtifactBlobSize: artifact };
-  const keyedBody = goBytes(goInitializer("api/core/request_keys.go", "KeyedBodyMax"), limits);
-  const initializer = goInitializer("api/core/routes_versions.go", "UploadBodyLimit");
+  const keyedBody = goBytes(
+    goInitializer("api/core/wirekit/request_keys.go", "KeyedBodyMax"),
+    limits
+  );
+  const initializer = goInitializer("api/core/wirekit/routes_versions.go", "UploadBodyLimit");
   const bytes = /^BodyLimitOf\(([^,]+),\s*\w+\)$/.exec(initializer)?.[1];
   if (bytes === undefined) throw new Error(`cannot read UploadBodyLimit.Bytes from ${initializer}`);
   const upload = goBytes(bytes, { ...limits, KeyedBodyMax: keyedBody });

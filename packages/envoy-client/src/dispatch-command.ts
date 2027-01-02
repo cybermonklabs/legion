@@ -8,6 +8,7 @@ import {
 } from "@legion/contracts";
 import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -58,6 +59,7 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     help: envoyCredentialHelp,
   },
   ...LAUNCHER_COMMANDS,
+  ...ARCHITECT_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [

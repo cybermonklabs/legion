@@ -223,9 +223,16 @@ export function MarginSheet({
     [composeLeft, composeOpener]
   );
 
+  const openSuggestionCount = threads.filter(
+    (thread) => thread.root.comment.suggestion?.accepted === null
+  ).length;
+  const openSuggestions =
+    openSuggestionCount === 0
+      ? ""
+      : `, ${openSuggestionCount} open ${openSuggestionCount === 1 ? "suggestion" : "suggestions"}`;
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
-  })`;
+  }${openSuggestions})`;
   const phoneThread = !drawer || drawerOpen ? sheet.thread : undefined;
   if (phoneThread !== undefined && visibleArtifact === undefined) {
     throw new Error("A phone margin thread requires its visible artifact.");
@@ -341,7 +348,7 @@ export function MarginSheet({
               }}
               type="button"
             >
-              <span>Review ({openAskCount})</span>
+              <span>Review ({openAskCount + openSuggestionCount})</span>
             </button>
           </>
         ) : null}

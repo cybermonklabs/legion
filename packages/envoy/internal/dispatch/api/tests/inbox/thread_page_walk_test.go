@@ -502,7 +502,7 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	default:
 		t.Fatalf("ask %s holds no %s to move", id, column)
 	}
-	change := asks.Recorded(state, answer, resolution)
+	change := asks.Change{State: state, Answer: answer, Resolution: resolution}
 	change.Who, change.At, change.Event = who, at, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, db, id, change)
 }

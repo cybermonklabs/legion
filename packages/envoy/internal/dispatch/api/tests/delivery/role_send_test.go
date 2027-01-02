@@ -262,11 +262,12 @@ func TestEachCopyOfAPostForARoleNamesTheHiddenProjectsOfThePost(t *testing.T) {
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
-	joiner := f.ReportJoin(t, f.Take(t, "join", f.Team), apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	join := f.Take(t, "join", f.Team)
+	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	owed, reviewer := f.Take(t, "owed", f.Team), f.Worker(t, "session-reviewer")
 	binding := f.ConfirmAt(t, owed, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	f.ConfirmAt(t, f.Workflow(t).CIFailures[0].Fix, joiner, apitest.TaskWorkflowHead)
+	f.ConfirmAt(t, f.TakeLegacyCIFix(t, "join", join), joiner, apitest.TaskWorkflowHead)
 	f.ReportReview(t, owed, binding, reviewer, "fail")
 	var finding string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select dedupe_id from delivery_intents where starts_with(dedupe_id, $1)`,
@@ -316,6 +317,57 @@ const (
 	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
 	idIsTaken       = "Envoy already holds another message under its id (`key_taken`)"
 )
+
+func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
+	t.Parallel()
+	const notStored = "envoy listener: listener returned 504: role " + servedRole + ": event e was not stored for its holder " + roleHolder + " within 5s (delivery_failed)"
+	atListener := func(capability string) func(t *testing.T) *roleSendRig {
+		return func(t *testing.T) *roleSendRig {
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+				roleHolder: {title: "Holder", capabilities: []string{capability}},
+			}, map[string]string{servedRole: roleHolder})
+			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
+				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+			})
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		triedIn any
+		cause   string
+		rig     func(t *testing.T) *roleSendRig
+		want    string
+	}{
+		{"the role service refuses it", nil, "", func(t *testing.T) *roleSendRig {
+			rig := newRoleSendRig(t)
+			rig.reads.set(holds(roleHolder, "aside"))
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
+			return rig
+		}, rolesend.Words(rolesend.ForbiddenMode)},
+		{"the listener's holder lacks the mode after a try that was cut off", "1 minute", "", atListener("aside"), rolesend.Words(rolesend.ForbiddenMode)},
+		{"the limit passes after an answer that names the holder", "73 hours", notStored, atListener("steer"), toTheLog},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := row.rig(t)
+				post := rig.seed(t, kind)
+				rig.exec(t, `update delivery_intents set first_tried_at = now() - $2::interval, created_at = least(created_at, now() - $2::interval),
+					last_error = nullif($3, '') where post_id = $1`, post.ID, row.triedIn, row.cause)
+				rig.exec(t, `update `+kind+`_deliveries set created_at = least(created_at, now() - $2::interval) where `+kind+`_id = $1`, post.ID, row.triedIn)
+				requireRelayed(t, rig.server, post.ID)
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || !strings.Contains(got.failure, row.cause) {
+					t.Errorf("the attempt is %+v, want it failed with %q", got, row.cause)
+				}
+				comments := apitest.UndeliveredComments(t, rig.database)
+				if len(comments) != 1 || !strings.Contains(comments[0], row.want) ||
+					strings.Contains(comments[0], roleHolder) || strings.Contains(comments[0], "(Holder)") {
+					t.Errorf("the undelivered comments are\n%q, want one that says %q, and not who holds the role", comments, row.want)
+				}
+			})
+		}
+	}
+}
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 	t.Parallel()
