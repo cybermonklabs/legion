@@ -31,7 +31,8 @@
     "standby-pending"
   ],
   "ignore": [
-    "plugin/dist/codex-hook.js"
+    "plugin/dist/codex-hook.js",
+    "bin/bun"
   ],
   "normalize": [
     {
@@ -54,7 +55,10 @@
     ],
     "setup": "[ -d \"${REPO}/packages\" ] && { mkdir -p ${ROOT}/plugin/dist && bun build --target=bun --outfile=${ROOT}/plugin/dist/codex-hook.js ${REPO}/packages/claude-envoy/hooks/codex-hook.ts >/dev/null 2>&1; } || true\nmkdir -p ${ROOT}/pd/codex-sessions/${PPID} && printf '%s' '{\"codex_executable\":null,\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"startup\",\"transcript_path\":\"${ROOT}/t.json\",\"generation\":\"g-1\"}' > ${ROOT}/pd/codex-sessions/${PPID}/01a2c32f-41ea-7930-af61-c1b043981a73.json"
   },
-  "note": "spec-codex S24: a compact keeps the loaded generation and discards no status lines",
+  "codex": {
+    "fakeBun": true
+  },
+  "note": "spec-codex S24: a compact keeps the loaded generation and discards no status lines. On replay a fake bun (the test binary, linked as ${ROOT}/bin/bun) writes standby-seen.json as the stub does under the real bun",
   "recorded": {
     "stdout": "",
     "stderr": "",
