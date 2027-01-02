@@ -19,7 +19,7 @@ type keptMilestoneLinks struct {
 	DroppedIssues []string           `json:"dropped_issues"`
 }
 
-func projectKeptMilestoneLinks(ctx context.Context, q store.Queryer, members map[string]json.RawMessage) (bool, error) {
+func projectKeptMilestoneRows(ctx context.Context, q store.Queryer, members map[string]json.RawMessage, hideRows bool) (bool, error) {
 	var listed []json.RawMessage
 	if err := json.Unmarshal(members["milestones"], &listed); err != nil {
 		return false, err
@@ -37,13 +37,68 @@ func projectKeptMilestoneLinks(ctx context.Context, q store.Queryer, members map
 			records = append(records, raw)
 		}
 	}
-	keys := map[string]bool{}
-	askIDs := map[string]bool{}
+	var links []keptMilestoneLinks
+	var summaries milestoneSummaries
+	var err error
+	if hideRows {
+		links, summaries, err = readKeptMilestoneLinks(ctx, q, records)
+		if err != nil {
+			return false, err
+		}
+	}
+	changed := false
+	for i, raw := range records {
+		if hideRows {
+			projected, hidden, err := links[i].project(*raw, summaries.issues, summaries.asks)
+			if err != nil {
+				return false, err
+			}
+			*raw = projected
+			changed = changed || hidden
+		}
+		projected, filled, err := fillKeptMilestoneStatus(*raw)
+		if err != nil {
+			return false, err
+		}
+		*raw = projected
+		changed = changed || filled
+	}
+	if !changed {
+		return false, nil
+	}
+	if members["milestones"], err = json.Marshal(listed); err != nil {
+		return false, err
+	}
+	members["milestones_change"], err = json.Marshal(changedByID)
+	return true, err
+}
+
+func fillKeptMilestoneStatus(raw json.RawMessage) (json.RawMessage, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for _, name := range []string{"status", "status_note", "status_set_at", "status_set_by"} {
+		if _, present := fields[name]; !present {
+			fields[name] = json.RawMessage("null")
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	filled, err := contracts.EncodeInStoredOrder(raw, fields)
+	return filled, true, err
+}
+
+func readKeptMilestoneLinks(ctx context.Context, q store.Queryer, records []*json.RawMessage) ([]keptMilestoneLinks, milestoneSummaries, error) {
+	keys, askIDs := map[string]bool{}, map[string]bool{}
 	decoded := make([]keptMilestoneLinks, len(records))
 	for i, raw := range records {
 		held := &decoded[i]
 		if err := json.Unmarshal(*raw, held); err != nil {
-			return false, err
+			return nil, milestoneSummaries{}, err
 		}
 		for _, list := range [][]string{held.Issues, held.WaitsFor.Issues, held.DroppedIssues} {
 			for _, key := range list {
@@ -57,31 +112,12 @@ func projectKeptMilestoneLinks(ctx context.Context, q store.Queryer, members map
 			askIDs[id] = true
 		}
 	}
-	summaries, err := milestoneIssueSummaries(ctx, q, keys)
+	issues, err := milestoneIssueSummaries(ctx, q, keys)
 	if err != nil {
-		return false, err
+		return nil, milestoneSummaries{}, err
 	}
 	asks, err := milestoneAskSummaries(ctx, q, askIDs)
-	if err != nil {
-		return false, err
-	}
-	changed := false
-	for i, raw := range records {
-		projected, hidden, err := decoded[i].project(*raw, summaries, asks)
-		if err != nil {
-			return false, err
-		}
-		*raw = projected
-		changed = changed || hidden
-	}
-	if !changed {
-		return false, nil
-	}
-	if members["milestones"], err = json.Marshal(listed); err != nil {
-		return false, err
-	}
-	members["milestones_change"], err = json.Marshal(changedByID)
-	return true, err
+	return decoded, milestoneSummaries{issues: issues, asks: asks}, err
 }
 
 func (held keptMilestoneLinks) project(raw json.RawMessage, summaries map[string]MilestoneIssue, asks map[string]MilestoneAsk) (json.RawMessage, bool, error) {

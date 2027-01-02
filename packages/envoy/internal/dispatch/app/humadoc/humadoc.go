@@ -42,10 +42,12 @@ type Inputs struct {
 }
 
 // Part is the Huma part of one document: each operation by its path and its lower-case
-// method, and each component schema by its name.
+// method, and each component schema by its name. RefusalCodes are the codes with their statuses that
+// its operations add to a document that lists the codes of its own operations alone.
 type Part struct {
-	Paths   map[string]map[string]json.RawMessage
-	Schemas map[string]json.RawMessage
+	Paths        map[string]map[string]json.RawMessage
+	Schemas      map[string]json.RawMessage
+	RefusalCodes map[string]any
 }
 
 type silent struct{}
@@ -396,5 +398,22 @@ func jsonMap(value any) (map[string]any, error) {
 	}
 	var read map[string]any
 	err = json.Unmarshal(encoded, &read)
+	nullFirst(read)
 	return read, err
+}
+
+func nullFirst(stated any) {
+	switch stated := stated.(type) {
+	case map[string]any:
+		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
+			slices.Reverse(types)
+		}
+		for _, member := range stated {
+			nullFirst(member)
+		}
+	case []any:
+		for _, item := range stated {
+			nullFirst(item)
+		}
+	}
 }

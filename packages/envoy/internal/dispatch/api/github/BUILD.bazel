@@ -26,7 +26,10 @@ go_library(
         "server_embedding.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/github",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
