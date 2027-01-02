@@ -59,6 +59,10 @@ func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
 
+func WithExchangeJobAccounts(entries string) Option {
+	return internal.WithExchangeJobAccounts(entries)
+}
+
 type (
 	DelegationRig = internal.DelegationRig
 	TokenResponse = internal.TokenResponse
