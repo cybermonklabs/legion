@@ -1,0 +1,28 @@
+PlacesReturn: the one-time return of lost comment places (INFRA-7430)
+
+One commit, on three bases:
+  infra-7430/scratch-places-return-5  92e49b32313c9e413eec32699b43694def689338  on scratch-places-rows-1 (b0e1c32d0058), the form to take
+  infra-7430/scratch-places-return-4  ea6946719187e47383959462fe36ded71b869cd4  on main 96c9a9aeadf3 with #22566 (35b69e4857f0)
+  infra-7430/scratch-places-return-2  6a7be3480cd04e2e19b33d4d6e648dc5f2ffd081  on 756049e7864b, #22566's head, whose main had two migrations of one number
+
+Runs
+  r6 20270102T092150Z-ea6946719187-d12b  the job's 14 tests pass, Gazelle changes nothing, 10 of 11 broken rules are found
+  r7 20270102T092150Z-92e49b32313c-4b7c  the job's 14 tests pass on the repair's new form
+  b4 20270102T083556Z-156c4f52417b-f919  397 Bazel tests, 39 failed, most of them on a wait's limit
+  b5 20270102T101146Z-ea6946719187-ea1d  those 39 again on the final commit: 37 pass, 2 fail
+  b6 20270102T105317Z-35b69e4857f0-a87c  the 2 without this change: both fail too (edit_time_test, one shard of dispatch_twobuild_same_test)
+  c1 20270102T094855Z-ea6946719187-b7f0  failed tests of docs and store with and without this change: all pass
+
+How it is run
+  The job counts by itself after the release. Read select step, result, ended_at from lost_places_control.
+  Start:     update public.lost_places_control set step = 'return' where step = 'counted';
+  Take back: update public.lost_places_control set step = 'take back', kinds = '{2}' where step = 'returned';
+  Stop:      update public.lost_places_control set step = 'counted' where step = 'return';
+
+Files with texts of real documents are in no repository and not in this directory.
+  PlacesCount collected the rows, the first events and the texts of the documents (rows2.json.gz, raw/first, raw/text).
+  prep.py turns them into check.jsonl: 3,123 documents, 23,742 lost rows, 1,429 on other words than their first.
+  zz_private_check_test.go stands beside pmdoc's tests, outside git. The run r3 builds it into pmdoc.test, in its artifacts.
+  PRIVATE_CHECK=<path>/check.jsonl ./pmdoc.test -test.run TestPrivateCheck -test.v
+  sugg.py counts the suggestions: 172 without a place. The words of 167 stand nowhere now, 1 stands once in its block,
+  3 long ones and 1 short one stand once elsewhere. All suggestions stay.

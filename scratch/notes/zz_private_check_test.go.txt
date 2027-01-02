@@ -1,0 +1,154 @@
+package pmdoc
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"testing"
+)
+
+func TestPrivateCheck(t *testing.T) {
+	path := os.Getenv("PRIVATE_CHECK")
+	if path == "" {
+		t.Skip("private")
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(path + ".out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	scan := bufio.NewScanner(in)
+	scan.Buffer(nil, 1<<28)
+	counts := map[string]int{}
+	docs := map[string]map[string]bool{}
+	note := func(k, doc string) {
+		if docs[k] == nil {
+			docs[k] = map[string]bool{}
+		}
+		docs[k][doc] = true
+	}
+	for scan.Scan() {
+		var d struct {
+			Doc, Markdown string
+			Blocks        []struct {
+				ID, Type string
+				Frm, To  int
+				Table    *struct {
+					Rows []struct {
+						ID    string
+						Cells []struct{ ID string }
+					}
+				}
+			}
+			Rows []struct {
+				ID, Mark, Type, Quote, Block, First string
+				Lost                                bool
+			}
+		}
+		if err := json.Unmarshal(scan.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		tree, err := Parse(d.Markdown)
+		if err != nil {
+			counts["unparsed documents"]++
+			continue
+		}
+		at := 0
+		var walk func(n *Node, inTable bool)
+		walk = func(n *Node, inTable bool) {
+			if !inTable && n.Type != "doc" && n.Type != "text" && at < len(d.Blocks) && d.Blocks[at].Type == n.Type {
+				b := d.Blocks[at]
+				at++
+				n.Attrs.BlockID = Some(b.ID)
+				if b.Table != nil {
+					inTable = true
+					for r, row := range n.Children {
+						if r >= len(b.Table.Rows) {
+							break
+						}
+						if b.Table.Rows[r].ID != "" {
+							row.Attrs.BlockID = Some(b.Table.Rows[r].ID)
+						}
+						for c, cell := range row.Children {
+							if c < len(b.Table.Rows[r].Cells) && b.Table.Rows[r].Cells[c].ID != "" {
+								cell.Attrs.BlockID = Some(b.Table.Rows[r].Cells[c].ID)
+							}
+						}
+					}
+				}
+			}
+			for _, c := range n.Children {
+				walk(c, inTable)
+			}
+		}
+		walk(tree, false)
+		if at != len(d.Blocks) {
+			counts["documents whose blocks do not all match"]++
+		}
+		finder := NewQuoteFinder(tree)
+		var placed []placedMark
+		rows := make([]PlaceRow, len(d.Rows))
+		for i, r := range d.Rows {
+			typ := r.Type
+			if typ == "ask" {
+				typ = "dispatchAsk"
+			}
+			ref := MarkRef{Type: typ, ID: r.Mark}
+			rows[i] = PlaceRow{Mark: ref, Quote: r.Quote, BlockID: r.Block}
+			if r.Lost {
+				continue
+			}
+			var all []Range
+			for _, span := range NewPlaceFinder(finder, rows[:i+1]).spans[r.Block] {
+				found, err := finder.EachPlainIn(r.Quote, span.Content)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, found...)
+			}
+			if len(all) == 0 {
+				counts["placed rows whose mark this check could not set"]++
+				continue
+			}
+			placed = append(placed, placedMark{Mark: Mark{Type: ref.Type, Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(ref.ID)}}}, ref: ref, ranges: all[:1]})
+		}
+		if len(placed) > 0 {
+			tree = withMarksAt(tree, placed)
+		}
+		places := NewPlaceFinder(NewQuoteFinder(tree), rows)
+		for i, r := range d.Rows {
+			back, err := places.ReturnOf(MadeRow{PlaceRow: rows[i], First: r.First, Lost: r.Lost})
+			if err != nil {
+				counts["errors"]++
+				continue
+			}
+			if back.Kind != NoReturn && !r.Lost {
+				if _, held, err := places.MarkedIn(rows[i].Mark, r.Block); err != nil || !held {
+					counts["marks not wholly in the named block"]++
+					continue
+				}
+			}
+			k := fmt.Sprintf("kind %d", back.Kind)
+			counts[k]++
+			if r.Type != "proofComment" {
+				counts[k+" "+r.Type]++
+			}
+			note(k, d.Doc)
+			if back.Kind != NoReturn {
+				note("any kind", d.Doc)
+				fmt.Fprintf(out, "%d %s %s\n", back.Kind, r.ID, d.Doc)
+			}
+		}
+	}
+	for k, v := range counts {
+		t.Logf("%s: %d", k, v)
+	}
+	for k, v := range docs {
+		t.Logf("documents with %s: %d", k, len(v))
+	}
+}
