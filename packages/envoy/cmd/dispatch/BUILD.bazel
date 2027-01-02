@@ -851,23 +851,6 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMergeBotResultsApplyEachCheckToItsBranchRuntime"],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_test"),
     ),
-    dict(
-        args = [
-            "-test.skip",
-            "|".join([
-                anchored([case]) + "/" + anchored(parts.values())
-                for case, parts in [
-                    ("TestMergeBotResultsReadsRuntime", _RESULTS_READS_PARTS),
-                    ("TestMergeGroupCIAndDispatchResultsAreIndependent", _GROUP_CI_PARTS),
-                ]
-            ]),
-        ],
-        cases = [
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-            "TestMergeBotResultsReadsRuntime",
-        ],
-        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_group_ci_test"),
-    ),
 ] + [
     dict(
         cases = ["TestMergeBotResultsReadsRuntime"],
@@ -1248,7 +1231,10 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS if "subtests" not in part for case in part["cases"]] + _MEASUREMENTS),
+        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS if "subtests" not in part for case in part["cases"]] + [
+            "TestMergeBotResultsReadsRuntime",
+            "TestMergeGroupCIAndDispatchResultsAreIndependent",
+        ] + _MEASUREMENTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
