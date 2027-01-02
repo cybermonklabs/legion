@@ -4,10 +4,8 @@
 # must fail: TestRecordedAsksOfAnEvent/result-of-another-project-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -367,8 +367,6 @@
+@@ -492,6 +492,4 @@
  		return seen
- 	case public && r.CheckTooOld:
- 		return hidden
 -	case !r.RightsKnown:
 -		return unread
  	}

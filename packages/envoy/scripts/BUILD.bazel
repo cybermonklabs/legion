@@ -976,7 +976,6 @@ sh_binary(
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-        "//packages/envoy/internal/session:__pkg__",
     ],
 )
 

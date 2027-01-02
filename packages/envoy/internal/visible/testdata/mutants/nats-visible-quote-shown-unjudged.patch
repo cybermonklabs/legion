@@ -5,12 +5,11 @@
 # must fail: TestRecordedAsksOfAnEvent/quote-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -420,7 +420,7 @@
+@@ -431,6 +431,6 @@
  		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
  		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
- 		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },
 -		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
 +		SeesUnknownQuote:  func() bool { return reader.seesEvery(private) != hidden },
  		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
- 		KeepsUnsourced:    reader.daemon,
  	})

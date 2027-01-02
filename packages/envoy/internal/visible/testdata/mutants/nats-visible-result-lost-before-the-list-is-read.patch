@@ -11,8 +11,8 @@
 # must fail: TestRecordedAsksOfAnEvent/undelivered-event-of-another-project-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -369,6 +369,8 @@
- 		return hidden
+@@ -492,6 +492,8 @@
+ 		return seen
  	case !r.RightsKnown:
  		return unread
 +	case project != "":

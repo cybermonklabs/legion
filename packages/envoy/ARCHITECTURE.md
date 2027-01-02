@@ -3685,8 +3685,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session's copy also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the mail services do not know.
   A copy that cannot be cut without the list of private projects waits while the service cannot read that list.
   A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
-  While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own.
-  A session without a token gets it where every project of its `event_projects` is public, and the results of a `check.state_changed` by the same rule.
+  While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and a session gets the results of a `check.state_changed` by the same rule.
   While no reading of the private projects is young enough to count, either event waits where it names a project, other than its own, whose messages the session does not get (`visible.Judge`), because a session gets both whole where no project is private.
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld.
   An event that says what became of a delivery to a role goes by the projects that the role's name gives in the way of a `role.undelivered` (`frameprojects.Text.UndeliveredProjects`).
@@ -3895,7 +3894,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
   The lease keeps the word beside the holder's projects (`rolelease.Visibility`), since the service also judges a push and a wake, which the holder does not ask for.
-  The projects that a message names are judged by `rolelease.MaySee`, and its text, for a page, a receipt and a refusal alike, by `internal/visible`, as the listener judges it.
+  The projects that a message names are judged by `rolelease.MaySee`, and its text, for a page, a receipt and a refusal alike, by `internal/visible`, as the read service judges it.
   A page reads the text on the subject of the role's mailbox and not on the role's topic, because a text on a role's topic may not name a role and one in a mailbox may.
   A message in a mailbox counts as addressed to the role's holder, as one on a role's topic does, so a limited session also reads one that names no project.
 
@@ -3962,7 +3961,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`.
-  A program that writes no record reads them with `rolestore.GroupReader`.
   Where both hold the records, the loss of one stops nothing, and the next minute pass copies the record there again.
   The pass only copies, byte for byte, and never makes a record of what one process remembers: every process would follow that one, and a stale one could take the group back to a side that it has left.
   So it copies from one bucket into the other only what both gave in that read, since a silent bucket can hold a later record, and puts a bucket's own last good record back over a spoiled value without the other one.
@@ -4204,7 +4202,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  Outside tests, `internal/programcalls`, `bus`, `internal/visible`, `internal/copyform`, `internal/cicopy`, the read service's `copies` and `calls` and fan-out's `route`, `logread` and `metrics` import `internal/copyrules`.
+  Outside tests, `internal/programcalls`, `internal/roleservice`, `bus`, `internal/visible`, `internal/copyform`, `internal/cicopy`, the read service's `copies` and `calls` and fan-out's `route`, `logread` and `metrics` import `internal/copyrules`.
   A reader that delivers nothing may decode a stored message without the door, by its exact keys (`roleframe.DecodeEnvelope`).
   That door produces a checked `StoredFrame`; an empty value is refused.
   On subjects a session or program may publish itself (role, four-token agent and team subjects), the stored subject alone names the role.

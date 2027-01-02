@@ -4,12 +4,12 @@
 # must fail: TestJudge/mention-rights-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -417,7 +417,7 @@
+@@ -428,7 +428,7 @@
  	waits := false
  	shown, hides, err := event.cut(frameprojects.Reader{
  		Session: reader.Session, Replaced: reader.Replaced,
 -		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
 +		Sees:             func(project string) bool { return reader.seesMentioned(project, private) == seen },
  		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
- 		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+ 		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },
  		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },

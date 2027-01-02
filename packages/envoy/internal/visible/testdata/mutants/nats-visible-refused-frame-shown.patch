@@ -3,10 +3,10 @@
 # must fail: TestJudge/slack-topic-on-a-team-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -269,9 +269,6 @@
+@@ -266,9 +266,6 @@
  }
  
- func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
+ func judgeStored(reader Reader, private PrivateList, copied Copy) Verdict {
 -	if err := copied.refusal(); err != nil {
 -		return Verdict{Answer: Withheld, Err: err}
 -	}

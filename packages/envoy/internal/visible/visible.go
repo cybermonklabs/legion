@@ -1,6 +1,7 @@
 // Package visible judges whether a session may see a copy of a message now, and what has to be cut out
-// of the text first. The listener asks it before it relays a copy to a session that the rule for private
-// projects limits, and the role service before it gives a holder a page of its messages.
+// of the text first. Fan-out asks it before it stores a copy in a session's mailbox, the read service and
+// the role service before they give out a page of messages, and the service for programs' calls before it
+// takes a post of Dispatch to a session.
 //
 // Every fact comes in as a value: the package reads no store and no clock. A fact that its caller could
 // not read has a value of its own, and the answer is then NotNow wherever that fact decides. It is never
@@ -55,8 +56,8 @@ type Verdict struct {
 	// project of that event. A frame that copyrules.ReadStoredFrame did not admit has its Refusal. Err is nil
 	// where the rights do not allow the copy itself.
 	//
-	// With NotNow it means that the copy goes out only if it turns out that nothing has to be cut. The
-	// listener drops the copy for it. A caller that stores a copy waits, as with every NotNow.
+	// With NotNow it means that the copy goes out only if it turns out that nothing has to be cut. It waits,
+	// as with every NotNow.
 	Err error
 }
 
@@ -94,15 +95,10 @@ type Reader struct {
 	// ScopeOpensMail is false for rights that open no mail at all. ReaderOf reads it from stated rights.
 	ScopeOpensMail bool
 	// TokenProjects are the projects that the session's token names, also those whose messages it gets no
-	// more. CheckTooOld means that the rights are not known because their last check is too old, and
-	// NoToken that the session has no token. All three count only for the results of a check and for the
-	// projects of an event that reached no session, and only where such a project is public. ReaderOf sets
-	// none of them. The role service sets TokenProjects to the projects of the copy's record, once it has
-	// judged that the reader may see each of them.
-	TokenProjects        []string
-	CheckTooOld, NoToken bool
-
-	daemon bool
+	// more. They count only for the results of a check and for the projects of an event that reached no
+	// session, and only where such a project is public. ReaderOf does not set them. The role service sets
+	// them to the projects of the copy's record, once it has judged that the reader may see each of them.
+	TokenProjects []string
 }
 
 // ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
@@ -200,7 +196,7 @@ type Copy struct {
 // CopyOf returns the copy that an admitted frame is. A frame that was not admitted makes a copy that is
 // withheld from every session.
 //
-// The origin is the first subject of the message. The listener reads it with bus.KeepOf, which gives the
+// The origin is the first subject of the message. Fan-out reads it with bus.FirstSubject, which gives the
 // frame's own subject where a sender could name another one. The read service reads it from the header
 // Envoy-First-Subject of the copy in the mailbox.
 func CopyOf(frame copyrules.StoredFrame, origin string) Copy {
@@ -238,7 +234,7 @@ func (c Copy) refusal() error {
 // others may be public, but a private one that the rights do not name still withholds the event.
 //
 // A message of Slack waits until the list of private projects is whole, also where the rights name every
-// project that is known to be private, and for a session without a token.
+// project that is known to be private.
 //
 // An instruction of the daemon is told by the copy's subjects alone, since any sender can write its topic
 // into a text.
@@ -254,37 +250,7 @@ func (c Copy) refusal() error {
 // The text that a verdict holds is ready for the session. Nothing in it is for the servers alone, so a
 // caller that hands it out has no step left.
 func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
-	return judgeCopy(reader, private, copied, private.sightOf(copied.OriginFamily()))
-}
-
-// JudgeWake says whether reader may be woken for copied now. It has the answer and the error of Judge, but
-// a message of Slack does not wait for the list of private projects: a wake holds none of the text, and the
-// copy is judged again before the session gets it. An error with NotNow means what Verdict.Err says.
-func JudgeWake(reader Reader, private PrivateList, copied Copy) (Answer, error) {
-	verdict := judgeCopy(reader, private, copied, seen)
-	return verdict.Answer, verdict.Err
-}
-
-// JudgeHandOff says whether a Legion daemon may get copied now, a message to session, in that session's
-// place. The daemon gets the text as it is stored, so the answer is never Cut: a copy that holds anything
-// of a private project is Withheld. The daemon's login names no project, so a copy that asks for the name
-// of one is Withheld too.
-//
-// The daemon sees every public project. What a cut hides from every session but one, such as the other
-// session that a comment names, keeps nothing from it. Neither does what an event holds for the servers
-// alone, nor a result of a check that does not say which project recorded it. A message of Slack waits as
-// for a session. An error means what Verdict.Err says.
-func JudgeHandOff(session string, private PrivateList, copied Copy) (Answer, error) {
-	daemon := Reader{Session: session, RightsKnown: true, Member: FullMember, ScopeOpensMail: true, NoToken: true, daemon: true}
-	verdict := judgeStored(daemon, private, copied, private.sightOf(copied.OriginFamily()))
-	if verdict.Answer == Cut {
-		return Withheld, nil
-	}
-	return verdict.Answer, verdict.Err
-}
-
-func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
-	verdict := judgeStored(reader, private, copied, origin)
+	verdict := judgeStored(reader, private, copied)
 	if verdict.Data == nil {
 		return verdict
 	}
@@ -299,7 +265,7 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	return verdict
 }
 
-func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
+func judgeStored(reader Reader, private PrivateList, copied Copy) Verdict {
 	if err := copied.refusal(); err != nil {
 		return Verdict{Answer: Withheld, Err: err}
 	}
@@ -318,7 +284,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	}
 	named, err := copied.projectsOf(text)
 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
-	worst := max(origin, reader.seesProjectsOf(copied, private), reader.seesLogin(copied.Login))
+	worst := max(private.sightOf(copied.OriginFamily()), reader.seesProjectsOf(copied, private), reader.seesLogin(copied.Login))
 	if name != nil {
 		worst = max(worst, reader.seesPrivate(name.Project, private))
 	}
@@ -464,10 +430,9 @@ func judge(reader Reader, private PrivateList, worst sight, named []string, read
 		Session: reader.Session, Replaced: reader.Replaced,
 		Sees:              func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
 		SeesResult:        func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
-		SeesUnplaced:      func() bool { return reader.daemon || reader.seesUnplaced(private).now(&waits) },
+		SeesUnplaced:      func() bool { return reader.seesUnplaced(private).now(&waits) },
 		SeesUnknownQuote:  func() bool { return reader.seesEvery(private).now(&waits) },
 		SeesCutReferences: func() bool { return reader.seesCutReferences(private).now(&waits) },
-		KeepsUnsourced:    reader.daemon,
 	})
 	mayGoOutWhole := waits || reader.Member == FullMember && !listed
 	switch {
@@ -523,10 +488,8 @@ func (r Reader) seesResult(project, owner string, private PrivateList) sight {
 	switch {
 	case project != "" && (project == owner || r.names(project)):
 		return seen
-	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
+	case public && project != "" && slices.Contains(r.TokenProjects, project):
 		return seen
-	case public && r.CheckTooOld:
-		return hidden
 	case !r.RightsKnown:
 		return unread
 	}

@@ -5,12 +5,12 @@
 # must fail: TestRecordedAsksOfAnEvent/result-of-a-public-project-that-the-token-names
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -363,7 +363,7 @@
+@@ -488,8 +488,6 @@
  	switch {
  	case project != "" && (project == owner || r.names(project)):
  		return seen
--	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
-+	case public && project != "" && r.NoToken:
- 		return seen
- 	case public && r.CheckTooOld:
- 		return hidden
+-	case public && project != "" && slices.Contains(r.TokenProjects, project):
+-		return seen
+ 	case !r.RightsKnown:
+ 		return unread
+ 	}

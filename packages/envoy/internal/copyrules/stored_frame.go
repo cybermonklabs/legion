@@ -21,7 +21,7 @@ type StoredFrame struct {
 	marked  bool
 }
 
-// ReadStoredFrame is the admission boundary for every listener read of a stored frame.
+// ReadStoredFrame is the admission boundary for every read of a stored frame.
 // Unreadable topic or role fields and doubled envelope fields (roleframe.SingleEnvelopeFields) on
 // compared subjects are forged_topic refusals. Service forms retain their decoding result for the
 // reader's existing error policy. A reader that needs the envelope of an admitted frame decodes it
