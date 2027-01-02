@@ -1,0 +1,44 @@
+Fault: launch a merger for an unnamed delivery
+Expect: an unnamed delivery launched a merger
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -51,6 +51,9 @@
+ 	workflow := TaskWorkflow{Plan: plan}
+ 	for _, task := range plan.Tasks {
+ 		if !workflow.SeparatelyMerges(task) {
++			if plan.MergeMode == ExplicitMerges && task.ProducesWork() {
++				generated = append(generated, generatedTask{role: generatedMerger, generation: plan.Generation, serves: task.TaskKey()})
++			}
+ 			continue
+ 		}
+ 		duty := generatedTask{generation: plan.Generation, serves: task.TaskKey()}
+@@ -89,7 +92,7 @@
+ 		return nil, nil
+ 	}
+ 	task := &w.Plan.Tasks[index]
+-	if task.TaskKey() != duty.serves || !w.SeparatelyMerges(*task) {
++	if task.TaskKey() != duty.serves || !w.SeparatelyMerges(*task) && duty.role != generatedMerger {
+ 		return nil, nil
+ 	}
+ 	return task, attempt
+@@ -129,9 +132,6 @@
+ 	}
+ 	if selected := w.Plan.TaskByKey(slot.Key); selected != nil && selected.MergeOf != "" {
+ 		return false
+-	}
+-	if duty.role == generatedMerger && w.Plan.MergeMode == ExplicitMerges {
+-		return true
+ 	}
+ 	definition := w.generatedPlanTask(slot.ID)
+ 	if definition == nil {
+@@ -334,6 +334,9 @@
+ 		return inputs, source.Delivered && w.heldFor(duty, source.ID)
+ 	}
+ 	merge := w.Plan.mergeOf(*task)
++	if duty.role == generatedMerger && w.Plan.MergeMode == ExplicitMerges && merge == nil && !source.Delivered {
++		return inputs, true
++	}
+ 	if merge != nil {
+ 		prerequisites, ready := w.CurrentInputs(*merge)
+ 		if !ready {

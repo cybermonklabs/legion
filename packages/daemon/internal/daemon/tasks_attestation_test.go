@@ -365,6 +365,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					c.endTurn()
 					continue
 				}
+				body, _, _ = strings.Cut(body, "\n")
 				var identity reportTaskIdentity
 				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" ||
 					identity.Launch == 0 || identity.BindingID != p.DeliveryID {

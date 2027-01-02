@@ -1,0 +1,17 @@
+Fault: let its ordinary consumer start on ready but undelivered work
+Expect: N started on ready but undelivered work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -484,6 +484,11 @@
+ 		return nil, false, err
+ 	}
+ 	readLocal := func(input *PlanTask) (*TaskDependencyResult, error) {
++		if input.MergeOf != "" && task.ProducesWork() && !task.Joins() {
++			if source := workflow.Plan.taskByID(input.MergeOf); source != nil {
++				return r.taskResult(ctx, workflow.Issue, source.TaskKey(), true, false)
++			}
++		}
+ 		if task.Check != nil && task.Check.Merger == input.ID {
+ 			result, err := r.explicitMergeResultWithIdentity(ctx, workflow, *input, true)
+ 			if err != nil || result == nil || task.Check.Repository != "" && !strings.EqualFold(task.Check.Repository, result.Repository) {

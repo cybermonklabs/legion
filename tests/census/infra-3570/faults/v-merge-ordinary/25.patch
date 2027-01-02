@@ -1,0 +1,15 @@
+Fault: open E's pull request without the join of its inputs
+Expect: E's pull request opened without the joined commit of d
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -129,6 +129,9 @@
+ 		}
+ 	}
+ 	for _, input := range attempt.Definition.DependencyInputs {
++		if source, found := taskAttemptOf(snapshot, input.Attempt); found && len(source.Definition.DependencyInputs) > 1 {
++			continue
++		}
+ 		if input.Revision != "" {
+ 			fmt.Fprintf(&text, "\n\nRequired result from %s (%s) at %s.", input.Issue, input.TaskKey, input.Revision)
+ 		}

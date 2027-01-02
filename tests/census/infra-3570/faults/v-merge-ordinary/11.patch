@@ -1,0 +1,14 @@
+Fault: open a pull request for empty work
+Expect: unchanged work opened a pull request
+diff --git a/packages/daemon/internal/daemon/task_launch_brief.go b/packages/daemon/internal/daemon/task_launch_brief.go
+--- a/packages/daemon/internal/daemon/task_launch_brief.go
++++ b/packages/daemon/internal/daemon/task_launch_brief.go
+@@ -99,7 +99,7 @@
+ 	if snapshot.Plan != nil && snapshot.Plan.MergeMode == dispatch.ExplicitMerges && p.PullRequest == 0 {
+ 		for _, task := range snapshot.Plan.Tasks {
+ 			if task.MergeOf == definition.ID {
+-				fmt.Fprintf(&text, "\n\nTask %s delivers your work. If your work changes the repository, prepare or reuse its pull request before reporting.", task.ID)
++				fmt.Fprintf(&text, "\n\nTask %s delivers your work. Prepare or reuse its pull request before reporting.", task.ID)
+ 				break
+ 			}
+ 		}

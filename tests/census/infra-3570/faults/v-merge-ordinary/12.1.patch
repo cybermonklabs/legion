@@ -1,0 +1,19 @@
+Fault: Block either unchanged result on a protected write (producer result)
+Expect: from-work did not start on the named work result without further delivery
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -491,7 +491,12 @@
+ 			}
+ 			return result, nil
+ 		}
+-		return r.taskResult(ctx, workflow.Issue, input.TaskKey(), exactReports, false)
++		needsDelivery := false
++		if input.MergeOf == "" && workflow.Plan.mergeOf(*input) != nil {
++			a := workflow.TaskResultAttempt(workflow.Slot(input.TaskKey()))
++			needsDelivery = a != nil && a.Report != nil && a.Report.Commit == ""
++		}
++		return r.taskResult(ctx, workflow.Issue, input.TaskKey(), exactReports, needsDelivery)
+ 	}
+ 	local := make(map[string]bool)
+ 	addChild := func(input *PlanTask) (bool, error) {
