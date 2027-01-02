@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/v2/results?issue=<key>` lists the stored results of the checks of an issue's Verification document, newest first, one row for each, with the address of the next page in `next`.
+  `check=` and `commit=` keep the results of one check or at one commit, `limit=0` answers the count alone, and `as_of=` reads a past time.
+  Each row names who recorded the result, its retraction, the earlier result that it replaced, and in `superseded_by` the later result that replaced it.
+  `include=standing` adds whether each row's commit stands, and asks GitHub about the rows of the page alone. `at=<commit>` beside it compares each row with that one commit. A read at a past time refuses both.
+  `GET /api/v2/results/{id}` answers one result as its row of that list, with `as_of=`, `include=standing` and `at=` too.
+time: 2027-01-01T03:00:00Z
+custom:
+  Issue: INFRA-10471

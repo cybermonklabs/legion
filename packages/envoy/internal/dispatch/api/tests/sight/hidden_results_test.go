@@ -379,6 +379,17 @@ func TestTheRepeatOfASupersessionIsRefusedOnceItsCallerLostTheEarlierResult(t *t
 	}
 }
 
+func statusByID(shown, hidden []string) map[string]int {
+	statuses := map[string]int{}
+	for _, id := range shown {
+		statuses[id] = http.StatusOK
+	}
+	for _, id := range hidden {
+		statuses[id] = http.StatusNotFound
+	}
+	return statuses
+}
+
 func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
@@ -400,7 +411,7 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	carry("hidden", apitest.SightOutsider, apitest.FormerA, apitest.FormerB, http.StatusConflict, "(state no: no_result)")
 	shown := []string{carry("both", apitest.SightOutsider, apitest.FormerA, apitest.FormerB, http.StatusCreated, shownResultRun)}
 
-	requests := results.onRequests(t, "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks")
+	requests := results.onRequests(t, "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks", "GET /api/v2/results", "GET /api/v2/results/{id}")
 	withholds := func(when string) {
 		t.Helper()
 		for _, path := range []string{"/api/v1/issues/" + results.parent + "/results", "/api/v2/issues/" + results.parent + "/checks"} {
@@ -413,7 +424,9 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 					}
 				}
 			}
-			for pool, handler := range map[string]http.Handler{"the system pool": results.Rig.Handler, "a request pool": requests} {
+		}
+		for pool, handler := range map[string]http.Handler{"the system pool": results.Rig.Handler, "a request pool": requests} {
+			for _, path := range []string{"/api/v1/issues/" + results.parent + "/results", "/api/v2/issues/" + results.parent + "/checks", "/api/v2/results?issue=" + results.parent} {
 				what := when + " GET " + path + " on " + pool
 				member := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.SightControl).Body.String()
 				outsider := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.SightOutsider)
@@ -429,6 +442,11 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 					}
 				}
 				results.hides(t, what, outsider, hidden...)
+			}
+			for id, status := range statusByID(shown, hidden) {
+				if one := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/results/"+id, nil, apitest.SightOutsider); one.Code != status {
+					t.Errorf("%s GET /api/v2/results/%s on %s answers an outsider %d %s, want %d", when, id, pool, one.Code, one.Body, status)
+				}
 			}
 		}
 	}
