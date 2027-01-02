@@ -119,7 +119,8 @@
     padding-top: 14px;
   }
   .stuck-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 40%);
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) 3.5rem;
+    grid-template-areas: "item item age" "wait who who";
     column-gap: 8px;
     row-gap: 0;
     height: 48px;
@@ -128,11 +129,17 @@
   .stuck-row > * {
     line-height: 1.4;
   }
+  .stuck-item {
+    grid-area: item;
+  }
+  .stuck-age {
+    grid-area: age;
+  }
   .stuck-row .stuck-wait {
-    grid-row: 2;
+    grid-area: wait;
   }
   .stuck-row .stuck-who {
-    grid-row: 2;
+    grid-area: who;
     text-align: end;
   }
 }

@@ -141,18 +141,47 @@ function blockerKey(row: Row) {
  * the most held-up work first, and the longest wait first inside a group.
  */
 export function groupRows(rows: readonly Row[]) {
+  const waited = (row: Row) =>
+    row.waitsOn.since === null ? Number.MAX_SAFE_INTEGER : Date.parse(row.waitsOn.since);
   const byKey = new Map<string, Row>();
   for (const row of rows) if (row.item.kind === "issue") byKey.set(row.item.key, row);
-  const blocks = new Map<Row, Row[]>();
-  const own: Row[] = [];
+  const parentOf = new Map<Row, Row>();
   for (const row of rows) {
     const key = blockerKey(row);
     const blocker = key === null ? undefined : byKey.get(key);
-    if (blocker && blocker !== row) blocks.set(blocker, [...(blocks.get(blocker) ?? []), row]);
-    else own.push(row);
+    if (blocker && blocker !== row) parentOf.set(row, blocker);
   }
-  const waited = (row: Row) =>
-    row.waitsOn.since === null ? Number.MAX_SAFE_INTEGER : Date.parse(row.waitsOn.since);
+  // In a loop of blockers, the row that has waited longest stands at the top.
+  for (const row of rows) {
+    const seen = new Set<Row>();
+    let at: Row | undefined = row;
+    while (at && !seen.has(at)) {
+      seen.add(at);
+      at = parentOf.get(at);
+    }
+    if (!at) continue;
+    const loop: Row[] = [];
+    let member = at;
+    do {
+      loop.push(member);
+      member = parentOf.get(member) ?? at;
+    } while (member !== at);
+    parentOf.delete(loop.reduce((a, b) => (waited(b) < waited(a) ? b : a)));
+  }
+  const topOf = (row: Row) => {
+    let at = row;
+    for (let next = parentOf.get(at); next; next = parentOf.get(at)) at = next;
+    return at;
+  };
+  const blocks = new Map<Row, Row[]>();
+  const own: Row[] = [];
+  for (const row of rows) {
+    if (!parentOf.has(row)) own.push(row);
+    else {
+      const top = topOf(row);
+      blocks.set(top, [...(blocks.get(top) ?? []), row]);
+    }
+  }
   const listed = own
     .map((row): Listed => ({ row, blocks: blocks.get(row) ?? [] }))
     .sort((a, b) => waited(a.row) - waited(b.row));
@@ -180,7 +209,8 @@ function StuckTitle({ page, id }: { page: StuckOverview; id: string }) {
         <span title={gaps}>Not known</span>
       ) : (
         <span className="stuck-count" title={gaps}>
-          {formatCount(recordedCount)}+ stuck
+          {formatCount(recordedCount)}
+          {page.total === null ? "+" : ""} stuck
         </span>
       )}
       <span className="stuck-rule">nothing moved for {page.inactivityMs / 3_600_000} h</span>
@@ -242,16 +272,24 @@ export function StuckWork({
           Loading…
         </p>
       )}
-      {first?.recordedCount === null && <p className="stuck-empty">{first.countReason}</p>}
+      {first?.recordedCount === null && (
+        <p className="stuck-empty">Which issues belong here is not known.</p>
+      )}
       {first && first.recordedCount !== null && rows.length === 0 && (
-        <p className="stuck-empty">Nothing is stuck.</p>
+        <p className="stuck-empty">
+          {first.total === 0 ? "Nothing is stuck." : "No stuck item found."}
+        </p>
       )}
       {rows.length > 0 && (
         <section className="stuck-list" aria-labelledby={heading}>
           {groupRows(rows).map((group) => (
             <section key={group.id} className="stuck-group" data-group={group.id}>
               <h3>
-                {group.label} <span className="stuck-group-count">{formatCount(group.held)}</span>
+                {group.label}{" "}
+                <span className="stuck-group-count">
+                  {formatCount(group.held)}
+                  {query.hasNextPage ? "+" : ""}
+                </span>
               </h3>
               <ul>
                 {group.rows.map(({ row, blocks: under }) => (

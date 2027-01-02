@@ -5,6 +5,7 @@ import {
   type OverviewFixture,
   overviewFixture,
 } from "../../../../server/surfaces/overview/claims-fixture";
+import type { StuckOverview } from "../../../../server/surfaces/overview/stuck-contract";
 import { seedStuckWork } from "../../../../server/surfaces/overview/stuck-fixture";
 import type { Selection } from "../../../../shared/contract";
 import { unverifiedIssueSnapshotsReason } from "../../../../shared/issue-coverage";
@@ -13,6 +14,7 @@ import { registerDom } from "../../../test/dom";
 const { render, within } = await registerDom("http://activity.test/");
 // The surface needs the DOM globals that registerDom installs, so it loads after them.
 const surface = (await import("./index")).default;
+const { groupRows } = await import("./stuck");
 
 type Body = Record<string, unknown>;
 
@@ -247,7 +249,7 @@ test("an experiment scope shows the reason it lists nothing, and no counts line"
   try {
     const screen = within(view.mounted.container);
     await screen.findByText("Not known");
-    expect(view.mounted.container.querySelector(".stuck-empty")?.textContent).toContain(
+    expect(headLine(view.mounted.container).gaps).toContain(
       "Issue and pull records do not establish which work belongs to this experiment."
     );
     expect(headLine(view.mounted.container).title).toContain("Not known");
@@ -348,7 +350,10 @@ for (const { state, build, reason } of gaps) {
     try {
       const screen = within(view.mounted.container);
       await screen.findByText("Not known");
-      expect(view.mounted.container.querySelector(".stuck-empty")?.textContent).toContain(reason);
+      expect(view.mounted.container.querySelector(".stuck-empty")?.textContent).toBe(
+        "Which issues belong here is not known."
+      );
+      expect(headLine(view.mounted.container).gaps).toContain(reason);
       const head = headLine(view.mounted.container);
       expect(head.title).toContain("Not known");
       expect(head.title).not.toMatch(/\d+\+ stuck/);
@@ -397,3 +402,35 @@ for (const { state, build, reason } of gaps.slice(2)) {
     }
   });
 }
+
+/** A row with only the fields the grouping reads. */
+const blockedRow = (key: string, since: string, blocker?: string) =>
+  ({
+    item: { kind: "issue", key, title: null, href: `dispatch://${key}` },
+    waitsOn: blocker
+      ? { kind: "blocker", label: `Blocked by ${blocker}`, since }
+      : { kind: "agent", label: "Agent stopped", since },
+  }) as unknown as StuckOverview["rows"][number];
+
+test("a chain or a loop of blockers keeps every row on the page", () => {
+  const shown = (rows: StuckOverview["rows"]) =>
+    groupRows(rows).flatMap(({ rows: listed }) =>
+      listed.flatMap(({ row, blocks }) => [row, ...blocks].map(({ item }) => item.href))
+    );
+  const chain = [
+    blockedRow("DEMO-1", "2026-12-20T00:00:00.000Z"),
+    blockedRow("DEMO-2", "2026-12-21T00:00:00.000Z", "DEMO-1"),
+    blockedRow("DEMO-3", "2026-12-22T00:00:00.000Z", "DEMO-2"),
+  ];
+  expect(shown(chain).sort()).toEqual([
+    "dispatch://DEMO-1",
+    "dispatch://DEMO-2",
+    "dispatch://DEMO-3",
+  ]);
+  expect(groupRows(chain).map(({ id, held }) => [id, held])).toEqual([["agent", 3]]);
+  const loop = [
+    blockedRow("DEMO-4", "2026-12-21T00:00:00.000Z", "DEMO-5"),
+    blockedRow("DEMO-5", "2026-12-20T00:00:00.000Z", "DEMO-4"),
+  ];
+  expect(shown(loop)).toEqual(["dispatch://DEMO-5", "dispatch://DEMO-4"]);
+});
