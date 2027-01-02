@@ -215,6 +215,14 @@ func TestTheRaceDetectorSeesNoStoreOfOurs(t *testing.T) {
 			t.Errorf("%s ran, and the record does not have it", id)
 		}
 	}
+	// A test can start its own program without the variable that says where to record. Then nothing is recorded, and the stores are there all the same.
+	program, _ := build(t, dir, b, true)
+	cmd := exec.Command(program, "-test.run=^TestTogether$", "-test.v")
+	cmd.Dir = dir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(one string) bool { return strings.HasPrefix(one, flags.DirVariable+"=") })
+	if text, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(text), "--- PASS: TestTogether") {
+		t.Errorf("where nothing is recorded the program ends with %v:\n%.1500s", err, text)
+	}
 }
 
 // TestTheFlagsForTheCompilerFromGOFLAGSStillCount builds with flags that name our packages in several ways. Each time the compiler has to hear of them
