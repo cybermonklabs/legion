@@ -37,7 +37,7 @@ func TestAFailedTryForTheKeysAsksNoMore(t *testing.T) {
 	})
 	settings, err := Load(from(given))
 	require.NoError(t, err)
-	clock, health := clocktest.New(time.Now()), newHealth(&natslogin.Sets{})
+	clock, health := clocktest.New(time.Now()), newHealth(&natslogin.Sets{}, nil)
 	ctx, stop := context.WithCancel(t.Context())
 	opened := make(chan error, 1)
 	go func() {
