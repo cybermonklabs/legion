@@ -20,9 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Needs the person scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: routing.KindCollection, Key: "{id}",
-		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
-		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
+		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),
 	}
 })
