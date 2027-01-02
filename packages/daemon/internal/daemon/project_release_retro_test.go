@@ -37,6 +37,9 @@ func (s stoppedRecord) ProjectReleaseStopSet(context.Context, string) ([]store.P
 	return s.stop, nil
 }
 
+// A project release says the next boot starts a claim it stopped only where the boot does. A claim of an issue whose pod
+// failed too often in a row starts on no route: the daemon starts nothing of that issue (podTriesStopped) until the
+// controller or a person lets the tries go on, and neither the release nor the boot does that.
 func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,6 +67,8 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	parked.Phase, parked.Status, parked.LingerUntil = phase.Verifying, "backlog", nil
 	halted := looked
 	halted.Key, halted.Tree, halted.Title, halted.Rank = "LEGION-218", "LEGION-218", "a stopped closed root whose production check look is open", "S"
+	tried := retroRunningTree()
+	tried.Key, tried.Tree, tried.Title, tried.Rank = "LEGION-219", "LEGION-219", "a running root whose pod failed too often in a row", "R"
 	putOutboxIssue(t, pool, records, lingering)
 	seeded := map[string]bool{}
 	for _, issue := range []record.Issue{looked, parked, halted} {
@@ -74,7 +79,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 	if _, err := pool.Exec(ctx, `update issues set stopped_by = $1 where key = $1`, halted.Key); err != nil {
 		t.Fatalf("stop %s: %v", halted.Key, err)
 	}
-	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree} {
+	for _, tree := range []string{root.Tree, queued.Tree, lingering.Tree, looked.Tree, parked.Tree, halted.Tree, tried.Tree} {
 		openTree(t, pool, "LEGION", tree)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -86,7 +91,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		second bool
 		starts bool
 	}{{issue: root, starts: true}, {issue: retro, starts: true}, {issue: closed}, {issue: queued}, {issue: member}, {issue: orphan},
-		{issue: looked}, {issue: looked, second: true}, {issue: parked}, {issue: halted}} {
+		{issue: looked}, {issue: looked, second: true}, {issue: parked}, {issue: halted}, {issue: tried}} {
 		issue := stopped.issue
 		token, session, what := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key, issue.Title
 		if stopped.second {
@@ -101,6 +106,16 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			Session: session, State: supervise.StateWorking})
 		starts[token], of[token] = stopped.starts, what
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.StopPodTries(ctx, tx, tried.Key, time.Now())
+	}); err != nil {
+		t.Fatalf("stop the tries to start the pod of %s: %v", tried.Key, err)
+	}
+	if stopped, err := store.ReadOnly(ctx, pool, "read whether the tries to start the pod stopped", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.PodTriesStopped(ctx, tx, tried.Key)
+	}); err != nil || !stopped {
+		t.Fatalf("the premise: the daemon starts nothing of %s, whose pod failed too often in a row: %t, %v", tried.Key, stopped, err)
 	}
 	retroRecordsOf(t, pool, records).openRetroAfterClose(retro, mustClaimToken(t, retro.Key, claim.RoleImplementer))
 
