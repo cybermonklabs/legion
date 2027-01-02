@@ -11,8 +11,12 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
-func hookOperation(path string) Operation[windowInput, windowOutput] {
-	return Operation[windowInput, windowOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path}, Policy: Policy{TestHook: true}}
+func hookOperation[I any](path string) Operation[I, windowOutput] {
+	return Operation[I, windowOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path}, Policy: Policy{TestHook: true}}
+}
+
+type hookItemInput struct {
+	ID string `path:"id"`
 }
 
 func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
@@ -21,7 +25,11 @@ func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
 		{"/artifacts/{id}/_test/block-cut", "/api/v1/artifacts/{id}/_test/block-cut", "/api/v2/_test/artifacts/{id}/block-cut", "postApiV2TestArtifactsByIdBlockCut"},
 		{"/settings/new-issue/_test", "/api/v1/settings/new-issue/_test", "/api/v2/_test/settings/new-issue", "postApiV2TestSettingsNewIssue"},
 	} {
-		facts := hookOperation(test.path).Facts()
+		factsOf := hookOperation[struct{}](test.path).Facts
+		if strings.Contains(test.path, "{id}") {
+			factsOf = hookOperation[hookItemInput](test.path).Facts
+		}
+		facts := factsOf()
 		atV1, _ := facts.Registration(1)
 		atV2, _ := facts.Registration(2)
 		if atV1.Path != test.v1 || atV2.Path != test.v2 {
@@ -30,7 +38,8 @@ func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
 		if atV2.OperationID != test.id {
 			t.Errorf("the hook %s has the ID %s at /api/v2, want %s", test.path, atV2.OperationID, test.id)
 		}
-		if facts.Decoded() {
+		facts.ServedBefore = true
+		if at, _ := facts.At(2); at.Reader != ReadByModule {
 			t.Errorf("the decoder reads the request of the hook %s, which its own handler parses", test.path)
 		}
 	}
@@ -44,31 +53,32 @@ func composeHooks(t *testing.T, hooks bool, bindings ...Binding) (*http.ServeMux
 	layer := testLayer(nil, func(r *http.Request) *Request { return &Request{PathValue: r.PathValue, Version: 2} }, nil)
 	layer.TestHooks = hooks
 	mux := http.NewServeMux()
-	return mux, Compose(humago.New(mux, config), layer, bindings)
+	return mux, Compose(humago.New(mux, config), layer, served(bindings))
 }
 
 func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
-	hook := hookOperation("/artifacts/{id}/_test/window")
-	answers := func(_ context.Context, in *windowInput) (*windowOutput, error) {
+	hook := hookOperation[hookItemInput]("/artifacts/{id}/_test/window")
+	answers := func(_ context.Context, in *hookItemInput) (*windowOutput, error) {
 		output := &windowOutput{}
-		output.Body.Window = in.Path("id")
+		output.Body.Window = in.ID
 		return output, nil
 	}
+	nothing := func(context.Context, *windowInput) (*windowOutput, error) { return &windowOutput{}, nil }
 	plain := windowOperation("/window", false)
 	for _, hooks := range []bool{true, false} {
-		mux, err := composeHooks(t, hooks, Bind(hook, answers, Hooks{}), Bind(plain, answers, Hooks{}))
+		mux, err := composeHooks(t, hooks, Bind(hook, answers, Hooks{}), Bind(plain, nothing, Hooks{}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		server := httptest.NewServer(mux)
-		answer, err := hook.Call(t.Context(), server.Client(), server.URL, []string{"a-1"}, nil, nil)
+		answer, err := hook.Call(t.Context(), server.Client(), server.URL, hookItemInput{ID: "a-1"})
 		if hooks && (err != nil || answer.Status != http.StatusOK || answer.Output.Body.Window != "a-1") {
 			t.Errorf("the hook's own client call answered %+v, %v, want the hook's 200 at its twin", answer, err)
 		}
 		if !hooks && answer.Status != http.StatusNotFound {
 			t.Errorf("without the flag the hook answered %d, want 404", answer.Status)
 		}
-		if answer, err := plain.Call(t.Context(), server.Client(), server.URL, nil, nil, nil); err != nil || answer.Status != http.StatusOK {
+		if answer, err := plain.Call(t.Context(), server.Client(), server.URL, windowInput{}); err != nil || answer.Status != http.StatusOK {
 			t.Errorf("with the flag %t the operation that is no hook answered %+v, %v, want its 200", hooks, answer, err)
 		}
 		server.Close()
@@ -76,20 +86,23 @@ func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
 }
 
 func TestATestHookThatTakesInputNeedsAReader(t *testing.T) {
-	handler := func(context.Context, *windowInput) (*windowOutput, error) { return &windowOutput{}, nil }
+	type queriedInput struct {
+		Format string `query:"format"`
+	}
+	type bodiedInput struct{ Body boundBody }
 	reader := func(*http.Request) (any, error) { return nil, nil }
-	bare, queried, bodied := hookOperation("/_test/bare"), hookOperation("/_test/queried"), hookOperation("/_test/bodied")
-	queried.Query = versionQuery{}
-	bodied.Body = RequestBody{Kind: BodyJSON, Type: boundBody{}}
+	bare := Bind(hookOperation[windowInput]("/_test/bare"), func(context.Context, *windowInput) (*windowOutput, error) { return nil, nil }, Hooks{})
+	queried := Bind(hookOperation[queriedInput]("/_test/queried"), func(context.Context, *queriedInput) (*windowOutput, error) { return nil, nil }, Hooks{})
+	bodied := Bind(hookOperation[bodiedInput]("/_test/bodied"), func(context.Context, *bodiedInput) (*windowOutput, error) { return nil, nil }, Hooks{})
 	for _, test := range []struct {
 		name    string
 		binding Binding
 		refused bool
 	}{
-		{"no query and no body", Bind(bare, handler, Hooks{}), false},
-		{"a query and no reader", Bind(queried, handler, Hooks{}), true},
-		{"a body and no reader", Bind(bodied, handler, Hooks{}), true},
-		{"a query and a reader", Bind(queried, handler, Hooks{}).WithInputReader(reader), false},
+		{"no query and no body", bare, false},
+		{"a query and no reader", queried, true},
+		{"a body and no reader", bodied, true},
+		{"a query and a reader", queried.WithInputReader(reader), false},
 	} {
 		_, err := composeHooks(t, true, test.binding)
 		if refused := err != nil; refused != test.refused || refused && !strings.Contains(err.Error(), test.binding.Facts().Ref.Path) {

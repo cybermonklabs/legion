@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type RecallQuery struct {
-	AsOf string `query:"as_of"`
-}
-
 // Recall is what the read at a past time answers: At is the time it read at, and empty for the
 // present, and Viewers is left out of an answer at a past time.
 type Recall struct {
@@ -21,12 +17,12 @@ type Recall struct {
 	Viewers int    `json:"viewers"`
 }
 
-type RecallPaintInput = routing.In[RecallQuery, struct{}]
-
-type RecallOutput struct {
-	Status int
-	Body   Recall
+type RecallPaintInput struct {
+	Project string `path:"key"`
+	routing.PastTime
 }
+
+type RecallOutput struct{ Body Recall }
 
 // RecallPaint is a typed read that answers a past time.
 var RecallPaint = routing.Declare(Operations, routing.Operation[RecallPaintInput, RecallOutput]{
@@ -37,6 +33,4 @@ var RecallPaint = routing.Declare(Operations, routing.Operation[RecallPaintInput
 		Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the read answers the paint as it was then."},
 		AbsentFields: []absent.Field{{Pointer: "/viewers", Reason: "no record says who looked at a paint at a past time"}},
 	},
-	Query:   RecallQuery{},
-	Answers: routing.AnswerSet{Status: http.StatusOK, Response: Recall{}},
 })
