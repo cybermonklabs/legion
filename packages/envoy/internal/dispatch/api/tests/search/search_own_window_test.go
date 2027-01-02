@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 
@@ -74,14 +75,17 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 
 // TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows holds a search
 // of the present whose kinds are comments, documents or both to the meaning statement, which ranks
-// each comment and document its keyword arm keeps with the meaning of its own windows
-// (searchOwnWindowLegs): of two comments the word matches alike, the one whose window means the
-// query leads, though the other leads by keywords alone (same rank, same updated_at, and the lower
-// id); of two documents the word matches alike, the older one, whose window means the query, leads,
-// though the newer leads by keywords alone; and the document leading names a block. Each search's
-// record names the meaning-every shape and an embedding step. That holds through /api/v1's two
-// routes and /api/v2's, with a meaning slot free; with every slot held such a search answers by
-// its keyword statement (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
+// each comment and document its keyword arm keeps with the meaning of its own windows: the comment
+// and document vector arms (meaningVectorFormArms) find the windows they can, and the own-window
+// legs (searchOwnWindowLegs) those they cannot, here the same windows once their text changed after
+// they were embedded (hideOwnWindowsFromTheVectorArms). Either way, of two comments the word matches
+// alike, the one whose window means the query leads, though the other leads by keywords alone (same
+// rank, same updated_at, and the lower id); of two documents the word matches alike, the older one,
+// whose window means the query, leads, though the newer leads by keywords alone; and the document
+// leading names a block. Each search's record names the meaning-every shape of the vector arms
+// (+vectors) and an embedding step. That holds through /api/v1's two routes and /api/v2's, with a
+// meaning slot free; with every slot held such a search answers by its keyword statement
+// (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
 func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
@@ -98,42 +102,61 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", older.ID, apitest.AngledVector(0.9, 4))
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", newer.ID, apitest.AngledVector(0.1, 5))
 	apitest.ProcessAllPending(t, database, embedder)
-	for _, row := range []struct {
-		name, target string
-		want         map[string][]string
-	}{
-		{"comments alone", "/api/v1/search/results?q=astrolabe&kind=comment",
-			map[string][]string{"comment": {higher, lower}}},
-		{"documents alone", "/api/v1/search?q=astrolabe&kind=document",
-			map[string][]string{"document": {older.ID, newer.ID}}},
-		{"comments and documents through /api/v2", "/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
-			map[string][]string{"comment": {higher, lower}, "document": {older.ID, newer.ID}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			answer := searchUnindexedKinds(t, handler, row.target)
-			if answer.degraded != "" {
-				t.Errorf("%s answered degraded %q, want no mark", row.target, answer.degraded)
+	for _, finder := range []string{"the vector arms", "the own-window legs"} {
+		if finder == "the own-window legs" {
+			hideOwnWindowsFromTheVectorArms(t, database, "comment/"+first, "comment/"+second, older.ID, newer.ID)
+		}
+		t.Run(finder, func(t *testing.T) {
+			for _, row := range []struct {
+				name, target string
+				want         map[string][]string
+			}{
+				{"comments alone", "/api/v1/search/results?q=astrolabe&kind=comment",
+					map[string][]string{"comment": {higher, lower}}},
+				{"documents alone", "/api/v1/search?q=astrolabe&kind=document",
+					map[string][]string{"document": {older.ID, newer.ID}}},
+				{"comments and documents through /api/v2", "/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
+					map[string][]string{"comment": {higher, lower}, "document": {older.ID, newer.ID}}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					answer := searchUnindexedKinds(t, handler, row.target)
+					if answer.degraded != "" {
+						t.Errorf("%s answered degraded %q, want no mark", row.target, answer.degraded)
+					}
+					if fmt.Sprint(answer.hits) != fmt.Sprint(row.want) {
+						t.Errorf("%s answered %v, want %v: the item whose own window means the query leads its kind", row.target, answer.hits, row.want)
+					}
+					api.ServerDetachedForTest(served).Wait()
+					record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
+					want := searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest
+					if record.Shape != want || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
+						t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
+							row.target, record.Shape, searchStepNames(record.Steps), want)
+					}
+				})
 			}
-			if fmt.Sprint(answer.hits) != fmt.Sprint(row.want) {
-				t.Errorf("%s answered %v, want %v: the item whose own window means the query leads its kind", row.target, answer.hits, row.want)
-			}
-			api.ServerDetachedForTest(served).Wait()
-			record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-			if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
-				t.Errorf("%s ran the shape %q with the steps %v, want %q with an embedding step",
-					row.target, record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeMeaningEveryForTest)
+			documents := apitest.SearchResponseOn(t, handler, "/api/v1/search", "q=astrolabe&kind=document")
+			for _, result := range documents.Results {
+				if named := result.BlockID != nil; named != (result.ID == older.ID) {
+					t.Errorf("the document %s names a block: %t, want a block for %s alone, whose window means the query", result.ID, named, older.ID)
+				}
 			}
 		})
 	}
-	documents := apitest.SearchResponseOn(t, handler, "/api/v1/search", "q=astrolabe&kind=document")
-	for _, result := range documents.Results {
-		if named := result.BlockID != nil; named != (result.ID == older.ID) {
-			t.Errorf("the document %s names a block: %t, want a block for %s alone, whose window means the query", result.ID, named, older.ID)
-		}
-	}
 }
 
-// The second comment's near vector would otherwise place it above the first.
+func hideOwnWindowsFromTheVectorArms(t *testing.T, database *store.Store, owners ...string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "change the windows' text after they were embedded, so the vector arms cannot find them",
+		`update embeddings set content_hash = content_hash || '-edited'
+		  where kind in ('comment_block', 'document_block') and split_part(id, '#', 1) = any($1::text[])`, owners)
+}
+
+// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds a keyword hit the vector arm cannot
+// find, whose own windows the own-window leg ranks (searchOwnWindowLegs), to its keyword score
+// alone once the windows of the hits above it fill the comment budget
+// (SearchOwnWindowCommentWindows). The control is the same page before the first comment takes
+// its extra windows, where the second comment's near window places it above the first.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
@@ -149,6 +172,10 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	first, second := order[0].ID, order[1].ID
 	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, apitest.AngledVector(0.9, 2))
 	apitest.ProcessAllPending(t, database, embedder)
+	hideOwnWindowsFromTheVectorArms(t, database, "comment/"+first, "comment/"+second)
+	if control := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results; len(control) != 2 || control[0].ID != second || control[0].BlockID == nil {
+		t.Fatalf("control: within the budget the page is %+v, want the comment %s first, naming its own window's block", control, second)
+	}
 	ctx := context.Background()
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
@@ -173,21 +200,37 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	}
 }
 
+// TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock holds the own-window
+// leg's walk (searchOwnWindowLegs) to ending at the first keyword hit whose windows pass the comment
+// budget: three comments the vector arm cannot find each hold a window near the query, and the
+// first, which leads by keywords, holds 5,000 more, so none takes a meaning place. The control is
+// the same page before those 5,000, where each comment names its own window's block.
 func TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"astrolabe": apitest.QueryVector()}}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CNTW", "Survey kit", "The kit list.")
 	bodies := []string{"Astrolabe astrolabe astrolabe note.", "Astrolabe astrolabe note two.", "Astrolabe note three."}
-	var comments []string
+	var comments, owners []string
 	for _, body := range bodies {
 		comments = append(comments, apitest.SearchComment(t, handler, issue.Key, "alice", body))
 	}
 	testserver.WindowOwedOwners(t, deps)
 	for index, comment := range comments {
 		apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, apitest.AngledVector(0.9, 2+index))
+		owners = append(owners, "comment/"+comment)
 	}
 	apitest.ProcessAllPending(t, database, embedder)
+	hideOwnWindowsFromTheVectorArms(t, database, owners...)
+	control := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
+	if len(control) != len(comments) {
+		t.Fatalf("control: before the first comment's extra windows the page is %+v, want the %d comments", control, len(comments))
+	}
+	for _, result := range control {
+		if result.BlockID == nil {
+			t.Fatalf("control: before the first comment's extra windows the comment %s names no block, want its own window's", result.ID)
+		}
+	}
 	apitest.SeedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
 		from generate_series(1, 5000) n`, comments[0], embedder.Identity())
@@ -321,12 +364,14 @@ func privateDocumentHit(t *testing.T, fixture apitest.PrivateNodeFixture, who st
 // the reader may see (searchOwnWindowLeg's walk): in the private-node fixture, the public document
 // gets one more window, over its first block alone and near the query, and as many windows over
 // the block its author keeps to herself as the document budget (SearchOwnWindowDocumentWindows),
-// so all its windows pass the budget and its visible ones do not. For the second person the
-// document ranks and names its block exactly as it does with those hidden windows removed, so a
-// hidden block's size changes nothing that reader's search answers. For the author, who may see
-// them, the windows pass the budget and the document loses its term, and gets it back without
-// them, so the fixture does reach the budget. The control is the count reading every window, under
-// which the second person's rank falls with the hidden windows there.
+// so all its windows pass the budget and its visible ones do not. The text of its windows then
+// changes after they were embedded, so the vector arm cannot find the document and the own-window
+// leg ranks it. For the second person the document ranks and names its block exactly as it does
+// with those hidden windows removed, so a hidden block's size changes nothing that reader's search
+// answers. For the author, who may see them, the windows pass the budget and the document loses its
+// term, and gets it back without them, so the fixture does reach the budget. The control is the
+// count reading every window, under which the second person's rank falls with the hidden windows
+// there.
 func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 	t.Parallel()
 	fixture := testserver.SeedPrivateNode(t, true)
@@ -340,6 +385,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
 		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
+	hideOwnWindowsFromTheVectorArms(t, fixture.Database, fixture.SpecID)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)
