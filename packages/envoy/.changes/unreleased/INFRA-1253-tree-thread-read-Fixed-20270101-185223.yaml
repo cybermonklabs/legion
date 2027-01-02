@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Conversation tree marks a thread read for a person who wrote in it, as the outline and Threads
+  do: once the words of the thread's newest write, a reply or the answer to a question, have been
+  three-quarters on screen in the tree for a second, the Inbox holds the thread read. Before, a
+  reply read in the tree stayed unread in the Inbox.
+time: 2027-01-01T18:52:23Z
+custom:
+  Issue: INFRA-1253

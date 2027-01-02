@@ -132,7 +132,12 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 		{name: "requested other App", flags: []string{"--merge-bot-app-id", "987655"}, code: 3, diagnostic: "--merge-bot-app-id 987655 does not match the record's 987654"},
 		{name: "requested other check", flags: []string{"--merge-bot-check", "other-check"}, code: 3, diagnostic: "--merge-bot-check other-check does not match the record's stack gate"},
 		{name: "requested other branch", flags: []string{"--main-ref", "main"}, code: 3, diagnostic: "--main-ref main does not match the record's trunk"},
-		{name: "requested other production repository", flags: []string{"--production-repo", "cybermonklabs/legion"}, code: 3, diagnostic: "--production-repo cybermonklabs/legion does not match the record's example-org/production"},
+		{name: "explicitly empty main ref", flags: []string{"--main-ref="}, code: 2, diagnostic: "--main-ref"},
+		{name: "explicitly empty bot check", flags: []string{"--merge-bot-check="}, code: 2, diagnostic: "--merge-bot-check"},
+		{name: "explicitly zero bot App ID", flags: []string{"--merge-bot-app-id=0"}, code: 2, diagnostic: "--merge-bot-app-id"},
+		{name: "same production repository in uppercase", flags: []string{"--production-repo", "EXAMPLE-ORG/PRODUCTION"}, code: 0, diagnostic: "PASS: github-stack"},
+		{name: "explicitly empty production repository", flags: []string{"--production-repo="}, code: 2, diagnostic: "--production-repo"},
+		{name: "requested other production repository", flags: []string{"--production-repo", "example-org/other"}, code: 3, diagnostic: `UNKNOWN: --production-repo="example-org/other" differs from recorded "example-org/production"`},
 		{name: "the record's repository is the production repository", edit: func(r map[string]any) {
 			r["repo"] = "example-org/production"
 		}, code: 1, diagnostic: "the record is of example-org/production, not a scratch repository"},
@@ -183,6 +188,12 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "alternate-stack.json")
 			if err := os.WriteFile(path, b, 0o600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.code == 2 {
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), append([]string{"github-stack", "--from-file", path}, tc.flags...), &stdout, &stderr)
+				checkReplayUsage(t, tc.diagnostic, code, stdout.String()+stderr.String())
+				return
 			}
 			checkStackReplay(t, path, append([]string{"--layers", "2"}, tc.flags...), tc.code, tc.diagnostic)
 		})

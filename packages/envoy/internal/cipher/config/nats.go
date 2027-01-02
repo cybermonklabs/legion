@@ -1,9 +1,11 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -69,17 +71,83 @@ func parseNATSServerNames(raw string, services []NATSService) ([]string, error) 
 	case !cuts:
 		return nil, fmt.Errorf("%s is set and %s lists no %s entry: the cut of a connection whose right has ended needs both, so list the broker's own account in one or unset the names", NATSServerNamesVariable, NATSServicesVariable, NATSConnectionCut)
 	}
+	return splitServerNames(NATSServerNamesVariable, raw)
+}
+
+func splitServerNames(setting, raw string) ([]string, error) {
 	names := strings.Split(raw, ",")
 	for index := range names {
 		names[index] = strings.TrimSpace(names[index])
 		if names[index] == "" || strings.ContainsFunc(names[index], unicode.IsSpace) {
-			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", NATSServerNamesVariable, index+1)
+			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", setting, index+1)
 		}
 		if slices.Contains(names[:index], names[index]) {
-			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", NATSServerNamesVariable, index+1)
+			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", setting, index+1)
 		}
 	}
 	return names, nil
+}
+
+// NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
+const NativeNATSURLsVariable = "BROKER_NATIVE_NATS_URLS"
+
+// parseNativeHubURLs refuses an address that today's list names too. The auth service would else refuse a part
+// of today's sign-ins, as those at a server without the new servers' layout.
+func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
+	urls, err := parseHubURLs(NativeNATSURLsVariable, raw, "BROKER_NATS_SEED_FILE")
+	if err != nil {
+		return nil, err
+	}
+	if urls != nil && todays == nil {
+		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
+	}
+	todays = natsurl.Named(todays)
+	for index, entry := range natsurl.Named(urls) {
+		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
+			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
+		}
+	}
+	return urls, nil
+}
+
+// NativeNATSServerNamesVariable names every new server, as NATSServerNamesVariable names today's. While it is
+// unset and there are new servers, nobody asks them, so what today's answer finishes no cut.
+const NativeNATSServerNamesVariable = "BROKER_NATIVE_NATS_SERVER_NAMES"
+
+// parseNativeServerNames refuses a name that today's list holds too. An answer bears no more than the name of its
+// server, so one of today's servers would else answer for a new one that nobody heard.
+func parseNativeServerNames(raw string, urls, todays []string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	if urls == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the names are those of the new servers, so name their address too or unset the names", NativeNATSServerNamesVariable, NativeNATSURLsVariable)
+	}
+	if todays == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the broker cuts connections on both sets or on none, so name today's servers too or unset the names", NativeNATSServerNamesVariable, NATSServerNamesVariable)
+	}
+	names, err := splitServerNames(NativeNATSServerNamesVariable, raw)
+	if err != nil {
+		return nil, err
+	}
+	for index, name := range names {
+		if slices.Contains(todays, name) {
+			return nil, fmt.Errorf("%s entry %d is a name of %s too: each server of both sets needs a name of its own", NativeNATSServerNamesVariable, index+1, NATSServerNamesVariable)
+		}
+	}
+	return names, nil
+}
+
+func hubAddress(entry string) string {
+	parsed, err := url.Parse(entry)
+	if err != nil {
+		return entry
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(parsed.Hostname()), cmp.Or(port, "4222"))
 }
 
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
@@ -97,6 +165,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		return NATSCallout{}, err
 	}
 	sessionPaths, err := loadNATSSessionPaths(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	pathsLetIn, err := loadNATSPathsLetIn(getenv)
 	if err != nil {
 		return NATSCallout{}, err
 	}
@@ -118,8 +190,15 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		ServerNames:      serverNames,
 		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
+		PathsLetIn:       pathsLetIn,
 	}
 	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
+		return NATSCallout{}, err
+	}
+	if settings.NativeURLs, err = parseNativeHubURLs(getenv(NativeNATSURLsVariable), settings.URLs); err != nil {
+		return NATSCallout{}, err
+	}
+	if settings.NativeServerNames, err = parseNativeServerNames(getenv(NativeNATSServerNamesVariable), settings.NativeURLs, serverNames); err != nil {
 		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
@@ -133,6 +212,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if err := refuseNativeLetInNowhere(settings); err != nil {
+		return NATSCallout{}, err
 	}
 	list := func(raw string) []string {
 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })

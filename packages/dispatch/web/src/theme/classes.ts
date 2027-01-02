@@ -65,9 +65,6 @@ export const THEME_COLORS = {
   "badge-info": pair(P.SKY_100, P.SKY_950),
   "badge-info-ink": pair(P.SKY_800, P.SKY_300),
   "badge-info-raised": pair(P.SKY_100, P.SKY_900),
-  "badge-info-hover": pair(P.SKY_200, P.SKY_900),
-  "badge-info-outline": pair(P.SKY_300, P.SKY_800),
-  "badge-info-edge": pair(P.SKY_200, P.SKY_800),
   danger: pair(P.ROSE_700, P.ROSE_400),
   "danger-hover": pair(P.ROSE_900, P.ROSE_300),
   "danger-hover-line": pair(P.ROSE_300, P.ROSE_800),
@@ -77,7 +74,6 @@ export const THEME_COLORS = {
   "badge-danger": pair(P.ROSE_100, P.ROSE_950),
   "badge-danger-ink": pair(P.ROSE_800, P.ROSE_300),
   "badge-danger-raised": pair(P.ROSE_100, P.ROSE_900),
-  "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
   "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
   "dot-danger": pair(P.ROSE_500, P.ROSE_400),
   "code-error": pair(P.WHITE, P.ROSE_950),
@@ -181,7 +177,6 @@ export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
@@ -433,18 +428,6 @@ export const badgePrimary = {
   bg: "bg-badge-info",
   text: "text-badge-info-ink",
 };
-export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
-export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
-registerText(
-  "primary badge text on its hover",
-  BADGE_PRIMARY_TEXT,
-  THEME_COLORS["badge-info-hover"]
-);
-registerText(
-  "blocking badge text on its hover",
-  BADGE_BLOCKING_TEXT,
-  THEME_COLORS["badge-danger-hover"]
-);
 
 export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
@@ -497,19 +480,6 @@ export const statusPill = {
 };
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
-
-export const approvalPill = {
-  approved: "border-success text-success",
-  awaiting: "border-warning-line text-warning-ink",
-  changes_requested: "border-danger text-danger",
-  draft: "border-dashed border-line-strong text-ink-secondary",
-  stale: "border-warning-line text-warning-ink",
-} as const;
-
-registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
-registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
-registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
-registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
 
 registerText("urgency:blocking badge", BADGE_BLOCKING_TEXT, BADGE_BLOCKING_BG);
 registerText("urgency:high badge", BADGE_HIGH_TEXT, BADGE_HIGH_BG);
@@ -567,10 +537,6 @@ registerText(
   TEXT_SECONDARY,
   SURFACE_MUTED
 );
-export const badgePrimaryOutline =
-  "border border-badge-info-outline text-badge-info-ink hover:bg-callout-info";
-registerText("primary outline badge text on surface", BADGE_PRIMARY_TEXT, SURFACE);
-export const badgePrimaryEdge = "border-badge-info-edge";
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
 export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
@@ -672,8 +638,6 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -741,22 +705,14 @@ export const pageStateText = {
 export const lineBoxLimit = "[--growing-limit:150px]";
 export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
 export const overPageBoxLimit = "[--growing-limit:20dvh]";
-export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
-  chipOff: {
-    ask: "border-page-question bg-page-paper text-page-question",
-    comment: "border-page-ink bg-page-paper text-page-ink",
-  },
-  chipOn: {
-    ask: "border-page-question bg-page-question text-page-paper",
-    comment: "border-page-ink bg-page-ink text-page-paper",
-  },
-  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
+  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
+  controls:
+    "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
@@ -920,8 +876,6 @@ registerText("icon rail current entry", THEME_COLORS["on-accent"], pageColor("ic
 registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("icon-rail-active"));
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
-export const backdrop40 = "bg-backdrop/40";
-export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 
 export const bgTransparent = "bg-transparent";

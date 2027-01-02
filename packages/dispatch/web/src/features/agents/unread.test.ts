@@ -14,7 +14,7 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { storeAgentState, useMarkShownRepliesRead } from "./unread";
 
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {

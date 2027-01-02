@@ -388,6 +388,22 @@ export function response(body: unknown): Response {
   });
 }
 
+const SESSION_CHECK_INS = /^\/api\/v2\/agents\/[^/]+\/check-ins$/;
+
+export function noCheckIns(url: URL): Response | undefined {
+  if (url.pathname === "/api/v2/issues" && url.searchParams.has("check_in")) {
+    return response({
+      items: [],
+      total: 0,
+      limit: Number(url.searchParams.get("limit")),
+      offset: Number(url.searchParams.get("offset")),
+    });
+  }
+  return SESSION_CHECK_INS.test(url.pathname)
+    ? response({ now: new Date().toISOString(), check_ins: [] })
+    : undefined;
+}
+
 export function busOutageAnswer(status: number): Response {
   return Response.json(
     { error: `${BUS_UNANSWERED_PREFIX}: bus: NATS is reconnecting` },
@@ -422,7 +438,7 @@ export function responseWithRegistration(
       status: written.status,
     });
   }
-  if (path !== "/v1/interests/subscribe") return response(fallback);
+  if (path !== "/v1/interests/subscribe") return noCheckIns(url) ?? response(fallback);
   const body = JSON.parse(init?.body?.toString() ?? "{}") as {
     readonly session_id: string;
     readonly dir: string;

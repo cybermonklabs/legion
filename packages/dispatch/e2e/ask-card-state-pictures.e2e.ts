@@ -213,7 +213,9 @@ for (const width of WIDTHS) {
     await expect(badge).toHaveText("Rewriting…");
     drawn.push(await draw(page, hand, "rewriting", width));
 
-    expect(await releaseModelCalls()).toBeGreaterThan(0);
+    await expect
+      .poll(releaseModelCalls, { message: "the held rewrite reaches the stand-in model" })
+      .toBeGreaterThan(0);
     await expect(badge).toHaveText("Rewritten", { timeout: 30_000 });
     drawn.push(await draw(page, hand, "rewritten", width));
 

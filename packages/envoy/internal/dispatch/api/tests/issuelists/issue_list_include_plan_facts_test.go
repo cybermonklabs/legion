@@ -32,7 +32,9 @@ func walkListedFacts(t *testing.T, handler http.Handler, login, first string) li
 	walk := walkContinuedList(t, signedInAs(handler, login), first, nil)
 	read := listedFacts{keys: walk.keys(), facts: map[string]map[string]json.RawMessage{}}
 	for _, page := range walk.responses {
-		read.body += page.Body.String()
+		members := apitest.DecodeBody[map[string]json.RawMessage](t, page)
+		delete(members, "next")
+		read.body += apitest.AsJSON(t, members)
 		for _, row := range apitest.DecodeBody[struct {
 			Items []struct {
 				Key       string                     `json:"key"`
@@ -158,10 +160,10 @@ func TestEachPageReadsPlanFactsWithAPlanForItsKeys(t *testing.T) {
 		t.Fatalf("make generic plans the database's default: %v", err)
 	}
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &apitest.FakeRoster{}))
-	const byOffset = "/api/v2/issues?project=SEEN&status=done&sort=-closed_at&include=plan_facts&limit=1"
+	const plain = "/api/v2/issues?project=SEEN&status=done&sort=-closed_at&limit=1"
+	const byOffset = plain + "&include=plan_facts"
 	later, _ := apitest.NextTargetOf(t, rig.serve(t, "alice", byOffset+"&continuation=true"))
-	for _, target := range []string{byOffset, byOffset + "&continuation=true", later, byOffset + "&key=" + keys[0]} {
-		var modes []string
+	planModes := func(target string) (modes []string) {
 		rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
 			if !strings.Contains(sql, "records as (") {
 				return
@@ -174,8 +176,16 @@ func TestEachPageReadsPlanFactsWithAPlanForItsKeys(t *testing.T) {
 		})
 		apitest.WantStatus(t, target, rig.serve(t, "alice", target), http.StatusOK)
 		rig.trace.setHook(nil)
-		if !slices.Equal(modes, []string{"force_custom_plan"}) {
+		return modes
+	}
+	for _, target := range []string{byOffset, byOffset + "&continuation=true", later, byOffset + "&key=" + keys[0]} {
+		if modes := planModes(target); !slices.Equal(modes, []string{"force_custom_plan"}) {
 			t.Errorf("%s reads the plan facts under plan_cache_mode %v, want once under force_custom_plan", target, modes)
+		}
+	}
+	for _, target := range []string{plain, plain + "&continuation=true"} {
+		if modes := planModes(target); len(modes) != 0 {
+			t.Errorf("%s reads the plan facts %d times, want never without include=plan_facts", target, len(modes))
 		}
 	}
 }

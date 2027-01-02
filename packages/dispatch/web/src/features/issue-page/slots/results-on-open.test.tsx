@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { act, type RenderResult, waitFor } from "@testing-library/react";
 import { http } from "msw";
-
 import { appQueryClient, inABrowser } from "../../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
@@ -9,7 +9,6 @@ import { api } from "../../../api/client";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueResultsQuery, standingResultsQuery } from "../../../api/queries";
 import { type DispatchQueryClient, readOut } from "../../../api/query-client";
-import type { CheckBlock, IssueCheckResults } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";

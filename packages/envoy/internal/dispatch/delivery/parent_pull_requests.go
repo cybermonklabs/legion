@@ -351,70 +351,83 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 }
 
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
+	var moved parentRowMove
+	if err := r.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "parent-pull-request-move", Subject: store.PullRequestHeadLockArg(row.urlRepo, row.number),
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			moved, err = r.moveParentRowInTx(ctx, tx, row)
+			return err
+		},
+		Work: func(context.Context, pgx.Tx) error { return nil },
+	}); err != nil {
+		return false, fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	failed := func(err error) error {
-		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
+	if !moved.done {
+		return false, nil
 	}
+	r.events.Publish(moved.events...)
+	attributes := []any{"from", row.repo, "to", row.urlRepo, "number", row.number}
+	if moved.survivor != "" {
+		attributes = append(attributes, "merged_into", moved.survivor)
+	}
+	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
+	return true, nil
+}
+
+type parentRowMove struct {
+	done     bool
+	survivor string
+	events   []model.Event
+}
+
+func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
+			return parentRowMove{}, err
 		}
 	}
 	var urlRepo *string
-	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
+	err := tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
 		row.repo, row.number).Scan(&urlRepo)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, failed(err)
+		return parentRowMove{}, err
 	}
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
-		return false, nil
+		return parentRowMove{}, nil
 	}
 	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
-		return false, failed(err)
+		return parentRowMove{}, err
 	}
 	survivor, err := storedHeadSpelling(ctx, tx, row.urlRepo, row.number)
 	if err != nil {
-		return false, failed(err)
+		return parentRowMove{}, err
 	}
-	var moves []model.Event
 	if survivor == "" {
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set repo = $3, read_via = $1, task_base_refresh_after = null
 			where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
-			return false, failed(err)
+			return parentRowMove{}, err
 		}
-		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
-			return false, failed(err)
-		}
-	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number); err != nil {
-			return false, failed(err)
-		}
-		if _, err := tx.Exec(ctx, `
-			update pull_request_heads set read_via = $3, task_base_refresh_after = null
-			where repo = $1 and number = $2 and read_via is null
-		`, survivor, row.number, row.repo); err != nil {
-			return false, failed(err)
-		}
-		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
-			return false, failed(err)
-		}
+		_, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo)
+		return parentRowMove{done: true}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, failed(err)
+	moves, err := rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number)
+	if err != nil {
+		return parentRowMove{}, err
 	}
-	r.events.Publish(moves...)
-	attributes := []any{"from", row.repo, "to", row.urlRepo, "number", row.number}
-	if survivor != "" {
-		attributes = append(attributes, "merged_into", survivor)
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set read_via = $3, task_base_refresh_after = null
+		where repo = $1 and number = $2 and read_via is null
+	`, survivor, row.number, row.repo); err != nil {
+		return parentRowMove{}, err
 	}
-	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
-	return true, nil
+	_, err = tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number)
+	return parentRowMove{done: true, survivor: survivor, events: moves}, err
 }
 
 // moveCommitReadMark keys the mark of a row whose IDs only a result's commit read gave

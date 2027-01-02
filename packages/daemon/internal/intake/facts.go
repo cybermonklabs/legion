@@ -152,6 +152,7 @@ type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
@@ -973,7 +974,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "plan registration",
 		Adopting: f.Adopting}, true
 }
 
@@ -1011,7 +1012,7 @@ func (f BackwardMove) Request() (Request, bool) {
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close request"}, f.By != ""
 }
 
 func (f GateRegistered) Request() (Request, bool) {
@@ -1332,13 +1333,15 @@ type ListenerWake struct {
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 func (w ListenerWake) NamesSession() bool {
-	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
 }
 
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
+	// ListenerWakeReady says that messages reach a session again. It wakes nobody.
+	ListenerWakeReady = listenerwire.DeliveryReadyKind
 )
 
 type KeptNotice struct {

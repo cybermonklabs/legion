@@ -9,7 +9,7 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import {
   type AgentPinWriteOptions,
   legacyPinnedIds,

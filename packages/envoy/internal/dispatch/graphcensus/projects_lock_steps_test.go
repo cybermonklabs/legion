@@ -68,7 +68,7 @@ func requireTheObjectBatchLockOrder(t *testing.T) {
 		Name: acme.refKey + "'s state tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: acme.refKey, Kind: graphstore.AttributeState,
+		FromKind: graphstore.KindArtifact, FromID: acme.refKey, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: alice, SourceEvent: acmeCreated, Asserted: true,
 	}})
@@ -126,12 +126,12 @@ func requireTheBlockScopeBatchLockOrder(t *testing.T) {
 	for index, blockID := range blockIDs {
 		addresses[index] = document.refKey + "#" + blockID
 		nodes[index] = graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: addresses[index], Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: addresses[index],
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: made, MadeBy: alice, SourceEvent: versioned,
 		}
 		memberships[index] = graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: addresses[index], Kind: refs.TupleInDocument,
+			FromKind: refs.BlockNodeKind, FromID: addresses[index], Kind: graphstore.LinkInDocument,
 			ToKind: graphstore.KindArtifact, ToID: document.refKey,
 			At: made, Who: alice, SourceEvent: versioned, Asserted: true,
 		}
@@ -174,7 +174,7 @@ func requireTheBlockScopeBatchLockOrder(t *testing.T) {
 		Name: addresses[0] + "'s project tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with filled as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: addresses[0], Kind: graphstore.AttributeProject,
+		FromKind: refs.BlockNodeKind, FromID: addresses[0], Attribute: graphstore.AttributeProject,
 		ToKind: graphstore.KindValue, ToID: "CORE",
 		At: made, Who: alice, SourceEvent: versioned, Asserted: true,
 	}})
@@ -239,7 +239,7 @@ func requireTheCommentScopeBatchLockOrder(t *testing.T) {
 		Name: "the comment's project tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with filled as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: comment, Kind: graphstore.AttributeProject,
+		FromKind: graphstore.KindComment, FromID: comment, Attribute: graphstore.AttributeProject,
 		ToKind: graphstore.KindValue, ToID: "SCOP",
 		At: at, Who: alice, SourceEvent: created, Asserted: true,
 	}})

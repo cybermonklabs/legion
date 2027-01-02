@@ -84,9 +84,11 @@ var ErrBrokenHeader = errors.New("bus: the header of a stored message cannot be 
 var ErrStreamIdentityChanged = errors.New("bus: the stream identity changed during the read")
 
 // ExactReading carries an exact-number result and the leader's bounds after that read.
+// Header is Value's header as nats.go decodes it, and nil where nats.go cannot.
 // A missing number proves no loss. ReturnedSequence records a server's substitute without its body.
 type ExactReading struct {
 	Value            StreamValue
+	Header           nats.Header
 	Info             StreamInfo
 	ReturnedSequence uint64
 }
@@ -99,7 +101,7 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	if seq == 0 {
 		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
 	}
-	value, err := storedValue(ctx, api, stream, struct {
+	value, header, err := storedValue(ctx, api, stream, struct {
 		Seq uint64 `json:"seq"`
 	}{seq})
 	if LeaderReturnedNoMessage(err) {
@@ -111,7 +113,7 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	if value.Seq != seq {
 		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
 	}
-	return ExactReading{Value: value}, err
+	return ExactReading{Value: value, Header: header}, err
 }
 
 // StreamValue is one stored message. StoredAt is when the server took it. Marker says that its header is
@@ -302,17 +304,25 @@ func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) er
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
 // whether the leader of stream holds a message at seq, though it cannot read it.
 func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
-	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+	held, _, err := ReachedSequence(ctx, api, stream, seq)
+	return held, err
+}
+
+// ReachedSequence is HoldsSequence for a caller that knows that seq was stored: isReached is false where the
+// leader's last number is lower, so that a leader that lags says nothing about seq.
+func ReachedSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (held, isReached bool, err error) {
+	held, err = holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
 		info, err := leaderInfo(ctx, api, stream, removed)
+		isReached = info.State.LastSeq >= seq
 		return info.State, err
 	}, func() (uint64, error) {
 		first, err := NextValue(ctx, api, stream, ">", 1)
 		return first.Seq, err
 	})
 	if err != nil {
-		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+		return false, false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
 	}
-	return held, nil
+	return held, isReached, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -357,21 +367,21 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 }
 
 func storedKey(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
-	value, err := storedValue(ctx, api, stream, request)
+	value, _, err := storedValue(ctx, api, stream, request)
 	if value.Marker {
 		value.Data = nil
 	}
 	return value, err
 }
 
-func storedValue(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
+func storedValue(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, nats.Header, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
-		return StreamValue{}, err
+		return StreamValue{}, nil, err
 	}
 	answer, err := api.ask(ctx, api.subject("STREAM.MSG.GET", stream), body)
 	if err != nil {
-		return StreamValue{}, err
+		return StreamValue{}, nil, err
 	}
 	var got struct {
 		Error   *jetstream.APIError `json:"error,omitempty"`
@@ -384,14 +394,14 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return StreamValue{}, fmt.Errorf("decode the stream's answer: %w", err)
+		return StreamValue{}, nil, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
 		eventline.APIErrorCode("storedValue", "STREAM.MSG.GET", int(got.Error.ErrorCode))
-		return StreamValue{}, got.Error
+		return StreamValue{}, nil, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, fmt.Errorf("%w: %w: the stream's answer holds no message", ErrOtherAnswer, jetstream.ErrInvalidJetStreamResponse)
+		return StreamValue{}, nil, fmt.Errorf("%w: %w: the stream's answer holds no message", ErrOtherAnswer, jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,
@@ -400,14 +410,14 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	if value.Data == nil {
 		value.Data = []byte{}
 	}
+	var header nats.Header
 	var broken error
 	if len(got.Message.Header) > 0 {
 		value.FromServer = !WrittenByClient(got.Message.Header)
-		header, err := nats.DecodeHeadersMsg(got.Message.Header)
-		if err != nil {
+		if header, err = nats.DecodeHeadersMsg(got.Message.Header); err != nil {
 			broken = fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
 		}
 		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
-	return value, broken
+	return value, header, broken
 }
