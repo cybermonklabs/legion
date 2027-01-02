@@ -457,7 +457,6 @@ func (w *issueWrite) setColumn(column string, value any) {
 
 func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, error) {
 	call, read, input, key, tx, before := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.found.before
-	var err error
 	w.columns.args = []any{key}
 	set := w.setColumn
 	if input.Title != nil {
@@ -517,7 +516,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 }
 
 func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error) {
-	call, read, input, key, tx, actor := w.call, w.read, w.call.Fields, w.call.Key, w.opened.Tx, w.call.Writer.Actor
+	call, input, key, tx, actor := w.call, w.call.Fields, w.call.Key, w.opened.Tx, w.call.Writer.Actor
 	ledger, documentCtx, before := w.opened.Ledger, w.opened.DocumentCtx, w.found.before
 	var err error
 	var restored asking.Restoration
