@@ -290,7 +290,9 @@ async function judgedRule(number: number): Promise<string> {
   );
 }
 
-async function attributionPayloads(key: string): Promise<IssuePullRequestAttributionEventPayload[]> {
+async function attributionPayloads(
+  key: string
+): Promise<IssuePullRequestAttributionEventPayload[]> {
   const page = (await asSession(
     "GET",
     `/api/v2/issues/${encodeURIComponent(key)}/events?limit=200`
@@ -302,7 +304,8 @@ async function attributionPayloads(key: string): Promise<IssuePullRequestAttribu
 
 async function attributionMoves(key: string): Promise<string[]> {
   return (await attributionPayloads(key)).map(
-    ({ number, from, to, source }) => `#${number} ${from ?? "nobody"} → ${to ?? "nobody"} by ${source}`
+    ({ number, from, to, source }) =>
+      `#${number} ${from ?? "nobody"} → ${to ?? "nobody"} by ${source}`
   );
 }
 

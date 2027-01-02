@@ -2518,7 +2518,7 @@ run_text() {
     make_issue
     get "/api/v2/issues/${plain_issue}/events?limit=200"
     fixture_want_status 200 "read events of ${plain_issue} before ${cr_row}"
-    before_events="$(jq -er '.items | length' "$work/body")" ||
+    before_events="$(jq -er '.items | arrays | length' "$work/body")" ||
       fixture_fail "count events before ${cr_row}" "$(body)"
 
     rc=0
@@ -2529,7 +2529,7 @@ run_text() {
       row_fail_http "$cr_row"
       continue
     fi
-    after_events="$(jq -er '.items | length' "$work/body" 2>/dev/null || true)"
+    after_events="$(jq -er '.items | arrays | length' "$work/body" 2>/dev/null || true)"
 
     if ((rc == 0)); then
       row_fail "$cr_row" "exit=0" "UNEXPECTED_OK" "command succeeded; want refusal (${cr_want})"

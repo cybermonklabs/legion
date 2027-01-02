@@ -98,11 +98,11 @@ Keep the original records with the capture so the operator can check their authe
   Record `readAt` when the response arrives.
   Start paging at the baseline, retain the two query parameters `after` and `limit`, and include the first response shorter than its limit.
   Use `limit=1` while approaching a workflow read that needs the next event, so a later event cannot delay capture of the earlier revision.
-  Take the raw `GET /api/v2/issues/{key}/workflow` snapshot after the version 1 page containing its `revision` has arrived, then record the snapshot time.
+  Take the raw `GET /api/v2/issues/{key}/workflow` snapshot after the page of events containing its `revision` has arrived, then record the snapshot time.
   If another revision appears in the workflow response, capture that event and read the workflow again within the same phase.
 
 - For both original launches, match the launcher child, process identifier and `/proc` start ticks to the attempt, launch number, binding, generation and Pod UID.
-  Take the last live reading after the version 1 page containing Backlog arrives and while the same process still runs.
+  Take the last live reading after the page of events containing Backlog arrives and while the same process still runs.
   For the quiet launch, take activity readings from the same source stream at the start, before Backlog and at that last live reading.
   The stream must increment a monotonic sequence on each turn or activity transition, including the start and end of short background jobs and subagents.
   Use a stream identity that changes on a counter reset and keep all capture times on comparable clocks.

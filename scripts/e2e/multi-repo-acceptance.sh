@@ -643,7 +643,7 @@ negative_repo_edit() {
     generation=$(jq -r --arg k "$child" '.issues[$k].generation // -1' "$state_file")
     local events_file last_seq
     events_file=$(dispatch_events_raw negative-repo-edit-before "$child")
-    last_seq=$(jq '[.[].seq] | max // 0' "$events_file")
+    last_seq=$(jq '[.items[].seq] | max // 0' "$events_file")
     local extra
     extra=$(jq -n --arg repo "$repo" --argjson generation "$generation" --argjson last_seq "$last_seq" \
       '{daemon_repo: $repo, generation: $generation, last_seq: $last_seq}')
@@ -669,7 +669,7 @@ negative_repo_edit() {
   local events_file edit_after
   events_file=$(dispatch_events_raw negative-repo-edit-after "$child")
   edit_after=$(jq --argjson since "$b_last_seq" --arg x "$repo_x" \
-    '[.[] | select(.type=="issue.updated" and .seq > $since and ((.payload.repo // "") | ascii_downcase) == $x)] | length' "$events_file")
+    '[.items[] | select(.type=="issue.updated" and .seq > $since and ((.payload.repo // "") | ascii_downcase) == $x)] | length' "$events_file")
   { [ -n "${edit_after:-}" ] && [ "$edit_after" -gt 0 ]; } 2>/dev/null || ok=0
 
   local project daemon_actor opening lead has_note

@@ -23,7 +23,7 @@ function page(after: number, body: DispatchEvent[]): DispatchEventPage {
       path: `/api/v2/issues/${subject.issue}/events`,
       query: { after, limit: 2 },
     },
-    response: { status: 200, body: { items: body } },
+    response: { status: 200, body: { items: body, total: body.length } },
   };
 }
 
@@ -133,6 +133,16 @@ describe("staging move event captures", () => {
     expect(() => verifyStagingMoves(subject, pages)).toThrow("event response");
   });
 
+  test("refuses a page that holds fewer events than its total, and takes one that grew after the count", () => {
+    const pages = captures();
+    pages[1].response.body.total = 2;
+    expect(() => verifyStagingMoves(subject, pages)).toThrow("event response");
+    Reflect.deleteProperty(pages[1].response.body, "total");
+    expect(() => verifyStagingMoves(subject, pages)).toThrow("event response");
+    pages[1].response.body.total = 0;
+    expect(verifyStagingMoves(subject, pages)).toEqual({ backlog: 5, todo: 7 });
+  });
+
   test("refuses a filtered request and an HTTP failure carrying event-shaped data", () => {
     const pages = captures();
     Reflect.set(pages[0].request.query, "exclude_types", "issue.updated");
@@ -151,6 +161,7 @@ describe("staging move event captures", () => {
       type: "comment.created",
       payload: {},
     });
+    pages[1].response.body.total = 2;
     expect(() => verifyStagingMoves(subject, pages)).toThrow("Event pages");
     expect(verifyStagingMoves(subject, [...pages, page(8, [])])).toEqual({ backlog: 5, todo: 7 });
   });

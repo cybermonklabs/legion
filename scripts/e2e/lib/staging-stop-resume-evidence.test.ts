@@ -71,7 +71,7 @@ function page(
     store: subject.store,
     readAt: body.at(-1)?.created_at ?? at(70),
     request: { method: "GET", path: `/api/v2/issues/${issue}/events`, query: { after, limit } },
-    response: { status: 200, body: { items: body } },
+    response: { status: 200, body: { items: body, total: body.length } },
   };
 }
 
