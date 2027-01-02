@@ -238,9 +238,11 @@ type Measure struct {
 // the store ties to the experiment ID, and the sessions tied to the issues named, each an issue of
 // scope's project that carries the experiment's label, each session once. It answers each hour row
 // of those sessions whose hour starts in [the hour that holds window.From, window.To), and the
-// times the store's span rows cover.
+// times the store's span rows cover. IsReadLimit reports an error of a read the store refused for
+// one of its read limits (rows, bytes, memory or time), which a read of a shorter window may pass.
 type ExperimentStore interface {
 	ExperimentHours(ctx context.Context, scope Scope, experiment string, issues []string, window Window) (ExperimentHours, error)
+	IsReadLimit(err error) bool
 }
 
 // ExperimentHours is what an ExperimentStore answers: DataFrom, from when the store's span rows are

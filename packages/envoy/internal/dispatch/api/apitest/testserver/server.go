@@ -186,7 +186,6 @@ type TestServerOptions struct {
 	PushEndpointOrigins []string
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
-	// ActivityExperiments is DISPATCH_ACTIVITY_EXPERIMENTS=on.
 	ActivityExperiments bool
 	Settle              time.Duration
 	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.

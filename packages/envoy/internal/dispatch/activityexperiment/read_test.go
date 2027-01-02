@@ -125,26 +125,32 @@ type storeRead struct {
 	experiment string
 	issues     []string
 	window     activity.Window
+	visible    []string
 }
+
+var errReadLimit = errors.New("TOO_MANY_ROWS_OR_BYTES")
 
 type fixtureStore struct {
 	t     *testing.T
 	fix   fixture
 	reads []storeRead
 	drop  func(activity.ExperimentHour) bool
+	edit  func(*activity.ExperimentHour)
 	err   error
 	hides bool
 	limit time.Duration
 }
 
-func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, experiment string, issues []string,
+func (f *fixtureStore) IsReadLimit(err error) bool { return errors.Is(err, errReadLimit) }
+
+func (f *fixtureStore) ExperimentHours(_ context.Context, scope activity.Scope, experiment string, issues []string,
 	window activity.Window) (activity.ExperimentHours, error) {
-	f.reads = append(f.reads, storeRead{experiment: experiment, issues: issues, window: window})
+	f.reads = append(f.reads, storeRead{experiment: experiment, issues: issues, window: window, visible: scope.Visible})
 	if f.err != nil {
 		return activity.ExperimentHours{}, f.err
 	}
 	if f.limit > 0 && window.To.Sub(window.From) > f.limit {
-		return activity.ExperimentHours{}, errors.New("TOO_MANY_ROWS_OR_BYTES")
+		return activity.ExperimentHours{}, errReadLimit
 	}
 	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides}
 	for _, s := range f.fix.Sessions {
@@ -154,6 +160,9 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, expe
 		for _, h := range sliced(f.t, s) {
 			if h.Hour.Before(window.From.Truncate(hour)) || !h.Hour.Before(window.To) || (f.drop != nil && f.drop(h)) {
 				continue
+			}
+			if f.edit != nil {
+				f.edit(&h)
 			}
 			out.Rows = append(out.Rows, h)
 		}
@@ -339,7 +348,7 @@ func TestOneRemovedRowOrOneHiddenExperimentChangesTheAnswer(t *testing.T) {
 	if n := page.Items[0].Experiment.Numbers; n.Sessions.Total != 2 || *n.Parts.Work != 9_900_000-1_800_000 {
 		t.Errorf("with s2 removed: %d sessions and %d ms of work, want 2 and 8100000", n.Sessions.Total, *n.Parts.Work)
 	}
-	if want := []storeRead{{experiment: "alpha-01", issues: []string{"EXP-1", "EXP-2"}, window: page.Window}}; !reflect.DeepEqual(store.reads, want) {
+	if want := []storeRead{{experiment: "alpha-01", issues: []string{"EXP-1", "EXP-2"}, window: page.Window, visible: []string{"EXP"}}}; !reflect.DeepEqual(store.reads, want) {
 		t.Errorf("the store was read %+v, want %+v", store.reads, want)
 	}
 
@@ -420,17 +429,94 @@ func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
 		t.Errorf("the store was read over %v, want %v", windows, want)
 	}
 
-	always := &fixtureStore{t: t, fix: fix, err: errors.New("TOO_MANY_ROWS_OR_BYTES")}
 	week := readOf(t, fix, database, request)
 	week.Request.Window = activity.Window{From: fix.DataFrom, To: fix.DataFrom.Add(8 * 24 * hour)}
-	page, err = Reader(always)(context.Background(), week)
+	hourly := &fixtureStore{t: t, fix: fix, limit: hour}
+	page, err = Reader(hourly)(context.Background(), week)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused ||
-		len(always.reads) > maxStoreReads {
-		t.Errorf("a store that refuses every read: %d reads, sessions beside %+v; want at most %d reads and store_refused",
-			len(always.reads), n.SessionsUnknown, maxStoreReads)
+		len(hourly.reads) > maxStoreReads {
+		t.Errorf("8 days from a store that takes one hour: %d reads, sessions beside %+v; want at most %d reads and store_refused",
+			len(hourly.reads), n.SessionsUnknown, maxStoreReads)
+	}
+
+	three := readOf(t, fix, database, request)
+	three.Request.Window = activity.Window{From: fix.Now.Add(-6 * hour), To: fix.Now.Add(-3 * hour)}
+	split := &fixtureStore{t: t, fix: fix, limit: hour}
+	if _, err := Reader(split)(context.Background(), three); err != nil {
+		t.Fatal(err)
+	}
+	windows = nil
+	for _, r := range split.reads {
+		windows = append(windows, stamp(r.window.From)[11:16]+"-"+stamp(r.window.To)[11:16])
+	}
+	if want := []string{"00:00-03:00", "00:00-01:00", "01:00-03:00", "01:00-02:00", "02:00-03:00"}; !slices.Equal(windows, want) {
+		t.Errorf("a 3-hour window was read over %v, want %v, each split on a whole hour", windows, want)
+	}
+
+	other := &fixtureStore{t: t, fix: fix, err: errors.New("UNKNOWN_TABLE")}
+	page, err = Reader(other)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused || len(other.reads) != 1 {
+		t.Errorf("a refusal that is no read limit: %d reads, sessions beside %+v; want 1 read and store_refused", len(other.reads), n.SessionsUnknown)
+	}
+}
+
+// TestRowsThatSplitReadsGiveAreCheckedTogether gives session s1 another role from 02:00 on, from a
+// store that takes one hour at a time: each read alone holds one role, and the joined rows give
+// store_refused.
+func TestRowsThatSplitReadsGiveAreCheckedTogether(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, _ := contract(t, "one-experiment")
+	store := &fixtureStore{t: t, fix: fix, limit: hour, edit: func(h *activity.ExperimentHour) {
+		if h.SessionID == "s1" && !h.Hour.Before(fix.Now.Add(-4*hour)) {
+			h.WorkerRole = "reviewer"
+		}
+	}}
+	page, err := Reader(store)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused {
+		t.Errorf("s1 with two roles across split reads: sessions %+v beside %+v, want store_refused", n.Sessions, n.SessionsUnknown)
+	}
+}
+
+// TestEachStoreReadTakesTheRecheckedScopeAndARecheckErrorIsReturned reads with a Recheck that
+// answers a narrower scope than the request's: the store read takes the rechecked one. A Recheck
+// that fails gives its error, not a store refusal.
+func TestEachStoreReadTakesTheRecheckedScopeAndARecheckErrorIsReturned(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, _ := contract(t, "one-experiment")
+	read := readOf(t, fix, database, request)
+	narrow := read.Scope
+	narrow.Visible = []string{"EXP", "NARROW"}
+	read.Recheck = func(context.Context) (activity.Scope, error) { return narrow, nil }
+	store := &fixtureStore{t: t, fix: fix}
+	if _, err := Reader(store)(context.Background(), read); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.reads) != 1 || !slices.Equal(store.reads[0].visible, narrow.Visible) {
+		t.Errorf("the store read took %+v, want the rechecked projects %v", store.reads, narrow.Visible)
+	}
+	lost := errors.New("conn reset by peer")
+	calls := 0
+	read.Recheck = func(context.Context) (activity.Scope, error) {
+		if calls++; calls == 1 {
+			return activity.Scope{}, lost
+		}
+		return narrow, nil
+	}
+	if _, err := Reader(&fixtureStore{t: t, fix: fix})(context.Background(), read); !errors.Is(err, lost) {
+		t.Errorf("a failing Recheck answers %v, want its error", err)
 	}
 }
 

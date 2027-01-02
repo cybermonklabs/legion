@@ -21,6 +21,17 @@ type telemetryStore struct{ reader *telemetry.Reader }
 
 func milli(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 
+var readLimitCodes = []int{158, 159, 241, 307, 396}
+
+func (telemetryStore) IsReadLimit(err error) bool {
+	for _, code := range readLimitCodes {
+		if telemetry.IsCode(err, code) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s telemetryStore) ExperimentHours(ctx context.Context, scope activity.Scope, experiment string, issues []string,
 	window activity.Window) (activity.ExperimentHours, error) {
 	read, err := s.reader.ActivityExperimentHours(ctx, telemetry.Scope{Project: scope.Project, Visible: scope.Visible},

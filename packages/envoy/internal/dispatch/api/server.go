@@ -182,8 +182,7 @@ type DepsInput struct {
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
-	Telemetry *telemetry.Reader
-	// ActivityExperiments turns GET /api/v2/activity with by=experiment on (DISPATCH_ACTIVITY_EXPERIMENTS).
+	Telemetry           *telemetry.Reader
 	ActivityExperiments bool
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.

@@ -45,8 +45,8 @@ func (s source) figures(w activity.Window) activity.SelectionFigures {
 	if u := s.unknownFor(w); u != nil {
 		sessionsShort, callsShort = new(u.Detail), new(u.Detail)
 	} else if at := s.dataTo(); at == nil {
-		sessionsShort = new("The time the session records are read through is unknown.")
-		callsShort = new("The time the model calls are read through is unknown.")
+		sessionsShort = new("The session records come with no time of reading.")
+		callsShort = new("The model calls come with no time of reading.")
 	} else if at.Before(w.To) {
 		sessionsShort = new("The session records are read only through " + stamp(*at) + ".")
 		callsShort = new("The model calls are read only through " + stamp(*at) + ".")
