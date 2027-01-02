@@ -625,6 +625,71 @@ func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
 	}
 }
 
+// An executor that lost its record directory changes nothing at the directory's path: the path
+// may now name a successor's directory, which the old directory's lock does not cover. Here the
+// directory is replaced, and the loss found, once a Run's right is consumed; the successor's
+// directory holds a kept attempt of the same call. The Run answers errClosed with the loss and a
+// no-fork cause, writes no result, and leaves the successor's kept attempt byte for byte: it
+// neither keeps its own attempt or proof over it nor forgets it. The right the Run consumed stays
+// consumed. TestACloseKeepsTheNoForkProofOfAConsumedAttempt is the orderly Close that keeps it.
+func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "lost-no-fork"
+	lost := r.e
+	successor, err := json.Marshal(callAttempt{Dir: r.work, Attempt: uuid.New(), Launcher: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooked := false
+	var hookErr error
+	r.log.mu.Lock()
+	r.log.afterConsume = func(sid uuid.UUID) {
+		if sid != r.sid || hooked || len(r.log.LaunchTicketsForTest(t, ctx, r.sid, call)) == 0 {
+			return
+		}
+		hooked = true
+		if hookErr = replaceRecordDir(r.dir, r.sid, call, successor); hookErr != nil {
+			return
+		}
+		// The executor finds its identity gone, as its own checks would.
+		if err := lost.checkIdentity(); !errors.Is(err, command.ErrRecordDirLost) {
+			hookErr = fmt.Errorf("the identity check after the replacement answered %v; want the loss", err)
+		}
+	}
+	r.log.mu.Unlock()
+	err = lost.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`}))
+	r.log.mu.Lock()
+	r.log.afterConsume = nil
+	r.log.mu.Unlock()
+	if !hooked || hookErr != nil || !errors.Is(err, errClosed) || !errors.Is(err, command.ErrRecordDirLost) || !errors.Is(err, ErrNoFork) {
+		t.Fatalf("the Run answered %v (directory replaced after the consume: %v, %v); want errClosed with the loss and a no-fork cause", err, hooked, hookErr)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the lost Run wrote %d results (%+v)", n, res)
+	}
+	if got, err := os.ReadFile(attemptPath(r.dir, r.sid, call)); err != nil || string(got) != string(successor) {
+		t.Fatalf("the successor's kept attempt reads %q (%v) after the lost Run; want %q, unchanged", got, err, successor)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("call %s's rights are %v after the lost Run; want its one right, consumed", call, rights)
+	}
+}
+
+// replaceRecordDir moves the record directory dir away and puts a successor's in its place. The
+// successor's holds attempt as call's kept attempt, and a directory where call's log is opened, so
+// a start of call through the old executor fails before anything is cloned.
+func replaceRecordDir(dir string, session uuid.UUID, call string, attempt []byte) error {
+	if err := os.Rename(dir, dir+".lost"); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(logPath(dir, session, call), "not-a-log"), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(attemptPath(dir, session, call), attempt, 0o600)
+}
+
 // closeAtToolStarted runs call and closes the executor while the call's tool_started is in
 // flight, so the write fails as the executor closes, never before. atClose, when given, runs first
 // with the path of the call's record. It checks that the Run answered errClosed, that the log got
