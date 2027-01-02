@@ -341,14 +341,9 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 }
 
 func (s *taskStart) issuePlaceMatches(live string) bool {
-	if live == "" {
-		return true
-	}
-	place := s.expected
-	place.PullRequest, place.Revision = cmp.Or(place.PullRequest, s.binding.PullRequest), cmp.Or(place.Revision, s.binding.Revision)
-	want := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: place,
-		SandboxWorktree: s.sandboxWorktree, Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
-	return want.usesMergeCopy() && live == want.sharedPlaceWorktree(s.issue)
+	agent := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
+		Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
+	return live == "" || agent.mergeCopyAgent() && live == agent.mergeCopy(s.issue)
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {

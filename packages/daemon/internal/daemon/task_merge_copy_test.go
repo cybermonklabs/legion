@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -15,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func TestTheMergerAndTheRetroOfAPullRequestWorkInOneMergeCopyAtItsHead(t *testing.T) {
+func TestTheMergerAndTheRetroOfAPullRequestWorkInCopiesOfTheirOwnAtItsHead(t *testing.T) {
 	t.Parallel()
 	const project, issue, model = "s1", "WORK-1", "test-provider/model"
 	head := strings.Repeat("b", 40)
@@ -101,20 +102,20 @@ func TestOnlyAMergerOrRetroOfARecordedPullRequestHeadInTheIssueCopyUsesTheMergeC
 			if got := tc.task.usesMergeCopy(); got != tc.uses {
 				t.Fatalf("usesMergeCopy() = %t, want %t", got, tc.uses)
 			}
-			live := tc.task.sharedPlaceWorktree(issue)
+			worktree := tc.task.taskWorktree(issue)
 			switch {
 			case tc.sandbox == "issue" || !tc.uses && tc.task.Placement.Workspace != "worktree":
-				if live != "" || tc.task.usesTaskWorktree() {
-					t.Fatalf("the process stands in copy %q, want the issue's working copy", live)
+				if tc.task.usesTaskWorktree() {
+					t.Fatalf("the task opens copy %+v, want the issue's working copy", worktree)
 				}
 			case tc.sandbox != "":
-				if live != tc.sandbox {
-					t.Fatalf("the process stands in copy %q, want the recorded %q", live, tc.sandbox)
+				if !tc.task.usesTaskWorktree() || worktree.Name != tc.sandbox {
+					t.Fatalf("the task opens copy %+v, want the recorded %q", worktree, tc.sandbox)
 				}
 			case tc.uses:
-				want := workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker))
-				if live != want || tc.task.taskWorktree(issue) != (runtime.TaskWorktree{Name: want, Revision: head}) {
-					t.Fatalf("the process stands in copy %q with worktree %+v, want %q at %s", live, tc.task.taskWorktree(issue), want, head)
+				want := runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker)), Revision: head}
+				if !tc.task.usesTaskWorktree() || worktree != want {
+					t.Fatalf("the task opens copy %+v, want %+v", worktree, want)
 				}
 			}
 		})
@@ -124,38 +125,47 @@ func TestOnlyAMergerOrRetroOfARecordedPullRequestHeadInTheIssueCopyUsesTheMergeC
 func TestALiveMergerInItsCopyKeepsItsProcessForItsNextTask(t *testing.T) {
 	t.Parallel()
 	const issue = "WORK-1"
-	const worker claim.Token = "legion-s1-work-1-merger"
-	head, next := strings.Repeat("e", 40), strings.Repeat("f", 40)
-	task := "generated/merger/2/" + issue + "/plan-md#i@1"
-	copyName := workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker))
-	start := func(definition dispatch.WorkflowTask, pull int, revision string) *taskStart {
+	merger, retro := claim.Token("legion-s1-work-1-merger"), claim.Token("legion-s1-work-1-retro")
+	unbound := report.Placement{Workspace: "issue", PlaceKey: issue}
+	bound := func(pull int, revision string) report.Placement {
+		return report.Placement{Workspace: "issue", PlaceKey: issue, Repository: "acme/source", PullRequest: pull, Revision: strings.Repeat(revision, 40)}
+	}
+	start := func(worker claim.Token, role string, placement report.Placement) *taskStart {
+		task := "generated/" + role + "/2/" + issue + "/plan-md#i@1"
+		definition := dispatch.WorkflowTask{Role: role, ID: task, BlockID: task}
 		return &taskStart{
 			issue:    issue,
 			snapshot: dispatch.WorkflowSnapshot{Issue: issue},
-			attempt:  dispatch.WorkflowAttempt{TaskKey: definition.ID, Definition: definition},
-			c:        supervise.Claim{Token: worker, Issue: issue, Role: claim.RoleMerger},
-			expected: report.Placement{Workspace: "issue", PlaceKey: issue, Repository: "acme/source"},
-			binding:  report.Binding{Repository: "acme/source", PullRequest: pull, Revision: revision},
+			attempt:  dispatch.WorkflowAttempt{TaskKey: task, Definition: definition},
+			c:        supervise.Claim{Token: worker, Issue: issue, Role: claim.Role(role)},
+			expected: placement,
 		}
 	}
-	merger := dispatch.WorkflowTask{Role: "merger", ID: task, BlockID: task}
+	copyOf := func(worker claim.Token) string { return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(worker)) }
 	for _, tc := range []struct {
 		name  string
 		start *taskStart
 		live  string
-		want  bool
+		want  taskgraph.StartAction
 	}{
-		{name: "same pull request, new head, not bound yet", start: start(merger, 1, next), live: copyName, want: true},
-		{name: "same pull request, same head", start: start(merger, 1, head), live: copyName, want: true},
-		{name: "another pull request", start: start(merger, 2, next), live: copyName, want: true},
-		{name: "a process from before the copy, in the issue's working copy", start: start(merger, 1, next), live: "", want: true},
-		{name: "a process in a copy of another agent", start: start(merger, 1, next), live: workspace.NativeTaskWorktree(issue, "merge-copy:legion-s1-work-1-retro"), want: false},
-		{name: "an implementer in a copy", start: start(dispatch.WorkflowTask{Role: "implementer", ID: "WORK-1/plan-md#i@1", BlockID: "WORK-1/plan-md#i@1"}, 1, next), live: copyName, want: false},
+		{name: "the next task of the same pull request, not bound yet", start: start(merger, "merger", unbound), live: copyOf(merger), want: taskgraph.AttachProcess},
+		{name: "the next task of the same pull request at a new head", start: start(merger, "merger", bound(1, "e")), live: copyOf(merger), want: taskgraph.AttachProcess},
+		{name: "the next task of another pull request", start: start(merger, "merger", bound(2, "f")), live: copyOf(merger), want: taskgraph.AttachProcess},
+		{name: "a retro's next task with no pull request", start: start(retro, "retro", unbound), live: copyOf(retro), want: taskgraph.AttachProcess},
+		{name: "a process from before the copy, in the issue's working copy", start: start(merger, "merger", bound(1, "e")), live: "", want: taskgraph.AttachProcess},
+		{name: "a process in the copy of another agent", start: start(merger, "merger", bound(1, "e")), live: copyOf(retro), want: taskgraph.ReplaceSession},
+		{name: "an implementer in a copy", start: start("legion-s1-work-1-implementer", "implementer", bound(1, "e")), live: copyOf("legion-s1-work-1-implementer"), want: taskgraph.ReplaceSession},
+		{name: "a merger placed in a pod", start: start(merger, "merger", report.Placement{Workspace: "pod", PlaceKey: issue}), live: copyOf(merger), want: taskgraph.ReplaceSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.start.issuePlaceMatches(tc.live); got != tc.want {
-				t.Fatalf("a live process in %q matches the next task: %t, want %t", tc.live, got, tc.want)
+			facts := taskgraph.StartFacts{Place: taskgraph.PlaceDiffers, Fit: taskgraph.SessionFit{Read: true}, Confirmed: true,
+				Worker: taskgraph.StartWorker{State: taskgraph.WorkerFree, Process: taskgraph.ProcessRuns, Session: "kept"}}
+			if tc.start.issuePlaceMatches(tc.live) {
+				facts.Place = taskgraph.PlaceMatches
+			}
+			if got := taskgraph.NextStart(facts); got.Do != tc.want {
+				t.Fatalf("a live process in copy %q at its next task: %+v, want %v", tc.live, got, tc.want)
 			}
 		})
 	}

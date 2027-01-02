@@ -53,10 +53,17 @@ func (task taskLaunchSpec) usesTaskWorktree() bool {
 }
 
 func (task taskLaunchSpec) usesMergeCopy() bool {
-	role, p := taskRuntimeRole(task.Definition.Role), task.Placement
-	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" &&
-		(p.Workspace == "" || p.Workspace == "issue") && p.Repository != "" && p.PullRequest > 0 &&
-		commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
+	p := task.Placement
+	return task.mergeCopyAgent() && p.Repository != "" && p.PullRequest > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
+}
+
+func (task taskLaunchSpec) mergeCopyAgent() bool {
+	role, place := taskRuntimeRole(task.Definition.Role), task.Placement.Workspace
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" && (place == "" || place == "issue")
+}
+
+func (task taskLaunchSpec) mergeCopy(issue string) string {
+	return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(task.Worker))
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
@@ -64,21 +71,14 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	if task.SandboxWorktree != nil {
 		name = *task.SandboxWorktree
 	}
-	if name == "" {
-		key := task.Placement.PlaceKey
-		if task.usesMergeCopy() {
-			key = "merge-copy:" + string(task.Worker)
-		}
-		name = workspace.NativeTaskWorktree(issue, key)
+	switch {
+	case name != "":
+	case task.usesMergeCopy():
+		name = task.mergeCopy(issue)
+	default:
+		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
 	}
 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
-}
-
-func (task taskLaunchSpec) sharedPlaceWorktree(issue string) string {
-	if !task.usesTaskWorktree() {
-		return ""
-	}
-	return task.taskWorktree(issue).Name
 }
 
 func taskRuntimeRole(name string) claim.Role {
