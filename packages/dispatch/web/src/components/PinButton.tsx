@@ -1,9 +1,9 @@
-import { Icon, PaletteScope, ToggleIconButton } from "@legion/design/ui";
+import { Icon, ToggleIconButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { dsGhostControl, dsPageGhostControl } from "./design-controls";
 import { heldPress } from "./held-press";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export function PinButton({
   busy,
@@ -27,7 +27,7 @@ export function PinButton({
   const tooltip = tooltips ? (busy ?? title ?? label) : undefined;
   if (!inCard) {
     return (
-      <PaletteScope name={tooltips ? null : "page"}>
+      <PagePalette>
         <ToggleIconButton
           aria-description={busy}
           icon="pin"
@@ -37,7 +37,7 @@ export function PinButton({
           title={tooltip}
           {...press}
         />
-      </PaletteScope>
+      </PagePalette>
     );
   }
   return (

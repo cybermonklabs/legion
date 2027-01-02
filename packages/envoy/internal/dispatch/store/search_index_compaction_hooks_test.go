@@ -3,22 +3,124 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// jobsBuild is an index that a store of its own on s's database owes, on a table that no step
+// touches. start lets the background job build it, and returns once that build waits for the session
+// pid. Its session carries the job's name and waits for a lock without a limit.
+func jobsBuild(t *testing.T, s *Store) (start func(pid uint32) <-chan error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	job := storeWithPool(t, s.Pool.Config().ConnString(), func(*pgxpool.Config) {})
+	set, err := extendedMigrations(fstest.MapFS{
+		"29991231000010_owing.up.sql":   {Data: []byte("create table owing (v int)")},
+		"29991231000011_owing_v.up.sql": {Data: markedBuildText("owing_v", "owing (v)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.migrations = set
+	job.largeTableBytes = -1
+	if err := job.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the extra set, which records owing_v as owed: %v", err)
+	}
+	return func(pid uint32) <-chan error {
+		t.Helper()
+		built := make(chan error, 1)
+		go func() {
+			answer := <-startBuildOwedIndexes(ctx, job, nil, nil)
+			if answer.err == nil && !slices.Contains(answer.built, IndexName{Schema: "public", Index: "owing_v"}) {
+				answer.err = fmt.Errorf("the job built %v, want public.owing_v among them", answer.built)
+			}
+			built <- answer.err
+		}()
+		testwait.UntilBeforeAnswer(t, "the job's build to wait for the step", "the job", built, func() (struct{}, bool) {
+			var waits bool
+			err := s.Pool.QueryRow(ctx, `select coalesce(bool_or($2::int = any(pg_blocking_pids(pid))), false) from pg_stat_activity
+				where datname = current_database() and application_name = $1`, IndexBuildApplication, int64(pid)).Scan(&waits)
+			return struct{}{}, err == nil && waits
+		})
+		return built
+	}
+}
+
+// A concurrent index build of another table does not wait out a step: the step's process sees at its
+// next look that a session waits, and ends the step, whose clean-up runs to its end. That holds for
+// any session, the one of the background job for owed indexes too. A look that finds nobody waiting
+// leaves the step at work.
+//
+// Negative controls: a process that never looks leaves the build waiting for the step's whole
+// minute; one that cancels at every look ends the step at the first; a look that passes over the
+// job's session leaves its build waiting.
+func TestAStepEndsForAConcurrentBuildThatWaitsForIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		builder string
+		prepare func(t *testing.T, s *Store) (start func(pid uint32) <-chan error)
+	}{
+		{"another session", func(t *testing.T, s *Store) func(pid uint32) <-chan error {
+			return func(pid uint32) <-chan error { return buildElsewhere(t, s, pid) }
+		}},
+		{"the job for owed indexes", jobsBuild},
+	} {
+		t.Run(row.builder, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openStoreWithALongStep(t)
+			build := row.prepare(t, s)
+			fake := clocktest.New(time.Unix(0, 0))
+			s.locking.Clock = fake
+			ended := make(chan error, 1)
+			go func() {
+				step, err := s.CompactSearchIndex(ctx, compactedIndex)
+				if step.Ran {
+					err = errors.Join(err, errors.New("the step worked to its end"))
+				}
+				ended <- err
+			}()
+			first := fake.AwaitArmed(t, "the step's first look for a session that waits", 1)[0]
+			pid := awaitStepAsleep(t, s)
+			fake.Set(first)
+			second := first.Add(searchIndexStepLookInterval)
+			testwait.UntilBeforeAnswer(t, "the look after the one that found nobody", "the step", ended, func() (struct{}, bool) {
+				return struct{}{}, slices.Contains(fake.Armed(), second)
+			})
+			awaitAsleep(t, s, pid)
+
+			built := build(pid)
+			fake.Set(second)
+			if err := testwait.Receive(t, "the step to end", ended); !errors.Is(err, ErrSearchIndexStepGaveWay) || errors.Is(err, ErrSearchIndexStepCut) {
+				t.Errorf("the step that a build waited for answered %v, want %v", err, ErrSearchIndexStepGaveWay)
+			}
+			if err := testwait.Receive(t, "the build to end", built); err != nil {
+				t.Errorf("the build beside the step: %v", err)
+			}
+			if !cleanedUp(t, s) {
+				t.Error("the clean-up of the step did not get to its end")
+			}
+			awaitStepLeaseFree(t, s)
+		})
+	}
+}
 
 // While a step's transaction stands, it holds the lease of the steps and no other advisory lock, so
 // the worker of another process takes the search items lock and writes. Its session gives up a wait
@@ -59,6 +161,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 	if !step.Ran || step.Levels[0] >= before.Levels[0] || !slices.Equal(step.LevelsBefore, before.Levels) {
 		t.Errorf("the step answered %+v from %v, want a join that leaves fewer segments at level 0", step, before.Levels)
 	}
+	seedSearchItemsExec(t, s, "the rows of the owed join gone", `delete from search_items where id like 'joined-%'`)
 	requireSearchItems(t, commentsOf(storedSearchItems(t, s)), commentsOf(expectedSearchItems(t, s)))
 }
 
@@ -66,16 +169,17 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 var searchIndexWorks = []struct {
 	name, application, lease, otherLease string
 	written                              string // where the rows that it must not write are counted
+	statement, server                    string // its statement_timeout, and searchIndexStepSession where it sets that
 	run                                  func(context.Context, *Store) error
 }{
-	{"a step", SearchIndexStepApplicationName, searchIndexCompactionLease, searchIndexWriteOutLease, "pg_stat_xact_all_tables", func(ctx context.Context, s *Store) error {
+	{"a step", SearchIndexStepApplicationName, searchIndexCompactionLease, searchIndexWriteOutLease, "pg_stat_xact_all_tables", "20min", "0 0 error", func(ctx context.Context, s *Store) error {
 		step, err := s.CompactSearchIndex(ctx, compactedIndex)
 		if err == nil && !step.Ran {
 			return errors.New("the step joined nothing")
 		}
 		return err
 	}},
-	{"a write-out", SearchIndexWriteOutApplicationName, searchIndexWriteOutLease, searchIndexCompactionLease, "pg_stat_xact_user_tables", func(ctx context.Context, s *Store) error {
+	{"a write-out", SearchIndexWriteOutApplicationName, searchIndexWriteOutLease, searchIndexCompactionLease, "pg_stat_xact_user_tables", "4min", "", func(ctx context.Context, s *Store) error {
 		return s.writeOutSearchIndex(ctx, compactedIndex, true)
 	}},
 }
@@ -96,7 +200,7 @@ func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 				config.ConnConfig.RuntimeParams[idleTransactionSetting] = "1000"
 			})
 			before := oweAJoin(t, s, 0)
-			seedSearchItemsExec(t, s, "a message in the index's memory", savedMessage, "first")
+			seedSearchItemsExec(t, s, "a comment in the index's memory", savedComment, "first")
 			other := connectForTest(t, ctx, s)
 			s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
 				testwait.Eventually(t, "another process to get the lease of the frozen one", func() bool {
@@ -124,34 +228,38 @@ func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
 // them (textVersionsOpenWritersQuery): a row of the test's own shows that the count sees one. A step
 // writes none of a system table either, and a write-out changes its index's row in pg_class.
 //
-// Negative controls: a step that sets no statement_timeout reads the session's; a step that writes
-// a row counts 1.
+// Negative controls: a step that sets no statement_timeout, or lets the server end its session, reads
+// the session's; a step that writes a row counts 1.
 func TestAStepHasItsOwnLimitsAndNameAndWritesNoRow(t *testing.T) {
 	t.Parallel()
 	for _, work := range searchIndexWorks {
 		t.Run(work.name, func(t *testing.T) {
 			t.Parallel()
-			migrated := openTestStore(t)
+			migrated := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "1s"
+				config.ConnConfig.RuntimeParams["transaction_timeout"] = "1h"
+			})
 			oweAJoin(t, migrated, 0)
-			seedSearchItemsExec(t, migrated, "a message in the index's memory", savedMessage, "first")
+			seedSearchItemsExec(t, migrated, "a comment in the index's memory", savedComment, "first")
 			s, _ := singleConnection(t, migrated)
-			requireOwnLimitsAndNoRow(t, s, work.application, work.written, work.run)
+			requireOwnLimitsAndNoRow(t, s, work.application, work.written, work.statement, work.server, work.run)
 		})
 	}
 }
 
-func requireOwnLimitsAndNoRow(t *testing.T, s *Store, application, written string, run func(context.Context, *Store) error) {
+func requireOwnLimitsAndNoRow(t *testing.T, s *Store, application, written, statement, server string, run func(context.Context, *Store) error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	const settings = `select current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('application_name')`
+	const settings = `select current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'), current_setting('application_name'),
+		current_setting('client_connection_check_interval') || ' ' || current_setting('transaction_timeout') || ' ' || current_setting('client_min_messages')`
 	writtenRows := `select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint from ` + written
-	type bounds struct{ statement, lock, idle, name string }
+	type bounds struct{ statement, lock, idle, name, server string }
 	var before, inside, after bounds
-	if err := s.Pool.QueryRow(ctx, settings).Scan(&before.statement, &before.lock, &before.idle, &before.name); err != nil {
+	if err := s.Pool.QueryRow(ctx, settings).Scan(&before.statement, &before.lock, &before.idle, &before.name, &before.server); err != nil {
 		t.Fatal(err)
 	}
 	s.beforeSearchIndexStepCommit = func(ctx context.Context, tx pgx.Tx) {
-		if err := tx.QueryRow(ctx, settings).Scan(&inside.statement, &inside.lock, &inside.idle, &inside.name); err != nil {
+		if err := tx.QueryRow(ctx, settings).Scan(&inside.statement, &inside.lock, &inside.idle, &inside.name, &inside.server); err != nil {
 			t.Errorf("read the limits: %v", err)
 			return
 		}
@@ -171,10 +279,10 @@ func requireOwnLimitsAndNoRow(t *testing.T, s *Store, application, written strin
 	if err := run(ctx, s); err != nil || inside.name == "" {
 		t.Fatalf("the work answered %v (its transaction was read: %v)", err, inside.name != "")
 	}
-	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name); err != nil {
+	if err := s.Pool.QueryRow(ctx, settings).Scan(&after.statement, &after.lock, &after.idle, &after.name, &after.server); err != nil {
 		t.Fatal(err)
 	}
-	if want := (bounds{"4min", "40s", before.idle, application}); inside != want {
+	if want := (bounds{statement, "40s", before.idle, application, cmp.Or(server, before.server)}); inside != want {
 		t.Errorf("the work ran under %+v, want %+v", inside, want)
 	}
 	if after != before || after.name == inside.name {
@@ -468,7 +576,7 @@ func TestAWriteOutRunsBesideAStep(t *testing.T) {
 	if err := s.LeaveSearchIndexJoinsToSteps(ctx); err != nil {
 		t.Fatal(err)
 	}
-	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
+	seedSearchItemsExec(t, s, "a comment", savedComment, "first")
 	reached := false
 	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
 		s.beforeSearchIndexStepCommit = nil
@@ -503,7 +611,7 @@ func commentsOf(rows map[SearchItemKey]searchItemRow) map[SearchItemKey]searchIt
 	return comments
 }
 
-// TestABuiltKeywordIndexIsWrittenOutWithItsBuild saves a message between the build of its keyword
+// TestABuiltKeywordIndexIsWrittenOutWithItsBuild saves a comment between the build of its keyword
 // index and the end of the builder's work, as a save beside a concurrent build puts a row into the
 // new index's memory. That row's note can be cleared before the worker looks at the new index, so the
 // builder writes the memory out itself, and a write-out after it finds nothing.
@@ -518,12 +626,12 @@ func TestABuiltKeywordIndexIsWrittenOutWithItsBuild(t *testing.T) {
 	s.searchIndexHooks.afterStatement = func(_ context.Context, statement string) error {
 		if strings.Contains(statement, compactedIndex) {
 			saved++
-			seedSearchItemsExec(t, s, "a message beside the build", savedMessage, "late")
+			seedSearchItemsExec(t, s, "a comment beside the build", savedComment, "late")
 		}
 		return nil
 	}
 	if _, err := s.BuildSearchIndexes(ctx); err != nil || saved != 1 {
-		t.Fatalf("the build saved %d messages beside it: %v, want one", saved, err)
+		t.Fatalf("the build saved %d comments beside it: %v, want one", saved, err)
 	}
 	built := compactionLevels(t, s)
 	seedSearchItemsExec(t, s, "a write-out", `select bm25_spill_index('`+compactedIndex+`')`)

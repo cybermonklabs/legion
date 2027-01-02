@@ -71,7 +71,7 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || IssueClaimSession(read.Claim) != "" {
-		roster := s.RouteRosterOrUnknown(r.Context())
+		roster := s.RouteRosterOrUnknown(r.Context(), []core.RouteAndClaim{{Route: read.Route, Claim: read.Claim}})
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
 	}
@@ -181,6 +181,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	})
 	switch {
 	case parts.Blocks && !atCut:
+		restore := store.QueuePlanCacheMode(first, "force_generic_plan")
 		first.Queue(issueBlocksAndPlanNeedsStatement, []string{key}, parts.PlanNeeds).QueryRow(func(row pgx.Row) error {
 			var needs, neededBy []workflowstore.QualifiedNeedEdge
 			if err := row.Scan(&read.Blocks, &needs, &neededBy); err != nil {
@@ -194,6 +195,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			read.PlanNeededBy = &incoming
 			return nil
 		})
+		restore()
 	case parts.Blocks:
 		first.Queue(issueBlocksStatementAtCut, key).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&read.Blocks)

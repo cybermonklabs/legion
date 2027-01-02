@@ -34,8 +34,6 @@ const (
 	ValueReplaced          = "replaced"
 )
 
-const ValueKeptTextSum = "kept_text_sum"
-
 var typedKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, graphstore.TupleShaped}
 
 var typedSupertags = []string{DecisionSupertag, ReadingSupertag}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -20,9 +21,14 @@ const AnyLimitedMemberSQL = Marker + `AnyLimitedMemberSQL */ exists (select from
 // member is limited or of a kind that this build does not know. A statement reads it for a caller that asks
 // nothing more of an event that everybody sees.
 func SomebodyMissesSQL(keyExpr string) string {
-	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and exists (
-		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')
+	return Marker + `SomebodyMissesSQL */ (` + AnyPrivateProjectSQL + ` and ` + PrivateProjectSQL(keyExpr) + `
 	or ` + AnyLimitedMemberSQL + `)`
+}
+
+// PrivateProjectSQL says whether the project that keyExpr names is private. One that is not there is not.
+func PrivateProjectSQL(keyExpr string) string {
+	return Marker + `PrivateProjectSQL */ exists (
+		select from public.projects named where named.key = ` + keyExpr + ` and named.visibility = 'private')`
 }
 
 // SessionCopy is the copy of an event that goes to a session, the project of that event, and the event's
@@ -42,6 +48,34 @@ func loginNamesSQL(session, projects string) string {
 func SessionLoginClause(sessionExpr, viewerParam string) string {
 	return clause("SessionLoginClause", `(`+ViewerFlag(viewerParam, "open")+` or `+
 		loginNamesSQL("("+sessionExpr+")", `array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))`)+`)`)
+}
+
+// WriterReachesSession says whether what viewer writes about a thing of project reaches session: always for an open viewer,
+// and for a limited member where a login of the session ever named that project. A thing of no project, for which project is
+// empty, goes by the projects that the member sees. The statement runs as the tables' owner, since the policy of
+// agent_sessions hides from the member an agent that also worked in a hidden project.
+func WriterReachesSession(ctx context.Context, q store.Queryer, viewer model.Viewer, session, project string) (bool, error) {
+	if viewer.Open {
+		return true, nil
+	}
+	projects := viewer.Sees
+	if project != "" {
+		projects = []string{project}
+	}
+	var reaches bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+loginNamesSQL("$1", "$2::text[]"), session, projects).Scan(&reaches)
+	}); err != nil {
+		return false, fmt.Errorf("read whether a login of the session %s named a project of its writer: %w", session, err)
+	}
+	return reaches, nil
+}
+
+// PersonReachesSessionSQL says the same of the person that loginExpr names, for a thing of the project that projectExpr names.
+func PersonReachesSessionSQL(loginExpr, sessionExpr, projectExpr string) string {
+	return Marker + `PersonReachesSessionSQL */ (not exists (
+		select from public.people writer where writer.email = ` + loginExpr + ` and writer.member_kind is distinct from 'full')
+	or ` + loginNamesSQL(sessionExpr, `array[`+projectExpr+`]`) + `)`
 }
 
 var copiesOutOfSightSQL = Marker + `CopiesOutOfSight */

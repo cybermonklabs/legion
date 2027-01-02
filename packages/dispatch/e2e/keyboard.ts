@@ -22,10 +22,29 @@ export async function openInbox(page: Page, rows = 2): Promise<void> {
   await page.locator("body").focus();
 }
 
-export async function pressOnceTheShellListens(page: Page, key: string): Promise<void> {
+export async function untilTheShellListens(page: Page): Promise<void> {
   await expect(page.getByTestId("app-shell")).toBeVisible();
+}
+
+export async function pressOnceTheShellListens(
+  page: Page,
+  ...keys: readonly string[]
+): Promise<void> {
+  await untilTheShellListens(page);
   await page.locator("body").focus();
-  await page.keyboard.press(key);
+  await pressChord(page, ...keys);
+}
+
+export async function pressChord({ keyboard }: Page, ...keys: readonly string[]): Promise<void> {
+  await Promise.all(
+    keys.flatMap((combination) => {
+      const held = combination.split("+");
+      return [
+        ...held.map((key) => keyboard.down(key)),
+        ...[...held].reverse().map((key) => keyboard.up(key)),
+      ];
+    })
+  );
 }
 
 export async function seedBoard() {

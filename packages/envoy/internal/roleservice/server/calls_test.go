@@ -32,19 +32,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// inMemory is a service with its stores in memory, on a NATS server that needs none. The side serves every role.
 func inMemory(url string, side roleservice.Side) *Shifts {
 	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
 	world := storetest.NewWorldOn(time.Now)
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
-		Calls: dial, Stores: dial, Left: leaves(time.Hour),
-		Open: func(context.Context, *nats.Conn, *rolestore.Seen, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
+		Calls: dial, Stores: dial, Hub: under(natsversion.HubRule{}), Left: leaves(time.Hour),
+		Open: func(context.Context, *nats.Conn, *nats.Conn, *rolestore.Seen, *roleservice.Signals, *slog.Logger) (roleservice.Stores, func(), error) {
 			return world.Stores(), func() {}, nil
 		},
 	}
@@ -55,6 +56,32 @@ func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration
 		_, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
 		return left, err
 	}
+}
+
+type loginSeeds struct{ calls, stores string }
+
+func granted(t *testing.T) (loginSeeds, string) {
+	t.Helper()
+	successors, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
+	require.NoError(t, err)
+	service := natsgrant.RoleService()
+	service.Publish = append(service.Publish, successors+".>")
+	calls, callsKey := testnats.User(t)
+	stores, storesKey := testnats.User(t)
+	_, others := testnats.User(t)
+	quoted := func(subjects []string) string {
+		var lines strings.Builder
+		for _, subject := range subjects {
+			fmt.Fprintf(&lines, "%q\n", subject)
+		}
+		return "[\n" + lines.String() + "]"
+	}
+	user := func(key string, grant natsgrant.Permissions) string {
+		return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: %s, deny: %s }, subscribe: { allow: %s, deny: %s } } }",
+			key, quoted(grant.Publish), quoted(grant.PublishDeny), quoted(grant.Subscribe), quoted(grant.SubscribeDeny))
+	}
+	return loginSeeds{calls, stores}, fmt.Sprintf("\nauthorization { users = [\n%s\n%s\n{ nkey: %q }\n] }\nno_auth_user: %q\n",
+		user(callsKey, service), user(storesKey, natsgrant.RoleStorage()), others, others)
 }
 
 type service struct {
@@ -73,10 +100,23 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 
 func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
+	seeds, config := granted(t)
+	cluster := testnats.StartClusterConfig(t, 3, config)
 	return startServiceOn(t, cluster, func(t testing.TB, options ...nats.Option) *nats.Conn {
 		return testnats.Connect(t, cluster.Servers[0].URL(), options...)
-	}, trusted, left, change)
+	}, trusted, left, func(s *service, shifts *Shifts) {
+		shifts.Calls = func() (*nats.Conn, error) {
+			return nats.Connect(s.url, testnats.SeedOption(t, seeds.calls), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+		}
+		shifts.Stores = func() (*nats.Conn, error) {
+			conn, err := nats.Connect(cluster.URL(), testnats.SeedOption(t, seeds.stores), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
+			if err == nil {
+				s.dials <- conn
+			}
+			return conn, err
+		}
+		change(s, shifts)
+	})
 }
 
 func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t testing.TB, options ...nats.Option) *nats.Conn, trusted TrustedScopes,
@@ -93,15 +133,7 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 	ctx, stop := context.WithCancel(context.WithoutCancel(t.Context()))
 	ended := make(chan error, 1)
 	shifts := &Shifts{
-		Trusted: trusted, Left: left, Open: rolestore.Open,
-		Calls: func() (*nats.Conn, error) { return nats.Connect(s.url, nats.NoReconnect()) },
-		Stores: func() (*nats.Conn, error) {
-			conn, err := nats.Connect(cluster.URL(), nats.NoReconnect())
-			if err == nil {
-				s.dials <- conn
-			}
-			return conn, err
-		},
+		Trusted: trusted, Hub: under(natsversion.HubRule{}), Left: left, Open: rolestore.Open,
 	}
 	change(s, shifts)
 	t.Cleanup(func() {
@@ -110,7 +142,7 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 		}
 	})
 	go func() {
-		ended <- RunOn(ctx, address, shifts, slog.New(slog.NewJSONHandler(s.logs, nil)))
+		ended <- RunOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
 	t.Cleanup(func() {
 		stop()
@@ -120,8 +152,6 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 	return s
 }
 
-// loses closes a connection that takes calls, and returns once the hub has dropped it. Until then the hub can
-// give it a request, and that one is never answered: its caller has to ask again.
 func (s *service) loses(t *testing.T, calls *nats.Conn) {
 	t.Helper()
 	id, err := calls.GetClientID()
@@ -138,6 +168,8 @@ func (s *service) loses(t *testing.T, calls *nats.Conn) {
 	testwait.Until(t, "the hub to drop the closed connection", takers)
 }
 
+const askAgain = 5 * time.Second
+
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
 	var authority *native.RoleRequestAuthority
@@ -146,10 +178,28 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 	}
 	conn := s.connect(t, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
-	return s.askOn(t, conn, subject, authority, request)
+	message := messageOf(t, subject, authority, request)
+	whole := testwait.Context(t)
+	for {
+		try, done := context.WithTimeout(whole, askAgain)
+		answer, err := conn.RequestMsgWithContext(try, message)
+		done()
+		if err == nil {
+			return answer.Data
+		}
+		require.ErrorIs(t, err, context.DeadlineExceeded, s.logs.String())
+		require.NoError(t, whole.Err(), s.logs.String())
+	}
 }
 
 func (s *service) askOn(t *testing.T, conn *nats.Conn, subject string, authority *native.RoleRequestAuthority, request []byte) []byte {
+	t.Helper()
+	answer, err := conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, authority, request))
+	require.NoError(t, err, s.logs.String())
+	return answer.Data
+}
+
+func messageOf(t *testing.T, subject string, authority *native.RoleRequestAuthority, request []byte) *nats.Msg {
 	t.Helper()
 	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
 	if authority != nil {
@@ -157,9 +207,7 @@ func (s *service) askOn(t *testing.T, conn *nats.Conn, subject string, authority
 		require.NoError(t, err)
 		message.Header.Set(rolecaller.AuthorityHeader, string(stated))
 	}
-	answer, err := conn.RequestMsgWithContext(testwait.Context(t), message)
-	require.NoError(t, err, s.logs.String())
-	return answer.Data
+	return message
 }
 
 func (s *service) call(t *testing.T, verb, session string, inSubject native.CanonicalScope, stated *native.CanonicalScope, request []byte) []byte {
@@ -199,16 +247,29 @@ func (s *service) holds(t *testing.T, session string) uint64 {
 	}).HolderEpoch
 }
 
+func (s *service) pushesTo(t *testing.T, session string, scope native.CanonicalScope) <-chan *nats.Msg {
+	t.Helper()
+	live, err := native.SessionLiveSubject(session, sessionContext(t, session, scope))
+	require.NoError(t, err)
+	pushes := make(chan *nats.Msg, 100)
+	_, err = s.admin.ChanSubscribe(live, pushes)
+	require.NoError(t, err)
+	require.NoError(t, s.admin.FlushWithContext(testwait.Context(t)))
+	return pushes
+}
+
 // TestTheProgramServesARole takes one message from its sender to its receipt over the wire.
 func TestTheProgramServesARole(t *testing.T) {
 	t.Parallel()
 	s := startService(t, nil, leaves(time.Hour))
 	acme, holder := named("ACME"), "ses_holder"
 	held := native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: s.holds(t, holder)}
+	pushes := s.pushesTo(t, holder, acme)
 
 	send := sendOf(t, "publish.one", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
 	send.Project, send.Projects = "ACME", []string{"ACME"}
 	require.Equal(t, native.RoleSendOutcomeDelivered, newSession(t, s.url, sender, acme).send(t, send).Outcome, s.logs.String())
+	testwait.Receive(t, "the push that says that mail waits", pushes)
 
 	request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held})
 	require.NoError(t, err)
@@ -237,7 +298,8 @@ func TestTheProgramServesARole(t *testing.T) {
 	require.Equal(t, holder, holders.Holders[0].Session)
 }
 
-// TestWhatACallerHears holds each fault of a call to its answer.
+// TestWhatACallerHears holds each fault of a call to its answer. The service's login may answer a listener that
+// reads successors here, which natsgrant.RoleService leaves out.
 func TestWhatACallerHears(t *testing.T) {
 	t.Parallel()
 	infra := native.RoleServiceCaller{Kind: native.RoleCallerDaemon, Identity: "infra"}
@@ -254,6 +316,14 @@ func TestWhatACallerHears(t *testing.T) {
 	garbled, err := native.DecodeRoleClaimAnswer(s.call(t, native.RoleCallVerbClaim, "ses_other", acme, &acme, []byte(`{"protocol":1}`)))
 	require.NoError(t, err)
 	require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: unreadableMs}, garbled)
+
+	for member, want := range map[string]string{
+		native.TokenMemberFull: native.RoleClaimRefusalHeldByOther, native.TokenMemberLimited: native.RoleClaimRefusalNotAllowed, "": native.RoleClaimRefusalNotAllowed,
+	} {
+		elsewhere := named("CORE")
+		elsewhere.Member = member
+		require.Equal(t, want, s.claim(t, "ses_other", elsewhere, &elsewhere).Reason, "a session of a member %q claims a role of a public project that its token does not name", member)
+	}
 
 	read := func(kind, identity, project string, stated native.CanonicalScope) native.LeaseResult {
 		subject, err := native.RoleServiceSubject(native.RoleCallVerbRead, kind, identity, "")
@@ -272,10 +342,11 @@ func TestWhatACallerHears(t *testing.T) {
 	require.Contains(t, s.logs.String(), "role call refused for its scope")
 	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "ACME", own("INFRA")), "another project than its own")
 
-	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
+	subject, err := native.RoleChainSubject(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
-	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
+	inbox, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
+	replies := inbox + "." + native.RoleReplyToken
 	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_holder"}
 	request, err := native.EncodeRoleChainRequest(ask)
 	require.NoError(t, err)
@@ -290,13 +361,13 @@ func TestWhatACallerHears(t *testing.T) {
 func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
-		scope.Owner = "owner-1"
+		scope.Member = native.TokenMemberFull
 		caller := callerOf(Caller{
 			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: session, ContextID: "context-1"},
 			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},
 		})
 		require.Equal(t, rolelease.Caller{
-			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
+			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Projects: scope.Projects,
 		}, caller)
 		return caller.Principal
 	}
@@ -312,8 +383,9 @@ func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	}
 }
 
-// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, and the question of
-// Dispatch alone, who holds every role, from a session.
+// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, the question of
+// Dispatch alone, who holds every role, from a session, and a listener's question whose answer would go
+// to an inbox that the listener keeps for something else.
 func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	s := startService(t, nil, leaves(time.Hour))
@@ -322,18 +394,29 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	contextID := sessionContext(t, "ses_other", acme)
 	subject, err := native.RoleCallSubject(native.RoleCallVerbClaim, "ses_other", contextID)
 	require.NoError(t, err)
-	victim, err := s.admin.SubscribeSync("_INBOX_envoy.session.ses_victim.>")
-	require.NoError(t, err)
+	var others []*nats.Subscription
+	for _, inbox := range []string{"_INBOX_envoy.session.ses_victim.>", "_INBOX_envoy.catchup.catchup-a.>"} {
+		sub, err := s.admin.SubscribeSync(inbox)
+		require.NoError(t, err)
+		others = append(others, sub)
+	}
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
 	ofDispatch := native.RoleServicePrefix + native.RoleHoldersVerb + ".session.ses_victim." + contextID
 	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
-	testwait.Until(t, "both refusals in the log", func() (string, bool) {
-		logs := s.logs.String()
-		return logs, strings.Count(logs, "role call not answered") == 2
-	})
-	pending, _, err := victim.Pending()
+	successors, err := native.RoleChainSubject(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
-	require.Zero(t, pending)
+	question, err := native.EncodeRoleChainRequest(native.RoleChainRequest{Kind: "chain", Session: "ses_holder"})
+	require.NoError(t, err)
+	require.NoError(t, s.admin.PublishRequest(successors, "_INBOX_envoy.catchup.catchup-a.kept.x", question))
+	testwait.Until(t, "each refusal in the log", func() (string, bool) {
+		logs := s.logs.String()
+		return logs, strings.Count(logs, "role call not answered") == 3
+	})
+	for _, other := range others {
+		pending, _, err := other.Pending()
+		require.NoError(t, err)
+		require.Zero(t, pending, other.Subject)
+	}
 }
 
 // TestTheProgramGoesOnWithNewStores ends the connection to the stores, as the hub does after a login.
@@ -381,24 +464,30 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, &rolestore.Seen{}, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), s.admin, s.admin, rolestore.NewSeen(time.Now), signals, logger)
 	require.NoError(t, err)
 	defer end()
 	engine := roleservice.New(stores, roleservice.Options{Now: time.Now, Logger: logger, Signals: signals})
 	by := rolelease.Caller{Kind: rolelease.CallerSession, Session: sender, Projects: []string{"ACME"}}
+	ctx := testwait.Context(t)
 	var sends errgroup.Group
 	sends.SetLimit(32)
 	for i := range messages {
 		id, topic := fmt.Sprintf("waits.%d", i), "notifications.role.ACME."+role
 		body := envelope(t, id, map[string]any{"topic": topic})
 		sends.Go(func() error {
-			answer, err := engine.Send(testwait.Context(t), by, roleservice.SendRequest{
-				Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+			var heard rolelease.SendAnswer
+			var err error
+			gaveUp := testwait.InHelper("fill", "the send of "+id+" to be taken", func() bool {
+				heard, err = engine.Send(ctx, by, roleservice.SendRequest{
+					Role: role, Project: "ACME", ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body,
+				})
+				return err != nil || heard.Result != rolelease.SendUnavailable
 			})
-			if err == nil && answer.Result != native.RoleSendOutcomeStored {
-				err = fmt.Errorf("the send of %s hears %+v", id, answer)
+			if err == nil && heard.Result != native.RoleSendOutcomeStored {
+				err = fmt.Errorf("the send of %s hears %+v", id, heard)
 			}
-			return err
+			return errors.Join(gaveUp, err)
 		})
 	}
 	require.NoError(t, sends.Wait())
@@ -409,8 +498,6 @@ const (
 	freeReads       = 100
 )
 
-// heldPass is a service whose next shift reads freeReads of waitingMessages and no more until open is closed,
-// so its first pass ends only where it is cut.
 type heldPass struct {
 	*service
 	epoch uint64
@@ -471,8 +558,8 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 			return left(ctx, conn)
 		}
 		open, opened := shifts.Open, false
-		shifts.Open = func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-			stores, end, err := open(ctx, conn, seen, signals, logger)
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, calls, seen, signals, logger)
 			if opened {
 				stores.Mail = heldMail{stores.Mail, p}
 			}
@@ -512,11 +599,7 @@ func TestAShiftFollowsAlsoWhenItsFirstPassIsLong(t *testing.T) {
 
 	cut := testwait.Receive(t, "the first pass of the next shift", p.cut)
 	require.WithinRange(t, cut, p.ends.Add(-12*time.Second), p.ends, "the pass is not cut before the hub ends the last login")
-	live, err := native.SessionLiveSubject("ses_holder", sessionContext(t, "ses_holder", acme))
-	require.NoError(t, err)
-	pushes := make(chan *nats.Msg, 100)
-	_, err = p.admin.ChanSubscribe(live, pushes)
-	require.NoError(t, err)
+	pushes := p.pushesTo(t, "ses_holder", acme)
 	testwait.Receive(t, "a push for the message whose first push nobody heard, before the pass of the next shift is whole", pushes)
 
 	testwait.Eventually(t, "the end of the first shift, before the pass of the next one is whole", p.first.IsClosed)
@@ -573,9 +656,9 @@ func TestEveryShiftKnowsWhatTheLastOneSaw(t *testing.T) {
 	shifts := inMemory(url, roleservice.SideService)
 	shifts.Left = leaves(2 * time.Second)
 	open, memories := shifts.Open, make(chan *rolestore.Seen, 64)
-	shifts.Open = func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+	shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 		memories <- seen
-		return open(ctx, conn, seen, signals, logger)
+		return open(ctx, conn, calls, seen, signals, logger)
 	}
 	runShifts(t, shifts)
 	first := testwait.Receive(t, "the stores of the first shift", memories)
@@ -588,8 +671,8 @@ func TestANextShiftWhoseStoresCloseAtOnceEndsNothing(t *testing.T) {
 	opened := make(chan struct{}, 64)
 	s := startChangedService(t, nil, leaves(8*time.Second), func(_ *service, shifts *Shifts) {
 		open, opens := shifts.Open, 0
-		shifts.Open = func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-			stores, end, err := open(ctx, conn, seen, signals, logger)
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, calls, seen, signals, logger)
 			if opens++; opens == 2 {
 				conn.Close()
 			}
@@ -638,11 +721,12 @@ func TestAServiceWithoutItsStoresTakesNoRequest(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	url := cluster.Servers[0].URL()
+	mailboxes := topology.RoleMailStreamOf("INFRA", "reviewer").Name()
 	admin := testnats.Connect(t, url)
 	rolestoretest.Provision(t, cluster, admin)
 	rolestoretest.Private(t, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
-	rolestoretest.Delete(t, admin, native.RoleMailboxStream)
+	rolestoretest.Delete(t, admin, mailboxes)
 
 	beside, stopBeside, besideEnded := runShifts(t, inMemory(url, roleservice.SideService))
 	awaitReady(t, beside, http.StatusOK)
@@ -665,20 +749,20 @@ func TestAServiceWithoutItsStoresTakesNoRequest(t *testing.T) {
 			t.Fatal("the service is ready without its stores")
 		}
 	}
-	takesNothing("read stream " + native.RoleMailboxStream)
-	spoiled := rolestoretest.Configs()[native.RoleMailboxStream]
+	takesNothing(mailboxes)
+	spoiled := rolestoretest.Configs()[mailboxes]
 	spoiled.MaxAge = time.Hour
 	rolestoretest.Make(t, cluster, admin, spoiled)
-	takesNothing("stream " + native.RoleMailboxStream + " drops an unread message after 1h0m0s")
+	takesNothing(mailboxes + " drops an unread message after 1h0m0s")
 
-	rolestoretest.Lose(t, cluster, admin, native.RoleMailboxStream)
+	rolestoretest.Lose(t, cluster, admin, mailboxes)
 	awaitReady(t, base, http.StatusOK)
 	stopBeside()
 	require.NoError(t, testwait.Receive(t, "the other replica to stop", besideEnded))
 	require.Equal(t, native.RoleSendOutcomeStored, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	mail, err := js.StreamInfo(native.RoleMailboxStream)
+	mail, err := js.StreamInfo(mailboxes)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, mail.State.Msgs, "the send is in the store that was made right")
 }

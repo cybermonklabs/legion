@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import { Y } from "@legion/proof-editor/sync-wire";
-
-import type { Artifact } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";

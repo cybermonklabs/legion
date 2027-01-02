@@ -4,7 +4,7 @@
 
 import { writeFile } from "node:fs/promises";
 
-import type { Definition } from "../web/src/api/types";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { agentRow, openAgents, setLiveSessions, setSessionState } from "./agents";
 import {
   createAgentMessage,

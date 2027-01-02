@@ -673,7 +673,7 @@ func TestNatsStartScriptRefusals(t *testing.T) {
 
 func TestNatsStartScriptChecksAnonymousSubjectScope(t *testing.T) {
 	t.Parallel()
-	const protectedDenies = `"deny":["notifications.envoy.hold.barrier","notifications.envoy.mailbox.hold.barrier","$JS.FC.KV_envoy_context_records.>","$JS.FC._.*.KV_envoy_context_records.>"]`
+	const protectedDenies = `"deny":["notifications.envoy.hold.barrier","notifications.envoy.mailbox.hold.barrier","notifications.envoy.mailbox.role.*.hold.barrier","$JS.FC.KV_envoy_context_records.>","$JS.FC._.*.KV_envoy_context_records.>"]`
 	for _, row := range []struct {
 		name      string
 		publish   string

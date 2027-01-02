@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const (
@@ -669,7 +669,7 @@ func (h *proofJobFixture) runWriter() error {
 		return err
 	}
 	ctx := h.t.Context()
-	store, err := newClickhouseGitStore(ctx, h.store.server.URL, telemetry.Login{User: "merge_proofs", Password: proofJobPassword})
+	store, err := newClickhouseGitStore(ctx, h.store.server.URL, eventstoreaccess.Login{User: "merge_proofs", Password: proofJobPassword})
 	if err != nil {
 		return err
 	}
@@ -813,7 +813,7 @@ func (h *proofJobFixture) finalRows() []proofJobWireRow {
 
 func (h *proofJobFixture) finalRowsFor(repository string) []proofJobWireRow {
 	h.t.Helper()
-	store := telemetry.NewClient(h.store.server.URL, telemetry.Login{User: "events_git", Password: proofJobPassword})
+	store := eventstoreaccess.NewClient(h.store.server.URL, eventstoreaccess.Login{User: "events_git", Password: proofJobPassword})
 	rows, err := rowsOf[proofJobWireRow](h.t.Context(), store, "SELECT * FROM events.git_merge_proofs FINAL WHERE repo = "+quote(repository)+" SETTINGS select_sequential_consistency = 1 FORMAT JSONEachRow")
 	if err != nil {
 		h.t.Fatal(err)

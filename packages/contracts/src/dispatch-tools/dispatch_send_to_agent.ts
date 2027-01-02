@@ -1,4 +1,4 @@
-import { BODY_BLOCK_RULE, type DispatchToolSpec } from "./shared";
+import { BODY_BLOCK_RULE, type DispatchToolSpec, MESSAGE_IS_A_COMMENT } from "./shared";
 
 export function dispatch_send_to_agent() {
   return {
@@ -14,7 +14,8 @@ export function dispatch_send_to_agent() {
       "Send once. A pending attempt can still deliver, and a new call can send a duplicate. " +
       "Check the latest attempt. The session can receive a queued message if it runs again within the time shown. " +
       "Use the returned ID with dispatch read --message <id> to check the conversation and any reply. " +
-      "To post on an issue, use dispatch message --issue.",
+      "To post on an issue, use dispatch comment --issue. " +
+      `${MESSAGE_IS_A_COMMENT} dispatch comment --session <id> --delivery <mode> posts the same post, and dispatch read --comment <id> reads it.`,
     arguments: (z) => ({
       session: z
         .string({ min: 1 })

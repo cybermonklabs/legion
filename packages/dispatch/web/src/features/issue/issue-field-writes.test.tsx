@@ -1,4 +1,14 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssuePriority,
+  IssueSummary,
+  IssueSummaryPage,
+  Project,
+  UpdateIssueInput,
+} from "@legion/contracts";
 import {
   focusManager,
   type InfiniteData,
@@ -17,7 +27,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -43,16 +52,6 @@ import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { inboxQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
-import type {
-  InboxRow,
-  Issue,
-  IssueDetails,
-  IssuePriority,
-  IssueSummary,
-  IssueSummaryPage,
-  Project,
-  UpdateIssueInput,
-} from "../../api/types";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
@@ -64,8 +63,9 @@ import {
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";
@@ -2914,7 +2914,7 @@ test("only a pick of the priority puts a card into the board lane of its priorit
     boardPageQuery(issue.project, {}, { lane, status: "todo" }).queryKey;
   const lane = (items: IssueSummary[]): BoardPages => ({
     pageParams: [0],
-    pages: [{ items, limit: 50, offset: 0, total: items.length }],
+    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
   });
   const client = signedInHolding(
     [laneKey(0), lane([])],

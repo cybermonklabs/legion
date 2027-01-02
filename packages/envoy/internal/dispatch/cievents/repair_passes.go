@@ -3,6 +3,7 @@ package cievents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 )
 
 // CIRepairPassesPerHour is how many passes that sent GitHub a request may have begun in the last
@@ -44,6 +46,28 @@ const CIRepairNeedAnswerBytesPerPass = 4_000_000
 // CIRepairPassWindow is an hour and the 5 minutes that a pass may go on sending after it began, so
 // that every request of any 60 minutes belongs to a pass that began in one such window.
 const CIRepairPassWindow = 65 * time.Minute
+
+// passShareWindow is the CIRepairPassWindow in github_send_allowances, which counts whole minutes: the
+// minute that a use falls in has only begun, so the window needs one more.
+const passShareWindow = CIRepairPassWindow + time.Minute
+
+var passShare = githubsend.Share{Key: "ci-repair-passes", Limit: CIRepairPassesPerHour, Window: passShareWindow}
+
+func statusesAloneShare(installation int64) githubsend.Share {
+	return githubsend.Share{Key: fmt.Sprintf("ci-repair-statuses-alone:%d", installation), Limit: passesWithStatusesAlone, Window: passShareWindow}
+}
+
+func takeShare(ctx context.Context, tx pgx.Tx, share githubsend.Share) (taken bool, err error) {
+	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+		return false, err
+	}
+	minute, err := githubsend.Minute(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	refused, err := githubsend.Take(ctx, tx, minute, share)
+	return err == nil && len(refused) == 0, err
+}
 
 var errPassNotRecorded = errors.New("ci_repair_passes holds no row of this pass")
 
@@ -120,6 +144,8 @@ func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 	return p.sends
 }
 
+// recordPass counts the pass in ci_repair_passes and in github_send_allowances, and the stricter count
+// decides: a Dispatch process of the release before this one counts its passes only in ci_repair_passes.
 func (s *RepairStep) recordPass(ctx context.Context) (begun int, at time.Time, err error) {
 	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from ci_repair_passes
@@ -127,6 +153,10 @@ func (s *RepairStep) recordPass(ctx context.Context) (begun int, at time.Time, e
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes`).Scan(&begun); err != nil || passRoom(0, begun) == 0 {
+			return err
+		}
+		if taken, err := takeShare(ctx, tx, passShare); err != nil || !taken {
+			begun = CIRepairPassesPerHour
 			return err
 		}
 		return tx.QueryRow(ctx, `insert into ci_repair_passes (started_at) values (clock_timestamp()) returning started_at`).Scan(&at)
@@ -155,6 +185,10 @@ func (s *RepairStep) recordStatusesAlone(ctx context.Context, pass time.Time, in
 		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes where $1 = any(statuses_alone)
 			and started_at > clock_timestamp() - $2::bigint * interval '1 microsecond'`,
 			installation, CIRepairPassWindow.Microseconds()).Scan(&passes); err != nil || !mayAskAlone(passes) {
+			return err
+		}
+		if taken, err := takeShare(ctx, tx, statusesAloneShare(installation)); err != nil || !taken {
+			passes = passesWithStatusesAlone
 			return err
 		}
 		tag, err := tx.Exec(ctx, `update ci_repair_passes set statuses_alone = array_append(statuses_alone, $1) where started_at = $2`,

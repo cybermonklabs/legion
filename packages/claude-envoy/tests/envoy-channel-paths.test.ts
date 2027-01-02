@@ -39,15 +39,21 @@ test("with such a server, a session whose token says native dials that server an
   })
 })
 
-test("without one, a session whose token says native hears why, and neither path starts", async () => {
-  await withPathsServer({ entry, answer: NATIVE }, async (session) => {
-    const told = () => session.told().filter((text) => text.includes("ENVOY_NATIVE_NATS_URL"))
-    await session.untilServed("Claude to hear why", () => told().length > 0)
-    expect(told()).toHaveLength(1)
-    expect(session.asked).toEqual(["legacy"])
-    expect([session.relay.connects, session.native.connects]).toEqual([[], []])
-  })
-})
+test.each([
+  { link: "stands", isLinkedLate: false },
+  { link: "comes after that answer", isLinkedLate: true },
+])(
+  "without one, a session whose token says native, and whose link to Claude Code $link, hears why, and neither path starts",
+  async ({ isLinkedLate }) => {
+    await withPathsServer({ entry, answer: NATIVE, isLinkedLate }, async (session) => {
+      const told = () => session.told().filter((text) => text.includes("ENVOY_NATIVE_NATS_URL"))
+      await session.untilServed("Claude to hear why", () => told().length > 0)
+      expect(told()).toHaveLength(1)
+      expect(session.asked).toEqual(["legacy"])
+      expect([session.relay.connects, session.native.connects]).toEqual([[], []])
+    })
+  },
+)
 
 test("without one, a session whose token says to try again takes one more trade, and the relay at once", async () => {
   await withPathsServer({ entry, answer: TRY_AGAIN }, async (session) => {

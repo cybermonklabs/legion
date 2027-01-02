@@ -99,6 +99,9 @@ func openMoveRecords(t *testing.T, url string) *moveRecords {
 
 func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *moveRecords {
 	t.Helper()
+	if relays, has := rig.deps.consumers.relay.(*sessionRelays); has && relays.owned.Load() {
+		t.Fatal("the rig's relays own their sessions already, and their loop reads the records of moves: follow the records first, as main.go does")
+	}
 	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
 	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads
@@ -914,12 +917,15 @@ func TestAConsumerThatFollowsMoreServesWhileTheSideIsNotKnown(t *testing.T) {
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-3", otherTopic)).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
 }
 
+// The message that the next listener has to relay reaches the pull of the one whose term has just
+// ended. The ack wait is an hour, so only that pull's give-back brings the message in time.
 func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	const session = "ses_other_listener"
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		serves := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 		records := followMoves(t, serves.sessionConsumerRig)
+		serves.deps.consumers.consumers.SetAckWait(time.Hour)
 		serves.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, serves.url, session, answerDone)
 		serves.subscribe(t, consumerRegistration(session, "epoch-1"))
@@ -936,9 +942,29 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 		}
 		serves.noneThroughMarker(t, standIn, session)
 
+		waitFor(t, "the relay's pull request to wait at the session's consumer", func() bool {
+			waiting, _ := consumerCounts(t, serves, session)
+			return waiting == 1
+		})
+		ending, handOver := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(handOver) })
+		t.Cleanup(release)
+		hold := sync.OnceFunc(func() {
+			close(ending)
+			<-handOver
+		})
+		serves.relays.pastTermBegins = func(string) { hold() }
+		serves.relays.handOverBegins = func(string, relayCancelReason) { hold() }
 		serves.relays.clearOwned(nil)
+		testwait.Receive(t, "the ended relay to come to the end of its pull", ending)
+		marker, seq := serves.storeEvent(t, contracts.LegacyAgentSubject(session))
+		waitFor(t, "the ended relay's pull to be handed the message", func() bool {
+			info, err := serves.consumers.Info(testwait.Context(t), session)
+			return err == nil && info.Delivered.Stream >= seq
+		})
+		release()
 		starts.relays.setOwned(endlessTerm())
-		starts.noneThroughMarker(t, standIn, session)
+		standIn.noneBefore(t, marker)
 		starts.requireSameConsumer(t, session, created)
 	})
 }

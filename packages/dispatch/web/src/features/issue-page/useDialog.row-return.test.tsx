@@ -3,8 +3,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../../hooks/useDialog";
 
 function Palette({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });

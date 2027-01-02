@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 func TestMergeProofsJobBoundRefusesUnavailableBindingView(t *testing.T) {
@@ -93,7 +93,7 @@ func TestMergeProofsJobBoundRefusesOneAnchorForTwoRepositories(t *testing.T) {
 		fmt.Fprintln(w, `{"project":"EXAMPLE","experiment_id":"experiment-one","registration_version":"2","repository_id":222,"repo":"example-org/second-repo","default_ref":"refs/heads/main"}`)
 	}))
 	t.Cleanup(store.Close)
-	core, err := newClickhouseGitStore(t.Context(), store.URL, telemetry.Login{User: "fixture"})
+	core, err := newClickhouseGitStore(t.Context(), store.URL, eventstoreaccess.Login{User: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,5 +428,5 @@ func proofSourceTokenFixture(t *testing.T, storeURL, row string) (boundProofToke
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return boundProofToken{store: telemetry.NewClient(storeURL, telemetry.Login{User: "fixture"}), binding: binding, file: file, now: func() time.Time { return now }}, binding
+	return boundProofToken{store: eventstoreaccess.NewClient(storeURL, eventstoreaccess.Login{User: "fixture"}), binding: binding, file: file, now: func() time.Time { return now }}, binding
 }

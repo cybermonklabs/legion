@@ -285,8 +285,8 @@ func TestTheBacklogReadsNoStaleRecord(t *testing.T) {
 			seedIssue(t, database, "T-1", new("session:s1"))
 			seedSecondIssue(t, database, "T-9")
 			broker := events.NewBroker()
-			if tc.marked {
-				broker.RecordRecipients()
+			if !tc.marked {
+				broker.LeaveRecipients()
 			}
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},

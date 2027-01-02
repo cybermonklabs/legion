@@ -33,7 +33,9 @@ import {
   typeAtEnd,
 } from "./editor";
 import { expectView, type IssueView, issueTabList, openView, viewPanel } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { besideTouchTest, onHover } from "./mouse-beside-touch";
+import { watchPulses } from "./pulses";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -93,8 +95,10 @@ test("the spec opens as a formatted, editable document with no source pane", asy
     expect(headerWeight).toBeGreaterThanOrEqual(600);
     expect(borderWidth).toBeGreaterThan(0);
     expect(paddingLeft).toBeGreaterThan(0);
+    const scroller = editor.locator("[data-markdown-table-scroll]");
+    await expect(scroller).toHaveCount(1);
     expect(
-      await table.evaluate((element) => element.scrollWidth - element.clientWidth)
+      await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)
     ).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 1800, height: 1000 });
     const [editorWidth, articleWidth] = await Promise.all([
@@ -370,8 +374,7 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     const opener = page.getByRole("button", { name: "Name version" });
     await opener.click();
     const dialog = page.getByRole("dialog", { name: "Name this version" });
@@ -525,14 +528,12 @@ test("view round-trips keep one document connection, the typed text, and the Con
       ["Plan", "p"],
     ];
     for (const [name, key] of [...path].reverse()) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
+      await pressChord(page, "t", key);
       await expectView(page, name);
     }
     await expect(editor).toContainText("stay mounted");
     for (const [name, key] of [...path.slice(1), ["Conversation", "c"] as const]) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
+      await pressChord(page, "t", key);
       await expectView(page, name);
     }
     await expect(page.getByText("Existing message 29")).toBeVisible();
@@ -847,6 +848,7 @@ test("a version deep link renders the comment's original quote highlighted in a 
 
   try {
     const page = await alice.newPage();
+    const pulses = await watchPulses(page, '[data-testid="version-view"]');
     await page.goto(
       `/issues/${issue.key}/artifact/spec?v=1&comment=${encodeURIComponent(comment.id)}`
     );
@@ -854,7 +856,8 @@ test("a version deep link renders the comment's original quote highlighted in a 
     const versionView = page.getByRole("region", { name: "Document version 1" });
     const highlight = versionView.locator(`[data-id="${comment.id}"]`);
     await expect(highlight).toHaveText("SQLit");
-    await expect(versionView.locator(".dispatch-mark-pulse")).toHaveCount(1);
+    await pulses.expectOn(comment.id);
+    expect(new Set(await pulses.seen())).toEqual(new Set([comment.id]));
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
       "contenteditable",
       "false"

@@ -130,17 +130,20 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
   const options = await openField(page, "type");
-  await expect(options.getByRole("option")).toHaveCount(5);
-  const counted = async (name: string): Promise<number> => {
-    const label = await options
-      .getByRole("option", { name: new RegExp(`^${name}, `) })
-      .getAttribute("aria-label");
+  const choices = options.getByRole("option");
+  await expect(choices).toHaveCount(5);
+  const counted = async (index: number, name: string): Promise<number> => {
+    const choice = choices.nth(index);
+    await expect(choice).toHaveAccessibleName(new RegExp(`^${name}, \\d+ rows$`));
+    const label = await choice.getAttribute("aria-label");
     return Number((label ?? "").replace(`${name}, `, "").replace(" rows", ""));
   };
-  expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
-  expect(await counted("Approval")).toBe(2);
-  expect(await counted("Threads")).toBe(7);
-  expect(await counted("Check-ins")).toBe(0);
+  expect((await counted(0, "Question")) + (await counted(1, "Decision"))).toBe(4);
+  expect(await counted(2, "Approval")).toBe(2);
+  expect(await counted(3, "Threads")).toBe(7);
+  const checkIns = choices.nth(4);
+  await expect(checkIns).toHaveAccessibleName("Check-ins");
+  await expect(checkIns).toHaveText("Check-ins");
 
   for (const [name, count, kinds] of [
     ["Approval", 2, [["approval", 2]]],
@@ -148,8 +151,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
       "Threads",
       7,
       [
-        ["comment", 2],
-        ["message", 1],
+        ["comment", 3],
         ["agent", 4],
       ],
     ],

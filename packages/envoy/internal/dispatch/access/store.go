@@ -91,8 +91,8 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
 // logins (RemovalOwes), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), and never a row lock on projects. It
-// answers the project's owner as tx reads it in the statement after that lock, nil for a project
+// (store.LockOwner), then the project's row, in which the write's events are numbered. It
+// answers the project's owner as tx reads it in the statement after these locks, nil for a project
 // with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
 // group are sound only after it. The record of a removal's machine-login revocation
 // (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
@@ -115,6 +115,9 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 		}
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
+		return nil, err
+	}
+	if err := events.LockProjectRows(ctx, tx, key); err != nil {
 		return nil, err
 	}
 	return ReadOwner(ctx, tx, key)
@@ -614,6 +617,12 @@ func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login
 // SessionOfPersonSQL is SessionOfPerson as an SQL condition over two SQL expressions, session and login.
 func SessionOfPersonSQL(session, login string) string {
 	return `(select coalesce(bool_and(newest.login = ` + login + `), false) from (` + newestSessionOwners(session) + `) newest)`
+}
+
+// SessionOfPersonInRequestSQL is SessionOfPersonSQL for a statement that a request runs too, from which the rows of session_owners
+// are hidden (SessionOfAnotherPersonSQL). A null login passes no session.
+func SessionOfPersonInRequestSQL(session, login string) string {
+	return `(` + SessionOfAnotherPersonSQL(session, "''") + ` and not ` + SessionOfAnotherPersonSQL(session, "coalesce("+login+", '')") + `)`
 }
 
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session

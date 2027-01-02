@@ -109,6 +109,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	slices.Sort(installed)
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
+	messagesAlone(t, database)
 	seedMessageClosure(t, database, false)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
@@ -305,7 +306,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 		t.Run(child.table, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
@@ -355,7 +356,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openTestStore(t), contentFinalRegistry()
 			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)

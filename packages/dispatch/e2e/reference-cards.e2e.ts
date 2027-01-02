@@ -10,6 +10,7 @@ import {
 } from "./api";
 import { openSpec } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { openFootConversation } from "./inbox-pane";
 import {
   ANCHOR,
   conversationTurn,
@@ -151,10 +152,15 @@ async function readReplies(
 
   answered = settled();
   await page.goto("/");
-  const inbox = page.getByTestId(`ask-${replies.ask}`).getByTestId(`thread-${replies.ask}`);
+  const card = page.getByTestId(`ask-${replies.ask}`);
+  await openFootConversation(card);
+  const inbox = card
+    .locator("[data-held-foot]")
+    .getByTestId(`thread-${replies.ask}`)
+    .locator("[data-foot-replies]");
   const inboxReplies = inbox.locator("li");
   const fold = inbox.getByRole("button", { name: /^Show \d+ earlier repl/u });
-  const shown = await settledState("the Inbox's ask thread", [
+  const shown = await settledState("the Inbox's ask thread at the foot", [
     ["folded", fold],
     ["whole", inboxReplies.nth(replies.count - 1)],
   ]);
@@ -168,12 +174,13 @@ async function readReplies(
   answered = settled();
   await page.goto(`/issues/${world.host.key}/conversation`);
   await answered;
-  const comments: Locator[] = [];
-  for (const id of replies.comments) {
-    comments.push(await expandedComment(page, id));
+  for (const ids of [replies.comments, replies.messages]) {
+    const opened: Locator[] = [];
+    for (const id of ids) {
+      opened.push(await expandedComment(page, id));
+    }
+    await check(opened);
   }
-  await check(comments);
-  await check(replies.messages.map((id) => conversationTurn(page, "message", id)));
 }
 
 for (const form of FORMS) {
@@ -334,7 +341,7 @@ test("a Conversation message that is only a GitHub pull request's address ending
   try {
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const turn = conversationTurn(page, "message", message.id);
+    const turn = await expandedComment(page, message.id);
     await expectCards(turn, [{ href: SLASHED_PULL_REQUEST, title: SLASHED_PULL_TITLE }]);
     const card = turn.getByRole("region", { name: "References" }).getByRole("link");
     await expect(card).toContainText(SLASHED_PULL_BODY);
@@ -364,7 +371,7 @@ test("a reference to a message reads as its citation inline, and as its text on 
     );
     await expect(inline).toHaveText(name);
 
-    const card = conversationTurn(page, "message", only.id)
+    const card = (await expandedComment(page, only.id))
       .getByRole("region", { name: "References" })
       .getByRole("link");
     await expect(card).toHaveCount(1);

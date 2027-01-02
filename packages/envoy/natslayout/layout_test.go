@@ -26,7 +26,10 @@ var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES":        "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_0":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_1":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_2":      "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_3":      "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
 	"KV_envoy_known_sessions":     "LEGACY",
@@ -840,9 +843,11 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // account; JETSTREAM's delivery exports narrow from the reply roots to <prefix>.notifications, and
 // each store account envoy-dispatch's watches read exports _INBOX.<account word>.> beside them. At
 // each step the account that holds ENVOY_CI_COPIES exports its create and delete advisories to
-// CLIENTS, which the webhook listener host watches, the account that holds the leases exports the one
-// inbox prefix of their watch to ROLE, and the account that holds ENVOY_MAILBOXES exports the live
-// names of the copies it stores to CLIENTS.
+// CLIENTS, which the webhook listener host watches; the account that holds ENVOY_NOTIFICATIONS
+// exports the MSG_TERMINATED and MAX_DELIVERIES advisories of each of its consumers to CLIENTS,
+// where the wake-advisories subscriber watches the wake readers'; the account that holds the leases
+// exports the one inbox prefix of their watch to ROLE; and the account that holds ENVOY_MAILBOXES
+// exports the live names of the copies it stores to CLIENTS.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -853,7 +858,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
 		{"JETSTREAM", "export", "envoy.live.session.>", "CLIENTS"},
 		{"CLIENTS", "import", "envoy.live.session.>", "JETSTREAM"},
-	}, append(ciCopyAdvisoryRows("JETSTREAM"), leaseWatchRows("JETSTREAM")...)...), streamRows(first))
+	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"))...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -873,7 +878,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), leaseWatchRows("ROLELEASES"))
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"))
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
@@ -888,6 +893,56 @@ func ciCopyAdvisoryRows(holder string) []streamRow {
 		rows = append(rows, streamRow{holder, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, holder})
 	}
 	return rows
+}
+
+// wakeAdvisoryRows are the export and import of the two consumer advisories of ENVOY_NOTIFICATIONS
+// (natsgrant.WakeReaderAdvisories) that the wake-advisories subscriber reads, from JETSTREAM, which
+// holds the stream at each step. Whether the subscriber hears them through these rows is
+// TestEachRightOfTheWakeAdvisoriesSubscriberReachesTheNotificationStream's.
+func wakeAdvisoryRows() []streamRow {
+	var rows []streamRow
+	for _, subject := range natsgrant.WakeReaderAdvisories() {
+		rows = append(rows, streamRow{"JETSTREAM", "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, "JETSTREAM"})
+	}
+	return rows
+}
+
+// At each step each right of the wake-advisories subscriber's grant, from CLIENTS, leads to
+// the account that holds ENVOY_NOTIFICATIONS: each create and each flow control reply it publishes
+// is carried there by a service import of CLIENTS from that account alone, and its own inbox, where
+// the creates are answered and its consumers deliver, and each reader's advisories are carried from
+// that account by a stream import. A reader's acknowledgement, which a daemon in CLIENTS sends,
+// needs no import to reach it.
+func TestEachRightOfTheWakeAdvisoriesSubscriberReachesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	grant, err := natsgrant.WakeAdvisories(AccountWord(JetStreamAccount), []string{"legion-go-P1-wake", "legion-go-P1-wake-project%2", natsgrant.SessionWatchDurable})
+	require.NoError(t, err)
+	for _, step := range declaredSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, step, Inputs{})
+			clients := mustAccount(t, l, ClientsAccount)
+			holder := containmentHolderAt(step, bus.Stream)
+			for _, right := range grant.Publish {
+				var from []string
+				for _, i := range clients.ServiceImports {
+					if bus.SubjectContains(i.Subject, right) {
+						from = append(from, i.From)
+					}
+				}
+				require.Equal(t, []string{holder}, from, "the accounts that %s carries to", right)
+			}
+			for _, right := range grant.Subscribe {
+				if strings.HasPrefix(right, "$JS.ACK.") {
+					continue
+				}
+				carried := slices.ContainsFunc(clients.StreamImports, func(i StreamImport) bool {
+					return i.From == holder && bus.SubjectContains(i.Subject, right)
+				})
+				require.True(t, carried, "no stream import of CLIENTS from %s carries %s", holder, right)
+			}
+		})
+	}
 }
 
 var defaultInboxWords = map[string]string{"CISTATE": "cistate", "REDELIVERY": "redelivery"}
@@ -1035,6 +1090,10 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
+		"$JS.API.STREAM.INFO.KV_envoy_fanout":               "KV_envoy_fanout",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout":            "KV_envoy_fanout",
+		"$JS.API.STREAM.INFO.KV_envoy_session_records":      "KV_envoy_session_records",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_records":   "KV_envoy_session_records",
 	}
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -1104,7 +1163,10 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.authority.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.retire.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
-	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.0.*.*.*", "ENVOY_ROLE_MAILBOXES_0", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.1.*.*.*", "ENVOY_ROLE_MAILBOXES_1", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.2.*.*.*", "ENVOY_ROLE_MAILBOXES_2", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
@@ -1174,18 +1236,15 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 // At each step ROLE imports exactly what the storage identity's grant sends: each request and key
 // write from the account that holds the store it names, the notices and wakes from the notification
 // stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
-// crosses. Two entries of the grant reach no store: the push to a session, and the connection's
-// request about its own login, which the server answers in every account. Of the other accounts only the
-// readers and CLIENTS import a request of the role service's own stores, CLIENTS at the containment cut
-// exactly the listeners' reads: both copies of the groups' records, and the info of each other store.
+// crosses. One entry of the grant reaches no store: the connection's request about its own login,
+// which the server answers in every account. Of the other accounts only the readers and CLIENTS
+// import a request of the role service's own stores, CLIENTS at the containment cut exactly the
+// listeners' reads: both copies of the groups' records, and the info of each other store.
 func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.ReplyRoot+".role-storage.service."+AccountWord(RoleLeasesAccount), natsgrant.RoleStorageInbox)
 	want := map[string]string{
 		"$JS.API.INFO": "ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES":      "ENVOY_ROLE_MAILBOXES",
-		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES":       "ENVOY_ROLE_MAILBOXES",
-		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES":    "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
@@ -1195,7 +1254,6 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
 		"$KV.envoy_role_groups_copy.group.*":             "KV_envoy_role_groups_copy",
 		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
-		"notifications.envoy.mailbox.role.*.*.*":         "ENVOY_ROLE_MAILBOXES",
 		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.kept.daemon.>":              "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.notice.*.*":                 "ENVOY_NOTIFICATIONS",
@@ -1212,6 +1270,21 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 	} {
 		want["$JS.API.STREAM.INFO."+stream] = stream
 		want["$JS.API.STREAM.MSG.GET."+stream] = stream
+	}
+	owns := []string{
+		"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
+		"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
+		"$JS.API.*.*.KV_envoy_role_groups_copy", "$JS.API.*.*.KV_envoy_role_groups_copy.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups_copy",
+		"$JS.FC.KV_envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>",
+		"$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
+	}
+	for _, n := range []string{"0", "1", "2", "3"} {
+		stream := "ENVOY_ROLE_MAILBOXES_" + n
+		for _, call := range []string{"INFO", "MSG.GET", "PURGE"} {
+			want["$JS.API.STREAM."+call+"."+stream] = stream
+		}
+		want["notifications.envoy.mailbox.role."+n+".*.*.*"] = stream
+		owns = append(owns, "$JS.API.*.*."+stream, "$JS.API.*.*."+stream+".>", "$JS.API.STREAM.MSG.*."+stream, "$JS.FC."+stream+".>")
 	}
 	listenerReads := []string{
 		"$JS.API.STREAM.INFO.KV_envoy_role_groups", "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
@@ -1233,7 +1306,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 			require.Equal(t, []StreamImport{{Subject: "_INBOX_envoy.role-storage.service.roleleases.>", From: containmentHolderAt(step, "KV_envoy_role_leases")}}, role.StreamImports)
 			for _, entry := range natsgrant.RoleStorage().Publish {
 				crosses := slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return natsgrant.SubjectsOverlap(entry, i.Subject) })
-				require.Equal(t, entry != "envoy.live.session.*.*" && entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
+				require.Equal(t, entry != "$SYS.REQ.USER.INFO", crosses, "%s crosses", entry)
 			}
 			for _, a := range l.Accounts {
 				if a.Name == "ROLE" || strings.HasPrefix(a.Name, readerAccountPrefix) || (a.Name == "CLIENTS" && step == StepFirstHold) {
@@ -1245,14 +1318,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 						reads = append(reads, i.Subject)
 						continue
 					}
-					for _, own := range []string{
-						"$JS.API.*.*.ENVOY_ROLE_MAILBOXES", "$JS.API.*.*.ENVOY_ROLE_MAILBOXES.>", "$JS.API.STREAM.MSG.*.ENVOY_ROLE_MAILBOXES",
-						"$JS.API.*.*.KV_envoy_role_outcomes", "$JS.API.*.*.KV_envoy_role_outcomes.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_outcomes",
-						"$JS.API.*.*.KV_envoy_role_groups", "$JS.API.*.*.KV_envoy_role_groups.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups",
-						"$JS.API.*.*.KV_envoy_role_groups_copy", "$JS.API.*.*.KV_envoy_role_groups_copy.>", "$JS.API.STREAM.MSG.*.KV_envoy_role_groups_copy",
-						"$JS.FC.KV_envoy_role_groups_copy.>", "$KV.envoy_role_groups_copy.>",
-						"$JS.FC.ENVOY_ROLE_MAILBOXES.>", "$JS.FC.KV_envoy_role_outcomes.>", "$JS.FC.KV_envoy_role_groups.>", "$KV.envoy_role_outcomes.>", "$KV.envoy_role_groups.>", "$KV.envoy_role_leases.>", "$KV.envoy_role_succession.>",
-					} {
+					for _, own := range owns {
 						require.False(t, natsgrant.SubjectsOverlap(i.Subject, own), "%s imports %s, which reaches %s", a.Name, i.Subject, own)
 					}
 				}
@@ -1265,8 +1331,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 }
 
 // withoutRoute are the rights of grant, on the role service and on stores, that lead nowhere from account: a
-// request or a key write needs a service import from the account that holds the store it names, for one of the
-// four streams of role mail, which no step holds, from that of the one stream before them. A call to the role
+// request or a key write needs a service import from the account that holds the store it names. A call to the role
 // service and its answer need that service in the same account, with no import that takes the call away.
 func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []string {
 	importer, _ := l.Account(account)
@@ -1295,9 +1360,6 @@ func withoutRoute(l Layout, account string, grant natsgrant.Permissions) []strin
 		}
 		routed := beside && len(carriedTo(right)) == 0 && takes(service.Subscribe, right)
 		for _, stream := range tokens {
-			if strings.HasPrefix(stream, "ENVOY_ROLE_MAILBOXES_") {
-				stream = "ENVOY_ROLE_MAILBOXES"
-			}
 			if containmentHolders[stream] != "" {
 				routed = slices.Equal(carriedTo(right), []string{containmentHolderAt(l.Step, stream)})
 			}
@@ -1426,8 +1488,8 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		beside   []string
 	}{
 		{"put", CatchupStorageCall{Call: "$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
-		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
-		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
+		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"MOVETOOL", "FANOUT"}},
+		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"MOVETOOL", "FANOUT"}},
 		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
 		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}, nil},
 		{"consumer-info", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
@@ -1611,7 +1673,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 					continue
 				}
 				for _, i := range a.ServiceImports {
-					if a.Name == "FANOUT" && slices.Contains([]string{"$JS.API.STREAM.INFO.KV_envoy_session_records", "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, i.Subject) {
+					if slices.Contains([]string{"FANOUT", "MOVETOOL"}, a.Name) && slices.Contains([]string{"$JS.API.STREAM.INFO.KV_envoy_session_records", "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}, i.Subject) {
 						continue
 					}
 					named, _ := jsNames(i.Subject)

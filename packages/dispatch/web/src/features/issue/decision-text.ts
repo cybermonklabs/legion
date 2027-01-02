@@ -1,6 +1,5 @@
+import type { DecisionEntry, DisplayTree } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-
-import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { leadingMarkLength, type TextExtent } from "../refs/code-ranges";
 import { readTextReferences } from "../refs/text-references";
 import { ownWords } from "./decision-words";

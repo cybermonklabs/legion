@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var reviewer = rolelease.Role{Project: "ACME", Name: "reviewer"}
@@ -51,6 +52,7 @@ type replica struct {
 	change  []func(roleservice.Stores) roleservice.Stores
 	engine  *roleservice.Engine
 	stores  *nats.Conn
+	pushes  *nats.Conn
 	end     func()
 	calls   *nats.Conn
 	down    atomic.Bool
@@ -62,6 +64,7 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	r.admin = testnats.Connect(t, r.cluster.URL())
 	rolestoretest.Provision(t, r.cluster, r.admin)
 	rolestoretest.Private(t, r.admin)
+	rolestoretest.WriterBack(t, r.admin, time.Hour)
 	r.serve(groupOf(service), groupOf(service))
 	for range 2 {
 		p := r.replica(change...)
@@ -83,14 +86,14 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies))
+	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies+"."+native.RoleReplyToken))
 	return r
 }
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
 	series := metrics.New()
-	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: &rolestore.Seen{}, change: change}
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: rolestore.NewSeen(r.clock.Now), change: change}
 	p.opens(r.cluster.URL())
 	return p
 }
@@ -98,8 +101,8 @@ func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *re
 func (p *replica) opens(url string) {
 	t := p.r.t
 	t.Helper()
-	conn, logger := testnats.Connect(t, url), slog.New(slog.DiscardHandler)
-	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.seen, p.signals, logger)
+	conn, pushes, logger := testnats.Connect(t, url), testnats.Connect(t, url), slog.New(slog.DiscardHandler)
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, pushes, p.seen, p.signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,19 +111,8 @@ func (p *replica) opens(url string) {
 	for _, c := range p.change {
 		stores = c(stores)
 	}
-	p.stores, p.end = conn, end
+	p.stores, p.pushes, p.end = conn, pushes, end
 	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
-}
-
-func (r *rig) changesConnections() {
-	r.t.Helper()
-	for _, p := range r.replicas {
-		p.dies()
-		p.end()
-		p.stores.Close()
-		p.opens(r.cluster.URL())
-		p.start()
-	}
 }
 
 func (p *replica) start() {
@@ -305,7 +297,12 @@ func (r *rig) agentOf(person, session string, projects ...string) *agent {
 	if projects == nil {
 		projects = []string{reviewer.Project}
 	}
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person}
+	return r.agentOfMember(native.TokenMemberFull, person, session, projects...)
+}
+
+func (r *rig) agentOfMember(member, person, session string, projects ...string) *agent {
+	r.t.Helper()
+	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, Owner: "owner-1", OnBehalfOf: person, Member: member}
 	return &agent{r: r, process: "p1", role: reviewer, by: r.caller(native.RoleCallerSession, session, scope)}
 }
 
@@ -630,11 +627,15 @@ func (r *rig) inMailbox() int {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream)
-	if err != nil {
-		r.t.Fatal(err)
+	copies := 0
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		copies += int(info.State.Msgs)
 	}
-	return int(info.State.Msgs)
+	return copies
 }
 
 func (a *agent) liveSubject() string {
@@ -665,7 +666,7 @@ func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"
 	for _, p := range a.r.replicas {
-		if err := p.stores.Publish(a.liveSubject(), []byte(last)); err != nil {
+		if err := p.pushes.Publish(a.liveSubject(), []byte(last)); err != nil {
 			a.r.t.Fatal(err)
 		}
 	}

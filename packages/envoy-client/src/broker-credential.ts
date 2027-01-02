@@ -321,7 +321,11 @@ export function brokerCredential(
   const own = (acting: string | undefined): string => (acting ?? "").trim() || sessionName(session);
   return {
     scheme: "DPoP",
-    ...(usesTokenFile(env) ? { allowAnonymousFallback: false as const } : {}),
+    ...(usesTokenFile(env)
+      ? { allowAnonymousFallback: false as const }
+      : read?.asOf === undefined
+        ? { mayReadPastTime: false as const }
+        : {}),
     async headers(
       method: string,
       url: string,
