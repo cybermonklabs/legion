@@ -67,6 +67,7 @@ const (
 	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
+	roleMoveAccount      = "system:serviceaccount:example-ns:example-role-move"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
@@ -216,6 +217,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
+			"role-move/-/*=" + roleMoveAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
