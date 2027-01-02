@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
-	return open && handedOver && len(blockedBy) == 0 &&
+func WorkflowAdmissionEligible(open, handedOver bool, status string, unmet store.UnmetBlockers) bool {
+	return open && handedOver && !unmet.Hold() &&
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 }
 
@@ -31,11 +31,11 @@ func CheckIssueAdmission(ctx context.Context, q core.Queryer, call core.IssueWri
 	if !call.Writer.ProvesProjectDaemon(issue.Project) {
 		return core.Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	var blockedBy []string
-	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
+	unmet, err := store.ReadUnmetBlockers(ctx, q, issue.Key)
+	if err != nil {
 		return err
 	}
-	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, blockedBy) {
+	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, unmet) {
 		return core.Errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
 	}
 	return nil
@@ -60,16 +60,26 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := report.WorkflowIssueFacts{Children: []report.WorkflowChildSnapshot{}, Admission: report.WorkflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
-	var blockedBy []string
+	var unmet store.UnmetBlockers
+	apart, unmetTerm := store.MayRunAsRequest(tx), `null::text[]`
+	if !apart {
+		unmetTerm = store.IssueUnmetBlockersOf("i.key")
+	}
 	if err := tx.QueryRow(ctx, `
 		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
-		       `+store.IssueUnmetBlockersOf("i.key")+`
+		       `+unmetTerm+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &unmet.Seen); err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
-	visible, err := core.SeenIssueKeys(ctx, tx, blockedBy)
+	if apart {
+		var err error
+		if unmet, err = store.ReadUnmetBlockers(ctx, tx, workflow.Issue); err != nil {
+			return report.WorkflowIssueFacts{}, err
+		}
+	}
+	facts.Admission.Eligible = WorkflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, unmet)
+	visible, err := core.SeenIssueKeys(ctx, tx, unmet.Seen)
 	if err != nil {
 		return report.WorkflowIssueFacts{}, err
 	}
