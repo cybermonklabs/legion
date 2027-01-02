@@ -28,7 +28,13 @@ function offsetFromPerformance(): number | undefined {
 
 let clockOffset = jest.isFakeTimers() ? undefined : offsetFromPerformance();
 
+// Taken before a test can spy on it.
+const ownNow = performance.now.bind(performance);
+
+// Each row asks about 20 times, and the file costs an open and a read each time. Only a test with
+// fake timers needs it: they move every clock that the process has.
 function monotonicNow(): number {
+  if (!jest.isFakeTimers()) return performance.timeOrigin + ownNow();
   const uptime = uptimeMs();
   if (uptime === undefined) return wallNow();
   clockOffset ??= wallNow() - uptime;
