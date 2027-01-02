@@ -36,3 +36,13 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 	}
 	return refused
 }
+
+func unjudgedRepeats(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if usecases.KeptAnswerOf(route) == routing.KeptJudged && route.AuthorizeStoredSuccess == nil {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
