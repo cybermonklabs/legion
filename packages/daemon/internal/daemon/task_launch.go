@@ -62,6 +62,11 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
 		return err
 	}
+	for _, m := range w.outbox.supervisor.supervised() {
+		if c := m.View().Claim; c.Issue == snapshot.Issue && c.FailureCause == supervise.CauseLaunchRefused {
+			return nil
+		}
+	}
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
