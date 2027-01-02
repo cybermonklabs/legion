@@ -1,4 +1,4 @@
-package issuekit
+package issues
 
 const StepMembersText = "rating and " +
 	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
@@ -13,3 +13,9 @@ const HiddenRunText = "A run that an agent of a private project recorded is left
 const ContinuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
 	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
 	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
+
+const (
+	IssueRoleHolderOrderText = "holders, Legion's six roles in workflow order and then each other role, a " +
+		"role the issue's plan defines, by name, [] when no session "
+	SeenIssueRoleHoldersText = IssueRoleHolderOrderText + "that the caller may see holds a role"
+)

@@ -4,14 +4,14 @@ import (
 	"context"
 	"slices"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 const (
-	IssueRoleHolderOrderText = "holders, Legion's six roles in workflow order and then each other role, a " +
-		"role the issue's plan defines, by name, [] when no session "
-	SeenIssueRoleHoldersText = IssueRoleHolderOrderText + "that the caller may see holds a role"
+	IssueRoleHolderOrderText = ops.IssueRoleHolderOrderText
+	SeenIssueRoleHoldersText = ops.SeenIssueRoleHoldersText
 )
 
 type IssueRoleHolder struct {

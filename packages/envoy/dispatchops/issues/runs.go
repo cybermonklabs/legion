@@ -6,14 +6,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // Runs is the read of every run of the steps of an issue.
@@ -26,16 +21,16 @@ var Runs = routing.Declare(Operations, routing.Operation[RunsInput, RunsAnswer]{
 			"read fails the request, so a run that is not in runs is a run that Dispatch does not hold or that the caller may not see. " +
 			"runs holds the runs of every task and every generation, those of a task that no plan names too, in the order in which they were " +
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
-			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + issuekit.StepMembersText +
+			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + StepMembersText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
-			"document; without a start it is the newest plan of that generation. " + issuekit.HiddenRunText + issuekit.ContinuedRunText + runSummaryText +
+			"document; without a start it is the newest plan of that generation. " + HiddenRunText + ContinuedRunText + runSummaryText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +
 			"document, the plan's {artifact_id, version} or null for a plan with no document; needs, the ids of the tasks that the task " +
 			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
-			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issuekit.SeenIssueRoleHoldersText +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + SeenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
 			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
 			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +
@@ -47,10 +42,10 @@ var Runs = routing.Declare(Operations, routing.Operation[RunsInput, RunsAnswer]{
 	},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
-		Read:     core.AnswersAtACut(core.ReadNoHistory, runsAtACutText),
+		Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: runsAtACutText},
 		Resource: "runs", Kind: routing.KindReport,
 		AbsentFields: runsAbsentFields(),
-		Refusals:     []apicode.Refusal{documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
+		Refusals:     []apicode.Refusal{apicode.IssueMissingRefusal, apicode.FormNotServedAtACutRefusal},
 	},
 })
 
@@ -81,14 +76,14 @@ type IssueRun struct {
 // IssueRuns is every run of the steps of an issue with the tasks of its newest plan and, for a full member, its
 // attestations and the sessions that hold its roles.
 type IssueRuns struct {
-	Issue                string                               `json:"issue"`
-	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
-	Runs                 []IssueRun                           `json:"runs" nullable:"false"`
-	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
-	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
-	HoldersRevision      *int64                               `json:"holders_revision,omitempty"`
-	ConversationSessions *[]string                            `json:"conversation_sessions,omitempty"`
-	Next                 *string                              `json:"next" description:"Always null: an answer holds every run of the issue, and no run is left out."`
+	Issue                string                           `json:"issue"`
+	Tasks                []IssueRunTask                   `json:"tasks" nullable:"false"`
+	Runs                 []IssueRun                       `json:"runs" nullable:"false"`
+	Attestations         []model.AttestationRecord        `json:"attestations,omitzero" nullable:"false"`
+	Holders              []model.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
+	HoldersRevision      *int64                           `json:"holders_revision,omitempty"`
+	ConversationSessions *[]string                        `json:"conversation_sessions,omitempty"`
+	Next                 *string                          `json:"next" description:"Always null: an answer holds every run of the issue, and no run is left out."`
 }
 
 const (
@@ -100,13 +95,19 @@ const (
 		"and ask for no past time."
 )
 
-func runsAbsentFields() []asof.AbsentField {
-	fields := []asof.AbsentField{
+// undatedRunMembers is every member of a taken run whose value at a past time a run can have no record of.
+var undatedRunMembers = []string{
+	"agent", "end_commit", "ended_at", "model", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session",
+	"start_commit", "summary", "type",
+}
+
+func runsAbsentFields() []absent.Field {
+	fields := []absent.Field{
 		{Pointer: "/holders", Reason: roleHolderAtTheCut},
 		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
 	}
-	for _, member := range workflowstore.UndatedNativeMembers() {
-		field := asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut}
+	for _, member := range undatedRunMembers {
+		field := absent.Field{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut}
 		if member != "summary" {
 			field.StillRequired = requiredByStepRecord
 		}
