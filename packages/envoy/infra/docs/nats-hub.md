@@ -2966,11 +2966,12 @@ Role mail stands in the four numbered streams alone.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
-The logins stand in eight accounts without stores:
+The logins stand in ten accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
 | `SESSION` | every session |
+| `PROGRAMS` | every program that follows topics under its own name |
 | `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
 | `CATCHUP_STORE` | `catchup-store` |
 | `ROLE` | `role-storage` |
