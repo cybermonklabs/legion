@@ -2594,6 +2594,10 @@ func (m *Machine) dropsUpdateTask() bool {
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
+	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
+		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
+		return m.startAfterPodRound(ctx)
+	}
 	if m.claim.UpdateRound == "" {
 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
 		return nil
@@ -2609,6 +2613,16 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.startAfterPodRound(ctx)
+}
+
+const roundEndUnjoinedStartLine = "supervise: this claim is in no update round of the pod that its start waited for, and that round or that pod is gone; the start goes again"
+
+func (m *Machine) waitsOnRoundPod(round string) bool {
+	if m.awaitsPod == nil {
+		return false
+	}
+	pod := locatorPod(&m.awaitsPod.pod)
+	return pod != "" && PodRound(pod) == round
 }
 
 // startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather

@@ -155,12 +155,11 @@ function Page({ document, owner }: { document: Artifact; owner: MarginOwner }): 
       artifact={document}
       askId={item?.kind === "ask" ? item.id : undefined}
       commentId={item?.kind === "comment" ? item.id : undefined}
-      ItemMatches={ItemMatchList}
       isClosed={false}
       onVersionChange={() => {}}
-      owner={owner}
       showDiff={false}
       version={undefined}
+      {...(owner.kind === "issue" ? { ItemMatches: ItemMatchList, owner } : { owner })}
     />
   );
 }

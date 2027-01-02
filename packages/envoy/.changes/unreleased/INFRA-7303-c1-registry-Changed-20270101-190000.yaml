@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's advisory lock registry (`store/advisorystore`) holds the rows, tries and takes that the store and API callers will move onto next: every row keeps the key, mode, scope and place in the lock order that the running release takes, the rows live in `families.go` and their statements in `statements.go`, and a row may list a shared try. No caller changes in this release, so what Dispatch takes, and in what order, is unchanged.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-7303

@@ -30,6 +30,10 @@ import (
 
 var _ supervise.Store = (*Store)(nil)
 
+// ErrStaleWriter refuses a claim write that is older than the claim's row: the row is of a later
+// launch generation, or the write would take the row to a tree that the claim's issue is not in.
+var ErrStaleWriter = errors.New("the claim's row is newer than this write")
+
 const claimColumnsHead = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, `
 
 // A claim that holds no operator_tree, as each claim of an earlier release does, joined its tree
@@ -222,7 +226,7 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 }
 
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	over, _, err := s.putClaimRow(ctx, tx, c)
+	over, _, err := s.putClaimRow(ctx, tx, c, true)
 	return over, err
 }
 
@@ -239,7 +243,7 @@ func (p *architectFailurePublication) atLimit(count int) bool {
 	return count > 0 && count%p.limit == 0
 }
 
-func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (over, stale bool, err error) {
+func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, oldEndIsDone bool) (over, stale bool, err error) {
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
 	}
@@ -285,6 +289,9 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 		return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
 	if staleProcessEnd(c, stored) {
+		if c.Generation < stored.generation && !oldEndIsDone {
+			return false, false, staleWriter(c, stored)
+		}
 		return stored.over, true, nil
 	}
 	over, err = save(ctx, tx, c)
@@ -346,11 +353,11 @@ type storedClaim struct {
 	hasProcess     bool
 	role           claim.Role
 	generation     uint64
+	tree           string
 	incarnation    string
 	locator        *runtime.Locator
 	project        string
 	issue          string
-	tree           string
 	launchFailures int
 	deaths         int
 }
@@ -376,6 +383,11 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim
 		stored.session = *session
 	}
 	return stored, nil
+}
+
+func staleWriter(c supervise.Claim, stored storedClaim) error {
+	return refusedRow(supervise.RuleStaleWriter, "put claim %s at generation %d in tree %s over generation %d in tree %s: %w",
+		c.Token, c.Generation, c.Tree, stored.generation, stored.tree, ErrStaleWriter)
 }
 
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
@@ -695,6 +707,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		activity_next_reminder_at = case when claims.generation <> excluded.generation
 			then null else claims.activity_next_reminder_at end,
 		updated_at = now()
+		where claims.generation <= excluded.generation
+			-- A claim follows its issue to another tree by this write too, so a changed tree alone is no sign of an older write.
+			and (claims.tree = excluded.tree or not exists (select 1 from issues i
+				where i.key = $4 and lower(i.project) = $2 and i.tree <> $3))
 		returning claims.over`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
 		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
@@ -723,6 +739,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
 		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
 	).Scan(&over)
+	if errors.Is(err, pgx.ErrNoRows) {
+		stored, err := lockedClaim(ctx, tx, c)
+		if err != nil {
+			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+		}
+		return false, staleWriter(c, stored)
+	}
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
@@ -1526,11 +1549,12 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 
 // PutClaimAndDeliveryResultTx reports whether the delivery was written under the claim-row lock.
 func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (over, delivered bool, err error) {
-	over, stale, err := s.putClaimRow(ctx, tx, c)
+	replay := replaysPauseStop(ctx, c)
+	over, stale, err := s.putClaimRow(ctx, tx, c, replay)
 	if err != nil {
 		return false, false, err
 	}
-	if stale && replaysPauseStop(ctx, c) {
+	if stale && replay {
 		return over, false, nil
 	}
 	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
@@ -1549,7 +1573,7 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 			return err
 		}
 		var err error
-		if over, err = s.putClaim(ctx, tx, c); err != nil {
+		if over, _, err = s.putClaimRow(ctx, tx, c, false); err != nil {
 			return err
 		}
 		var assignmentID, phaseName, planTask string

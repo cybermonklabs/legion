@@ -68,18 +68,18 @@ func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.T
 	return room, nil
 }
 
-func (s *supervision) endWithdrawnRoomRound(issue, round string, group []supervise.Claim) {
-	s.endPodUpdates(issue, group, round)
+func (s *supervision) endWithdrawnRoomRound(issue, round string) {
+	s.endPodUpdates(issue, round)
 	s.forgetPodUpdateOpening(issue, round)
 }
 
-func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round string, group []supervise.Claim) (bool, error) {
+func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round string) (bool, error) {
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return false, nil
 	}
 	withdrawn, err := s.supervisor.store.PodUpdateWithdrawn(ctx, s.plan.project, issue, round)
 	if withdrawn && err == nil {
-		s.endWithdrawnRoomRound(issue, round, group)
+		s.endWithdrawnRoomRound(issue, round)
 	}
 	return withdrawn, err
 }
@@ -101,7 +101,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
 	}
 	if room.Withdrawals > 0 && round != supervise.PodRoundAfter(pod, room.Withdrawals) {
-		s.endWithdrawnRoomRound(issue, round, group)
+		s.endWithdrawnRoomRound(issue, round)
 		return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 	}
 	if waits == 0 || room.ActiveFor >= podUpdateRoomBound {
@@ -135,7 +135,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string
 	s.log.Info("supervise: update round withdrawn because "+podUpdateRoomReason,
 		"issue", issue, "pod", pod, "round", round, "since", room.Since,
 		"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "waits", waits)
-	s.endWithdrawnRoomRound(issue, round, group)
+	s.endWithdrawnRoomRound(issue, round)
 	return errors.Join(errReplacementNotDue, errPodUpdateWithdrawn)
 }
 

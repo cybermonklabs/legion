@@ -202,11 +202,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("read the issue sandbox for its native task start", err)
 		}
 	}
-	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
+	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && r.frozen(pod) {
 		if pod, err = r.apiPod(bounded, s.Name); err != nil {
 			return fail("read its pod, whose launcher no longer answers", err)
 		}
-		if ownedBy(pod, s.UID) && frozen(pod) {
+		if ownedBy(pod, s.UID) && r.frozen(pod) {
 			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
 				return fail("end its pod, whose launcher no longer answers", err)
 			}
@@ -300,7 +300,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
 		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
@@ -343,7 +343,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	waitForSlot := nativeTaskStart && live && lacks.Any()
-	if !replace && !waitForSlot && l.runsCodex() {
+	if !replace && !waitForSlot && l.runsCodexBridge() {
 		_, otherImage := imageDrift(pod, r.image)
 		if !ownsKeptVolume(s) || otherImage {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
@@ -755,6 +755,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("locate its assigned worktree", err)
 		}
 		command.Agent.Directory = dir
+	}
+	if l.spec.AgentProgram == shimwire.AgentProgramCodex && len(command.Agent.Beside) == 0 {
+		if _, otherImage := imageDrift(pod, r.image); otherImage {
+			return fail("bring Codex its messages", &runtime.AwaitingPodRound{
+				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Reason: fmt.Sprintf("pod %s runs an earlier worker image, which has no program of Envoy's to run beside Codex", pod.Name),
+			})
+		}
+		return fail("bring Codex its messages", errCodexMessages)
 	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -1314,7 +1323,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if blocked := r.keptPodBlocked(view.pod); blocked != "" {
 			return false, errors.New(blocked)
 		}
-		if frozen(view.pod) {
+		if r.frozen(view.pod) {
 			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
 		now := r.clock.Now()
@@ -1652,7 +1661,7 @@ func (l launch) checkIssueVolume(s *sandbox) error {
 			return errors.New("a kept issue volume requires a non-virtual microVM")
 		}
 	}
-	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+	if l.runsCodexBridge() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
 		return errCodexVolume
 	}
 	return nil

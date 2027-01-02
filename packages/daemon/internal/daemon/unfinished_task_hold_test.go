@@ -206,6 +206,46 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 	}
 }
 
+func TestPodUpdateWaitsForTheCurrentLauncherTurnState(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	c := rig.claimOf(role)
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+	if err := runs.Ordered(rig.ctx, c.Token, podUpdatePod, c.Generation, c.Session); err != nil {
+		t.Fatal(err)
+	}
+	ends := &taskEnds{}
+	ends.read(dispatch.WorkflowSnapshot{Issue: c.Issue}, nil)
+	rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+	rig.openRoundAnsweredBy(role)
+	rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+	logStart := len(rig.logs.String())
+	rig.sweepsSettled(1)
+	held := rig.claimOf(role)
+	if calls := rig.replacements(); len(calls) != 0 || held.UpdateRound != podUpdateRound || podOf(held.Locator) != podUpdatePod {
+		t.Fatalf("the round did not keep its original pod before the launcher state arrived: round %q, pod %q, replacements %+v",
+			held.UpdateRound, podOf(held.Locator), calls)
+	}
+	unread := loggedLines(t, rig.logs.String()[logStart:], `"turnUnread"`)
+	want := []any{holdName(t, role)}
+	if !slices.ContainsFunc(unread, func(line map[string]any) bool {
+		workers, _ := line["turnUnread"].([]any)
+		return line["round"] == podUpdateRound && line["pod"] == podUpdatePod && slices.Equal(workers, want)
+	}) {
+		t.Fatalf("the sweep did not hold pod %s for its unread launcher %v: %+v", podUpdatePod, want, unread)
+	}
+
+	host := agentChild(c.Generation, "")
+	host.Agent.Session = c.Session
+	runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+	rig.sweepsSettled(1)
+	if calls := rig.replacements(); len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+		t.Fatalf("the first sweep after the launcher said no turn runs made replacements %+v, want one for %s", calls, podUpdatePod)
+	}
+}
+
 func TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds(t *testing.T) {
 	t.Parallel()
 	const role = claim.RoleImplementer
