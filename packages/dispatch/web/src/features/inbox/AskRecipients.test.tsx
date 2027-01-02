@@ -899,6 +899,7 @@ test("the card's closed Reaches names no number while the ask's own read is out 
     expect(sizes(control), "the hidden copies that size the closed control").toEqual([
       "Recipients",
       "Recipients",
+      "",
     ]);
 
     view.rerender(card(read));
@@ -906,12 +907,65 @@ test("the card's closed Reaches names no number while the ask's own read is out 
       within(view.container).getByRole("button", { expanded: false, name: "Reaches 3" }),
       "both reads in"
     ).toBe(control);
-    expect(sizes(control)).toEqual(["Recipients", "Reaches 3"]);
+    expect(sizes(control)).toEqual(["Recipients", "Reaches 3", "3"]);
 
     view.rerender(card(undefined));
     expect(control.textContent, "the ask's read failed, the subscribers read").toBe("Recipients");
   } finally {
     view.unmount();
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
+test("on a phone the card's closed Reaches holds the room of its count while the subscribers are read, with the count known so far", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const held = Promise.withResolvers<SubscriberList>();
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    () => held.promise
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          disclosure
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const count = () => {
+    const shown = view.container.querySelector("[data-ask-reaches] [data-reach-count]");
+    if (shown === null) throw new Error("the closed control draws no count");
+    const copies = [...(shown.parentElement?.children ?? [])].filter(
+      (copy) => copy !== shown && copy.hasAttribute("data-strip-size")
+    );
+    return {
+      copies: copies.map((copy) => copy.getAttribute("data-strip-size")),
+      shown: shown.getAttribute("data-reach-count"),
+    };
+  };
+  try {
+    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
+    expect(count(), "the subscribers unread: no number, and its room held").toEqual({
+      copies: ["2"],
+      shown: "",
+    });
+
+    await act(async () => held.resolve({ rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")] }));
+    await waitFor(() => expect(count().shown, "the subscribers read").toBe("3"));
+    expect(count().copies).toEqual(["3"]);
+  } finally {
+    view.unmount();
+    held.resolve({ rows: [] });
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
@@ -974,7 +1028,7 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
         copy.getAttribute("data-strip-size")
       ),
       "the hidden copies that size the closed control"
-    ).toEqual(["Recipients", "Recipients"]);
+    ).toEqual(["Recipients", "Recipients", ""]);
     const alert = within(section).getByRole("alert");
     expect(alert, "a refusal names no unreachable listener").toHaveTextContent(
       "Could not load the recipients."
@@ -1199,6 +1253,40 @@ test("an ask that reaches nobody Dispatch can name still says that an agent may 
     page.unmount();
   }
 });
+
+test.each([
+  { listed: 4, name: "Reaches 4 or more", phone: "4+", route: "known" },
+  { listed: 0, name: "Reaches unknown", phone: "?", route: "known" },
+  { listed: 4, name: "Reaches 4 or more + route (unknown)", phone: "4+", route: "unknown" },
+  { listed: 0, name: "Reaches unknown + route (unknown)", phone: "?", route: "unknown" },
+])(
+  "on a phone the card's closed Reaches with a gap, $listed listed and the route $route shows $phone and is named $name",
+  async ({ listed, name, phone, route }) => {
+    const page = await renderRecipients({
+      incomplete: true,
+      props: {
+        disclosure: true,
+        followers: listed === 0 ? [] : followers,
+        ...(route === "unknown" ? { route: "role:reviewer", routeStatus: "unknown" } : {}),
+      },
+      subscribers:
+        listed === 0
+          ? []
+          : [
+              subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
+              subscriber("c0c0c0c0c0c0c0c0", "Planner"),
+            ],
+    });
+    try {
+      const control = screen.getByRole("button", { expanded: false, name });
+      const shown = control.querySelector("[data-reach-count]");
+      expect(shown?.getAttribute("data-reach-count")).toBe(phone);
+      expect(shown?.nextElementSibling?.getAttribute("data-strip-size")).toBe(phone);
+    } finally {
+      page.unmount();
+    }
+  }
+);
 
 test.each([
   {

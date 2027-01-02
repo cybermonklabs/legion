@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -124,7 +125,32 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	routing.WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, WriteRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
-func (s *Server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string][]listenerwire.InterestRow {
+// subjectFollowers is who Envoy says follows one subject. A session on both of Envoy's paths has a row of
+// each. At whole, Envoy left out no follower that it knows of.
+type subjectFollowers struct {
+	rows  []listenerwire.InterestRow
+	whole bool
+}
+
+func (s *Server) followersOf(ctx context.Context, subject string) subjectFollowers {
+	var rows []listenerwire.InterestRow
+	var unanswered error
+	// The listener's failure ends no question here, since a write still names whom fan-out knows of.
+	answers, _ := s.BesideFanout(ctx, []string{subject}, func() error {
+		rows, unanswered = s.Deps.Envoy.ListInterests(ctx, subject)
+		return nil
+	})
+	followers := subjectFollowers{rows: rows, whole: unanswered == nil}
+	for _, answer := range answers {
+		for _, session := range slices.Sorted(maps.Keys(answer.Topics)) {
+			followers.rows = append(followers.rows, listenerwire.InterestRow{SessionID: session, Topics: answer.Topics[session]})
+		}
+		followers.whole = followers.whole && answer.Gap() == nil
+	}
+	return followers
+}
+
+func (s *Server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string]subjectFollowers {
 	var subjects []string
 	for _, event := range selected {
 		for _, subject := range event.Subjects {
@@ -138,16 +164,14 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	}
 	limited := envoy()
 	var mu sync.Mutex
-	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
+	answered := make(map[string]subjectFollowers, len(subjects))
 	group, _ := duty.NewGroup(limited, writeSubjectsAtOnce)
 	for _, subject := range subjects {
 		group.Go(func() error {
-			interests, err := s.Deps.Envoy.ListInterests(limited, subject)
-			if err == nil {
-				mu.Lock()
-				defer mu.Unlock()
-				answered[subject] = interests
-			}
+			followers := s.followersOf(limited, subject)
+			mu.Lock()
+			defer mu.Unlock()
+			answered[subject] = followers
 			return nil
 		})
 	}
@@ -155,13 +179,17 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
-func (s *Server) subscribersWithoutLogin(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
-	if event.Login == "" {
+func subscriberCopy(subscriber listenerwire.InterestRow, event model.WriteEventDestinations) access.SessionCopy {
+	return access.SessionCopy{Session: subscriber.SessionID, Project: event.MissedProject, Login: event.Login}
+}
+
+func (s *Server) subscribersOutOfSight(ctx context.Context, interests []listenerwire.InterestRow, event model.WriteEventDestinations) (map[access.SessionCopy]bool, error) {
+	if event.Login == "" && event.MissedProject == "" {
 		return nil, nil
 	}
 	copies := make([]access.SessionCopy, len(interests))
 	for index, interest := range interests {
-		copies[index] = access.SessionCopy{Session: interest.SessionID, Login: event.Login}
+		copies[index] = subscriberCopy(interest, event)
 	}
 	return access.CopiesOutOfSight(ctx, s.Deps.Store.Pool, copies)
 }
@@ -236,22 +264,21 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
-			interests, answered := subscribed[subject]
-			if !answered {
+			followers := subscribed[subject]
+			if !followers.whole {
 				answer.Known = false
-				continue
 			}
-			unreached, err := s.subscribersWithoutLogin(ctx, interests, event)
+			unreached, err := s.subscribersOutOfSight(ctx, followers.rows, event)
 			if err != nil {
-				slog.Warn("dispatch: read which subscribers have used a login that an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
+				slog.Warn("dispatch: read which subscribers an event goes to", "event", event.Event.ID, "type", event.Event.Type, "error", err)
 				answer.Known = false
 				continue
 			}
-			for _, interest := range interests {
+			for _, interest := range followers.rows {
 				if event.Event.Actor.Kind == "session" && interest.SessionID == event.Event.Actor.ID {
 					continue
 				}
-				if len(interest.Topics) > 0 && !unreached[access.SessionCopy{Session: interest.SessionID, Login: event.Login}] {
+				if len(interest.Topics) > 0 && !unreached[subscriberCopy(interest, event)] {
 					gather(model.WriteRecipient{Kind: "session", ID: interest.SessionID, State: "subscribed"})
 				}
 			}

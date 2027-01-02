@@ -3,6 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude followers_latency_test.go
+# gazelle:exclude followers_live_test.go
+# gazelle:exclude rig_test.go
+
 go_library(
     name = "followers",
     srcs = [

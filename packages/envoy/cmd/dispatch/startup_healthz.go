@@ -29,6 +29,7 @@ type natsHealth struct {
 	presence        *streamPresence
 	roleDelivery    string
 	sessionDelivery string
+	nativeFollowers bool
 	access          natsAccesses
 }
 
@@ -257,6 +258,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			RoleDelivery       string               `json:"role_delivery"`
 			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
 			SessionDelivery    string               `json:"session_delivery"`
+			NativeFollowers    bool                 `json:"native_followers"`
 			Refused            []string             `json:"refused"`
 			Files              *bool                `json:"files"`
 			SignIn             *bool                `json:"signin"`
@@ -270,7 +272,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
 			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
-			SessionDelivery: nats.sessionDelivery, Refused: nats.access.refused(),
+			SessionDelivery: nats.sessionDelivery, NativeFollowers: nats.nativeFollowers, Refused: nats.access.refused(),
 			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,

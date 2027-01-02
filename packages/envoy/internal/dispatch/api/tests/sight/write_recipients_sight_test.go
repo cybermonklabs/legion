@@ -5,17 +5,20 @@ package sight_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -35,12 +39,16 @@ const (
 	roleOfNoProject = "legion-nosuch-tester"
 	roleHeld        = "reviewer"
 	roleUnheld      = "nobodys-role"
+	nativeOfHidden  = "session-of-HIDDEN-0002"
+	nativeOfSeen    = "session-of-SEEN-0002"
+	everyIssue      = "notifications.dispatch.issue.>"
 )
 
 type recipientWorld struct {
 	*testserver.SightFixture
-	roles      *apitest.HeldRoles
-	statements *apitest.PoolStatements
+	roles         *apitest.HeldRoles
+	statements    *apitest.PoolStatements
+	interestsDown atomic.Bool
 }
 
 func newRecipientWorld(t *testing.T) *recipientWorld {
@@ -101,8 +109,12 @@ func (w *recipientWorld) listen(response http.ResponseWriter, r *http.Request) {
 	case "GET /v1/sessions":
 		answer(http.StatusOK, []map[string]any{record(agentOfHidden), record(agentOfSeen)})
 	case "GET /v1/interests/":
+		if w.interestsDown.Load() {
+			answer(http.StatusInternalServerError, map[string]any{"error": "the interests cannot be read"})
+			return
+		}
 		rows := []map[string]any{}
-		if topics := apitest.ListenerTopicsMatching([]string{"notifications.dispatch.issue.>"}, r.URL.Query().Get("subject")); len(topics) != 0 {
+		if topics := apitest.ListenerTopicsMatching([]string{everyIssue}, r.URL.Query().Get("subject")); len(topics) != 0 {
 			for _, session := range known {
 				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
 			}
@@ -236,6 +248,145 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
 	if want := []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}; got.Known || !reflect.DeepEqual(got.Items, want) {
 		t.Errorf("a comment of a limited member, where their own agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
+	}
+}
+
+// fanoutNames is a fan-out whose sessions follow every issue.
+type fanoutNames struct {
+	sessions   []string
+	incomplete bool
+	silent     error
+}
+
+func (f fanoutNames) Followers(_ context.Context, topic string) (envoybus.TopicFollowers, error) {
+	known := envoybus.TopicFollowers{Incomplete: f.incomplete}
+	if topics := apitest.ListenerTopicsMatching([]string{everyIssue}, topic); len(topics) != 0 {
+		for _, session := range f.sessions {
+			known.Followers = append(known.Followers, native.FanoutFollower{Session: session, Topics: topics})
+		}
+	}
+	return known, f.silent
+}
+
+func TestAWriteNamesNativeFollowersToWhoSeesThem(t *testing.T) {
+	t.Parallel()
+	w := newRecipientWorld(t)
+	apitest.SeedExec(t, w.Rig.Database, "place the native agents", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
+		nativeOfSeen, apitest.SightSeen, nativeOfHidden, apitest.SightHidden)
+	subscribed := func(session string) model.WriteRecipient {
+		return model.WriteRecipient{Kind: "session", ID: session, State: "subscribed"}
+	}
+	whole := fanoutNames{sessions: []string{nativeOfSeen, nativeOfHidden, agentOfSeen}}
+	incomplete, silent := whole, whole
+	incomplete.incomplete, silent.silent = true, errors.New("fan-out gave no answer for its slices [3]")
+	inSight := []model.WriteRecipient{subscribed(agentOfSeen), subscribed(nativeOfSeen)}
+	for _, row := range []struct {
+		name, login   string
+		fanout        fanoutNames
+		interestsDown bool
+		known         bool
+		want          []model.WriteRecipient
+	}{
+		{"a member of the private project", apitest.SightControl, whole, false, true, []model.WriteRecipient{
+			{Kind: "session", ID: agentOfHidden, State: "routed"}, subscribed(agentOfSeen), subscribed(nativeOfHidden), subscribed(nativeOfSeen)}},
+		{"an outsider", apitest.SightOutsider, whole, false, true, inSight},
+		{"an outsider, while fan-out cannot read what one session follows", apitest.SightOutsider, incomplete, false, false, inSight},
+		{"an outsider, while a slice is silent", apitest.SightOutsider, silent, false, false, inSight},
+		{"an outsider, while the listener does not answer", apitest.SightOutsider, whole, true, false, inSight},
+	} {
+		api.ServerDepsForTest(w.Rig.Served).NativeFollowers = row.fanout
+		w.interestsDown.Store(row.interestsDown)
+		got := recipientsOf(t, w.commented(t, row.login, "", uuid.NewString()))
+		if got.Known != row.known || !reflect.DeepEqual(got.Items, row.want) {
+			t.Errorf("a comment of %s names %s, want known %t and %s", row.name, asJSON(t, got), row.known, asJSON(t, row.want))
+		}
+	}
+
+	w.interestsDown.Store(false)
+	apitest.SeedExec(t, w.Rig.Database, "one native agent is the limited member's own and used a login that names the project",
+		`insert into agent_sessions (id, target_project_keys, person) values ($1, array[$2::text], $3)`, nativeOfSeen, apitest.SightSeen, apitest.SightRestricted)
+	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
+	if want := []model.WriteRecipient{{Kind: "role", ID: roleHeld, State: "will_keep"}, subscribed(nativeOfSeen)}; got.Known || !reflect.DeepEqual(got.Items, want) {
+		t.Errorf("a comment of a limited member names %s, want known false and, of who follows, the agent alone whose login names the project: %s", asJSON(t, got), asJSON(t, want))
+	}
+}
+
+func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
+	t.Parallel()
+	w := newRecipientWorld(t)
+	const (
+		outsidersRole, membersRole = "a-role-of-the-outsiders-agent", "a-role-of-the-members-agent"
+		silentAgent, silentRole    = "session-of-SEEN-that-is-silent", "a-role-of-a-silent-agent"
+		unrecorded, unrecordedRole = "session-of-SEEN-without-a-record", "a-role-of-an-agent-without-a-record"
+	)
+	w.roles.Hold(outsidersRole, agentOfSeen)
+	w.roles.Hold(membersRole, agentOfHidden)
+	w.roles.Hold(silentRole, silentAgent)
+	w.roles.Silence(silentAgent, time.Now().Add(-30*time.Minute).UnixMilli())
+	w.roles.Hold(unrecordedRole, unrecorded)
+	w.roles.Silence(unrecorded, 0)
+	outsiders := []string{agentOfSeen, silentAgent, unrecorded}
+	apitest.SeedExec(t, w.Rig.Database, "place the outsider's agents in SEEN",
+		`insert into session_projects (session_id, project_key) select unnest($1::text[]), $2 on conflict do nothing`, outsiders, apitest.SightSeen)
+	for session, used := range map[string][2]string{
+		agentOfSeen: {apitest.SightOutsider, apitest.SightSeen}, silentAgent: {apitest.SightOutsider, apitest.SightSeen},
+		unrecorded: {apitest.SightOutsider, apitest.SightSeen}, agentOfHidden: {apitest.SightControl, apitest.SightHidden},
+	} {
+		if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, session, used[0], access.ProofHeld); err != nil {
+			t.Fatal(err)
+		}
+		apitest.SeedExec(t, w.Rig.Database, "the login that used "+session, `insert into agent_sessions (id, person, target_project_keys) values ($1, $2, array[$3::text])
+			on conflict (id) do update set person = excluded.person, target_project_keys = excluded.target_project_keys`, session, used[0], used[1])
+	}
+	for _, row := range []struct {
+		name, route string
+		targets     []string
+		want        model.WriteRecipient
+	}{
+		{name: "a comment to who follows", want: model.WriteRecipient{Kind: "session", ID: agentOfHidden, State: "subscribed"}},
+		{name: "a comment on an issue with the outsider's agent as its route", route: "session:" + agentOfSeen,
+			want: model.WriteRecipient{Kind: "session", ID: agentOfHidden, State: "subscribed"}},
+		{name: "a comment on an issue with a route to a role of the outsider's agent", route: "role:" + outsidersRole,
+			want: model.WriteRecipient{Kind: "role", ID: outsidersRole, State: "will_keep"}},
+		{name: "a comment on an issue with a route to a role of an outsider's agent that does not answer", route: "role:" + silentRole,
+			want: model.WriteRecipient{Kind: "role", ID: silentRole, State: "will_keep"}},
+		{name: "a comment on an issue with a route to a role of an outsider's agent without a record", route: "role:" + unrecordedRole,
+			want: model.WriteRecipient{Kind: "role", ID: unrecordedRole, State: "will_keep"}},
+		{name: "a comment on an issue with a route to a role of the member's own agent", route: "role:" + membersRole,
+			want: model.WriteRecipient{Kind: "role", ID: membersRole, State: "routed", SessionID: new(agentOfHidden)}},
+		{name: "a mention of both agents", targets: []string{"session:" + agentOfSeen, "session:" + agentOfHidden}},
+		{name: "a mention of a role of the outsider's agent", targets: []string{"role:" + outsidersRole}},
+	} {
+		written := func(issue string) (answer model.WriteRecipients, reached []string) {
+			t.Helper()
+			apitest.SeedExec(t, w.Rig.Database, "route the issue", `update issues set route = nullif($2, '') where key = $1`, issue, row.route)
+			body := map[string]any{"body": "A word to who follows."}
+			if len(row.targets) != 0 {
+				var mentions []map[string]any
+				for _, target := range row.targets {
+					mentions = append(mentions, map[string]any{"target": target})
+				}
+				body["mentions"], body["delivery"] = mentions, "btw"
+			}
+			answer = recipientsOf(t, apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, apitest.SightControl, uuid.NewString()))
+			for _, item := range answer.Items {
+				if item.ID == agentOfSeen && (item.State == "subscribed" || item.State == "routed") ||
+					item.Kind == model.RecipientKindRole && item.SessionID != nil && slices.Contains(outsiders, *item.SessionID) {
+					reached = append(reached, item.ID+" "+item.State)
+				}
+			}
+			return answer, reached
+		}
+		if answer, reached := written(w.Seen.Issue); len(reached) == 0 {
+			t.Errorf("%s: the answer of a write in the public project is %s, want the outsider's agent in it", row.name, asJSON(t, answer))
+		}
+		answer, reached := written(w.Hidden.Issue)
+		if len(reached) != 0 {
+			t.Errorf("%s: the answer of a write in the private project counts an agent that may not see it: %q", row.name, reached)
+		}
+		if want := row.want; want.ID != "" && !slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return reflect.DeepEqual(item, want) }) {
+			t.Errorf("%s: the answer of a write in the private project is %s, want %s in it", row.name, asJSON(t, answer), asJSON(t, want))
+		}
 	}
 }
 

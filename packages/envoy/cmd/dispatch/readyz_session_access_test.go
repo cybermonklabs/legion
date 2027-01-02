@@ -23,8 +23,9 @@ var (
 )
 
 type sessionHealth struct {
-	Delivery string   `json:"session_delivery"`
-	Refused  []string `json:"refused"`
+	Delivery        string   `json:"session_delivery"`
+	NativeFollowers bool     `json:"native_followers"`
+	Refused         []string `json:"refused"`
 }
 
 func (p *dispatchProcess) sessionHealth(t *testing.T) (told sessionHealth) {
@@ -98,6 +99,27 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 		worker.awaitLoggedLine(t, lineOf(sessionPresence))
 		hub.makePresenceBucket(t)
 		waitReadyz(t, worker)
+	})
+	t.Run("no answers of fan-out", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
+		hub := startRightHub(t, rightDenial{subscribe: []string{natsgrant.FanoutDispatchAnswers + ".>"}})
+		hub.makePresenceBucket(t)
+		start := func(roles string) *dispatchProcess {
+			return hub.startDispatch(t, roles, sessionDeliverySetting, sessionDeliveryEnvoy, nativeFollowersSetting, "on")
+		}
+		waitReadyz(t, start("worker"))
+		if count := hub.connections(t, fanoutConnection); count != 0 {
+			t.Errorf("a process that serves no list of followers has %d connections for fan-out's answers, want none", count)
+		}
+		web := start("api")
+		waitReadyz(t, web, fanoutReplies)
+		web.awaitLoggedLine(t, lineOf(fanoutReplies))
+		if !web.sessionHealth(t).NativeFollowers {
+			t.Error("/healthz says that the list of followers leaves native ones out")
+		}
+		hub.giveOnNewConnections(t, everyRight)
+		waitReadyz(t, web)
 	})
 	t.Run("a NATS that is away", func(t *testing.T) {
 		t.Parallel()

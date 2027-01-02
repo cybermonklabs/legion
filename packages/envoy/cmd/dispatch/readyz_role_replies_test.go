@@ -57,17 +57,17 @@ func startRightHub(t *testing.T, denial rightDenial) *rightHub {
 	return h
 }
 
-func (h *rightHub) startDispatch(t *testing.T, roles, setting, value string) *dispatchProcess {
+func (h *rightHub) startDispatch(t *testing.T, roles string, settings ...string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
-	process := startTaggedRole(t, database, "nats-access", roles, dispatchOptions{
-		NATSURL: h.URL(), SkipProvision: true,
-		Env: map[string]string{
-			"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"),
-			setting:                   value,
-			machineIDSetting:          rightMachine,
-		},
-	})
+	env := map[string]string{
+		"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"),
+		machineIDSetting:          rightMachine,
+	}
+	for setting := range slices.Chunk(settings, 2) {
+		env[setting[0]] = setting[1]
+	}
+	process := startTaggedRole(t, database, "nats-access", roles, dispatchOptions{NATSURL: h.URL(), SkipProvision: true, Env: env})
 	process.waitHealthy(t)
 	return process
 }

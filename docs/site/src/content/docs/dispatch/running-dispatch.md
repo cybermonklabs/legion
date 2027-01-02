@@ -163,10 +163,15 @@ At `envoy` a comment in a private project, and a follower's copy of an event the
 To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
 
 `DISPATCH_NATIVE_FOLLOWERS=on` tells Dispatch that sessions can be on Envoy's native path, which no listener knows. It is `off` by default, and Dispatch stops at startup when it is `on` without `DISPATCH_SESSION_DELIVERY=envoy`.
+The list of who follows an issue or a document then also holds native sessions, and a person can [ask for their removal](/legion/dispatch/envoy/#asking-an-agent-to-unsubscribe).
+The answer to a write also names the native sessions that get its event, in `write_recipients`. Where Envoy does not say of every session whether it follows, that answer holds `known: false` beside the names that it has.
+Dispatch asks Envoy's fan-out service for them, which knows who follows a topic, on a NATS connection of its own.
 Envoy's read service writes the presence of these sessions. While it is away, and for 5 minutes after it is back, an old presence does not say that an agent stopped.
 In that time Dispatch frees no claim for an old or missing presence: another agent that claims the issue gets a 503 and can try again, and a person can still take it. The state of each agent that is not live reads `unknown`.
 The read service keeps a record of itself that says whether it runs. While Dispatch cannot read that record, it acts as if the service were away, and it logs one warning when its lists of agents begin to fail on it.
-Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free.
+Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503 and a write's answer holds `known: false`, and without the read service no stopped agent's claim gets free.
+Each broker of the stack must run `legion-envoy` 83.1.0 or later first, since an older one gives Dispatch no right to ask fan-out.
+Then read `native_followers` on [`/healthz`](#dependencies-and-build): an older image of Dispatch ignores the setting or leaves native sessions out of the list, and its `/healthz` has no such field.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -726,7 +731,9 @@ At `DISPATCH_SESSION_DELIVERY=envoy` the same holds for a process with the `api`
 - `session_endpoint_replies`: NATS has not admitted the subscription that the answers of the listener's endpoints arrive on.
 - `session_presence`: NATS refuses the read of the presence records, or their bucket does not exist. Dispatch asks again every 30 seconds until one read succeeds.
 
-Whenever NATS refuses one of the three, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with the name in `access` and NATS's words in `error`, and `refused` on `/healthz` holds the name.
+At `DISPATCH_NATIVE_FOLLOWERS=on` the same holds for a process with the `api` role, under the name `fanout_replies`: NATS has not admitted the subscription that fan-out's answers arrive on.
+
+Whenever NATS refuses one of these, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with the name in `access` and NATS's words in `error`, and `refused` on `/healthz` holds the name.
 Give that line an alert: a right that goes away from a running server shows nowhere else, since `/readyz` and the status of `/healthz` stay as they are.
 
 ### Dependencies and build
@@ -776,7 +783,8 @@ the outbox's reply path is ready, as `/readyz` reads it:
   It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
 - `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
-- `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.
+- `native_followers` is `true` at `DISPATCH_NATIVE_FOLLOWERS=on` and `false` otherwise, in every role.
+- `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies`, `session_presence` and `fanout_replies`, as [readiness](#the-outboxs-inbox-and-readiness) says.
   It is `[]` when NATS refuses nothing. It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
@@ -1778,13 +1786,15 @@ The shared listener hub always uses `dispatch-listener <process id>`, and the HN
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-Four kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+Five kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
 - the write-out of a keyword index: `dispatch-search-index-write-out`
 
 - a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
+
+- the HNSW freeze's session during each `VACUUM`: `dispatch-index-build`, so that a migration run cancels it
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
@@ -1839,7 +1849,8 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`gave_way` is a `VACUUM` that another session cancelled, as a migration run does where it waits for the heap's lock: the next pass takes the heap again if it is still due.
 `lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
 It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
@@ -1864,7 +1875,7 @@ It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) hol
 The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
 The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
 A partition that another session holds locked waits for a later pass.
-Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken`, `gave_way` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
@@ -1893,7 +1904,8 @@ order by 1, 2;
 The migration creates the table, its index and the function, and locks no existing table.
 The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
-A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
+A vacuum to prevent wraparound, a manual `VACUUM`, the HNSW freeze's among them, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot.
+A migration run ends the server's own vacuums and index builds, and one behind another such holder for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
 An attempt that fails at any statement rolls back whole, leaving none of its own changes, and two attempts that race converge through that transaction, the second finding the first's triggers under the lock; the sweep's lease runs one process's attempt at a time anyway.
 The coverage start is the database's `clock_timestamp()` read once the lock is held, so every write of a transaction that starts at or after it waits for the triggers and is counted; a missing or disagreeing comment on any of the three makes the install incomplete, and the next attempt records one new start on all three.
@@ -2697,9 +2709,9 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
-`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
-do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
+not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`
+take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
@@ -2719,8 +2731,8 @@ browser's, so the access log names the web app by the fields that its page gives
 [`web_build`, `web_browser`, `web_tab` and `web_read`](/legion/dispatch/server/access-log/).
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
-`410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+`410 API_V1_ENDED`. Its `error` names the request and, where the server knows it, the call to make in
+its place, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
 the person to reload the page.
 
 A route of `/api/v2` that goes leaves a file in `packages/envoy/internal/dispatch/routes/v2/ended/`, and a

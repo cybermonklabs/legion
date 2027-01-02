@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
@@ -71,7 +72,7 @@ type AppContext struct {
 	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
-	endedV2                        endedRoutes
+	endedV2, goingV2               endedRoutes
 }
 
 // AppContextOptions is the explicit-injection bundle startup_services.go assembles
@@ -100,11 +101,13 @@ type AppContextOptions struct {
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
 	EnvoyURL                 string
+	AgentRelay               acpview.Dial
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
 	EnvoyDirectory           func(*envoy.Client) envoy.Directory
+	NativeFollowers          envoy.NativeFollowers
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
@@ -206,11 +209,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PushPublicKey:            opts.PushPublicKey,
 		PushEndpointOrigins:      opts.PushEndpointOrigins,
 		EnvoyURL:                 opts.EnvoyURL,
+		AgentRelay:               opts.AgentRelay,
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		EnvoyDirectory:           opts.EnvoyDirectory,
+		NativeFollowers:          opts.NativeFollowers,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
 		Events:                   opts.Events,
@@ -297,6 +302,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
 		endedV2:             newEndedRoutes(EndedV2Routes),
+		goingV2:             newEndedRoutes(goingV2Routes),
 	}, nil
 }
 
