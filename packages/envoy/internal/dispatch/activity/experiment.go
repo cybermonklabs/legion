@@ -92,8 +92,8 @@ type Delivered struct {
 	FunctionsUnknown   *Unknown   `json:"functions_unknown"`
 }
 
-// Cost is what the model calls that started in the window cost: USD sums the priced calls, and
-// Unpriced counts the calls with no price, so the cost is at least USD.
+// Cost is what the model calls that started in the window cost: USD sums their prices, and
+// Unpriced counts the calls with no price; with any such call USD is null beside the reason.
 type Cost struct {
 	USD          *float64 `json:"usd"`
 	USDUnknown   *Unknown `json:"usd_unknown"`
