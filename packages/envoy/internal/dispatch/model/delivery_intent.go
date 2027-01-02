@@ -109,8 +109,8 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 // internal/dispatch/api): the longer window would send it to a session it no longer concerns.
 // Pending at its bound, an intent settles failed without another send, tried or not. The intent
 // pass's read of a past-bound intent spells this rule in SQL (intentPastBoundOf in
-// internal/dispatch/outbox), without the earlier end of a message for a running session, which the
-// relay alone knows.
+// internal/dispatch/outbox, with RoleTriesEndSQL for a role's), without the earlier end of a message
+// for a running session, which the relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
 	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
 		return intent.FirstTriedAt.Add(RoleMaxTryAge)

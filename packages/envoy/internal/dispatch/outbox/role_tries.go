@@ -20,6 +20,7 @@ import (
 type roleTry struct {
 	reason string
 	ago    time.Duration
+	handed bool
 }
 
 func (f *roleForward) failedTry(err error) *roleTry {
@@ -63,7 +64,7 @@ func (s *chainSend) roleTry(now time.Time) *roleTry {
 	var try *roleTry
 	switch s.state {
 	case reached:
-		try = &roleTry{}
+		try = &roleTry{handed: s.dest.forward.handedOver()}
 	case failed, lost, refused:
 		try = s.dest.forward.failedTry(s.err)
 	}
@@ -143,11 +144,11 @@ func openRoleTries(ctx context.Context, deps Deps, holder uuid.UUID, events []*b
 				order by r.id, r.addressee
 				on conflict (event_id, addressee_kind, md5(addressee)) do update set
 					first_tried_at = coalesce(held.first_tried_at, excluded.first_tried_at),
-					last_try_reason = case when held.open_try_at is null then held.last_try_reason else $10 end,
+					last_try_reason = `+rolesend.CopyTryReasonSQL("held")+`,
 					open_try_at = excluded.open_try_at
 			)
 			select mine, now() from hold
-		`, publisherHold, holder, deps.take, ids, roles, reasons, places, follows, unknown, rolesend.MaybeStored).Scan(&mine, &at)
+		`, publisherHold, holder, deps.take, ids, roles, reasons, places, follows, unknown).Scan(&mine, &at)
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("open the batch's tries for its roles: %w", err)
@@ -219,17 +220,11 @@ func pastRoleLimit(triedFor float64, since time.Duration) bool {
 }
 
 func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
-	triedFor, tried := e.roleTriedFor[role]
-	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))
+	triedFor := e.roleSends[role].TriedFor
+	return triedFor != nil && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(*triedFor, now.Sub(e.readAt))
 }
 
-const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
-	        from event_recipients r
-	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
-
-const roleRowSQL = `(values (true)) one
-			left join event_recipients r on r.event_id = $1 and r.addressee_kind = '` + model.RecipientKindRole + `'
-			  and md5(r.addressee) = md5($2) and r.addressee = $2`
+var roleRowSQL = `(values (true)) one left join event_recipients r on ` + roleRowsSQL("$1", "$2")
 
 // readRoleTries reads what earlier tries of an event's copy for role left. openedAt is when the batch that asks opened its
 // own try, which says nothing of the earlier ones.
@@ -239,8 +234,8 @@ func readRoleTries(
 	var tried pgtype.Timestamptz
 	err = tx.QueryRow(ctx, `
 		select case when not coalesce(r.first_try_unknown, $3) then coalesce(r.first_tried_at, now()) end, coalesce(r.last_try_reason, ''),
-		       coalesce(r.first_try_unknown, $3) or coalesce(r.last_try_reason = $4, false) or
-		       r.open_try_at is not null and r.open_try_at is distinct from $5::timestamptz
+		       coalesce(r.first_try_unknown, $3) or
+		       coalesce(case when r.open_try_at = $5::timestamptz then r.last_try_reason else `+rolesend.CopyTryReasonSQL("r")+` end = $4, false)
 		from `+roleRowSQL, eventID, role, firstTryUnknown, rolesend.MaybeStored, openedAt).Scan(&tried, &reason, &doubt)
 	return tried.Time, doubt, reason, err
 }

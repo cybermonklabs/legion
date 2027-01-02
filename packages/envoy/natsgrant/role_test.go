@@ -74,13 +74,15 @@ func TestARoleSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 }
 
 func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
-	grant, err := natsgrant.RoleDispatch("example-dispatch")
-	require.NoError(t, err)
-	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"envoy.roles.v1.send.dispatch.example-dispatch", "envoy.roles.v1.read.dispatch.example-dispatch"},
-		Subscribe: []string{"_INBOX_envoy.dispatch.example-dispatch.roles.>"},
-	}, grant)
-	for _, id := range []string{"", "*", ">", "example.dispatch"} {
+	for id, spelled := range map[string]string{"example-dispatch": "example-dispatch", "a/b": "a%2Fb", `a\b`: "a%5Cb"} {
+		grant, err := natsgrant.RoleDispatch(id)
+		require.NoError(t, err)
+		require.Equal(t, natsgrant.Permissions{
+			Publish:   []string{"envoy.roles.v1.send.dispatch." + spelled, "envoy.roles.v1.read.dispatch." + spelled},
+			Subscribe: []string{"_INBOX_envoy.dispatch." + spelled + ".roles.>"},
+		}, grant)
+	}
+	for _, id := range []string{"", "*", ">", "example.dispatch", "example dispatch"} {
 		_, err := natsgrant.RoleDispatch(id)
 		require.Error(t, err, id)
 	}

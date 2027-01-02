@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -15,4 +16,5 @@ type PostsDepsInput struct {
 	// process that relays. See core.PostsDeps.
 	RolesAtService bool
 	RoleSender     rolesend.Sender
+	RoleHolders    *dispatchenvoy.RoleReader
 }
