@@ -114,6 +114,7 @@ function row(world: World, thread: AskThread, login: string) {
     ask_type: "question",
     issue: { key: thread.issue.key, title: thread.issue.title },
     kind: "ask",
+    labels: [],
     priority_from: null,
     project: thread.issue.project,
     read_through: through,

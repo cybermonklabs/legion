@@ -602,8 +602,10 @@ export function listMyThreads(
   } = {},
   options: ApiOptions = {}
 ) {
-  return get(
-    "/api/v2/me/threads",
+  const route = "/api/v2/me/threads";
+  return send<Result<typeof route, "get">>(
+    route,
+    "GET",
     { query: { limit: 200, ...page, kind: page.kind?.join(",") } },
     options
   );
@@ -614,7 +616,8 @@ export async function listMyReplies(
   options: ApiOptions = {}
 ) {
   const { items, total, ...rest } = await listMyThreads(page, options);
-  return { ...rest, rows: items, total: total ?? items.length };
+  const rows = items ?? [];
+  return { ...rest, rows, total: total ?? rows.length };
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {

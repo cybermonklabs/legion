@@ -357,6 +357,7 @@ describe("live updates (R14)", () => {
       drawn.server.replies = {
         ...REPLIES,
         rows: (REPLIES.rows ?? []).filter((row) => row.thread_id !== TEXT.comment.id),
+        total: REPLIES.total - 1,
       };
       return own as never;
     });

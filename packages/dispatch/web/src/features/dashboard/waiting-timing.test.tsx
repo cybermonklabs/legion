@@ -100,7 +100,7 @@ function questions(count: number): Store {
     last_reply: null,
   })) as IssueAskRow[];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -278,7 +278,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
 test("K4: a kept decision leaves even where a decisions read still out answers it waiting", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   const { client, view } = draw(store);
   try {
     const before = expected(store);
@@ -342,6 +342,7 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
     store.replies = {
       ...store.replies,
       rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== answered.thread_id),
+      total: store.replies.total - 1,
     };
     await refresh(client, myRepliesKey);
     await expectCount(rows.length);
@@ -358,7 +359,7 @@ test("Send hands the focus on once its write lands", async () => {
   const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
   const comment = store.changes[0];
   if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
-  store.replies = { ...store.replies, rows: [row] };
+  store.replies = { ...store.replies, rows: [row], total: 1 };
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const read = Promise.withResolvers<MyRepliesResponse>();
   const save = Promise.withResolvers<void>();
@@ -386,7 +387,7 @@ test("Send hands the focus on once its write lands", async () => {
     await waitFor(() => expect(reread).toHaveBeenCalled());
     await afterFrameAndTasks();
     expect(item).toBeInTheDocument();
-    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await act(async () => read.resolve({ ...store.replies, rows: [], total: 0 }));
     await expectCount(0);
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
@@ -407,7 +408,7 @@ test.each([
   const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
   const comment = store.changes[0];
   if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
-  store.replies = { ...store.replies, rows: [row] };
+  store.replies = { ...store.replies, rows: [row], total: 1 };
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const { client, view } = draw(
     store,
@@ -433,7 +434,7 @@ test.each([
     const read = client.getQueryCache().findAll({ queryKey: myRepliesKey, type: "active" })[0];
     if (read === undefined) throw new Error("no replies read is drawn");
     const paused = reads.startsWith("an earlier");
-    const answered = { ...store.replies, rows: [] };
+    const answered = { ...store.replies, rows: [], total: 0 };
     if (paused) {
       await pauseRead(client, read.queryKey);
       store.replies = answered;
@@ -474,7 +475,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
   const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
   const comment = store.changes[0];
   if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
-  store.replies = { ...store.replies, rows: [row] };
+  store.replies = { ...store.replies, rows: [row], total: 1 };
   const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
   const read = Promise.withResolvers<MyRepliesResponse>();
   const save = Promise.withResolvers<void>();
@@ -509,7 +510,7 @@ test("Send whose reply lands past the write deadline hands the focus on once the
     await tick(2_000);
     expect(reread).toHaveBeenCalled();
     expect(item).toBeInTheDocument();
-    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await act(async () => read.resolve({ ...store.replies, rows: [], total: 0 }));
     await tick(2_000);
     expect(item).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
@@ -680,7 +681,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
   const store = fixtures();
   store.asks = [];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"
   );
@@ -718,7 +719,7 @@ test("K6: a stale approval leaves once the issue read says approved, and holds u
 test("K7: a decision leaves once a Change lands and the comment event refreshes the comments", async () => {
   const store = fixtures();
   store.asks = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -931,7 +932,7 @@ test("a decision the next decisions read answers unchanged at another place keep
   const store = fixtures();
   store.asks = [];
   store.changes = [];
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({

@@ -112,7 +112,7 @@ function openDismissed(
     client,
     cursors: () =>
       listReplies.mock.calls.flatMap(([query]) =>
-        query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
+        query?.state === "dismissed" && query.before !== undefined ? [query.before] : []
       ),
     close: () => {
       view.unmount();

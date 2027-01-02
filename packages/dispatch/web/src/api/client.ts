@@ -13,11 +13,13 @@ import type {
   DispatchEvent,
   DuplicateCandidate,
   IDCandidate,
+  InboxRow,
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
   KnownSession,
+  MyRepliesResponse,
   NewIssueSettings,
   ParentStatusConflictIssue,
   RecordResponse,
@@ -116,6 +118,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
+import type { MyAnswersResponse } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;

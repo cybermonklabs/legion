@@ -3535,7 +3535,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
-    if (input.cursor === "next") return nextPage.promise;
+    if (input.before === "next") return nextPage.promise;
     return Promise.resolve({
       ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
       next_cursor: "next",
@@ -3547,7 +3547,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
     const showMore = screen.queryByRole("button", { name: "Show more" });
     if (showMore !== null) await user.click(showMore);
     await waitFor(() =>
-      expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
+      expect(listMyReplies.mock.calls.some(([input]) => input?.before === "next")).toBe(true)
     );
     const listbox = await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
@@ -4094,14 +4094,14 @@ test("Show more in the Dismissed view keeps the focus while the next page is rea
   };
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const read = spyOn(api, "listMyReplies").mockImplementation((input) =>
-    input?.cursor === "next"
+    input?.before === "next"
       ? answer.promise
       : Promise.resolve({ ...firstPage, next_cursor: "next" })
   );
   const view = renderInbox("/?show=dismissed");
   try {
     const button = await screen.findByRole("button", { name: "Loading…" });
-    const nextReads = () => read.mock.calls.filter(([input]) => input?.cursor === "next").length;
+    const nextReads = () => read.mock.calls.filter(([input]) => input?.before === "next").length;
     expect(nextReads()).toBe(1);
     act(() => button.focus());
     await user.keyboard("{Enter}");
@@ -4126,7 +4126,7 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
   const nextPage = Promise.withResolvers<MyRepliesResponse>();
   const listReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
-    if (input.cursor === "next") return nextPage.promise;
+    if (input.before === "next") return nextPage.promise;
     return Promise.resolve({ ...threadsAnswer(dismissedThreads(40)), next_cursor: "next" });
   });
   const reads = [
@@ -4152,7 +4152,7 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
   );
   const nextReads = () =>
     listReplies.mock.calls.filter(
-      ([input]) => input?.state === "dismissed" && input.cursor === "next"
+      ([input]) => input?.state === "dismissed" && input.before === "next"
     ).length;
   try {
     await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));

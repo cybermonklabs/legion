@@ -119,7 +119,7 @@ function nothing(): Store {
   const store = fixtures();
   store.asks = [];
   store.decisions = { ...store.decisions, entries: [] };
-  store.replies = { ...store.replies, rows: [] };
+  store.replies = { ...store.replies, rows: [], total: 0 };
   store.issue = {
     ...store.issue,
     artifacts: (store.issue.artifacts ?? []).map((artifact) => ({
@@ -331,6 +331,7 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
       store.replies = {
         ...store.replies,
         rows: (store.replies.rows ?? []).filter((row) => row.thread_id !== item.id),
+        total: store.replies.total - 1,
       };
       return refresh(client, myRepliesKey);
     case "stale":

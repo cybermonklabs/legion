@@ -1778,7 +1778,7 @@ function donePages(list: "answers" | "dismissed threads") {
     if (list === "answers") {
       return dismissedPage([replyRow("other", { dismissed_at: "2026-10-09T00:00:00Z" })]);
     }
-    if (input?.cursor === "next") return dismissedPage([lastThread]);
+    if (input?.before === "next") return dismissedPage([lastThread]);
     await firstRead();
     return { ...dismissedPage(threads), next_cursor: "next" };
   });

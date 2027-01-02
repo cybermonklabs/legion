@@ -59,6 +59,7 @@ export function agentSendScenario(): Scenario {
   });
   const thread = {
     kind: "agent",
+    labels: [],
     priority_from: null,
     read_through: at(1),
     ref: `/agents/${PLANNER.session_id}/live`,
