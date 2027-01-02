@@ -94,7 +94,7 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 		return nil
 	}
 	return pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from verification_owed where app_id is not null and app_id <> $1`, w.AppID); err != nil {
+		if _, err := tx.Exec(ctx, `delete from verification_owed where false and $1::bigint is not null`, w.AppID); err != nil {
 			return fmt.Errorf("delete the marks of another App: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `
