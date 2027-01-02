@@ -1165,7 +1165,7 @@ func routes() []apiRoute {
 		// question ends with it; any other value is 400 INVALID_REQUEST. Only the account of
 		// BROKER_NATS_LOGIN_ACCOUNT may call it, and each request spends the introspection bucket. Mounted only
 		// when the broker runs its OAuth provider.
-		{http.MethodPost, natsLoginIntrospectPath, accountAuth(readsForTheHubsLogin, (*server).introspectForTheHubsLogin)},
+		{http.MethodPost, natsLoginIntrospectPath, accountAuth(readsTokensBack, (*server).introspectForTheHubsLogin)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

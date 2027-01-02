@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -234,7 +233,7 @@ func newAsker(brokerURL string, account Account, client *http.Client) (asker, er
 	if client == nil {
 		client = &http.Client{Transport: NewTransport()}
 	}
-	return asker{brokerURL: strings.TrimRight(brokerURL, "/"), account: account, http: redirects.Refused(client)}, nil
+	return asker{brokerURL: strings.TrimRight(brokerURL, "/"), account: account, http: client}, nil
 }
 
 func (a asker) question(ctx context.Context, path string, form url.Values) (*http.Request, error) {

@@ -40,7 +40,7 @@ func (s *server) introspectForTheHubsLogin(w http.ResponseWriter, r *http.Reques
 			oauthwire.FormLeft, oauthwire.MaxLoginLeft.Milliseconds()))
 		return
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), began.Add(time.Duration(left)*time.Millisecond))
+	ctx, cancel := context.WithDeadline(r.Context(), began.Add(oauthwire.MaxLoginLeft))
 	defer cancel()
 	var answer loginIntrospectionResponse
 	read, err := s.deps.NATSLogin.Introspect(ctx, token)

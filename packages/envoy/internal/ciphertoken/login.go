@@ -43,7 +43,7 @@ func (r *BrokerRefusal) Error() string {
 	return text + " " + r.Code + ": " + r.Message
 }
 
-func (r *BrokerRefusal) Unwrap() []error { return []error{ErrBrokerUnreachable, r.cause()} }
+func (r *BrokerRefusal) Unwrap() []error { return []error{ErrBrokerUnreachable} }
 
 func (r *BrokerRefusal) cause() error {
 	switch {
