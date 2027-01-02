@@ -341,8 +341,8 @@ func readableDirectEvent(viewerParam string) string {
 // events_comment_created_id, and events_message_state for the events of a message, whose id is its
 // comment's. reached says whether the event is one of the queries' S1 for the session as of the
 // position $7: a row of event_recipients addresses the session $1 as a session, of a person's words,
-// from an hour before the window's start $2, of an answer's or a decline's event only at or below $7
-// (recipientsArm, answerBound), read by event_recipients_key, whose md5(addressee) the test names.
+// from an hour before the window's start $2, of an answer's or a decline's event only from that start and
+// at or below $7 (recipientsArm, answerBound), read by event_recipients_key, whose md5(addressee) the test names.
 // The offset keeps that read a probe of each touched event's rows: without it Postgres can read the
 // session's rows from that hour once, hashed by event, which from the reach's start, -infinity, is every
 // row the session holds. The test sits in the select list, and touchedSources materializes these
@@ -351,18 +351,19 @@ func readableDirectEvent(viewerParam string) string {
 // held the person's actor implies that of events_person_words_with_declines, which holds the words of
 // every person, and one that held the asks' types to ask.answered and ask.resolved implies that of
 // events_issue_ask_turns, which holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
-		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$4")
+var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3", windowStart) + `
+		union all` + touchedEventsOf(`('comment.created')`, "$4", deliveredSince) + `
+		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$4", deliveredSince)
 
-// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
-func touchedEventsOf(types, ids string) string {
+// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids, the
+// rows of event_recipients from the time since on.
+func touchedEventsOf(types, ids, since string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       exists (select from event_recipients r
 		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
 		                 and md5(r.addressee) = md5($1) and r.addressee = $1
-		                 and r.person_words and r.event_at >= ` + deliveredSince + `
+		                 and r.person_words and r.event_at >= ` + since + `
 		               offset 0) and ` + answerBound("e", "$7") + ` as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
@@ -621,7 +622,7 @@ func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session 
 	batch := &pgx.Batch{}
 	batch.Queue(`select set_config('plan_cache_mode', 'force_generic_plan', true)`)
 	var items []model.SessionAnswer
-	batch.Queue(render, arguments(floor, next)...).Query(func(rows pgx.Rows) error {
+	batch.Queue(render, arguments(store.MicrosecondCeiling(&floor), next)...).Query(func(rows pgx.Rows) error {
 		var err error
 		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 			return scan(row, session)

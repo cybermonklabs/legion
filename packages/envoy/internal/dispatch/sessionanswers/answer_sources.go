@@ -53,7 +53,9 @@ func ownWrite(bound string) string {
 		  and i.created_at = (select own_write.created_at from events own_write where ` + condition + `)`
 }
 
-const deliveredSince = `$2::timestamptz - interval '1 hour'`
+const windowStart = `$2::timestamptz`
+
+const deliveredSince = windowStart + ` - interval '1 hour'`
 
 // itemSources lists the items of each source of queries, asOfQueries and cutQueries, answerEvents
 // being the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
