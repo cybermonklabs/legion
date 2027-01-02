@@ -19,7 +19,7 @@ import (
 )
 
 func (s *Server) replayOutage(w http.ResponseWriter, _ *http.Request, point core.OutageRecovery, _ []byte) {
-	core.WriteJSON(w, http.StatusOK, point.Answer)
+	core.WriteOutageAnswer(w, point)
 }
 
 func (s *Server) postLegionOutage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.OutageRecovery]) {
@@ -98,7 +98,7 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 		After: func(b *store.WriteBatch, issue, assignee string) error {
 			b.Queue("insert outage item", `insert into core_outage_items (project, item, assignee, dispatch_issue) values ($1, $2, $3, $4)`, project, input.Item, assignee, issue)
 			core.QueueOutageEffect(b, project, input)
-			return recovery.Queue(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
+			return recovery.Queue(ctx, b, core.OutageOpened(project, input.Item, issue))
 		},
 	}
 	issuekit.Of(s.Server).CreateIssueFrom(w, r, create, outage)
@@ -132,9 +132,11 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	defer tx.Rollback(ctx)
-	answer := core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue, Ended: ended}
+	answer := core.OutageOpened(project, input.Item, issue)
+	answer.Answer.Ended = ended
 	if seen {
-		if err := recovery.Bind(ctx, tx, core.OutageRecovery{Answer: answer}); err != nil {
+		answer.Disposition = core.OutageAlreadyRecorded
+		if err := recovery.Bind(ctx, tx, answer); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -142,7 +144,7 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		core.WriteOutageAnswer(w, answer)
 		return
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
@@ -152,10 +154,12 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	} else {
+		answer.Disposition = core.OutageOnlyRecorded
 	}
 	if err := writes.AfterWrites(func(b *store.WriteBatch) error {
 		core.QueueOutageEffect(b, project, input)
-		return recovery.Queue(ctx, b, core.OutageRecovery{Answer: answer})
+		return recovery.Queue(ctx, b, answer)
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -167,5 +171,5 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	core.WriteOutageAnswer(w, answer)
 }

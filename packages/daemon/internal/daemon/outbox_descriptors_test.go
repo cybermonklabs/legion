@@ -110,6 +110,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			}
 		})
 	}
+	const verificationResult = "10ff3a91-a4d5-4d09-bf5b-df7d2d4f3e3d"
 	for _, tc := range []struct {
 		name    string
 		payload record.OutboxPayload
@@ -122,29 +123,29 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 		{name: "unchanged gate with no basis", payload: record.GateSeed{ArtifactID: "artifact-1", Version: 5, Generation: 1}},
 		{
 			name:    "verification read for a closed issue",
-			payload: record.OutstandingDeliveryCheckRead{Result: "result-1"},
+			payload: record.OutstandingDeliveryCheckRead{Result: verificationResult},
 			state:   dispatch.CloseState{Issue: "LEGION-1", State: "closed"},
 		},
 		{
 			name:    "verification read answered for another issue",
-			payload: record.OutstandingDeliveryCheckRead{Result: "result-1"},
+			payload: record.OutstandingDeliveryCheckRead{Result: verificationResult},
 			state:   dispatch.CloseState{Issue: "LEGION-2", State: "open"},
 		},
 		{
-			name:    "verification read with no report for its result",
-			payload: record.OutstandingDeliveryCheckRead{Result: "result-1", OnlyWithResult: true},
+			name:    "verification read for a delivery Dispatch no longer reports",
+			payload: record.OutstandingDeliveryCheckRead{Repository: "acme/widgets", PullRequest: 42, MergeCommit: "1234", OnlyWithResult: true},
 			state:   dispatch.CloseState{Issue: "LEGION-1", State: "open"},
 		},
 		{
 			name:    "verification read whose deliveries no longer need checks",
-			payload: record.OutstandingDeliveryCheckRead{Result: "result-1"},
+			payload: record.OutstandingDeliveryCheckRead{Result: verificationResult},
 			state: dispatch.CloseState{Issue: "LEGION-1", State: "open", Verification: &dispatch.CloseVerification{
 				Deliveries: []dispatch.CloseVerificationDelivery{{Repository: "acme/widgets", PullRequest: 42, MergeCommit: "1234"}},
 			}},
 		},
 		{
-			name:    "verification read for a result that covers none of its deliveries",
-			payload: record.OutstandingDeliveryCheckRead{Result: "result-1", OnlyWithResult: true},
+			name:    "verification read for a delivery its result does not cover",
+			payload: record.OutstandingDeliveryCheckRead{Repository: "acme/widgets", PullRequest: 42, MergeCommit: "1234", OnlyWithResult: true},
 			state: dispatch.CloseState{Issue: "LEGION-1", State: "open", Verification: &dispatch.CloseVerification{
 				Deliveries: []dispatch.CloseVerificationDelivery{{
 					Repository: "acme/widgets", PullRequest: 42, MergeCommit: "1234", HasResult: new(false),
@@ -167,6 +168,13 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			saved:   true,
 		},
 		{
+			name:    "saved role message with an attempt for a superseded head",
+			payload: record.RoleMessage{Role: "legion-legion-1-architect", Body: "A required check failed."},
+			check: &record.TaskCheckFailure{Repository: "acme/widgets", Pull: 42, Head: "1234", Check: "ci",
+				Task: "review", Attempt: "67d383a7-2a85-41d5-8a41-bdfccd52a8a8"},
+			saved: true,
+		},
+		{
 			name:    "person deadline no longer awaited",
 			payload: record.WaitDue{ID: "person-wait-1", DeclarationEvent: 42},
 		},
@@ -179,11 +187,16 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, tc.payload, time.Now()))
 			row.TaskCheckFailure = tc.check
 			if tc.saved {
+				target := record.TaskNoticeTarget{Session: "previous-architect", Role: "legion-legion-1-architect"}
+				if tc.check.Attempt != "" {
+					target.TaskLaunch = claim.TaskLaunch{Issue: issue.Key, Task: tc.check.Task, Attempt: tc.check.Attempt, Launch: 1}
+					target.BindingID = "c2ebc616-69da-4202-8541-89dcbc6c4911"
+				}
 				row.FirstPublish = &record.FirstPublish{
 					DedupeKey:        record.OutboxPublishKey(row.ID, row.CreatedAt),
 					Message:          "A required check failed.",
 					Payload:          `"A required check failed."`,
-					TaskNoticeTarget: record.TaskNoticeTarget{Session: "previous-architect", Role: "legion-legion-1-architect"},
+					TaskNoticeTarget: target,
 				}
 			}
 			client := staleEffectDispatch{close: tc.state}

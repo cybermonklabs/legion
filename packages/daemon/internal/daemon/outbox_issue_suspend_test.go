@@ -971,6 +971,7 @@ func TestAQueuedProductionCheckLookDoesNotStartAfterAnAncestorStop(t *testing.T)
 	if got := readIssue(t, pool, child.Key); got.StoppedBy != root.Key || got.Phase != phase.Done {
 		t.Fatalf("ancestor stop left %s at %s with stopped_by=%q; want done, stopped by %s", got.Key, got.Phase, got.StoppedBy, root.Key)
 	}
+	runner.beforeExecute = func(record.OutboxRow) { t.Error("the queued look of the stopped issue entered the executor") }
 	if err := runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("a stale look should finish without acting: %v", err)
 	}

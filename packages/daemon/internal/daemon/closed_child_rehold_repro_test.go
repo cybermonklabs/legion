@@ -235,3 +235,31 @@ func TestACopyOfAClosedChildCheckNoticeGoesOutUnderItsRowsKey(t *testing.T) {
 			resent.payload, resent.key, sent.key)
 	}
 }
+
+func TestAClosedChildNoticeDropsItsSavedFormerAncestorBeforeExecution(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newClosedReholdRig(t)
+	rig.keepCheckFailure(t)
+	notice := record.Notice{Kind: record.ClosedCheckFailedNotice, Role: claim.RoleArchitect, Reason: closedReholdReason}
+	row := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, closedReholdChild,
+		record.ClosedChildCheckNotice{Notice: notice, Proof: closedReholdProof}, time.Now()))
+	body, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.FirstPublish = &record.FirstPublish{
+		Topic: architectTopic(t, "LEGION-9"), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
+		Message: noticeSummary(notice.Kind, row.Issue), Payload: string(body),
+	}
+	rig.runner.beforeExecute = func(row record.OutboxRow) {
+		t.Errorf("notice %d reached execution with a saved destination outside its ancestry", row.ID)
+	}
+	if err := rig.runner.execute(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	rig.runner.settle(ctx, row, nil)
+	if attempted, _ := rig.publisher.snapshot(); attempted != 0 || outboxRows(t, rig.pool) != 0 {
+		t.Fatalf("former-ancestor notice made %d publish attempts and left %d rows; want neither", attempted, outboxRows(t, rig.pool))
+	}
+}

@@ -158,6 +158,11 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue a start of the stopped step's implementer in the child's own tree at generation 2: %v", err)
 	}
+	runner.beforeExecute = func(row record.OutboxRow) {
+		if row.ID == ownStart {
+			t.Error("the stopped task's start entered the executor")
+		}
+	}
 
 	for range 4 {
 		if err := runner.RunOnce(ctx); err != nil {

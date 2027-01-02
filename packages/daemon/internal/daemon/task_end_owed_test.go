@@ -588,8 +588,12 @@ func TestOutboxTaskEndReplaysToItsActualMailbox(t *testing.T) {
 
 	summary := noticeSummary(record.TaskFinishedNotice, child)
 	rig.run("accept the task end, then cut the successful reply")
-	if _, queued := outboxRowOf(t, rig.pool, id); !queued || original.framesOf(summary) != 1 {
+	queuedRow, queued := outboxRowOf(t, rig.pool, id)
+	if !queued || original.framesOf(summary) != 1 {
 		t.Fatalf("after the lost reply: queued=%t, original mailbox copies=%d; want a queued row and one copy", queued, original.framesOf(summary))
+	}
+	if queuedRow.FirstPublish == nil || queuedRow.FirstPublish.Topic != architectTopic(t, taskFinishedBoundIssue) {
+		t.Fatalf("the lost reply left saved publication %+v, want its original architect topic", queuedRow.FirstPublish)
 	}
 	architectClaim(t, rig.sup, child, supervise.StateWorking)
 	rig.clock = rig.rowNextAt(id)
@@ -606,6 +610,10 @@ func TestOutboxTaskEndReplaysToItsActualMailbox(t *testing.T) {
 		first.DedupeKey == "" || replay.DedupeKey != first.DedupeKey {
 		t.Fatalf("published on %s and %s with keys %s and %s; want two calls to %s under one key",
 			first.Topic, replay.Topic, first.DedupeKey, replay.DedupeKey, topic)
+	}
+	if first.Payload == nil || replay.Payload == nil || *first.Payload != queuedRow.FirstPublish.Payload ||
+		*replay.Payload != queuedRow.FirstPublish.Payload || first.DedupeKey != queuedRow.FirstPublish.DedupeKey {
+		t.Fatal("the HTTP offers did not both carry the persisted task end bytes and key")
 	}
 }
 

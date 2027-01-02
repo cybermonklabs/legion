@@ -485,11 +485,11 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
-func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
-	return "", errNoOutageRoute
+func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (dispatch.OutageReceipt, error) {
+	return dispatch.OutageReceipt{}, errNoOutageRoute
 }
-func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error {
-	return errNoOutageRoute
+func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) (dispatch.OutageReceipt, error) {
+	return dispatch.OutageReceipt{}, errNoOutageRoute
 }
 
 func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _, _ string) (string, error) {

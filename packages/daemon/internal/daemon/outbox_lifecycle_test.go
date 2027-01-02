@@ -893,6 +893,9 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	}
 
 	rt.FailStop(nil)
+	runner.beforeExecute = func(row record.OutboxRow) {
+		t.Errorf("superseded stop %d reached execution", row.ID)
+	}
 	if err := runner.execute(ctx, stop); err != nil {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
 	}

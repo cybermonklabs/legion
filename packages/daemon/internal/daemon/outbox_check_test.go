@@ -242,8 +242,13 @@ func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
 			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 				Role: claim.RoleImplementer, Generation: 2, Task: task}, time.Now())
 			row.ID = startID
+			executed := false
+			runner.beforeExecute = func(record.OutboxRow) { executed = true }
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("run start row %d: %v", row.ID, err)
+			}
+			if executed != tc.resume {
+				t.Fatalf("the start entered the executor = %t, want %t", executed, tc.resume)
 			}
 			got := machine.Claim()
 			resumes := len(rt.CallsOf("Resume"))

@@ -1206,10 +1206,12 @@ func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, sta
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
-func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {
-	return "", errNoOutageRoute
+func (noArtifacts) OutageJoin(context.Context, dispatch.OutageJoin) (dispatch.OutageReceipt, error) {
+	return dispatch.OutageReceipt{}, errNoOutageRoute
 }
-func (noArtifacts) OutageEnd(context.Context, string, int64, int64) error { return errNoOutageRoute }
+func (noArtifacts) OutageEnd(context.Context, string, int64, int64) (dispatch.OutageReceipt, error) {
+	return dispatch.OutageReceipt{}, errNoOutageRoute
+}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil
@@ -3308,6 +3310,68 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				t.Errorf("verification notice row %d kept: %t with %d attempts, want kept: %t and %d attempts if kept", id, kept, row.Attempts, tc.retry, cycles)
 			}
 		})
+	}
+}
+
+func TestAVerificationNoticeReadsTheChecksAfterItsEarlierNoticeFinishes(t *testing.T) {
+	t.Parallel()
+	const issue, earlier = "LEGION-1", "The earlier notice."
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	noticeTree(t, pool, records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, issue, supervise.StateWorking, "ses_live")
+	listener := newListenerStandIn(t, http.StatusOK, `{"holder":"ses_live"}`)
+	now := time.Now().UTC()
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.Notice{
+		Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: earlier,
+	}, now.Add(time.Minute)))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.Notice{
+		Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect,
+		Reason: "acme/widgets#42 at 1234 still needs a passing result for merge-storage.",
+	}, now))
+	var id int64
+	if err := pool.QueryRow(t.Context(), "select max(id) from outbox where issue = $1", issue).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	current, reads := true, 0
+	client := dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+		reads++
+		if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+		}
+		body := `{"issue":"LEGION-1","state":"open","verification":{"deliveries":[]}}`
+		if current {
+			body = `{"issue":"LEGION-1","state":"open","verification":{"deliveries":[{"repository":"acme/widgets","pull_request":42,"merge_commit":"1234","checks":[{"check":"merge-storage","result_id":"result-1"}]}]}}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, supervisor: sup, notices: listener.publisher, dispatch: client,
+		project: "legion", dispatchProject: "LEGION", now: func() time.Time { return now }, beforeExecute: func(row record.OutboxRow) {
+			if row.ID == id && !current {
+				t.Error("verification entered the executor with an obsolete list of checks")
+			}
+		}}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	row, kept := outboxRowOf(t, pool, id)
+	if reads != 0 || !kept || row.Attempts != 1 || row.FirstPublish != nil || len(listener.publishes()) != 0 {
+		t.Fatalf("held verification: reads=%d, kept=%t, attempts=%d, saved=%+v; want one wait and no read or publication",
+			reads, kept, row.Attempts, row.FirstPublish)
+	}
+	current = false
+	for range 2 {
+		now = now.Add(time.Hour)
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, kept = outboxRowOf(t, pool, id)
+	var notice record.Notice
+	published := listener.publishes()
+	if reads != 1 || kept || len(published) != 1 || published[0].Payload == nil ||
+		json.Unmarshal([]byte(*published[0].Payload), &notice) != nil || notice.Reason != earlier {
+		t.Fatalf("released verification: reads=%d, kept=%t, sends=%+v; want one fresh read, a dropped row, and only the earlier notice", reads, kept, published)
 	}
 }
 

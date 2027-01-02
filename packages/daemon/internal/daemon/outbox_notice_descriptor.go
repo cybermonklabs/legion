@@ -11,17 +11,17 @@ import (
 )
 
 type noticeValidation struct {
-	issue     record.Issue
-	tree      treeSnapshot
-	payload   record.Notice
-	architect claim.Token
-	withheld  *bool
-	ancestors map[claim.Token]bool
-	resend    bool
-	park      bool
-	state     supervise.ClaimState
-	stopping  bool
-	taskEnd   *taskEndOutcome
+	issue               record.Issue
+	tree                treeSnapshot
+	payload             record.Notice
+	architect           claim.Token
+	withheld            *bool
+	ancestors           map[claim.Token]bool
+	resend              bool
+	park                bool
+	held                supervise.ClaimView
+	verificationChecked bool
+	taskEnd             *taskEndOutcome
 }
 
 func (r *outbox) validateNotice(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) (noticeValidation, outboxkit.Verdict, error) {

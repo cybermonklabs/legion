@@ -147,6 +147,7 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 			if err != nil {
 				t.Fatalf("build the news-only start of %s's architect: %v", doorChild, err)
 			}
+			rig.runner.beforeExecute = func(record.OutboxRow) { t.Error("the stale news-only start entered the executor") }
 
 			if err := rig.runner.execute(rig.ctx, row); err != nil {
 				t.Fatalf("the news-only start of %s's architect, with no claim, under %s = %v, want it finished without acting", doorChild, tc.name, err)

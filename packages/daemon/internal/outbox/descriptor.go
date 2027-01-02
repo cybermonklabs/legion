@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Verdict is a validator's answer: an empty Drop runs the executor, and any other Drop finishes
-// the row without it, Drop saying why the row is no longer owed.
+// Verdict says whether to run the executor. A nonempty Drop explains why it did not run.
+// An accompanying error still determines how the row settles.
 type Verdict struct{ Drop string }
 
 // Retry is how a failure of a kind's run is read.
@@ -52,9 +52,17 @@ func Describe[P record.OutboxPayload, R any](d Descriptor[P, R]) Entry {
 // DescribeOwned delegates validation and disposition together to the owner that
 // holds the lock or transaction for the effect.
 func DescribeOwned[P record.OutboxPayload](apply func(context.Context, record.OutboxRow, P) error, retry Retry) Entry {
+	return DescribeAtomic(func(ctx context.Context, row record.OutboxRow, payload P) (Verdict, error) {
+		return Verdict{}, apply(ctx, row, payload)
+	}, retry)
+}
+
+// DescribeAtomic records the verdict made under the authority that applies the effect.
+func DescribeAtomic[P record.OutboxPayload](decide func(context.Context, record.OutboxRow, P) (Verdict, error), retry Retry) Entry {
 	var zero P
 	return describeEntry(zero.OutboxKind(), retry, func(ctx context.Context, row record.OutboxRow, payload P) (string, error) {
-		return "", apply(ctx, row, payload)
+		verdict, err := decide(ctx, row, payload)
+		return verdict.Drop, err
 	})
 }
 

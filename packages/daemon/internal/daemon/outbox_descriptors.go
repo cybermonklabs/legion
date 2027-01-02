@@ -27,7 +27,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		validated(r, r.validatePendingBasisSeed, unread(r.seedPendingBasis), none),
 		ownedEffect(r.seedReparent, none),
 		ownedEffect(r.checkWake, none),
-		ownedEffect(r.checkBound, none),
+		effect(r, r.checkBound, none),
 		validated(r, r.validateWaitDue, r.waitDue, none),
 		effect(r, r.selectedClaimRefresh, none),
 
@@ -48,9 +48,9 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		effect(r, func(ctx context.Context, _ record.OutboxRow, p record.RoleHoldersPublish) error {
 			return r.publishRoleHolders(ctx, p)
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
-		ownedEffect(func(ctx context.Context, _ record.OutboxRow, p record.CoreOutage) error {
-			return r.coreOutage(ctx, p)
-		}, outboxkit.Retry{Permanent: dispatchWriteRefused, RouteWait: true}),
+		outboxkit.DescribeAtomic(r.validateCoreOutage, effectRetry(record.OutboxKindCoreOutage, outboxkit.Retry{
+			Permanent: dispatchWriteRefused, RouteWait: true,
+		})),
 		validated(r, r.validateOutstandingDeliveryChecks, r.queueOutstandingDeliveryChecks, none),
 
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
@@ -89,9 +89,13 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 
 		effect(r, r.publishWorkerEvent, outboxkit.Retry{Permanent: workerEventRefused}),
 
-		ownedEffect(func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
-			return r.corePoint(ctx, row.Issue, p)
-		}, none),
+		outboxkit.DescribeAtomic(func(ctx context.Context, row record.OutboxRow, p record.CorePoint) (outboxkit.Verdict, error) {
+			applied, err := r.corePoint(ctx, row.Issue, p)
+			if err == nil && !applied {
+				return outboxkit.Verdict{Drop: "the core point owes neither an event nor a task reconciliation"}, nil
+			}
+			return outboxkit.Verdict{}, err
+		}, effectRetry(record.OutboxKindCorePoint, none)),
 
 		ownedEffect(r.gatewayClass, none),
 	}

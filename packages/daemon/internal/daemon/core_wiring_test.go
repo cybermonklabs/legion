@@ -45,7 +45,9 @@ func tellCoreNothing(context.Context, string, core.EffectID, time.Time) error { 
 
 var errNoCorePoint = errors.New("no workflow core takes the point this outbox was given")
 
-func refuseCorePoint(context.Context, string, record.CorePoint) error { return errNoCorePoint }
+func refuseCorePoint(context.Context, string, record.CorePoint) (bool, error) {
+	return false, errNoCorePoint
+}
 
 func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testing.T) {
 	t.Parallel()
@@ -176,6 +178,7 @@ func TestADroppedStartClosesOnlyTheCancelledPlanTasksOwe(t *testing.T) {
 	conn := fake.NewConn()
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, conn)
 	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+	out.beforeExecute = func(record.OutboxRow) { t.Error("the cancelled task's owed start entered the executor") }
 
 	if err := out.execute(ctx, start.row); err != nil {
 		t.Fatalf("finish the cancelled task's owed start: %v", err)

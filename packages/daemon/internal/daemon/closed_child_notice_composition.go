@@ -70,6 +70,12 @@ func (r *outbox) validateClosedChildCheckNotice(ctx context.Context, row record.
 	if len(ancestors) == 0 {
 		return drop("invalid local ancestry")
 	}
+	if first := row.FirstPublish; first != nil {
+		role, isRole := strings.CutPrefix(first.Topic, notify.RoleTopicPrefix)
+		if !isRole || !ancestors[claim.Token(role)] {
+			return drop("first destination is no longer an active workflow ancestor")
+		}
+	}
 	return noticeValidation{issue: issue, tree: tree, ancestors: ancestors}, outboxkit.Verdict{}, nil
 }
 

@@ -2185,6 +2185,7 @@ func TestACIFailureCanGoStaleBeforeRetryingAnUnknownSend(t *testing.T) {
 	for _, tc := range []ciFailureLostReplyCase{
 		{name: "check passes", checkPasses: true},
 		{name: "pull head moves", nextHead: reloadFailureOtherHead},
+		{name: "pull head moves after Envoy accepted the send", nextHead: reloadFailureOtherHead, forwarded: true},
 		{name: "pull merges", amend: func(snapshot *dispatch.WorkflowSnapshot) {
 			snapshot.PullRequests = slices.Clone(snapshot.PullRequests)
 			snapshot.PullRequests[0].State = "merged"
@@ -2472,13 +2473,17 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		return
 	}
 	if tc.nextHead != "" || tc.amend != nil {
-		requireCIFailureReceiptCount(t, r, sessions, checker, 0)
+		wantA := 0
+		if forwarded {
+			wantA = 1
+		}
+		requireCIFailureReceiptCount(t, r, sessions, checker, wantA)
 		requireCIFailureReceiptCount(t, r, sessions, other, 0)
 		a, b := checker.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(ciFailureSummary(reloadFailureHead))
 		t.Logf("stale CI notice receipts A=%d B=%d, outbox rows=0", a, b)
 		select {
 		case replay := <-sends:
-			t.Errorf("stale notice was sent again after the first request was lost: %+v", replay)
+			t.Errorf("stale notice was sent again after the first reply was lost: %+v", replay)
 		default:
 		}
 		told, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the discarded CI notice's mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
