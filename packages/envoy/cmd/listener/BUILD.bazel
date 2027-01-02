@@ -1,6 +1,7 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
 load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
@@ -8,6 +9,7 @@ load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TES
 # gazelle:build_tags natslive
 # gazelle:build_tags notice_delivery_replay
 # gazelle:build_tags odatrace
+# gazelle:build_tags releaseonebuild
 # gazelle:build_tags serverchange
 # gazelle:build_tags testhooks
 
@@ -18,20 +20,37 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
+_CI_WAIT_CLIS = [
+    _CI_WAIT_CLI,
+    "TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing",
+]
+
+# keep
 _CI_WAIT = [
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
+    "TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit",
+    "TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
+    "TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway",
+    "TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent",
     "TestCIWaitIgnoresAnExactReplayAcrossGenerationReset",
     "TestCIWaitKeepsAppVerdictAcrossGenerationReset",
+    "TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete",
+    "TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitPreservesIndependentSettlementEvidence",
     "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
+    "TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitRefusesAWaitPastTheListenersLimit",
+    "TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt",
     "TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling",
     "TestCIWaitReportsADeniedConsumerGrant",
     "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
@@ -220,6 +239,7 @@ go_library(
         "ci_repairs.go",
         "ci_verify.go",
         "ci_wait.go",
+        "ci_wait_limit.go",
         "claim_wiring.go",
         "clickhouse_durable.go",
         "confirmed.go",
@@ -340,6 +360,7 @@ go_library(
         "role_pass.go",
         "role_pass_send.go",
         "role_question.go",
+        "role_release_record.go",
         "role_send_passed.go",
         "role_service.go",
         "role_sides.go",
@@ -864,7 +885,7 @@ listener_variant(
     name = "listener_test_loss_http",
     gotags = ["envoy_observation_test"],
     program = ":listener_observation_base",
-    visibility = ["//packages/envoy/internal/dispatch/access/losshttp:__pkg__"],
+    visibility = ["//packages/envoy/internal/lossdispatchtest/losshttp:__pkg__"],
     x_defs = {
         "main.brokerTokenGiveUpBuild": "none",
         "main.relayLifecycleBuild": "controlled",
@@ -996,6 +1017,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
+    "//packages/envoy/scripts:dispatch-build-pins.txt",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
 ]
 
@@ -1077,6 +1099,7 @@ go_test(
         "ci_repairs_fold_test.go",
         "ci_repairs_test.go",
         "ci_verify_test.go",
+        "ci_wait_limit_test.go",
         "ci_wait_test.go",
         "claim_authority_record_hooks_test.go",
         "claim_wiring_test.go",
@@ -1169,6 +1192,7 @@ go_test(
         "edge_record_binding_test.go",
         "edge_record_renewal_hooks_test.go",
         "edge_record_renewal_test.go",
+        "edge_release_one_frames_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
         "edge_repository_outage_hooks_test.go",
@@ -1454,6 +1478,7 @@ go_test(
         "private_scope_hooks_test.go",
         "private_scope_test.go",
         "private_stopped_sessions_test.go",
+        "private_wake_copies_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
         "production_check_counters_rig_test.go",
@@ -1596,6 +1621,8 @@ go_test(
         "relay_too_large_test.go",
         "relay_withheld_answer_test.go",
         "release_keeps_subscriptions_test.go",
+        "release_one_build_test.go",
+        "release_one_pin_test.go",
         "released_handoff_test.go",
         "released_roll_test.go",
         "relock_free_lock_test.go",
@@ -1722,6 +1749,8 @@ go_test(
         "role_question_process_test.go",
         "role_question_start_test.go",
         "role_question_test.go",
+        "role_release_host_test.go",
+        "role_release_record_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
         "role_sides_callers_test.go",
@@ -1969,7 +1998,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI] + _EVENT_LINES),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + _CI_WAIT_CLIS + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2271,6 +2300,30 @@ _MULTIPROCESS_ALONE = [
     "stop_retry",
     "stop_with_frames",
 ]
+
+# keep
+go_tagged_inner(
+    name = "listener_release_one_inner",
+    of = "listener_test",
+    data = [],
+    tag = "releaseonebuild",
+)
+
+# keep
+dispatch_build_test(
+    name = "listener_release_one_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_RELEASE_ONE_LISTENER_BUILD": "//packages/envoy/scripts:dispatch_release_one_listener_release"},
+    data = [
+        "testdata/release_one_direct_post_frames.json",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ],
+    deadline = 60,
+    inner = ":listener_release_one_inner",
+    services = [],
+    test = "TestEachDirectPostFramePassesTheGuardsEdgeListener",
+)
 
 # keep
 go_test_part(
@@ -2611,7 +2664,7 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored([_CI_WAIT_CLI]),
+        anchored(_CI_WAIT_CLIS),
     ],
     data = ["//packages/daemon/cmd/legion"],
     deadline = 60,
@@ -2943,6 +2996,20 @@ exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/release_one_direct_post_frames.json",
+    ],
+    visibility = [
+        "//packages/contracts:__pkg__",
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
     ],
 )
 

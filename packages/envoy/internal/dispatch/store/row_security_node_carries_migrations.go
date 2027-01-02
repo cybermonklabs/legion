@@ -4,7 +4,7 @@ package store
 
 import "slices"
 
-const nodeCarryKeysMigration = "20270102043729_check_result_node_carry_keys"
+const nodeCarryKeysMigration = "20270102064643_check_result_node_carry_keys"
 
 const nodeCarryKeysHead = `-- ` + nodeCarryKeysMigration + `.up.sql: a carry of a check node's pass takes the keys of the pass that it copies, as a carry
 -- of a check block's pass does, because it holds that pass's run, surface and negative control. A node's result names no

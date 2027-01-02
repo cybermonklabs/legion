@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultsCurrencyClientVersion = "17.1.0"
@@ -19,10 +21,11 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", checkkit.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightPath,
+	Method:     http.MethodGet,
+	Pattern:    "/api/v1/issues/{key}/results",
+	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:      routing.SightPath,
+	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"After them come the proposed and settled check nodes of the issue's conversation tree, in the order they were made, each in its accepted version (while a change to a settled node waits for a person, the version last settled): block_id and ref its address dispatch://check/<id>, artifact_id empty, version 0, sha256 the digest of its words, state and revision, serves the addresses of the requirement nodes it serves, and results those recorded against the node and against each check block the conversion moved to it (moved_to) that no document holds now, each once; an issue with no Verification document lists them too, and a read at a cut lists none. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +

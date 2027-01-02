@@ -46,6 +46,7 @@ go_test(
         "conversation_test.go",
         "encode_test.go",
         "fixtures_test.go",
+        "moved_post_test.go",
         "page_prepare_test.go",
         "page_test.go",
         "source_plan_test.go",

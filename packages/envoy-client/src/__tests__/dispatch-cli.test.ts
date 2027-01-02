@@ -1082,7 +1082,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v2/issues/DSP-1/messages";
+            : "/api/v1/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1099,7 +1099,7 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : { id: "comment-1", issue_key: "DSP-1", body: "Completed." }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
@@ -4752,6 +4752,87 @@ describe("the dispatch CLI's subscription note", () => {
         /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
+  });
+
+  const answered = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+  test.each([
+    { argv: ["comment", "--reply-to", answered], read: "--comment" },
+    { argv: ["comment", "--issue", "DSP-1", "--reply-to", answered], read: "--comment" },
+    { argv: ["message", "--in-reply-to", answered], read: "--message" },
+    { argv: ["message", "--issue", "DSP-1", "--in-reply-to", answered], read: "--message" },
+  ])(
+    "an answer that landed with its own answer lost exits 0 and names the read: $argv",
+    async ({ argv, read }) => {
+      const fetchImpl = keyedLayer(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+          return request.method === "GET"
+            ? Response.json({
+                comment: {
+                  id: answered,
+                  issue_key: null,
+                  artifact_id: null,
+                  author: { kind: "user", id: "alice" },
+                  body: "Is the dashboard still down?",
+                  reply_to: null,
+                  deliveries: [],
+                },
+                message: { id: answered, issue_key: null, deliveries: [] },
+                replies: [],
+              })
+            : Response.json(
+                { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+                { status: 409 }
+              );
+        },
+        { judged: (response) => response.ok || response.status === 409 }
+      ) as typeof fetch;
+
+      const { code, stdout } = await run([...argv, "--body", "On it."], withListener, "", {
+        fetchImpl,
+      });
+
+      expect(code).toBe(0);
+      expect(stdout).toContain("(KEY_COMMITTED)");
+      expect(stdout.trim()).toEndWith(
+        `dispatch read ${read} ${answered} reads the conversation back.`
+      );
+      expect(ledger("ses-1").at(-1)).toMatchObject({
+        details: { landed_without_answer: "KEY_COMMITTED" },
+      });
+    }
+  );
+
+  test("an answer to a definition that landed with its own answer lost exits 0 and names the same command", async () => {
+    const fetchImpl = keyedLayer(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+        return request.method === "GET"
+          ? Response.json({ code: "NOT_FOUND", error: "comment not found" }, { status: 404 })
+          : Response.json(
+              { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+              { status: 409 }
+            );
+      },
+      { judged: (response) => response.ok || response.status === 409 }
+    ) as typeof fetch;
+
+    const { code, stdout } = await run(
+      ["comment", "--reply-to", answered, "--body", "It means a rule."],
+      withListener,
+      "",
+      { fetchImpl }
+    );
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("(KEY_COMMITTED)");
+    expect(stdout).toContain("run the same command with the same text again");
+    expect(stdout).not.toContain("dispatch read");
+    expect(ledger("ses-1").at(-1)).toMatchObject({
+      details: { landed_without_answer: "KEY_COMMITTED" },
+    });
   });
 
   test("an answer Dispatch kept no copy of is a landing for a write, and for a call that writes nothing a line to run it again", async () => {
