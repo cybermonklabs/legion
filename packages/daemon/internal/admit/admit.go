@@ -3189,6 +3189,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			if issue.Key != issue.Tree {
+				moves.pass(candidate, place, record.PassedHeldKey)
+				continue
+			}
 			now := a.now()
 			if err := a.openPromotedFlowRun(ctx, tx, candidate, now); err != nil {
 				return admitted, released, err
