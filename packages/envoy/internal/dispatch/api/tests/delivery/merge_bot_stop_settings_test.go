@@ -405,6 +405,7 @@ func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 	stands("after the repeat of the failed stop", true, "main is red again", 3)
 	requireStopSettings(t, keyed(uuid.NewString(), false, "main is green"), "the third resume", stopRepo)
 
+	apitest.ExpectConflict(t)
 	failFirstTry("serialization_failure")
 	requireStopSettings(t, keyed(uuid.NewString(), true, "a stop that met a conflict"), "a stop whose first try Postgres ended as a serialization failure", stopRepo)
 	if got := tries(); got != 2 {
@@ -449,7 +450,8 @@ func TestStopSettingsReportsTheReasonsForItsOwnRepositories(t *testing.T) {
 }
 
 // TestTheSettingsWriteRefusesWhatItDoesNotServe sends each write that the route refuses, and the
-// callers that it does not admit. Each is refused with its code and records no stop.
+// callers that it does not admit. Each is refused with its code and records no stop. A restricted
+// member is refused the read of the settings as well.
 func TestTheSettingsWriteRefusesWhatItDoesNotServe(t *testing.T) {
 	t.Parallel()
 	handler, database := newStopServer(t)
@@ -496,10 +498,8 @@ func TestTheSettingsWriteRefusesWhatItDoesNotServe(t *testing.T) {
 	if records := readStopRecords(t, handler, ""); records.Total != 0 {
 		t.Fatalf("the refused writes recorded %d stops, want none", records.Total)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, apitest.SightRestricted); response.Code != http.StatusOK ||
-		strings.TrimSpace(response.Body.String()) != "{}" {
-		t.Fatalf("a restricted member's read = %d %s, want 200 {} with no merge_bot", response.Code, response.Body.String())
-	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, apitest.SightRestricted),
+		http.StatusForbidden, "RESTRICTED_MEMBER")
 }
 
 // TestTheRecordOfTheStopsPagesNewestFirst records three stops and reads them one to a page by next,

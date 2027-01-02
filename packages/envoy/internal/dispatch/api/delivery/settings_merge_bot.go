@@ -37,7 +37,7 @@ type settingsQuery struct {
 }
 
 type settingsAnswer struct {
-	MergeBot map[string]mergeBotSetting `json:"merge_bot,omitzero" description:"The stop of the merge bot's landings by owner/name in lower case: where the read names include=merge_bot, in each repository that the merge window serves in this Dispatch; in the answer of a write of merge_bot, in each repository that the write names, as the write left it. Absent for a restricted member."`
+	MergeBot map[string]mergeBotSetting `json:"merge_bot,omitzero" description:"The stop of the merge bot's landings by owner/name in lower case: where the read names include=merge_bot, in each repository that the merge window serves in this Dispatch; in the answer of a write of merge_bot, in each repository that the write names, as the write left it."`
 }
 
 type mergeBotSetting struct {
@@ -132,20 +132,14 @@ func distinctSettingsMembers(body []byte, object string) ([]core.BodyMember, err
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	answer := settingsAnswer{}
 	if slices.Contains(core.V2Query[settingsQuery](r).Include, mergeBotSettingPart) {
-		viewer, err := s.RequestViewer(r.Context())
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
+		if s.Deps.MergeBotStops == nil {
+			core.WriteError(w, r, apicode.FeatureOff, mergeBotStopsUnconfigured)
 			return
 		}
-		if !viewer.Restricted {
-			if s.Deps.MergeBotStops == nil {
-				core.WriteError(w, r, apicode.FeatureOff, mergeBotStopsUnconfigured)
-				return
-			}
-			if answer.MergeBot, err = s.mergeBotSettings(r); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
+		var err error
+		if answer.MergeBot, err = s.mergeBotSettings(r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
