@@ -20,7 +20,10 @@ go_library(
         "table_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
@@ -29,6 +32,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/legion",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
@@ -46,8 +50,10 @@ go_test(
         "call_test.go",
         "declared_test.go",
         "document_members_test.go",
+        "dry_run_test.go",
         "huma_test.go",
         "internal_operations_test.go",
+        "list_page_test.go",
         "main_test.go",
         "modules_test.go",
         "openapi_served_test.go",
@@ -71,6 +77,9 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",

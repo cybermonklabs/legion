@@ -103,7 +103,7 @@ func TestTheOtherWritersOfAPersonsMarksWaitForTheirBusyMarkWithNoConnection(t *t
 		{"a reply to an agent", func(w *waitingMark, index int) turnRequest {
 			return w.reply(fmt.Sprintf("reply %d", index))
 		}, func(t *testing.T, w *waitingMark) {
-			if replies := apitest.CountRows(t, w.database, `select count(*) from messages where in_reply_to = $1`, w.answer); replies != writers {
+			if replies := apitest.CountRows(t, w.database, `select count(*) from comments where answers = $1`, w.answer); replies != writers {
 				t.Errorf("%d replies are stored, want %d", replies, writers)
 			}
 		}},

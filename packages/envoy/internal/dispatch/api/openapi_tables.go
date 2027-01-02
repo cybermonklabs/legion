@@ -26,6 +26,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -48,8 +49,11 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}):               "MyAnswerRow",
+	reflect.TypeOf(core.Page[askroutes.MyAnswerItemV2]{}):    "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerV2{}):                   "MyAnswerRowAnswer",
+	reflect.TypeOf(askroutes.MyReplyV2{}):                    "MyAnswerRowReply",
+	reflect.TypeOf(askroutes.MyAgreementV2{}):                "MyAnswerAgreement",
 	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
 	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
 	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
@@ -63,7 +67,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(legionkit.PlanFactsRead{}):                "PlanFacts",
 
 	reflect.TypeOf(conversations.AcceptedComment{}):      "AcceptSuggestionResponse",
-	reflect.TypeOf(conversations.AcceptedDelivery{}):     "AcceptedMessageDelivery",
+	reflect.TypeOf(core.AcceptedDelivery{}):              "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):                 "Agent",
 	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
@@ -73,7 +77,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
-	reflect.TypeOf(conversations.ReplyRead{}):            "MessageReplyResult",
+	reflect.TypeOf(core.ReplyRead{}):                     "MessageReplyResult",
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
@@ -87,6 +91,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.MentionRead{}):              "CommentMentionRead",
 	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
@@ -104,8 +109,8 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(checks.ArchitectureTreeRead{}):           "ArchitectureTree",
 	reflect.TypeOf(graph.GraphReferencesRead{}):             "GraphReferences",
 	reflect.TypeOf(documentkit.HandoffRead{}):               "Handoff",
-	reflect.TypeOf(apiissues.IssueReferencesRead{}):         "IssueReferences",
-	reflect.TypeOf(apiissues.ReferenceLinkRead{}):           "ReferenceLink",
+	reflect.TypeOf(nodes.IssueReferencesRead{}):             "IssueReferences",
+	reflect.TypeOf(nodes.ReferenceLinkRead{}):               "ReferenceLink",
 	reflect.TypeOf(apiissues.ProposedExcerptRead{}):         "GraphExcerpt",
 
 	reflect.TypeOf(documents.ArtifactReferencesRead{}):  "ArtifactReferences",
@@ -118,9 +123,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(apiissues.CollaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(apiissues.CollaboratorAgent{}):  "IssueCollaboratorAgent",
-	reflect.TypeOf(apiissues.CollaboratorLegion{}): "IssueCollaboratorLegion",
+	reflect.TypeOf(nodes.CollaboratorPerson{}): "IssueCollaboratorPerson",
+	reflect.TypeOf(nodes.CollaboratorAgent{}):  "IssueCollaboratorAgent",
+	reflect.TypeOf(nodes.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",
@@ -181,6 +186,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status"}:                   rawField{Fragment: openAPIMilestoneStatus, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status_note"}:              rawField{Fragment: openAPIMilestoneStatusNote},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
@@ -219,7 +226,8 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}): {Key: "kind", Arms: askroutes.MyAnswerArms()},
 }
 
 var (
@@ -258,6 +266,16 @@ var (
 		"format":      "date",
 		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
 		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
+	}
+	openAPIMilestoneStatus = map[string]any{
+		"type":        "string",
+		"enum":        []string{"not_started", "under_way", "blocked"},
+		"description": "The explicit milestone status. Give null to clear it.",
+	}
+	openAPIMilestoneStatusNote = map[string]any{
+		"type":        "string",
+		"maxLength":   200,
+		"description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
 	}
 
 	uploadPrimaryField = rawField{Fragment: map[string]any{

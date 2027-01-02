@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -154,6 +157,167 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	}
 	for index, body := range bodies {
 		apitest.RequireAnsweredTree(t, response, strconv.Itoa(index)+".body_tree", body)
+	}
+}
+
+// A read of /api/v2's answers under `Dispatch-Trees: 1` sends its page read and its marks read
+// inside one transaction (`begin` … `commit`), reads the trees of its page's texts from the table in
+// one statement after that commit, answers a reply's body with the tree the table holds for it, and
+// stores each tree it had to build. A reader resolved while the transaction holds its connection
+// asks the table for nothing and stores nothing, so the read resolves its trees after the
+// transaction ends.
+func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	trace := &apitest.PoolStatements{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, trace, nil)}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store:    traced,
+		Identity: apitest.HeaderIdentity(database),
+		Settle:   apitest.PastTheRun,
+	})
+	question := apitest.UnshownText("Which **queue** carries the answers read?")
+	answer := apitest.UnshownText("The *first* queue, as the answer says.")
+	reply := apitest.UnshownText("A *reply* to the queue question, before its answer.")
+	issue := apitest.CreateInteractionIssue(t, handler, "AVTR", "The answers read's trees", "A spec")
+	ask := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", question)
+	if replied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]string{"ask_id": ask, "body": reply}, "alice"); replied.Code != http.StatusCreated {
+		t.Fatalf("alice replies on ask %s: status=%d body=%s", ask, replied.Code, replied.Body.String())
+	}
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+		map[string]any{"selected": []string{"Yes"}, "text": answer}, "alice"); answered.Code != http.StatusOK {
+		t.Fatalf("alice answers ask %s: status=%d body=%s", ask, answered.Code, answered.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
+		t.Fatalf("drop the stored trees: %v", err)
+	}
+	for _, text := range []string{question, answer} {
+		if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), pmdoc.DisplayLatest); held {
+			t.Fatalf("UNKNOWN: the process already holds the tree of %q, so the read would ask the table for none", text)
+		}
+	}
+	storedReply := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The tree the table holds for the reply."}]}]}`)
+	if bytes.Equal(apitest.SameShape(t, storedReply), apitest.SameShape(t, pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(reply), reply, pmdoc.DisplayBody))) {
+		t.Fatalf("UNKNOWN: the tree stored for %q is the one a read builds, so serving it shows no store read", reply)
+	}
+	if err := texttrees.New(database.Pool).StoreModeTrees(context.Background(), []texttrees.ModeTree{
+		{Key: texttrees.Key{Sum: pmdoc.TextSum(reply), Mode: pmdoc.DisplayBody}, Schema: pmdoc.ServedSchema(), Tree: storedReply},
+	}); err != nil {
+		t.Fatalf("store the reply's tree: %v", err)
+	}
+	if held, stored := apitest.TableTreeIn(t, database, pmdoc.DisplayBody, reply); !stored || !bytes.Equal(apitest.SameShape(t, held), apitest.SameShape(t, storedReply)) {
+		t.Fatalf("UNKNOWN: the table holds %s for the reply %q, not the tree this test stored", held, reply)
+	}
+	if _, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(reply), pmdoc.DisplayBody); held {
+		t.Fatalf("UNKNOWN: the process already holds the body tree of %q, so the read would ask the table for none", reply)
+	}
+	testserver.AwaitQuietDatabase(t, database, false)
+	start := trace.Count()
+	response := countedTreesRead(t, handler, "/api/v2/me/answers")
+	routes := api.ServerRoutesForTest(served)
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return core.ApiRouteV2BoundForTest(route) && route.Method == http.MethodGet && route.Pattern == "/api/v2/me/answers"
+	})
+	if at < 0 {
+		t.Fatal("the server mounts no GET /api/v2/me/answers")
+	}
+	testserver.NewTourContract(t).Hold(t, routes[at], response)
+	var counted []string
+	for _, statement := range trace.Since(start) {
+		if statement.Marked {
+			counted = append(counted, statement.Sql)
+		}
+	}
+	lines := strings.Join(apitest.RoundTripLines(counted), "\n")
+	begin := slices.IndexFunc(counted, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
+	commit := max(begin, 0) + slices.Index(counted[max(begin, 0):], "commit")
+	if begin < 0 || commit < begin {
+		t.Fatalf("the read of /api/v2's answers sent no begin followed by a commit:\n%s", lines)
+	}
+	for _, read := range []struct{ what, fragment string }{{"page read", "from person_answers"}, {"marks read", "from agreements where ask_id is not null) g"}} {
+		if index := slices.IndexFunc(counted, func(statement string) bool { return strings.Contains(statement, read.fragment) }); index <= begin || index >= commit {
+			t.Fatalf("the read of /api/v2's answers sent its %s as statement %d, want it inside its snapshot, statements %d to %d:\n%s",
+				read.what, index+1, begin+1, commit+1, lines)
+		}
+	}
+	reads := 0
+	for index, statement := range counted {
+		if strings.Contains(statement, "from text_trees") {
+			reads++
+			if index <= commit {
+				t.Errorf("the read of /api/v2's answers read text_trees as statement %d, want it after its snapshot's commit, statement %d:\n%s",
+					index+1, commit+1, lines)
+			}
+		}
+	}
+	if reads != 1 {
+		t.Errorf("the read of /api/v2's answers made %d reads of text_trees, want 1:\n%s", reads, lines)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	for _, text := range []string{question, answer} {
+		if _, stored := apitest.TableTreeIn(t, database, pmdoc.DisplayLatest, text); !stored {
+			t.Errorf("the read of /api/v2's answers built the tree of %q and stored none", text)
+		}
+	}
+	apitest.RequireAnsweredTree(t, response, "items.0.question_tree", question)
+	apitest.RequireAnsweredTree(t, response, "items.0.answer.text_tree", answer)
+	apitest.RequireAnsweredTree(t, response, "items.1.question_tree", question)
+	if got, held := apitest.ValueAt(t, response, "items.1.reply.body_tree"); !held || !bytes.Equal(got, apitest.SameShape(t, storedReply)) {
+		t.Errorf("the reply carries body_tree %s, want the tree the table holds for it, %s:\n\t%s", got, storedReply, response.Body.String())
+	}
+}
+
+// The read-only transaction must refuse a write even though a read-write snapshot would also hide
+// a mark committed between the page and marks reads. The transaction is read-only, and its
+// Snapshot refuses the write before it sends it (store.SnapshotError of the class Write).
+func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	ctx := context.Background()
+	var readOnly string
+	err := api.ServerMyAnswersSnapshotForTest(testserver.DirectServer(deps), ctx, func(tx store.Tx) error {
+		if err := tx.QueryRow(ctx, `select current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update agreements set login = login where false`)
+		return err
+	})
+	if readOnly != "on" {
+		t.Errorf("the answers read's transaction has transaction_read_only %q, want on", readOnly)
+	}
+	var refused *store.SnapshotError
+	if !errors.As(err, &refused) || refused.Class != store.Write {
+		t.Errorf("a write in the answers read's transaction answered %v, want the Snapshot's refusal of a statement of the class Write", err)
+	}
+}
+
+// Compare the mounted route's opening statement with the method whose write refusal is tested above.
+func TestTheAnswersReadOnAPIV2UsesTheAskReadSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &testserver.RoundTrips{}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		Identity: apitest.HeaderIdentity(database),
+	})
+	countedTreesRead(t, handler, "/api/v2/me/answers")
+	read := counter.Take()
+	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
+	if err := api.ServerMyAnswersSnapshotForTest(served, ctx, func(store.Tx) error { return nil }); err != nil {
+		t.Fatalf("run the ask read's snapshot: %v", err)
+	}
+	method := counter.Take()
+	if len(method) == 0 || !strings.HasPrefix(method[0], "begin") {
+		t.Fatalf("the trace saw %q from the ask read's snapshot, want its begin", method)
+	}
+	begin := slices.IndexFunc(read, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
+	if begin < 0 {
+		t.Fatalf("the read of /api/v2's answers sent no begin:\n%s", strings.Join(apitest.RoundTripLines(read), "\n"))
+	}
+	if read[begin] != method[0] {
+		t.Errorf("the read of /api/v2's answers opened its snapshot with %q, want the ask read's %q", read[begin], method[0])
 	}
 }
 

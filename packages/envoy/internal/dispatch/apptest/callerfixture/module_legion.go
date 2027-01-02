@@ -17,7 +17,9 @@ import (
 
 var _ = apitest.AppendRows(&CallerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/internal/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/internal/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v2/issues/{key}/steps/{id}/rating",

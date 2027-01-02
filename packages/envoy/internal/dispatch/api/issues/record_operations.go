@@ -13,7 +13,7 @@ import (
 func RecordOperations(server func() *core.Server) []routing.Binding {
 	attest := func(ctx context.Context, callers routing.Callers, at attestationAddress, body legionops.AttestationInput) (*legionops.AttestAnswer, error) {
 		s := &Server{Server: server()}
-		if err := s.RefuseMissingIssueV2(ctx, at.issue); err != nil {
+		if err := s.RefuseUnseenIssueV2(ctx, at.issue); err != nil {
 			return nil, err
 		}
 		writer, err := core.WriterOf(callers, body.Actor)
@@ -43,7 +43,7 @@ func RecordOperations(server func() *core.Server) []routing.Binding {
 		}, hooks),
 		routing.Bind(legionops.RecordRoleFailure, func(ctx context.Context, in *legionops.RoleFailureRequest) (*legionops.RoleFailureAnswer, error) {
 			s := &Server{Server: server()}
-			if err := s.RefuseMissingIssueV2(ctx, in.Issue); err != nil {
+			if err := s.RefuseUnseenIssueV2(ctx, in.Issue); err != nil {
 				return nil, err
 			}
 			writer, err := core.WriterOf(in.Callers(), in.Body.Actor)

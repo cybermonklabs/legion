@@ -3,6 +3,7 @@
 package callerfixture
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -13,13 +14,18 @@ import (
 )
 
 var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
-	"POST /api/v2/issues/{key}/notice-comments": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+	"POST /api/v2/issues/{key}/notice-comments": noticeAt("/api/v2/issues/%s/notice-comments"),
+	"POST /api/internal/issues/{key}/notices":   noticeAt("/api/internal/issues/%s/notices"),
+})
+
+func noticeAt(address string) CallerWrite {
+	return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
 		made := tour.Issue(t)
-		return CallerSend{Target: "/api/v2/issues/" + made.Key + "/notice-comments", Body: map[string]any{
+		return CallerSend{Target: fmt.Sprintf(address, made.Key), Body: map[string]any{
 			"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(made.Key)},
 		}}
-	},
-})
+	}
+}
 
 var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(CallerRequest) CallerRequest{
 	"POST /api/v2/broadcasts": callerBroadcastPlaced,

@@ -25,6 +25,7 @@ go_library(
         "delegation_policy.go",
         "document_project.go",
         "document_socket.go",
+        "id_prefix.go",
         "invocation_refusals.go",
         "issue_ask_repair.go",
         "list_page.go",
@@ -54,7 +55,10 @@ go_library(
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/usecases",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
@@ -78,6 +82,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/lists",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
         "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
