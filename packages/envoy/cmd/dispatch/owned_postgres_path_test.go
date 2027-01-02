@@ -10,6 +10,9 @@ import (
 
 func ownedPostgresBinary(binaryEnv string) (string, error) {
 	value, root := os.Getenv(binaryEnv), os.Getenv("TEST_SRCDIR")
+	if root == "" && os.Getenv("RUNFILES_DIR") == "" && filepath.IsAbs(value) {
+		return value, nil
+	}
 	if root == "" || !filepath.IsLocal(value) {
 		return "", fmt.Errorf("%s=%q must name the pinned Postgres binary in TEST_SRCDIR, or name it by an absolute path outside Bazel", binaryEnv, value)
 	}
