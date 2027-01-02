@@ -120,8 +120,9 @@ is_cancelled() {
     any(.tasks[]; .cancelled and (.key | IN($keys[])))' >/dev/null
 }
 
-# ran prints the processes of an agent, and its conversation: from its name in the plan, its place in the
-# pod, a file with the agents that run, and one with the work of the issue. The file can have either name.
+# ran prints the processes of an agent, and its conversation: from its name in the plan, its name in the
+# pod, a file with the agents that run, and one with the work of the issue. A pod that was built before the
+# plan gives an agent of the plan the name of a free place.
 ran() {
   jq -nc --arg agent "$1" --arg place "$2" --slurpfile agents "$3" --slurpfile work "$4" '
     [$work[0].attempts[] | select(.definition.agent == $agent) | .launches[] | .session // empty] as $sessions |
@@ -142,8 +143,8 @@ went_on() {
     else empty end'
 }
 
-# may_not_run prints the agents that may not run after the stop: each one, or, where the agent with the given
-# place and name goes on, each other implementer.
+# may_not_run prints the agents that may not run after the stop: each one, or, where the agent in the given
+# place goes on, each other implementer.
 may_not_run() {
   jq -c --arg place "$1" --arg agent "${2:-$1}" '.[] |
     select($place == "" or (.role == "implementer" and (.agent | IN($place, $agent) | not)))'
@@ -830,7 +831,8 @@ else
     started=$(processes)
     if [ -z "$started" ] && [ -n "$case" ]; then
       keep agents now
-      started=$(may_not_run "$stays" turn <"$evidence/agents-now")
+      started=$(may_not_run "$stays" turn <"$evidence/agents-now") ||
+        unknown "nobody can read which agents of $issue run; see $evidence/agents-now"
     fi
     if [ -n "$started" ]; then
       printf '%s\n' "$started" >"$evidence/processes-after"
