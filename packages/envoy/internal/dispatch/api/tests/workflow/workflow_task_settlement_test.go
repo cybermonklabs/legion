@@ -1317,6 +1317,172 @@ func TestACheckerRunsAChangedCheckAgain(t *testing.T) {
 				t.Fatalf("the %s's rerun after a pass of the changed check = %+v, want its pass standing", role, a)
 			}
 		})
+		t.Run(role+"_interrupted", func(t *testing.T) {
+			t.Parallel()
+			checkInterruptedCheckerResults(t, role)
+		})
+	}
+}
+
+func checkInterruptedCheckerResults(t *testing.T, role string) {
+	t.Helper()
+	const head = apitest.TaskWorkflowHead
+	const original = "Exercise the original proof."
+	const revised = "Exercise the revised proof and inspect its receipt."
+	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
+		map[string]any{"id": "verify", "role": role, "attests": []string{"join"}})
+	verification := apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, original) + "\n" +
+		apitest.CheckStatesBlock("unchanged", apitest.CiCheckOrdinary, "Exercise the unchanged check.") + "\n" +
+		apitest.CheckStatesBlock("missing", apitest.CiCheckOrdinary, "Exercise the check left unfinished.")
+	ownerPath := "/api/v1/issues/" + f.Issue.Key
+	document := apitest.UploadDocument(t, f.Handler, ownerPath, "verification.md", verification).Artifact.ID
+	testserver.AwaitSettled(t, f.Database, document)
+	apitest.ApproveVersion(t, f.Handler, document, "alice", 1)
+	apitest.SeedExec(t, f.Database, "credit the verified pull to the issue", `
+		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+		apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+
+	source := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-joiner")
+	submission := report.Submission{Launch: 1, BindingID: f.ConfirmAt(t, source, joiner, head),
+		Facts: report.Facts{Summary: "Joined work", Verdict: "pass", Commit: head}}
+	requestKey := uuid.NewString()
+	submit := func(replay bool) report.Receipt {
+		t.Helper()
+		request := f.ReportRequest(t, source, joiner, submission, requestKey)
+		response := apitest.WantStatus(t, "submit the exact joined report", f.Serve(request), http.StatusOK)
+		if apitest.Replayed(response) != replay {
+			t.Errorf("joined report response replay header = %t, want %t", apitest.Replayed(response), replay)
+		}
+		return apitest.DecodeBody[report.Receipt](t, response)
+	}
+	accepted := submit(false)
+	if accepted.ID == "" || accepted.Status != report.Accepted || accepted.Commit != head {
+		t.Fatalf("joined report = %+v, want an accepted receipt at %s", accepted, head)
+	}
+	attempt := f.Take(t, "verify", f.Team)
+	worker := f.Worker(t, "session-interrupted-"+role)
+	f.ConfirmAt(t, attempt, worker, head)
+	record := func(worker testserver.TourCaller, check string) {
+		t.Helper()
+		body := apitest.ResultBody(check, "pass", head, map[string]any{
+			"actor": map[string]string{"kind": "session", "id": worker.Token}, "ran": true,
+		})
+		apitest.WantStatus(t, "commit "+check+"'s result", f.Call(t, http.MethodPost, "/results", worker, body), http.StatusCreated)
+	}
+	holdRole := func(worker testserver.TourCaller) {
+		t.Helper()
+		apitest.WantStatus(t, "publish the active checker session", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: role, Session: worker.Token}}}), http.StatusOK)
+	}
+	read := func() apitest.IssueResults {
+		t.Helper()
+		reply := apitest.DispatchRequest(t, f.Handler, http.MethodGet, ownerPath+"/results?at="+head, nil, "alice")
+		return apitest.DecodeBody[apitest.IssueResults](t, apitest.WantStatus(t, "read results independently of the write response", reply, http.StatusOK))
+	}
+	holdRole(worker)
+	record(worker, "proof")
+	record(worker, "unchanged")
+	before := read()
+	var firstID, secondID string
+	for _, check := range []string{"proof", "unchanged"} {
+		block := apitest.CheckOf(t, before, check)
+		if len(block.Results) != 1 || block.PassStands.Answer != model.PassStandsYes {
+			t.Fatalf("%s after recording = %+v, want one durable standing result", check, block)
+		}
+		saved := block.Results[0]
+		if saved.ID == "" || saved.CheckVersion != 1 || saved.CommitSHA != head || saved.Session != worker.Token ||
+			saved.Role != role || saved.CarriedFrom != nil || saved.Ran == nil || !*saved.Ran || saved.NegativeControl == "" {
+			t.Fatalf("%s readback = %+v, want the original %s's fresh result at %s under definition version 1", check, role, head)
+		}
+		if check == "proof" {
+			firstID = saved.ID
+		} else {
+			secondID = saved.ID
+		}
+	}
+	third := apitest.CheckOf(t, before, "missing")
+	if len(third.Results) != 0 || third.PassStands.Reason != model.PassStandsReasonNoResult {
+		t.Fatalf("interrupted check = %+v, want no durable result or standing pass", third)
+	}
+	apitest.WantStatus(t, "approve a new definition of only proof after the checker is interrupted",
+		apitest.UploadVerification(t, f.Handler, f.Issue.Key, strings.Replace(verification, original, revised, 1)), http.StatusCreated)
+	testserver.AwaitSettled(t, f.Database, document)
+	apitest.ApproveVersion(t, f.Handler, document, "alice", 2)
+	path := "/runs/" + attempt + "/launches/"
+	apitest.WantStatus(t, "retire the interrupted launch without a checker report",
+		f.Call(t, http.MethodDelete, path+"1?cancel=true", f.Daemon, nil), http.StatusOK)
+	if replay := submit(true); replay.ID != accepted.ID || replay.Status != report.Accepted || replay.Commit != head {
+		t.Fatalf("exact replay returned %+v, want the original joined receipt %s at %s", replay, accepted.ID, head)
+	}
+
+	requirePending := func(stage, check string, results apitest.IssueResults) {
+		t.Helper()
+		block := apitest.CheckOf(t, results, check)
+		if block.PassStands.Answer != model.PassStandsNo || block.PassStands.Reason != model.PassStandsReasonNoResult {
+			t.Errorf("%s: %s = %+v, want it to await a result under its current definition", stage, check, block.PassStands)
+		}
+	}
+	requireUnchanged := func(stage string, results apitest.IssueResults) {
+		t.Helper()
+		block := apitest.CheckOf(t, results, "unchanged")
+		if len(block.Results) != 1 || block.Results[0].ID != secondID || block.Results[0].CheckVersion != 1 ||
+			block.PassStands.Answer != model.PassStandsYes || !slices.Equal(block.PassStands.Results, []string{secondID}) {
+			t.Errorf("%s: unchanged check = %+v, want the single original result %s to keep standing", stage, block, secondID)
+		}
+	}
+	after := read()
+	requirePending("after exact replay", "proof", after)
+	requirePending("after exact replay", "missing", after)
+	requireUnchanged("after exact replay", after)
+	if old := apitest.ResultRead(t, after, "proof", firstID); old.CheckVersion != 1 || old.CommitSHA != head {
+		t.Errorf("the old proof result was rewritten during replay: %+v", old)
+	}
+
+	replacement := f.Worker(t, "session-resumed-"+role)
+	binding := uuid.NewString()
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the replacement launch of the same assignment",
+		f.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, f.Daemon, report.Binding{
+			TeamRun: f.Team, Session: replacement.Token, AgentKey: replacement.Token, BindingID: binding,
+			ReadinessRevision: f.LaunchRevision(t, attempt), Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: head,
+		}), http.StatusOK))
+	if placement := confirmation.Placement; placement == nil || placement.Revision != head ||
+		placement.Repository != apitest.SettlementRepo || placement.PullRequest != apitest.SettlementPull {
+		t.Fatalf("replacement launch placement = %+v, want the same joined pull at %s", placement, head)
+	}
+	holdRole(replacement)
+	record(replacement, "proof")
+	requirePending("after replacing the proof result", "missing", read())
+	record(replacement, "missing")
+	settleRounds(t, f.Settler, f.Issue.Key)
+	final := read()
+	requireUnchanged("after recording the remaining results", final)
+	for _, check := range []struct {
+		id              string
+		version, stored int
+	}{{"proof", 2, 2}, {"missing", 1, 1}} {
+		block := apitest.CheckOf(t, final, check.id)
+		if len(block.Results) != check.stored || block.PassStands.Answer != model.PassStandsYes || len(block.PassStands.Results) != 1 {
+			t.Fatalf("replacement did not leave one standing result of %s with %d durable results: %+v", check.id, check.stored, block)
+		}
+		result := apitest.ResultRead(t, final, check.id, block.PassStands.Results[0])
+		if result.ID == firstID || result.CheckVersion != check.version || result.CommitSHA != head || result.Session != replacement.Token ||
+			result.Role != role || result.CarriedFrom != nil || result.Ran == nil || !*result.Ran || result.NegativeControl == "" {
+			t.Errorf("replacement result of %s = %+v, want a fresh pass by %s at %s under definition version %d", check.id, result, replacement.Token, head, check.version)
+		}
+	}
+	facts := report.Facts{Summary: "Recorded the revised and missing checks", Verdict: "pass", Commit: head, Body: "{}"}
+	finished := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the replacement launch after the outstanding results pass",
+		f.Serve(f.ReportRequest(t, attempt, replacement, report.Submission{Launch: 2, BindingID: binding, Facts: facts}, uuid.NewString())), http.StatusOK))
+	workflow := f.Workflow(t)
+	resumed := apitest.TaskAttemptIn(t, workflow, attempt)
+	if joined := apitest.TaskAttemptIn(t, workflow, source); joined.Report == nil || joined.Report.ID != accepted.ID || !joined.PassStands {
+		t.Errorf("the accepted joined report changed across exact replay and checker replacement: %+v", joined)
+	}
+	if len(workflow.Attempts) != 2 || !resumed.Current || !resumed.PassStands || resumed.Report == nil || resumed.Report.ID != finished.ID ||
+		resumed.Report.Session != replacement.Token || resumed.Report.Launch != 2 || len(resumed.Launches) != 2 ||
+		!resumed.Launches[0].Retired || apitest.TaskSlotIn(t, workflow, "verify").Ready {
+		t.Errorf("the replacement did not settle exactly one checker assignment: %+v", resumed)
 	}
 }
 

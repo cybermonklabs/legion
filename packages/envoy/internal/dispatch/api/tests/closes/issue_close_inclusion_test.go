@@ -317,6 +317,54 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 }
 
+func TestAVerifiedCloseRequiresBothFinalPullHeadManualPassAndProtectedDelivery(t *testing.T) {
+	t.Parallel()
+	const check = "c-final-head"
+	verification := apitest.CheckStatesBlock(check, `when="before_merge" surface="cli" run="scripts/check-owner-review" `+
+		apitest.CiCheckOrdinary, "The owner review is present at the pull request head.")
+	record := func(t *testing.T, rig *inclusionCloseRig, commit string) {
+		t.Helper()
+		apitest.WantStatus(t, "record the tester's manual pass at "+commit,
+			testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody(check, "pass", commit, nil)),
+			http.StatusCreated)
+	}
+	t.Run("squash_only", func(t *testing.T) {
+		t.Parallel()
+		rig := newInclusionCloseRig(t)
+		attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+		rig.ApproveVerification(t, verification)
+		record(t, rig, apitest.MergeCommit)
+
+		testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseCheckPending, check)
+		rig.requireDelivered(t, attempt, true)
+		if got := rig.Events(t, "issue.closed"); got != 0 {
+			t.Fatalf("a manual pass only at the protected squash emitted %d issue.closed events", got)
+		}
+
+		record(t, rig, apitest.NearHeadCommit)
+		testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+		rig.requireDelivered(t, attempt, true)
+	})
+	t.Run("final_head_pass_with_delivery_unproved", func(t *testing.T) {
+		t.Parallel()
+		rig := newInclusionCloseRig(t)
+		rig.answer.Store("")
+		attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+		rig.ApproveVerification(t, verification)
+		record(t, rig, apitest.NearHeadCommit)
+
+		testserver.WantCloseRefused(t, rig.requestClose(t), apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+		rig.requireDelivered(t, attempt, false)
+		if got := rig.Events(t, "issue.closed"); got != 0 {
+			t.Fatalf("a final-head manual pass with unproved delivery emitted %d issue.closed events", got)
+		}
+
+		rig.answer.Store("behind")
+		testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+		rig.requireDelivered(t, attempt, true)
+	})
+}
+
 // TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns closes in one request: that request itself learns that the
 // merge includes the reported commit. The only pass is of a build after that merge, and after a newer merge of no task.
 func TestAVerifiedCloseJudgesALaterBuildAtTheMergeItLearns(t *testing.T) {

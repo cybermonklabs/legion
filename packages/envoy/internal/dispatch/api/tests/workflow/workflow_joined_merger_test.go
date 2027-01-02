@@ -536,7 +536,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					t.Fatalf("before final review and owner acceptance: %+v, err=%v", before, err)
 				}
 			}
-			finalReview := run("final-review", f.Worker(t, "session-joined-final-review"), joinHead, joinPull, "{}")
+			finalReviewer := f.Worker(t, "session-joined-final-review")
+			finalReview := run("final-review", finalReviewer, joinHead, joinPull, "{}")
 			owner := f.Worker(t, "session-joined-architect")
 			apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
@@ -1702,10 +1703,98 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						return
 					}
 					if tc.land == "after switch on" {
+						resultRows := func(head string) int64 {
+							t.Helper()
+							return apitest.CountRows(t, f.Database, `select count(*) from check_results
+								where issue_key = $1 and check_artifact_id = $2 and check_block_id = $3 and commit_sha = $4`,
+								f.Issue.Key, verificationArtifact, forwardManual, head)
+						}
+						requireCheckState := func(stage, wantState, wantReason string) {
+							t.Helper()
+							var state, reason string
+							err := pool.QueryRow(ctx, `select state, reason from check_states where issue_key = $1
+								and repo = $2 and head_sha = $3 and check_block_id = $4 and event_seq > 0`,
+								f.Issue.Key, repo, next, forwardManual).Scan(&state, &reason)
+							if err != nil || state != wantState || reason != wantReason {
+								t.Fatalf("%s: settled check %s at %s is %q (%q), err=%v, want %q (%q)",
+									stage, forwardManual, next, state, reason, err, wantState, wantReason)
+							}
+						}
+						requireApproval := func(stage string, wantLive, wantKept, wantEnded bool, wantResults ...string) {
+							t.Helper()
+							var live, kept, ended, confirmed bool
+							var results []string
+							err := pool.QueryRow(ctx, `select joined_scopes is not null and not joined_withdrawn,
+								carry_kept, joined_approvals -> 0 ->> 'ended_at' is not null,
+								joined_approvals -> -1 ->> 'confirmed_at' is not null and joined_approvals -> -1 ->> 'ended_at' is null,
+								array(select jsonb_array_elements_text(joined_approvals -> -1 -> 'verification'))
+								from workflow_task_carried_heads where issue_key = $1 and receipt_id = $2::uuid and repository = $3
+								  and pull_request = $4 and base_ref = 'main' and base_sha = $5 and head_sha = $6 and landed_sha is null`,
+								f.Issue.Key, join.ID, repo, joinPull, currentBase, next).Scan(&live, &kept, &ended, &confirmed, &results)
+							if err != nil || live != wantLive || kept != wantKept || ended != wantEnded || confirmed != wantLive ||
+								!slices.Equal(results, wantResults) {
+								t.Fatalf("%s: approval for receipt %s at %s: live=%t kept=%t first ended=%t confirmed=%t results=%v err=%v; want live=%t kept=%t first ended=%t results=%v",
+									stage, join.ID, next, live, kept, ended, confirmed, results, err, wantLive, wantKept, wantEnded, wantResults)
+							}
+						}
+						if n := resultRows(next); n != 0 {
+							t.Fatalf("the reader with the manual-results setting off stored %d results at %s, want zero", n, next)
+						}
+						requireCheckState("manual-results setting off", "no", "no_result")
+						requireApproval("manual-results setting off", true, false, false, originalManual)
+
 						on := deps
 						on.ForwardMergeManualResults = true
 						api.ServerDepsForTest(f.Served).ForwardMergeManualResults = true
-						land(apidelivery.NewGateReader(on, on.ConflictWorker))
+						strict := apidelivery.NewGateReader(on, on.ConflictWorker)
+						strictSettler := apidelivery.NewCheckStatesSettlerForTest(on, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+						requireStrictRead := func(stage string, ready bool, failing ...string) {
+							t.Helper()
+							got, err := strict.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull)
+							if err != nil || !got.Read || !got.AcceptanceRequired || !got.AcceptancePassed ||
+								len(got.NoBranchNoResult) != 0 || !slices.Equal(got.Failing, failing) {
+								t.Fatalf("%s: strict read at %s = %+v, err=%v, want standing acceptance and failing=%v", stage, next, got, err, failing)
+							}
+							if readiness := checkReadiness(got); readiness.Ready != ready ||
+								!ready && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+								t.Fatalf("%s: strict readiness at %s = %+v, want ready=%t", stage, next, readiness, ready)
+							}
+						}
+						requireStrictRead("first strict read of the same database", false, forwardManual)
+						requireApproval("strict reader withdrew the approval", false, true, true, originalManual)
+						requireStrictRead("repeat strict read before a result or merge", false, forwardManual)
+						requireApproval("repeat strict read", false, true, true, originalManual)
+						assertCarries("strict reader kept the original receipts", next, wantTotal, forwardedReceipts)
+						assertStanding("strict reader kept the original join and attestations", next, currentWorkflow())
+						assertMergers("the merger can resume while Verification is missing", 1)
+						requireCheckState("after both strict reads", "no", "no_result")
+						if n := resultRows(next); n != 0 {
+							t.Fatalf("the strict reads stored %d results at %s before the reviewer recorded one, want zero", n, next)
+						}
+
+						const control = "Removed the runner component from the joined tree and Verification failed."
+						response := f.Call(t, http.MethodPost, "/results", finalReviewer, apitest.ResultBody(forwardManual, "pass", next,
+							map[string]any{"observed": "Both joined components passed at " + next, "negative_control": control}))
+						pass := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the reviewer records a new pass",
+							response, http.StatusCreated)).Result
+						if pass.ID == "" || pass.ID == originalManual || pass.CommitSHA != next || pass.Verdict != "pass" ||
+							pass.CarriedFrom != nil || pass.NegativeControl != control || pass.Session != finalReviewer.Token {
+							t.Fatalf("the reviewer's fresh pass at %s has the wrong evidence: %+v", next, pass)
+						}
+						settleRounds(t, strictSettler, f.Issue.Key)
+						requireStrictRead("after the reviewer's new pass", true)
+						requireApproval("approval of the same receipt after the new pass", true, false, true, pass.ID)
+						requireCheckState("after the new pass settled", "yes", "")
+						if old, current := resultRows(joinHead), resultRows(next); old != 1 || current != 1 || reports() != originalReports {
+							t.Fatalf("after the new pass: results at original/current head = %d/%d, task reports = %d; want 1/1 results and the original %d reports",
+								old, current, reports(), originalReports)
+						}
+						if n := apitest.CountRows(t, f.Database, `select count(*) from check_results r
+							where r.id = $1::uuid and r.commit_sha = $2 and r.verdict = 'pass'
+							  and not exists (select from check_result_retractions x where x.result_id = r.id)`, originalManual, joinHead); n != 1 {
+							t.Fatalf("the original pass %s at %s no longer stands after the switch", originalManual, joinHead)
+						}
+						land(strict)
 						return
 					}
 					if tc.land == "after switch off" {

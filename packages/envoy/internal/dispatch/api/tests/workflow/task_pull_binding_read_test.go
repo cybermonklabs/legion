@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1184,6 +1186,246 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 				launch.Placement.Repository != repo || launch.Placement.PullRequest != 73 || launch.Placement.Revision != apitest.TaskWorkflowHead {
 				t.Fatalf("the acceptance %s was bound to %+v, want P at its head %s", acceptance, launch, apitest.TaskWorkflowHead)
 			}
+		})
+	}
+}
+
+func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/widgets", 73
+	const first, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
+	for _, origin := range []string{"opening", "imported", "link_only"} {
+		t.Run(origin, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			project := core.LegionProjectOfForTest(rig.Issue.Key)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			repositoryID, pullID := apitest.TestPullIDs(repo, number)
+			observe := func(head string, issue *string) {
+				t.Helper()
+				at := time.Now()
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, api.ServerDepsForTest(rig.Served).Events, apitest.WithTestPullIDs(delivery.PullRequestHead{
+					Repo: repo, Number: number, HeadSHA: head, HeadRef: "deps/x", BaseRef: "main", IssueKey: issue,
+					AttributionSource: "branch", AttributionComplete: true, State: "open", EventAt: &at, CheckedAt: &at,
+					PullRequestAuthor: "renovate[bot]", VerifiedHeadRepository: repo, BaseSHA: apitest.OriginalPullBaseCommit,
+				})); err != nil {
+					t.Fatalf("record the ordinary pull observation: %v", err)
+				}
+			}
+			if origin == "opening" {
+				rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
+				})
+				created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
+				rig.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "open a Dispatch issue for the bot's pull", created, http.StatusCreated))
+			} else {
+				apitest.WantStatus(t, "link the pre-existing GitHub pull", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/73", "kind": "github_pr"}},
+				}), http.StatusOK)
+			}
+
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			bindingOfPull := func() (string, string, error) {
+				t.Helper()
+				return workflowstore.TaskPullBinding(t.Context(), rig.Database.Pool, repo, number)
+			}
+			if origin == "link_only" {
+				rig.SetPlan(t, map[string]any{"id": "unrelated-review", "role": "reviewer", "merges": false})
+				observe(next, nil)
+				if seen, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, repo, number); err != nil || seen.Head != next {
+					t.Fatalf("linked pull was not observed at %s: %+v (%v)", next, seen, err)
+				}
+				got := f.Workflow(t)
+				plan := testserver.ReadOriginalPullWorkflow(t, rig)
+				if issue, task, err := bindingOfPull(); err != pgx.ErrNoRows || plan.OpeningPullRequest != nil ||
+					plan.Plan == nil || len(got.Tasks) != 1 || len(got.Attempts) != 0 {
+					t.Fatalf("an observed linked pull selected work in an unrelated plan: binding=%s/%s (%v), plan=%+v, workflow=%+v", issue, task, err, plan.Plan, got)
+				}
+				attempt := rig.Take(t, "unrelated-review", f.Team)
+				worker := rig.Worker(t, "session-unrelated-review")
+				launch := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the unrelated review without the linked pull",
+					rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, report.Binding{
+						TeamRun: f.Team, Session: worker.Token, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
+					}), http.StatusOK))
+				if launch.Placement == nil || launch.Placement.PullRequest != 0 || launch.Placement.Revision == next {
+					t.Fatalf("the unrelated review inherited the linked pull's subject: %+v", launch.Placement)
+				}
+				return
+			}
+
+			task := map[string]any{"id": "check", "role": "reviewer", "agent": "checker", "repository": repo, "pull_request": number, "merges": true}
+			generation := 1
+			if origin == "imported" {
+				importID, planID := uuid.NewString(), uuid.NewString()
+				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+					"import_id": importID,
+					"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+						"tasks": []map[string]any{task}},
+					"attempts": []any{},
+				}), importID, planID, 1)
+				generation = 2
+			}
+			apitest.WantStatus(t, "authorize the assigned checker on the existing pull", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+				"source": "default", "generation": generation, "tasks": []map[string]any{task},
+			}), http.StatusOK)
+			selected, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+			if err != nil || selected == nil || selected.Plan == nil {
+				t.Fatalf("read the authorized plan: %+v (%v)", selected, err)
+			}
+			slot := apitest.TaskSlotIn(t, *selected, "check")
+			if definition := selected.Plan.TaskByKey(slot.Key); definition == nil || definition.ProducesWork() ||
+				definition.Role != "reviewer" || definition.Agent != "checker" || definition.PullRequest != number ||
+				len(selected.Plan.Tasks) != 1 || len(selected.Attempts) != 0 {
+				t.Fatalf("selected plan = %+v, want a checker assigned without a producer, joiner or prior attempt", selected.Plan)
+			}
+			opening := selected.OpeningGitHubReference.PullRequest()
+			if origin == "opening" && (opening == nil || opening.RepositoryID != repositoryID || opening.PullID != pullID) ||
+				origin == "imported" && opening != nil {
+				t.Fatalf("%s plan has opening pull %+v, want only the bot's opening case to name the pull as its creation subject", origin, opening)
+			}
+			if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != slot.Key {
+				t.Fatalf("pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, slot.Key)
+			}
+
+			const proof = "manual-proof"
+			verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md",
+				apitest.CheckStatesBlock(proof, apitest.CiCheckOrdinary, "Run the dependency check and its negative control.")).Artifact.ID
+			testserver.AwaitSettled(t, rig.Database, verification)
+			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 1)
+			deps := *api.ServerDepsForTest(rig.Served)
+			deps.ForwardMergeManualResults = true
+			f.Settler = apidelivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			ordinary := conflicts.ForwardMergePair{From: first, To: next}
+			conflictWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var input conflicts.ForwardMergeRequest
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/forward-merges" || json.NewDecoder(r.Body).Decode(&input) != nil ||
+					input.Repo != repo || input.Base != apitest.OriginalPullBaseCommit || !slices.Equal(input.Pairs, []conflicts.ForwardMergePair{ordinary}) {
+					t.Error("the gate asked for a different forward-merge range")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				core.WriteJSON(w, http.StatusOK, conflicts.ForwardMergeResponse{
+					Answers: []conflicts.ForwardMergeAnswer{{Pair: ordinary, ConflictMerges: []string{}}},
+				})
+			}))
+			t.Cleanup(conflictWorker.Close)
+			gate := apidelivery.NewGateReader(deps, conflicts.NewClient(conflictWorker.URL, conflictWorker.Client()))
+			record := func(worker testserver.TourCaller, head string) string {
+				t.Helper()
+				apitest.WantStatus(t, "publish the assigned reviewer", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+					map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "reviewer", Session: worker.Token}}}), http.StatusOK)
+				body := apitest.ResultBody(proof, "pass", head, map[string]any{
+					"actor": map[string]string{"kind": "session", "id": worker.Token}, "ran": true,
+				})
+				result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "write the assigned reviewer's fresh exact-head result",
+					rig.Call(t, http.MethodPost, "/results", worker, body), http.StatusCreated)).Result
+				if result.ID == "" || result.Session != worker.Token || result.Role != "reviewer" || result.CommitSHA != head ||
+					result.CarriedFrom != nil || result.Ran == nil || !*result.Ran || result.NegativeControl == "" {
+					t.Fatalf("manual result = %+v, want the assigned reviewer's fresh result at %s", result, head)
+				}
+				settleRounds(t, f.Settler, rig.Issue.Key)
+				return result.ID
+			}
+			confirm := func(attempt string, input report.Binding) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, input)
+			}
+			launch := func(attempt string, worker testserver.TourCaller, head string, refuseOld bool) string {
+				t.Helper()
+				input := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), Session: worker.Token, AgentKey: worker.Token,
+					ReadinessRevision: rig.LaunchRevision(t, attempt), Repository: repo, PullRequest: number, Revision: head}
+				if refuseOld {
+					stale := input
+					stale.Revision = first
+					apitest.RequireRefused(t, confirm(attempt, stale), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				}
+				launched := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the authorized check at the bound revision",
+					confirm(attempt, input), http.StatusOK))
+				if p := launched.Placement; p == nil || p.Repository != repo || p.PullRequest != number || p.Revision != head ||
+					p.RepositoryID != repositoryID || p.PullID != pullID {
+					t.Fatalf("check placement = %+v, want the binding to %s#%d at %s", p, repo, number, head)
+				}
+				return input.BindingID
+			}
+			reportCheck := func(attempt, binding string, worker testserver.TourCaller, head string) report.Receipt {
+				t.Helper()
+				return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Reviewed the dependencies",
+					Verdict: "pass", Commit: head, Body: "{}"})
+			}
+			checker := rig.Worker(t, "session-checker-first")
+			attempt := rig.Take(t, "check", f.Team)
+			binding := launch(attempt, checker, first, false)
+			firstResult := record(checker, first)
+			receipt := reportCheck(attempt, binding, checker, first)
+			assertGate := func(stage, head string, allowed bool) {
+				t.Helper()
+				state, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, apitest.OriginalPullBaseCommit, number)
+				stale := !allowed && head == first
+				if err != nil || !state.Read || (state.AcceptancePassed && len(state.Failing) == 0) != allowed ||
+					!allowed && !slices.Contains(state.Failing, proof) ||
+					stale && (state.StaleHead == nil || state.StaleHead.Stored != next || state.StaleHead.Asked != first) ||
+					!stale && state.StaleHead != nil {
+					t.Errorf("%s: merge evidence for %s = %+v (%v), want readiness %t and stale head %t", stage, head, state, err, allowed, stale)
+				}
+			}
+			assertGate("before the push", first, true)
+
+			observe(next, &rig.Issue.Key)
+			rig.Github.Answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusCreated, map[string]any{
+					"token": "fixture-contents", "expires_at": time.Now().Add(time.Hour), "permissions": map[string]string{"contents": "read"},
+					"repository_selection": "selected", "repositories": []map[string]any{{"id": repositoryID, "full_name": repo}},
+				})
+			})
+			rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"id":%d,"number":73,"state":"open","user":{"login":"renovate[bot]"},"head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q,"id":%d}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q,"id":%d}}}`,
+					pullID, next, repo, repositoryID, apitest.OriginalPullBaseCommit, repo, repositoryID)
+			})
+			settleRounds(t, f.Settler, rig.Issue.Key)
+			pushed := f.Workflow(t)
+			old := apitest.TaskAttemptIn(t, pushed, attempt)
+			if len(pushed.Attempts) != 1 || len(old.Launches) != 1 || old.Report == nil ||
+				old.Report.ID != receipt.ID || old.Report.Commit != first {
+				t.Errorf("push alone selected a check or rewrote its old receipt: %+v", pushed.Attempts)
+			}
+			if got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), proof); got.PassStands.Answer != model.PassStandsNo ||
+				len(got.Results) != 1 || got.Results[0].ID != firstResult {
+				t.Errorf("after the push the new head has an unassigned result or the old pass stands: %+v", got)
+			}
+			assertGate("after the ordinary push", first, false)
+			assertGate("at the current head before renewing the assignment", next, false)
+
+			release := testserver.CloseReportedTask(t, f, "check", attempt)
+			ended := slices.Clone(release.Launches)
+			if len(ended) != 1 {
+				t.Fatalf("release of the original checker named %d launches, want one", len(ended))
+			}
+			ended[0].BindingID = binding
+			apitest.WantStatus(t, "release the original checking assignment", rig.Call(t, http.MethodPost, "/tasks/check/release/open", rig.Daemon,
+				report.TaskOpenInput{TeamRun: f.Team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
+			slot = apitest.TaskSlotIn(t, f.Workflow(t), "check")
+			taken := apitest.WantStatus(t, "renew the bound checking assignment after the ordinary push", rig.Call(t,
+				http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", rig.Daemon,
+				apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), http.StatusOK)
+			renewed := apitest.DecodeBody[apitest.TaskTakeResult](t, taken).Attempt
+			if renewed == "" || renewed == attempt {
+				t.Fatalf("renewing the authorized checker returned %q, want a new attempt", renewed)
+			}
+			replacement := rig.Worker(t, "session-checker-renewed")
+			newBinding := launch(renewed, replacement, next, true)
+			if result := record(replacement, next); result == firstResult {
+				t.Fatalf("the renewed checking assignment reused old result %s", result)
+			}
+			final := reportCheck(renewed, newBinding, replacement, next)
+			after := f.Workflow(t)
+			if current := apitest.TaskAttemptIn(t, after, renewed); current.Report == nil || current.Report.ID != final.ID ||
+				current.Report.Commit != next || !current.PassStands || len(after.Attempts) != 2 {
+				t.Errorf("renewed assignment did not settle one checker at the authorized head: %+v", after.Attempts)
+			}
+			assertGate("after the renewed decision", next, true)
 		})
 	}
 }

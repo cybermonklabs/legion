@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -32,6 +33,10 @@ const (
 	postRuleTestCase   = "fixture.WorkerTest.TestReportCase"
 	postRuleGroupCheck = `:::check{#c-exact when="before_merge" ci_check="bazel://pkg:x_test#fixture.WorkerTest.TestReportCase" ci_repo="acme/widgets" branches="branch-2" negative_control="Break TestReportCase."}
 The staging test passes.
+:::
+`
+	postRuleManualCheck = `:::check{#c-agent when="before_merge" surface="cli" run="scripts/check-owner-review" branches="branch-2" negative_control="Remove the approval and observe a refusal."}
+The owner review is present.
 :::
 `
 )
@@ -175,36 +180,54 @@ where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='check_no
 	}
 
 	t.Run("agent_recorded_not_group", func(t *testing.T) {
-		r, g, records, finish := testerBuildStaging(t)
-		const directCheck = `
-:::check{#c-agent when="before_merge" surface="cli" run="scripts/check-owner-review" branches="branch-2" negative_control="Remove the approval and observe a refusal."}
-The owner review is present.
-:::
-`
-		head, artifact := wirePostRuleGate(t, r, g, postRuleGroupCheck+directCheck)
-		if results, err := r.b.Results(t.Context(), "TEST-2", head, stagingRepo, "base", 2); err != nil ||
-			!slices.Contains(results.Failing, "c-agent") {
-			t.Fatalf("without an agent result, results = %+v, %v; want c-agent failing", results, err)
-		}
-		tag, err := r.p.Exec(t.Context(), `insert into check_results
-			(issue_key,check_issue_key,check_artifact_id,check_block_id,check_version,check_sha256,role,commit_sha,verdict,actor,session,negative_control)
-			select 'TEST-2','TEST-2',artifact_id,block_id,changed_version,text_sha256,'tester',$2,'pass',
-			       '{"kind":"session","id":"agent-tester"}','agent-tester','The command refused missing approval.'
-			from document_blocks where artifact_id=$1 and block_id='c-agent' and type='check'`, artifact, head)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("recording agent result for c-agent = %v, %v", tag, err)
-		}
-		results, err := r.b.Results(t.Context(), "TEST-2", head, stagingRepo, "base", 2)
-		if err != nil || !results.Read || !slices.Equal(results.Failing, []string{"c-exact"}) ||
-			!slices.Equal(results.GroupTargets, []mergebot.GroupTargetCheck{{ID: "c-exact", Target: "//pkg:x_test", Test: "fixture.WorkerTest.TestReportCase"}}) {
-			t.Fatalf("with the agent pass and no staging proof yet, results = %+v, %v; want only c-exact due from the group", results, err)
-		}
-		staging := finishPostRuleBuild(t, r, finish, nil)
-		result, _ := testerBuildResult(t, r, records, staging, "passed", "")
-		deliverPostRuleReports(t, r, staging, result, records)
-		r.landSteps(t, g, 4)
-		if got := g.check(head); got != "success" || !g.pulls[2].merged || !landed(t, r) {
-			t.Fatalf("agent pass held #2 after the group proved c-exact: check=%q calls=%v; logs=%s", got, g.calls, r.logs.String())
+		for _, row := range []struct {
+			name       string
+			memberPass bool
+		}{
+			{name: "group_commit_only"},
+			{name: "exact_member_head", memberPass: true},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				r, g, records, finish := testerBuildStaging(t)
+				r.b.Builder = postRuleStagingBuilder{StagingBuilder: r.builder, sha: strings.Repeat("a", 40)}
+				head, artifact := wirePostRuleGate(t, r, g, postRuleGroupCheck+"\n"+postRuleManualCheck)
+				staging := finishPostRuleBuild(t, r, finish, nil)
+				result, _ := testerBuildResult(t, r, records, staging, "passed", "")
+				deliverPostRuleReports(t, r, staging, result, records)
+				if staging.SHA == head {
+					t.Fatalf("the group and #2 share commit %s", head)
+				}
+				recordPostRuleManual(t, r, artifact, staging.SHA)
+				wantFailing := []string{"c-agent", postRuleCheckID}
+				if row.memberPass {
+					recordPostRuleManual(t, r, artifact, head)
+					wantFailing = []string{postRuleCheckID}
+				}
+				results, err := r.b.Results(t.Context(), "TEST-2", head, stagingRepo, "base", 2)
+				slices.Sort(results.Failing)
+				if err != nil || !results.Read || !results.AcceptancePassed ||
+					!slices.Equal(results.Failing, wantFailing) ||
+					!slices.Equal(results.GroupTargets, []mergebot.GroupTargetCheck{{ID: postRuleCheckID, Target: "//pkg:x_test", Test: postRuleTestCase}}) {
+					t.Errorf("manual pass at group %s, member head %s, member pass %t: results = %+v, %v; want failures %v",
+						staging.SHA, head, row.memberPass, results, err, wantFailing)
+				}
+				if !row.memberPass {
+					r.step(t)
+					if len(g.merges()) != 0 || hasPostRuleSuccess(g) || g.main != "base" ||
+						len(githubMergeRows(t, r, staging)) != 0 ||
+						!strings.Contains(landingFailure(t, r), string(mergebot.LeftOutIssueResultsNotPassed)) {
+						t.Fatalf("a manual pass at group %s released #2 at %s or blocked for the wrong reason: calls=%v failure=%q",
+							staging.SHA, head, g.calls, landingFailure(t, r))
+					}
+					return
+				}
+				r.landSteps(t, g, 4)
+				want := []string{"merge #1 head-1", "merge #2 " + head, "merge #3 head-3", "merge #4 head-4"}
+				if got := g.merges(); !slices.Equal(got, want) || g.check(head) != "success" || !landed(t, r) {
+					t.Fatalf("group proof with a manual pass at #2's head %s: merges=%v, want %v; calls=%v; logs=%s",
+						head, got, want, g.calls, r.logs.String())
+				}
+			})
 		}
 	})
 
@@ -351,6 +374,66 @@ The owner review is present.
 		}
 	})
 
+	t.Run("replaced_member_requires_replacement_group_proof", func(t *testing.T) {
+		const oldHead, newHead = "head-2", "next-head-2"
+		r, g, records, finish := testerBuildStaging(t)
+		r.b.Builder = postRuleStagingBuilder{StagingBuilder: r.builder, sha: strings.Repeat("a", 40)}
+		postRuleTarget(t, r, 2)
+		first := finishPostRuleBuild(t, r, finish, nil)
+		firstResult, _ := testerBuildResult(t, r, records, first, "passed", "")
+		deliverPostRuleReports(t, r, first, firstResult, records)
+		movePullRequestHead(r, 2, newHead)
+		g.pulls[2].head = newHead
+		r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
+		replacement := recordBotGroup(t, r, mergebot.ModeLand)
+		r.step(t)
+		if got := g.merges(); len(got) != 0 || hasPostRuleSuccess(g) || g.main != "base" ||
+			len(githubMergeRows(t, r, first)) != 0 || !strings.Contains(landingFailure(t, r), "member #2 head changed") {
+			t.Fatalf("group %s at %s with #2 at %s after the move to %s: merges=%v posts=%v failure=%q",
+				first.Group, first.SHA, oldHead, newHead, got, g.posts(), landingFailure(t, r))
+		}
+
+		r.b.Builder = postRuleStagingBuilder{StagingBuilder: r.builder, sha: strings.Repeat("b", 40)}
+		r.step(t)
+		stagings := r.all(t)
+		if len(stagings) != 2 {
+			t.Fatalf("after #2 moved: stagings=%+v, want a second staging; logs=%s", stagings, r.logs.String())
+		}
+		second := stagings[1]
+		if second.Group != replacement.ID || second.Group == first.Group || second.SHA == first.SHA ||
+			!slices.ContainsFunc(second.Members, func(m mergebot.Member) bool { return m.Number == 2 && m.Head == newHead }) {
+			t.Fatalf("replacement staging = %+v; want a different group and commit from %s at %s, with #2 at %s",
+				second, first.Group, first.SHA, newHead)
+		}
+		finish(second, nil)
+		r.step(t)
+		secondResult, _ := testerBuildResult(t, r, records, second, "passed", "")
+		proof, err := r.s.GroupTargetReports(t.Context(), first, firstResult.Push)
+		if err != nil || proof == nil {
+			t.Fatalf("read the first group's proof for %s at %s: %v, %v", first.Group, first.SHA, proof, err)
+		}
+		check := mergebot.GroupTargetCheck{ID: postRuleCheckID, Target: "//pkg:x_test", Test: postRuleTestCase}
+		if selected, passed := proof.Proves(2, oldHead, check); !selected || !passed {
+			t.Fatalf("group %s at %s did not pass with #2 at %s", first.Group, first.SHA, oldHead)
+		}
+
+		r.step(t)
+		if got := g.merges(); len(got) != 0 || hasPostRuleSuccess(g) || g.main != "base" || len(githubMergeRows(t, r, second)) != 0 {
+			t.Fatalf("group %s at %s with #2 at %s authorized the replacement group %s at %s with #2 at %s: merges=%v posts=%v",
+				first.Group, first.SHA, oldHead, second.Group, second.SHA, newHead, got, g.posts())
+		}
+
+		deliverPostRuleReports(t, r, second, secondResult, records)
+		r.landSteps(t, g, 4)
+		want := []string{"merge #1 head-1", "merge #2 " + newHead, "merge #3 head-3", "merge #4 head-4"}
+		got := g.merges()
+		slices.Sort(got)
+		if !slices.Equal(got, want) || !g.pulls[2].merged || g.check(newHead) != "success" {
+			t.Fatalf("group %s at %s with #2 at %s: merges=%v, want %v; calls=%v; logs=%s",
+				second.Group, second.SHA, newHead, got, want, g.calls, r.logs.String())
+		}
+	})
+
 	t.Run("wrong_staging_commit", func(t *testing.T) {
 		t.Run("another_commit", func(t *testing.T) {
 			r, g, _, finish := testerBuildStaging(t)
@@ -477,6 +560,38 @@ The owner review is present.
 	})
 }
 
+type postRuleStagingBuilder struct {
+	mergebot.StagingBuilder
+	sha string
+}
+
+func (b postRuleStagingBuilder) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	if req.Push {
+		if req.ExpectSHA != b.sha {
+			return conflicts.StageAnswer{}, fmt.Errorf("pushing %s, want %s", req.ExpectSHA, b.sha)
+		}
+		req.ExpectSHA = "sha"
+	}
+	answer, err := b.StagingBuilder.Stage(ctx, req)
+	answer.SHA = b.sha
+	for i := range answer.Commits {
+		answer.Commits[i] = b.sha
+	}
+	return answer, err
+}
+
+func recordPostRuleManual(t *testing.T, r *stagingRig, artifact, commit string) {
+	t.Helper()
+	tag, err := r.p.Exec(t.Context(), `insert into check_results
+		(issue_key,check_issue_key,check_artifact_id,check_block_id,check_version,check_sha256,role,commit_sha,verdict,actor,session,negative_control)
+		select 'TEST-2','TEST-2',artifact_id,block_id,changed_version,text_sha256,'tester',$2,'pass',
+		       '{"kind":"session","id":"agent-tester"}','agent-tester','The command refused missing approval.'
+		from document_blocks where artifact_id=$1 and block_id='c-agent' and type='check'`, artifact, commit)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("recording agent result for c-agent at %s = %v, %v", commit, tag, err)
+	}
+}
+
 func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown string) (head, artifact string) {
 	t.Helper()
 	const issue, project, branch, number = "TEST-2", "TEST", "branch-2", 2
@@ -538,7 +653,9 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
 		t.Fatal(err)
 	}
-	r.b.Results = apidelivery.NewGateReader(core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+	r.b.Results = apidelivery.NewGateReader(core.Deps{
+		Store: database, Docs: documents, Attributor: delivery.NewAttributor(), ForwardMergeManualResults: true,
+	}, nil).ResultsAt
 	r.b.GroupTargets = r.s.GroupTargetReports
 	return head, verification.ID
 }
