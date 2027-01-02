@@ -224,9 +224,11 @@ func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, body, err)
 }
 
+const brokerOffMessage = "agent-secrets is not configured on this Dispatch"
+
 func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
 	if s.Deps.AgentSecrets == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
+		core.WriteError(w, r, apicode.FeatureOff, brokerOffMessage)
 		return nil, false
 	}
 	return s.Deps.AgentSecrets, true
