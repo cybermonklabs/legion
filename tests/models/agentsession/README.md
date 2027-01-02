@@ -59,12 +59,12 @@ tickets before it believes an empty cgroup.
 
 | Model | Harness |
 | --- | --- |
-| `reserveLaunch(c)` | `ReserveToolAttempt`: the accepted reservation commits `launch_reserved` with its own log sequence, binds the admission to the executor incarnation, generation and cgroup instance, and raises the reservation watermark (`lastReserve`). An empty `c` is the reaper or helper launch kind, which plans no call. |
+| `reserveLaunch(c)` | `ReserveToolAttempt` commits `launch_reserved` under the current lease epoch. The row binds the admission to the executor incarnation, generation and cgroup instance, and raises `lastReserve`. An empty `c` represents a reaper or helper. A reaper reservation records the next generation before handoff. A helper uses the open reaper's generation and cgroup instance. |
 | `dupReserveLaunch(t)` | The same `AttemptID` reserved again: the log returns the receipt it already holds. No watermark, and no second fork right. |
 | `claimLaunch(t)` | The single-use consume. One designated launcher takes the fork right once; a second claim, a revoked ticket, a sealed admission and a fenced incarnation all refuse it. |
 | `handoffLaunch(t)` | The launcher proves the child exists and hands it over, which closes the right and makes the child a tracked process. A call's fork carries its own start record, so only the reaper and helper kind takes this path. |
 | `abortLaunch(t)` | The launcher proves no process was forked, which closes the right. A launcher that cannot prove it leaves the right open. |
-| `cgroupRetired(i, k)` | Pending request `k` retires incarnation `i`'s instance. Retirement seals admission for that incarnation: no reservation and no claim passes it, and every reservation no launcher consumed is revoked. Each pending request retires under its own request and head (`retirements`). |
+| `cgroupRetired(i, k)` | Pending request `k` seals incarnation `i`'s current cgroup instance. Retirement revokes its unconsumed reservations and refuses new reservations and claims for that instance. Each request records its own retirement and head (`retirements`). |
 | `confirmDrained(i, k)` | `ConfirmDrained`, under the stop's own serialization and only once every matching fork right is closed. The log mints the challenge (`DrainID` and cutoff) bound to this session, pending request `k`, incarnation, instance and that request's retirement. |
 | `cgroupKill(i, k)`, `cgroupObserveEmpty(i, k)` | The kill through the pinned handle and the populated-zero read, both of which need request `k`'s challenge first. An observation taken before its challenge cannot be relabelled later. |
 
@@ -80,9 +80,9 @@ settled the incarnation is accepted and settles nothing again. The runs
 `overlappingStopsGroupChallengesTest` cover both answer orders, both completion orders, the
 refused replay of an answer with another cutoff, and one launch and one settlement throughout.
 
-An exact duplicate reservation returns the receipt the first one got. The model represents that
-receipt by its binding and its watermark: `dupReserveLaunch` leaves `lastReserve`, `reservedLaunch`
-and `claimedLaunch` as they are, so the duplicate adds no admission and no right.
+An exact retry returns the original receipt without adding a log row or advancing `lastReserve`.
+The designated launcher can still consume the receipt's right if it is open and unspent.
+`exRun` and `exRunCrash` take that right without writing another `launch_reserved`.
 
 A crash loses records, not children. `exCrash` and `exRunCrash` drop the start records their
 `dropped` set names and leave the forked processes alive, because a crashed executor kills nothing.
@@ -97,7 +97,7 @@ restart. The old incarnation keeps its generations, its reaper (a child, which a
 kill), its live children and its reports, so its obligations are discharged under its own number.
 A reservation an `exRunCrash` committed belongs to the incarnation that wrote it.
 
-`exRunCrash` is a new admission: it commits the reservation and consumes the right in one step.
+`exRunCrash` takes a fork right, writing a reservation only for a fresh admission.
 A Stop closes admission, because the log refuses a new reservation and a consume once a Stop is
 pending (P1006), so `exRunCrash` is enabled only while no Stop is pending. Work admitted before the Stop keeps its
 crashes. `exRunCrash` taken before `stopRequest` reaches the same state as a reservation, the Stop
@@ -118,8 +118,9 @@ open nothing, and so do the reaper reservation's refusals (a lease that is not l
 Stop, the spawn rules, the bound, `ErrStaleGeneration`). `runAdmits` is the call's decision and
 `runOpensGeneration` the generation's; `exRun` takes every Run the second does not open.
 
-The bound on admissions is one per call per incarnation: `reserveLaunch` requires
-`lastReserve.get(currentInc) < CALLS.size()`, which keeps the watermark inside `TypeOK`'s range.
+`reserveLaunch` bounds standalone reservations with `lastReserve.get(currentInc) < CALLS.size()`.
+The watermark also counts fresh reservations committed by Runs. A replacement reaper and a later
+Run can take the total past two in one incarnation.
 
 ## Sequences and counts
 
@@ -384,7 +385,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - `Reconcile` reports a call whose record says starting and whose `toolwrap` lives as live, and reports it missing only once that `toolwrap` is gone.
 - `Kill` of a starting call kills its `toolwrap` and records the call not started, so its result reaches the log; a call whose tool was released is recorded cancelled. Not started is reported only for a tool that was never released.
 - The executor deletes a call's record once the log holds the call's result. A later `Reconcile` of that call answers missing, so a driver reconciles, and marks may-have-run, only calls whose result the log does not hold.
-- A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
+- A driver sends `Run` for a call at most once in its lease epoch and only until the log holds the call's `tool_started`. A retried reservation returns the original receipt, and a launcher can consume its fork right only once.
 - During ordinary recovery, a driver that acquires a session with started calls and no result waits for `Reconcile` and resends it when a restarted executor drops it. A fenced driver may settle a started call without an outcome after registration expiry or an unconfirmed stop, even if its record still exists.
 - `AppendResult` commits nothing for a call that already has a `tool_result`, a `may_have_run` one included.
 - A compaction covers to an exchange boundary: no call whose reply is before it has its result after it.

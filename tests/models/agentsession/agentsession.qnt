@@ -174,7 +174,7 @@ module agentsession {
     CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) => l.append({ ...e, call: c }))
 
   // The durable reservation of one admission. A Run writes it in its own transaction under the
-  // Run's epoch; a standalone reaper or helper reservation has no Run, and carries 0.
+  // Run's epoch. A standalone reservation uses the current lease epoch.
   def oLaunchRow(c: str, inst: int, epoch: int): Entry =
     { ...NO_ENTRY, kind: "launch_reserved", author: "executor", call: c, epoch: epoch,
       inc: P::currentInc, generation: P::nextGeneration(P::currentInc), instance: inst }
@@ -635,7 +635,7 @@ module agentsession {
   // transitions are row updates of that reservation, not events of their own.
   action reserveLaunch(c: str): bool = all {
     P::reserveLaunch(c),
-    log' = log.append(oLaunchRow(c, P::launchInstance(c), 0)),
+    log' = log.append(oLaunchRow(c, P::launchInstance(c), P::leaseEpoch)),
     startList' = startList,
   }
   action dupReserveLaunch(t: Process): bool = all { P::dupReserveLaunch(t), keepHistory }
@@ -2703,6 +2703,14 @@ module agentsession {
       .then(sendRun("d2", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
       .expect(oStartedIn("c1") and P::reservedLaunch.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and Agrees)
+
+  run standaloneReservationRecordsLeaseEpochTest = init
+    .then(acquire("d1"))
+    .then(pause("d1"))
+    .then(acquire("d2"))
+    .then(reserveLaunch(""))
+    .expect(log[log.length() - 1] == { ...NO_ENTRY, kind: "launch_reserved", author: "executor",
+      epoch: 2, inc: 1, generation: 1, instance: 1 } and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
