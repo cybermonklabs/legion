@@ -1,0 +1,11 @@
+delivery_settings
+delivery_pull_requests
+delivery_runs
+delivery_run_jobs
+delivery_run_warnings
+delivery_reconcile_progress
+delivery_session_groups
+delivery_session_group_members
+pull_request_deploys
+delivery_changes
+delivery_changes_pending

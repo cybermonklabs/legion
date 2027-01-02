@@ -1,0 +1,48 @@
+# The test scripts of INFRA-10519
+
+These scripts drive a real Dispatch server whose database has none of the eleven tables of the delivery record (`eleven.txt`).
+They are for the tester of INFRA-10519 and are not part of the product: this branch has no pull request and is never merged.
+All names, tokens and events in them are made up.
+
+## What each one shows
+
+| Script | Shows |
+|---|---|
+| `two-builds.sh` | `c-two-builds`: the two-build tests beside a release, on the build cluster. It counts the cases and each log line with 42P01 (a missing table). |
+| `close.mjs` | `c-same-answers`: an issue whose check waits for a deploy closes after `dispatch deploy`, and not before. |
+| `settings.mjs` | `c-settings-refused`, its last sentence: the older `dispatch` command (pi-envoy 44.0.0) lists the settings and saves `new-issue`. |
+| `kept.mjs` | 118 GitHub events that an older release kept, a push and a grant whose marks fail two times, and a push and a grant whose marks always fail. |
+| `all.sh` | The last three in turn, or with `control` the two checks on the older release. |
+
+## Start the rig
+
+It needs PostgreSQL 18, `bun`, `openssl`, `gcloud` and `LEGION_REMOTE_TEST`, which a Legion pod has.
+Everything goes into `$RIG`, by default `$TMPDIR/rig-10519`.
+The ports are fixed: 5544 (PostgreSQL), 18921 (the stand-in for GitHub), 34403 on 127.208.231.115 (NATS) and 47400 (the listener).
+
+1. `./setup.sh <checkout> <ref>`: takes the stand-in for GitHub and the dev stack from `<ref>` of a checkout, installs both commands and makes a new key for the test App.
+2. `./build.sh <ref>`: builds `<ref>` and the older release v101.0.0 on the build cluster, into `$RIG/builds/<12 characters of ref>`. The first build also serves as `current`, which the services use.
+3. Start these four, each as a service of its own, and wait for each before the next: `./service.sh pg`, `./service.sh github`, `./service.sh nats`, then `./service.sh buckets` (it ends), then `./service.sh stack`.
+4. `./service.sh listener`: it ends when the listener answers.
+
+## Run
+
+- `./two-builds.sh <ref> <release tag>`: the tag is the newest `legion-envoy-v...` in the history of `<ref>`. It needs no rig, only `setup.sh` or `mkdir -p "$RIG"`.
+- `./all.sh <build> <first port>`: start it after `build.sh` has ended. It takes 10 ports from `<first port>` and stops at once if one is taken. `kept.mjs` waits for a pass of five minutes two times.
+- `./all.sh <build> <first port> control`: run it last. The older release cannot apply the events, so it leaves them on the bus, and the next server takes them.
+
+Run one server at a time: two servers share the events of one bus.
+Each start needs ports that no earlier run used, so that no open connection of an earlier server is in the way.
+
+## What to expect
+
+- `close.mjs`: "no row" first, then the close is refused with `no_deploy`, `deploy_not_merged` two times and `no_result_from_deploy`, then `in_progress -> done`. `errors` is `{}`, or holds one 57014: the background fill of the keys of `events` ended at its time limit, and it runs again. `naming` equals `lookups`: the only statements that name a table of the eleven are lookups of retired indexes. On v101.0.0: 42P01, no head row, and a close that comes too early.
+- `settings.mjs`: nine rows, and an error on `delivery` alone (`API_ROUTE_ENDED`). `new-issue` is saved. GET and PUT of the ended addresses answer 410. On v101.0.0 the row `delivery` has no error, and GET answers 200.
+- `kept.mjs`: nothing is kept at the end. The heads are 41 open, 42 merged, 43 open, 44 merged and 31 merged. 111 pull request events are given up (110 bad ones and `k-no-number`). The push and the grant go through at the third try. After 30 tries the other grant is given up and the other push is kept, then applied. The pull request beside them waits about 20 s: the consumer takes four unfinished events at a time, and the four failing ones hold every place.
+- `two-builds.sh`: no failed case, "naming the eleven: 0", and no line "the run failed". The run can fail with no failed case: one case over its limit of 60 s makes its target red. Then read the times in `two.log`. A slow machine is the likely cause, and a second run shows it. Two cases of the table `agreements` are skipped beside v102.7.1 and newer, since those releases make that table themselves.
+
+After the task `drop-tables`, a migration removes the tables. The scripts then find nothing to drop and run as before.
+
+## Stop
+
+`./service.sh stop` stops the servers and the listener. Stop the four services, then delete `$RIG`.
