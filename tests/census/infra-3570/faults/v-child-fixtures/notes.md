@@ -184,11 +184,11 @@ Each of the 218 current cases that those rows name exists at the head: the top-l
 
 #### Discrepancies
 
-1. TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo (root 14) checks something different at the head than at `a7537aa6`, and no `none` row or note records it.
+1. TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTodo (root 14) checks something different at the head than at `a7537aa6`. A `none` row now records why: Dispatch refuses the architect's rerun, so the child stays in backlog from the owner's park, and a person's Backlog of it moves nothing; the only move out of backlog is the child's own todo (child_architect_backlog_test.go:109-118, :139-146, :153).
    At `a7537aa6` (child_architect_backlog_test.go:115) it checks that the architect's rerun leaves the child held with nothing launched, and that a person's Backlog of the child keeps the child held by the root's stop.
    At the head (child_architect_backlog_test.go:96) the rerun is refused by Dispatch, the root's resume is the step that must launch nothing, and the step with the person's Backlog of the child is gone.
    The head assertions equal those at `ba5f4cfa1bd2:child_architect_backlog_test.go:101`, so map line 17 matches the archived run but not `a7537aa6`.
-2. TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume (root 23) relaxes one check, and no `none` row or note records it.
+2. TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume (root 23) accepts one more end of the start, and this is the current correct result: when a start reaches the outbox at or below its claim's recorded stop, the outbox ends it without a launch and returns `endsStopped` (packages/daemon/internal/daemon/outbox.go:4308-4320); for an architect that is the `finishedWith{stopped}` error at outbox.go:1643-1647, and the row runner finishes the row on that error and keeps the stop (outbox.go:579-581, :669-674). So at issue_stop_old_start_test.go:153 `stopEnded(err)` is the start's finished end. Main's version of the test accepts it too, and the no-launch check after it is unchanged.
    At issue_stop_old_start_test.go:153 the head accepts an error from the start just below the fence when `stopEnded(err)` is true (`native_stop_lift_test.go:231`: the run ended because a stop of its claim ended it).
    At `a7537aa6:issue_stop_old_start_test.go:57` and at `ba5f4cfa1bd2` the same check requires a nil error ("want it finished").
 3. TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain (root 12) has a new assertion text with no `none` row.
