@@ -44,7 +44,16 @@ function milestone(id: string, extra: Partial<MilestoneRead> = {}): MilestoneRea
     tasks: [],
     updated_at: "2027-01-01T00:00:00Z",
     updated_by: ACTOR,
-    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    waits_for: {
+      asks: [],
+      issues: [],
+      milestone_details: [],
+      milestones: [],
+      omitted_asks: 0,
+      omitted_issues: 0,
+      omitted_milestones: 0,
+    },
+    waits_until: null,
     ...extra,
   };
 }
@@ -53,9 +62,11 @@ const at = (iso: string) => Date.parse(iso);
 const WAITS_ONE: MilestoneRead["waits_for"] = {
   asks: [],
   issues: ["CORE-1"],
+  milestone_details: [],
   milestones: [],
   omitted_asks: 0,
   omitted_issues: 0,
+  omitted_milestones: 0,
 };
 
 test("a day with no time is late only once that day has ended where the reader is, and Tokyo ends it before the Pacific", () => {
@@ -96,9 +107,11 @@ test("before its day a milestone that waits for open issues says so without red,
         waits_for: {
           asks: [],
           issues: ["CORE-1", "CORE-2", "CORE-3"],
+          milestone_details: [],
           milestones: [],
           omitted_asks: 0,
           omitted_issues: 0,
+          omitted_milestones: 0,
         },
       }),
     ],
@@ -125,6 +138,100 @@ test("before its day a milestone that waits for open issues says so without red,
   ]);
 });
 
+test("a cross-issue wait names only open visible milestones and counts hidden ones", () => {
+  const review = {
+    done_at: null,
+    due_date: null,
+    expected_at: null,
+    id: "review",
+    issue_closed_at: null,
+    issue_key: "SHIP-9",
+    issue_status: "in_progress",
+    issue_title: "Ship the image",
+    missing: false,
+    name: "Review",
+    ref: "SHIP-9/review",
+    status: null,
+  } satisfies MilestoneRead["waits_for"]["milestone_details"][number];
+  const detail = [
+    review,
+    { ...review, issue_key: "SHIP-10", ref: "SHIP-10/review", done_at: "2027-01-02T00:00:00Z" },
+    {
+      ...review,
+      issue_key: "SHIP-11",
+      ref: "SHIP-11/review",
+      issue_closed_at: "2027-01-02T00:00:00Z",
+    },
+    { ...review, issue_key: "SHIP-12", ref: "SHIP-12/review", missing: true, name: null },
+  ];
+  const lines = milestoneLines(
+    [
+      milestone("m1", {
+        waits_for: {
+          ...WAITS_ONE,
+          issues: [],
+          milestones: detail.map(({ ref }) => ref),
+          milestone_details: detail,
+          omitted_milestones: 1,
+        },
+      }),
+    ],
+    undefined,
+    at("2027-01-05T00:00:00Z"),
+    TOKYO,
+    "ann",
+    DAY
+  );
+  expect(lines[0]).toMatchObject({
+    day: [],
+    waits: 2,
+    waitsForOtherMilestones: [{ ref: "SHIP-9/review", issueKey: "SHIP-9", name: "Review" }],
+    waitsIssues: [],
+    waitsMilestones: [],
+    waitsMore: 1,
+    waitsMoreMilestones: 1,
+  });
+});
+
+test("a hidden-only milestone wait has a count in place of the empty plan message", () => {
+  const lines = milestoneLines(
+    [milestone("m1", { waits_for: { ...WAITS_ONE, issues: [], omitted_milestones: 1 } })],
+    undefined,
+    at("2027-01-05T00:00:00Z"),
+    TOKYO,
+    "ann",
+    DAY
+  );
+  expect(lines[0]).toMatchObject({
+    day: [],
+    waits: 1,
+    waitsForOtherMilestones: [],
+    waitsIssues: [],
+    waitsMilestones: [],
+    waitsMore: 1,
+  });
+});
+
+test("the total of hidden waits retains a separate count for hidden milestones", () => {
+  const lines = milestoneLines(
+    [
+      milestone("m1", {
+        waits_for: { ...WAITS_ONE, omitted_issues: 2, omitted_milestones: 1 },
+      }),
+    ],
+    undefined,
+    at("2027-01-05T00:00:00Z"),
+    TOKYO,
+    "ann",
+    DAY
+  );
+  expect(lines[0]).toMatchObject({
+    waitsIssues: ["CORE-1"],
+    waitsMore: 3,
+    waitsMoreMilestones: 1,
+  });
+});
+
 test("a question waits for the reader only while it is open and asked of them", () => {
   const ask = (id: string, recipient: string, state: "answered" | "open" | "resolved") => ({
     id,
@@ -144,9 +251,11 @@ test("a question waits for the reader only while it is open and asked of them", 
         waits_for: {
           asks: ["a1", "a2", "a3"],
           issues: [],
+          milestone_details: [],
           milestones: [],
           omitted_asks: 0,
           omitted_issues: 0,
+          omitted_milestones: 0,
         },
       }),
     ],
@@ -323,7 +432,14 @@ test("a milestone names what it needs: issues outside it by key, open milestones
       milestone("m1"),
       milestone("m2", {
         issue_details: [
-          { closed_at: null, due_date: null, key: "CORE-121", status: "todo", title: "Own work" },
+          {
+            closed_at: null,
+            due_date: null,
+            key: "CORE-121",
+            started_at: null,
+            status: "todo",
+            title: "Own work",
+          },
         ],
         issues: ["CORE-121"],
         waits_for: {

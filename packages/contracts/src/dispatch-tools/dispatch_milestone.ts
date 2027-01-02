@@ -11,6 +11,7 @@ export function dispatch_milestone() {
       issue: "DSP-1",
       id: "first-eval",
       name: "First evaluation available",
+      wait_for_milestones: ["DSP-2/review"],
       expected_at: "2030-04-05T12:00:00Z",
     },
     description:
@@ -51,7 +52,9 @@ export function dispatch_milestone() {
         .optional(),
       wait_for_milestones: z
         .array(z.string({ min: 1 }), { min: 1 })
-        .describe("Other milestone IDs of this issue to wait for. Give all visible waits to keep.")
+        .describe(
+          "Milestones to wait for. Use a bare ID on this issue and KEY/id on another visible issue. Repeat --wait-for-milestone and give all visible waits to keep."
+        )
         .optional(),
       wait_for_issues: z
         .array(z.string({ min: 1 }), { min: 1 })

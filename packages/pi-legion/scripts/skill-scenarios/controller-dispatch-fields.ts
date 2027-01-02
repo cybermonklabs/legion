@@ -137,8 +137,12 @@ const SCOPED_BODY = [
       ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
       ["milestones.map_key.expected_at", "RFC 3339 time or null"],
       [
-        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
+        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[]",
         "references to other records",
+      ],
+      [
+        "milestones.map_key.waits_for.milestones.[]",
+        "milestone identifiers, bare IDs for this issue and KEY/id for other issues",
       ],
       ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]

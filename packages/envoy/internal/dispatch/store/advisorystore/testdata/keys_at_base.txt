@@ -217,3 +217,5 @@ person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|E
 # captured at 27891442ab42 (standalone SQL capture on an isolated database)
 source-value|exclusive|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ExclusiveLock
 source-value|shared|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ShareLock
+# captured at 1f786b89e145 (standalone SQL capture of the milestone-wait key)
+milestone-waits|exclusive|transaction||advisory|2238431716|0|2|ExclusiveLock

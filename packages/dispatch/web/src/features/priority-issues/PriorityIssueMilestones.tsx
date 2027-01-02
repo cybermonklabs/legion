@@ -17,6 +17,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { MilestoneWaitLabelLine } from "../issue-page/milestone-wait-labels";
 import type { MilestoneAsk } from "../issue-page/timeline/milestone-asks";
 import { type MilestoneSign, SignGlyph, signLook } from "../issue-page/timeline/milestone-sign";
 import { AgentName } from "../refs/AgentName";
@@ -86,30 +87,38 @@ function Waits({ line }: { line: MilestoneLine }): ReactNode {
       link: false,
     })),
   ];
-  if (named.length === 0 && line.waitsMore === 0) return null;
   const shown = named.slice(0, MOST_WAITS);
-  const more = named.length - shown.length + line.waitsMore;
+  const omittedIssues = line.waitsMore - line.waitsMoreMilestones;
+  const more = named.length - shown.length + omittedIssues;
   return (
-    <span>
-      {`${PRIORITY_ISSUE_WORDS.needs} `}
-      {shown.map((one, at) => (
-        <Fragment key={one.key}>
-          {at === 0
-            ? null
-            : more === 0 && at === shown.length - 1
-              ? ` ${PRIORITY_ISSUE_WORDS.and} `
-              : ", "}
-          {one.link ? (
-            <Link className={`${linkText} ${linkHoverText}`} to={issuePath(one.key)}>
-              {one.key}
-            </Link>
-          ) : (
-            one.key
-          )}
-        </Fragment>
-      ))}
-      {more === 0 ? null : ` ${PRIORITY_ISSUE_WORDS.and_more(more)}`}
-    </span>
+    <>
+      {shown.length === 0 && more === 0 ? null : (
+        <span>
+          {`${PRIORITY_ISSUE_WORDS.needs} `}
+          {shown.map((one, at) => (
+            <Fragment key={one.key}>
+              {at === 0
+                ? null
+                : more === 0 && at === shown.length - 1
+                  ? ` ${PRIORITY_ISSUE_WORDS.and} `
+                  : ", "}
+              {one.link ? (
+                <Link className={`${linkText} ${linkHoverText}`} to={issuePath(one.key)}>
+                  {one.key}
+                </Link>
+              ) : (
+                one.key
+              )}
+            </Fragment>
+          ))}
+          {more === 0 ? null : ` ${PRIORITY_ISSUE_WORDS.and_more(more)}`}
+        </span>
+      )}
+      <MilestoneWaitLabelLine
+        labels={line.waitsForOtherMilestones}
+        omitted={line.waitsMoreMilestones}
+      />
+    </>
   );
 }
 
