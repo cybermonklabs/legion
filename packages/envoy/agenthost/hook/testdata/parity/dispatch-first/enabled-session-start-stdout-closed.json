@@ -1,0 +1,30 @@
+{
+  "name": "enabled-session-start-stdout-closed",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\nname: x\n---\n\n# Dispatch first\n\nBody <&> \u2028 é \"q\" \\ \t\n"
+    }
+  ],
+  "stdoutClosed": true,
+  "note": "the skill's JSON goes to a stdout pipe with no reader",
+  "recorded": {
+    "stdout": "",
+    "stderr": "EPIPE: broken pipe, write\n      fd: 5,\n syscall: \"write\",\n   errno: -32,\n    code: \"EPIPE\"\n\n      at write (unknown:1:1)\n      at writeFast (internal:fs/streams:382:38)\n      at dispatchFirst (${REPO}/packages/claude-envoy/hooks/session-hook.ts:333:18)\n\nBun v1.4.4 (Linux x64)\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

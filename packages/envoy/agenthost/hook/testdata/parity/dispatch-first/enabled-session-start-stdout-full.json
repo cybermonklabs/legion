@@ -1,0 +1,30 @@
+{
+  "name": "enabled-session-start-stdout-full",
+  "hook": "dispatch-first",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "dispatch-first"
+  ],
+  "stdin": "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_PLUGIN_ROOT": "${ROOT}/plugin",
+    "DISPATCH_TOKEN": "env-token-0001",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "plugin/skills/dispatch-first/SKILL.md",
+      "text": "---\nname: x\n---\n\n# Dispatch first\n\nBody <&> \u2028 é \"q\" \\ \t\n"
+    }
+  ],
+  "stdoutFull": true,
+  "note": "the skill's JSON goes to a full stdout (/dev/full)",
+  "recorded": {
+    "stdout": "",
+    "stderr": "45 |       return applyHandlers(handlers, emitter, args), !0;\n46 |   }\n47 |   let er;\n48 |   if (args.length > 0)\n49 |     er = args[0];\n50 |     throw er;\n                ^\nerror: ENOSPC: no space left on device, write\n      at emitError (node:events:50:13)\n      at emitErrorNT (internal:streams/destroy:88:12)\n      at emitErrorCloseNT (internal:streams/destroy:69:14)\n\nBun v1.4.4 (Linux x64)\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

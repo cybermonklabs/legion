@@ -1,0 +1,34 @@
+{
+  "name": "records-stdout-closed",
+  "hook": "title",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-title-hook.ts"
+  ],
+  "stdin": "{\"session_id\": \"s-1\", \"session_title\": \"Fix the parser\", \"cwd\": \"/x\", \"hook_event_name\": \"UserPromptSubmit\", \"prompt\": \"hi\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/plugin-data"
+  },
+  "stdoutClosed": true,
+  "note": "the title hook writes nothing to stdout, so a stdout pipe with no reader changes nothing",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "plugin-data": {
+        "mode": "0700",
+        "dir": true
+      },
+      "plugin-data/titles": {
+        "mode": "0700",
+        "dir": true
+      },
+      "plugin-data/titles/s-1.txt": {
+        "text": "Fix the parser\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}
