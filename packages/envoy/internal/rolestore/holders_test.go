@@ -91,6 +91,30 @@ func TestAMarkOfTheHolderIsTheFenceOfTheListener(t *testing.T) {
 	}
 }
 
+// A login that may change any consumer of the notification stream can turn the reader's filter to
+// another subject while the reader is bound, so the reader's own name and stream on a delivery do
+// not make it a mark: only a message of the role's own mark subject is one.
+func TestAReadOfAMarkTakesOnlyAMessageOfTheRolesMarkSubject(t *testing.T) {
+	t.Parallel()
+	const role, reader = "legion-acme-reviewer", "role-storage-mark-0"
+	subject := bus.HolderFenceSubject(role)
+	body, err := json.Marshal(bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", GiveUpAt: 1767312000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivered := func(on string) *nats.Msg {
+		return &nats.Msg{Subject: on, Reply: "$JS.ACK." + bus.Stream + "." + reader + ".1.7.1.1767312000000000000.0", Data: body, Sub: &nats.Subscription{}}
+	}
+	if mark, err := rolestore.MarkOf(delivered(subject), reader, subject); err != nil || mark.Sequence != 7 || mark.Next != "ses_b" {
+		t.Fatalf("the reader's delivery of the role's mark reads %+v (%v), want sequence 7 naming ses_b", mark, err)
+	}
+	for _, other := range []string{bus.HolderFenceSubject("legion-acme-other"), storetest.NoticeSubject} {
+		if mark, err := rolestore.MarkOf(delivered(other), reader, subject); err == nil {
+			t.Errorf("a delivery of %s under the reader's name reads as the mark %+v of %s", other, mark, subject)
+		}
+	}
+}
+
 // The storage login, with exactly its grant, may make a consumer on the notification stream only under
 // one of its own names, on the subject of one holder mark and with that subject as the consumer's one
 // filter: a create whose filter lies outside the marks, whose filter differs from the one its subject

@@ -39,3 +39,8 @@ func LastHolderMark(ctx context.Context, conn *nats.Conn, role string) (roleserv
 func HolderMarkRefusal(subject string, after uint64, err error) error {
 	return holderMarkRefusal(subject, after, err)
 }
+
+// MarkOf reads a delivery of the reader consumer as the mark on subject, as holderMarks.Last does.
+func MarkOf(delivered *nats.Msg, consumer, subject string) (roleservice.HolderMark, error) {
+	return markOf(delivered, consumer, subject)
+}
