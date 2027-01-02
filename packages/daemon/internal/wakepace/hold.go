@@ -136,7 +136,7 @@ func (p *Pacer) CapacityHold() *CapacityHold {
 	}
 	hold := *p.capacity.hold
 	hold.Cause = slices.Clone(hold.Cause)
-	hold.HeldWakes = len(p.queues[First]) + len(p.queues[Second])
+	hold.HeldWakes = len(p.queues[Second])
 	return &hold
 }
 
