@@ -1394,6 +1394,7 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			return intake.Result{}, err
 		}
 	}
+	e.logOnCommit(ctx, "EVIDENCE the record when a notice is applied", "issue", issue.Key, "notice", fact.Seq, "read", issue.LastDispatchSeq, "status", issue.Status, "dispatch", issue.DispatchStatus, "stoppedBy", issue.StoppedBy, "phase", string(issue.Phase), "readmitted", issue.ReadmittedSeq)
 	held := issue.StoppedBy != ""
 	reaches, err := e.stopReaches(ctx, tx, *issue)
 	if err != nil {
