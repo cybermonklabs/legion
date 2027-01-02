@@ -13,6 +13,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { turnOnCheckIn } from "./check-ins";
+import { pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { openDisplayMenu, pickDisplay, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
@@ -29,6 +30,7 @@ import {
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { inboxRead, openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 const INBOX = "/?assignee=everyone";
 const agent = { actor: { id: "e2e-foot", kind: "session" as const }, as: "agent" as const };
@@ -527,6 +529,41 @@ for (const config of WINDOWS) {
     );
   });
 }
+
+// SLOW(>=2s): an approval seeded, then opened at five widths.
+test("by touch each button at the foot of an approval takes a 44 px press of its own, and they stand in one row of one height", async ({
+  browser,
+}) => {
+  const seeded = await seedApproval();
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await alice.newPage();
+    for (const width of [1440, 1280, 1024, 800, 390]) {
+      const card = await openItem(page, { height: 844, width }, seeded);
+      const controls = foot(card).locator("[data-ask-box-controls]");
+      const buttons = controls.getByRole("button", {
+        name: /^(Reply|More actions|Approve|Request changes)$/,
+      });
+      await expect(buttons, `the buttons at ${width} px`).toHaveCount(4);
+      await page.waitForLoadState("networkidle");
+      const rows = new Set<string>();
+      for (const button of await buttons.all()) {
+        const name = (await button.getAttribute("aria-label")) ?? (await button.textContent());
+        const box = await boxOf(button, `${name}`);
+        rows.add(`${Math.round(box.top)} to ${Math.round(box.bottom)}`);
+        expect
+          .soft(
+            await pressFaults(button, "[data-ask-box-controls] button, [data-held-foot] textarea"),
+            `${name} at ${width} px`
+          )
+          .toEqual([]);
+      }
+      expect.soft([...rows], `the rows of the foot at ${width} px`).toHaveLength(1);
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 interface DrawnReplies {
   readonly atTop: string;

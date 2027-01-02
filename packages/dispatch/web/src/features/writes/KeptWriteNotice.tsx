@@ -30,7 +30,7 @@ export function KeptWriteNotice({
           armHeldClick(event);
           onDiscard();
         }}
-        variant={compact ? "link" : "secondary-compact"}
+        variant={compact ? "link" : "secondary"}
       >
         {DISCARD_LABEL}
       </Button>

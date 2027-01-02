@@ -1,35 +1,28 @@
+import { IconButton } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { focusOnDocument, watchFocusLeaving } from "../lib/roving";
-import { pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
-import { linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { CopyNote } from "./CopyNote";
-import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 
 export function CopyButton({
-  children,
   className,
   copiedMark = false,
   failureIn,
   label,
-  showsValue = false,
   value,
   what,
 }: {
-  children?: ReactNode;
   className?: string;
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
-  showsValue?: boolean;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const words = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
@@ -42,83 +35,39 @@ export function CopyButton({
   }, [status]);
   useEffect(() => () => trail.current?.stop(), []);
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
-  const box =
-    children === undefined
-      ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 text-xs font-medium select-text`;
   const statusHost = typeof status === "object" ? (failureIn ?? null) : null;
   const marked = copiedMark && status === "copied";
   const statusNote = (
-    <CopyNote
-      className={statusHost === null ? "ml-1" : ""}
-      marked={copiedMark}
-      showsValue={showsValue}
-      status={status}
-    />
+    <CopyNote className={statusHost === null ? "ml-1" : ""} marked={copiedMark} status={status} />
   );
 
   return (
     <>
-      <button
-        aria-disabled={copyOut || undefined}
-        aria-label={name}
-        className={`${box} ${words} ${className ?? ""}`}
-        onClick={(event) => {
-          if (!tooltips && trail.current !== null) return;
-          const text = typeof value === "string" ? value : value(event);
-          if (tooltips) {
-            copy(text);
-            return;
-          }
-          trail.current = followFocus(event.currentTarget);
-          setCopyOut(true);
-          reset();
-          copy(text);
-          returnFocus(trail.current);
-        }}
-        title={tooltips ? name : undefined}
-        type="button"
+      <span
+        className={`inline-flex size-(--copy-box) shrink-0 items-center justify-center *:max-h-full *:max-w-full ${className ?? ""}`}
       >
-        {children === undefined ? null : (
-          <span className={tooltips ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}>
-            {children}
-          </span>
-        )}
-        <svg
-          aria-hidden="true"
-          className={`${children === undefined ? "size-4" : "size-3"} shrink-0${marked ? ` ${tooltips ? successText : pageStatusDoneText}` : ""}`}
-          data-copy-mark={marked ? "" : undefined}
-          fill="none"
-          viewBox="0 0 20 20"
-        >
-          {marked ? (
-            <path
-              d="M4 10.5l4 4 8-9"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.75"
-            />
-          ) : (
-            <>
-              <rect
-                height="10"
-                rx="1"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                width="8"
-                x="7"
-                y="7"
-              />
-              <path
-                d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              />
-            </>
-          )}
-        </svg>
-      </button>
+        <PagePalette>
+          <IconButton
+            data-copy-mark={marked ? "" : undefined}
+            icon={marked ? "check" : "copy"}
+            label={name}
+            onClick={(event) => {
+              const text = typeof value === "string" ? value : value(event);
+              if (tooltips) {
+                copy(text);
+                return;
+              }
+              trail.current = followFocus(event.currentTarget);
+              setCopyOut(true);
+              reset();
+              copy(text);
+              returnFocus(trail.current);
+            }}
+            pending={copyOut}
+            title={tooltips ? name : undefined}
+          />
+        </PagePalette>
+      </span>
       {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );

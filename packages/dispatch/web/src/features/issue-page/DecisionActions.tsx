@@ -69,7 +69,7 @@ export function rowActionSelector(action: RowAction): string {
 }
 
 const DECISION_BUTTON =
-  "rounded-[7px] border-[1.5px] border-page-decision px-3 py-0.5 text-xs leading-5 font-semibold";
+  "rounded-md border-[1.5px] border-page-decision px-3 py-0.5 text-xs leading-5 font-semibold";
 
 const TONES = {
   main: {

@@ -8,6 +8,7 @@ import {
   type MenuProps,
 } from "@legion/design/ui";
 import {
+  type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
@@ -18,10 +19,10 @@ import {
 import { flushSync } from "react-dom";
 
 import { isPlainClick } from "../lib/plain-click";
-import type { MoreRowProps } from "./BarAction";
+import type { MoreRowChoice } from "./bar-action-choice";
 import { ARM_ON_PRESS, armHeldControl, registerDialogOpener, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
-import type { PanelItemProps } from "./PanelTrigger";
+import type { PanelItemProps } from "./panel-item";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";
 
@@ -45,11 +46,7 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
   );
 }
 
-export interface MoreMenuItemProps
-  extends Pick<
-    MoreRowProps,
-    "checked" | "held" | "href" | "label" | "name" | "onPress" | "opens" | "refusal"
-  > {
+export interface MoreMenuItemProps extends MoreRowChoice {
   readonly children: ReactNode;
   readonly onLeave?: () => void;
   readonly title?: string;
@@ -58,16 +55,18 @@ export interface MoreMenuItemProps
 export function MoreMenuItem({
   checked,
   children,
-  held: out = false,
+  held: kept = false,
   href,
   label,
   name,
   onLeave,
   onPress,
   opens,
+  pending = false,
   refusal,
   title,
 }: MoreMenuItemProps): ReactNode {
+  const out = kept || pending;
   const held = out || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
     "aria-busy": out || undefined,
@@ -108,7 +107,7 @@ export function MoreMenuItem({
 }
 
 export interface MenuEntry {
-  readonly row: 0 | -1;
+  readonly row: number;
 }
 
 export interface MoreMenuBodyProps {
@@ -116,7 +115,10 @@ export interface MoreMenuBodyProps {
   readonly children: ReactNode;
   readonly entry: MenuEntry;
   readonly label: string;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly onClose: () => void;
+  readonly onKey?: (event: KeyboardEvent<HTMLElement>) => boolean;
+  readonly under?: RefObject<HTMLElement | null>;
 }
 
 export function MoreMenuBody({
@@ -124,11 +126,14 @@ export function MoreMenuBody({
   children,
   entry,
   label,
+  marks,
   onClose,
+  onKey,
+  under,
 }: MoreMenuBodyProps): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, onClose);
-  useRoomToOpen(popup, anchorRef);
+  useRoomToOpen(popup, under ?? anchorRef);
   const focusedAt = useRef(0);
   const noteFocus = useFocusPlace(
     () => popup,
@@ -193,6 +198,11 @@ export function MoreMenuBody({
       event.preventBaseUIHandler();
       return;
     }
+    if (onKey?.(event) === true) {
+      event.preventDefault();
+      event.preventBaseUIHandler();
+      return;
+    }
     if (key !== "Tab") return;
     event.preventBaseUIHandler();
     if (shiftKey) event.preventDefault();
@@ -202,8 +212,9 @@ export function MoreMenuBody({
     <Menu highlightItemOnHover={false} onOpenChange={change} open restoreFocusTo={() => false}>
       <MenuPopup
         {...ARM_ON_PRESS}
-        align="end"
-        anchor={anchorRef}
+        {...marks}
+        align={under === undefined ? "end" : "start"}
+        anchor={under ?? anchorRef}
         aria-label={label}
         onFocus={(event) => {
           noteFocus(event);

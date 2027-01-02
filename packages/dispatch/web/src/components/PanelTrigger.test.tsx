@@ -316,7 +316,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   const user = userEvent.setup();
   const view = render(
     <PanelTrigger
-      appearance={{ kind: "text" }}
+      appearance={{ className: "px-2", kind: "class" }}
       label={<span aria-hidden="true">▾</span>}
       onOpenChange={() => undefined}
       open={false}
@@ -329,7 +329,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
     expect(screen.getByRole("button", { name: "Filter Status" })).toBeTruthy();
     view.rerender(
       <PanelTrigger
-        appearance={{ kind: "text" }}
+        appearance={{ className: "px-2", kind: "class" }}
         label={<span aria-hidden="true">▾</span>}
         onOpenChange={() => undefined}
         open
@@ -340,6 +340,30 @@ test("a title is the accessible name of both the trigger and the panel it opens"
     );
     await user.click(screen.getByRole("button", { name: "Filter Status" }));
     expect(screen.getByRole("dialog", { name: "Filter Status" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("words that open a panel have the title for their name, and a strong start of them is strong", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <PanelTrigger
+      appearance={{ kind: "text", strong: "4" }}
+      label="of 5 steps"
+      onOpenChange={() => undefined}
+      open
+      title="Plan of CORE-1"
+    >
+      {() => <span>Nothing here.</span>}
+    </PanelTrigger>
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Plan of CORE-1" });
+    expect(trigger.textContent).toBe("4 of 5 steps");
+    expect(trigger.querySelector("strong")?.textContent).toBe("4 ");
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Plan of CORE-1" })).toBeTruthy();
   } finally {
     view.unmount();
   }

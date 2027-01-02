@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -28,7 +28,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { PanelPopover } from "../../components/PanelPopover";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -764,7 +764,7 @@ test("Escape closes the card of a reference in the panel that holds the focus, a
   }
 });
 
-test("one Escape closes the card of a reference in an anchored panel, and the next one the panel", async () => {
+test("one Escape closes the card of a reference in a panel, and the next one the panel", async () => {
   const getIssue = mockIssues();
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -776,17 +776,17 @@ test("one Escape closes the card of a reference in an anchored panel, and the ne
         <button ref={anchor} type="button">
           Recipients
         </button>
-        <AnchoredPanel
+        <PanelPopover
           anchorRef={anchor}
           className=""
           label="Recipients"
-          onDismiss={(how) => closed.push(how)}
-          role="dialog"
+          onOpenChange={(_open, how) => closed.push(how)}
+          open
         >
           <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
             cited
           </Link>
-        </AnchoredPanel>
+        </PanelPopover>
       </>
     );
   }
@@ -1708,7 +1708,6 @@ test("a comment or message block's card names its item and author, a comment's p
   const message = "33333333-3333-4333-8333-333333333333";
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment");
-  const getMessage = spyOn(api, "getMessage");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
@@ -1832,7 +1831,6 @@ test("a comment or message block's card names its item and author, a comment's p
       { view: "node" }
     );
     expect(getComment).not.toHaveBeenCalled();
-    expect(getMessage).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(getProjectDocumentSummary).not.toHaveBeenCalled();
@@ -1841,7 +1839,6 @@ test("a comment or message block's card names its item and author, a comment's p
     getReferences.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getIssueSummary.mockRestore();
-    getMessage.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }
@@ -2216,25 +2213,27 @@ function commentRead(overrides: Partial<CommentRead["comment"]> = {}): CommentRe
 test("a comment or message card marks an edited post after its author, and a standing one not at all", async () => {
   const message = "33333333-3333-4333-8333-333333333333";
   const getIssue = mockIssues();
-  const getComment = spyOn(api, "getComment").mockResolvedValue(
-    commentRead({ edited_at: "2026-09-09T01:00:00Z" })
+  // Every message is the comment with its id, so the message's card reads the comment.
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) =>
+    id === message
+      ? {
+          comment: movedMessage({
+            author: { id: "bob", kind: "user" },
+            body: "Ship it.",
+            broadcast_id: null,
+            created_at: "2026-09-09T00:00:00Z",
+            deliveries: [],
+            ...messageCorrectionFields(),
+            id: message,
+            in_reply_to: null,
+            issue_key: "CORE-1",
+            reply_block: null,
+            target: "session:planner-session",
+          }),
+          replies: [],
+        }
+      : commentRead({ edited_at: "2026-09-09T01:00:00Z" })
   );
-  const getMessage = spyOn(api, "getMessage").mockResolvedValue({
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Ship it.",
-      broadcast_id: null,
-      created_at: "2026-09-09T00:00:00Z",
-      deliveries: [],
-      ...messageCorrectionFields(),
-      id: message,
-      in_reply_to: null,
-      issue_key: "CORE-1",
-      reply_block: null,
-      target: "session:planner-session",
-    },
-    replies: [],
-  });
   const view = render(
     <Harness>
       <Link to="/" {...referenceTriggerProps({ id: "comment-1", key: "CORE-1", kind: "comment" })}>
@@ -2259,7 +2258,6 @@ test("a comment or message card marks an edited post after its author, and a sta
     expect(screen.getByRole("tooltip")).not.toHaveTextContent("edited");
   } finally {
     view.unmount();
-    getMessage.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }

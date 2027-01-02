@@ -75,7 +75,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   [
     "Button in its own looks",
     <span key="looks">
-      <Button variant="secondary-compact">Compact</Button>
       <Button variant="secondary-small">Small</Button>
       <Button variant="link">Open</Button>
       <Button variant="link-danger">Revoke</Button>
@@ -181,7 +180,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     "PickerTrigger",
     <span key="picker">
       <PickerTrigger>Version 2</PickerTrigger>
-      <PickerTrigger look="compact">Labels</PickerTrigger>
+      <PickerTrigger look="button">Labels</PickerTrigger>
     </span>,
   ],
   [

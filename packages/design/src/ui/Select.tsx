@@ -49,11 +49,20 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
   );
 }
 
-export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
-  className?: string;
-  sizing?: PickerSizing;
-  wordsTitle?: string | undefined;
-};
+type SelectTriggerFace =
+  | {
+      render?: undefined;
+      sizing?: PickerSizing | undefined;
+      wordsTitle?: string | undefined;
+    }
+  | {
+      render: NonNullable<BaseSelect.Trigger.Props["render"]>;
+      sizing?: undefined;
+      wordsTitle?: undefined;
+    };
+
+export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className" | "render"> &
+  SelectTriggerFace & { className?: string };
 export function SelectTrigger({
   children,
   className,

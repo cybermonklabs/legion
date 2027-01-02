@@ -35,13 +35,15 @@ const LABEL_PLACE: RowLabelPlace = {
 };
 
 /**
- * A narrow tree draws the Answer button at the right end of the label, over the kind: a question's
- * kind stands last there and is as wide as the button, so the state beside it stays in sight.
+ * The Answer button hangs at the right end of a question's label. A narrow tree draws it over the
+ * kind, which stands last there, so the state beside it stays in sight; a wide tree draws it under
+ * the state, beside the answer's field. The kind's line, with the gap beside it, has room for the
+ * button at its widest, "Answering…" by touch.
  */
 const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
   box: `${LABEL_PLACE.box} @max-[600px]/tree:flex-row-reverse @max-[600px]/tree:justify-start`,
-  line: `${LABEL_PLACE.line} @max-[600px]/tree:min-w-23`,
+  line: `${LABEL_PLACE.line} min-w-[min(9.75rem,100%)] @min-[600px]/tree:min-w-39`,
 };
 
 const ANSWERING_PLACE: RowLabelPlace = {
@@ -208,7 +210,7 @@ const ANSWER_ROOM =
 function AnswerRoom(): ReactNode {
   return (
     <div aria-hidden className={ANSWER_ROOM} data-tree-label-room="">
-      <div className={LABEL_PLACE.line}>
+      <div className={QUESTION_PLACE.line}>
         <RoomWord glyph word={TREE_WORDS.kinds.question} />
       </div>
       <div className={LABEL_PLACE.state}>

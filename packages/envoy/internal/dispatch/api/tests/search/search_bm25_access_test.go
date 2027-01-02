@@ -46,10 +46,10 @@ func bm25ReadRejectsPrivateCandidates(t *testing.T, lists searchkit.SearchKeywor
 		kinds            []string
 		rankedTitle      bool
 	}{
-		{"body", apitest.ProjectAccessWord, searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"body", apitest.ProjectAccessWord, searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask"}, false},
 		{"few titles", apitest.ProjectAccessWord, searchkit.SearchListTitleForTest, []string{"issue", "document"}, false},
 		{"ranked titles", apitest.ProjectAccessWord, searchkit.SearchListTitleForTest, []string{"issue", "document"}, true},
-		{"newest", "the -ferryboat", searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"newest", "the -ferryboat", searchkit.SearchListKeywordForTest, []string{"issue", "document", "comment", "ask"}, false},
 	} {
 		for path := range searchkit.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {

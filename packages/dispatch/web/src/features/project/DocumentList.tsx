@@ -6,7 +6,6 @@ import { Link } from "react-router-dom";
 import {
   documentPagesDisagree,
   documentsIn,
-  projectDocumentHolding,
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
@@ -35,7 +34,6 @@ import {
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
-import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -51,7 +49,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1 xl:any-pointer-coarse:gap-2">
           {document.issue_key === null ? (
             <Link
               className={`min-w-0 truncate font-medium ${linkText} ${linkHoverText}`}
@@ -147,11 +145,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
 
   return (
     <section aria-label="Project documents" className="space-y-4" ref={section}>
-      <CreateDocument
-        check={(title) => projectDocumentHolding(project, title)}
-        owner={{ project }}
-      />
-      <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
+      <section className="space-y-3">
         <Field label="Summary (optional)">
           <Input
             onChange={(event) => upload.setSummary(event.target.value)}

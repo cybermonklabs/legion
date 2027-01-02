@@ -118,7 +118,8 @@ This package has no `AGENTS.md`.
   The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
-- A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
+- A button has one size: 14 px words, 36 px high on a phone and 28 px from 768 px.
+  Two looks of `Button` have their own: `secondary-small` has 12 px words and a lower height, and `inline` takes the size of the text around it.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.

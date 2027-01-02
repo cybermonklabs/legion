@@ -2,34 +2,22 @@ import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import type { CopyStatus } from "../hooks/useCopyFeedback";
+import type { BarActionChoice, MoreRowChoice } from "./bar-action-choice";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
 import type { PanelTriggerAppearance } from "./PanelTrigger";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
-export interface BarActionRefusal {
-  readonly id: string;
-  readonly words: string;
-}
-
-export interface BarActionProps {
-  readonly checked?: boolean;
+export interface BarActionProps extends BarActionChoice {
   readonly icon?: ToolbarGlyphValue;
-  readonly label: string;
   readonly more?: boolean;
-  readonly onPress: (opener?: HTMLElement) => void;
   readonly panel?: ViewPanelProps["children"];
-  readonly refusal?: BarActionRefusal;
 }
 
-export interface MoreRowProps extends BarActionProps {
+export interface MoreRowProps extends BarActionProps, MoreRowChoice {
   readonly children?: ReactNode;
   readonly copied?: CopyStatus;
-  readonly held?: boolean;
-  readonly href?: string;
   readonly id?: string;
-  readonly name?: string;
-  readonly opens?: "dialog";
   readonly stays?: boolean;
 }
 
@@ -84,7 +72,7 @@ export function BarAction({
   readonly iconOnly?: boolean;
   readonly size?: ControlSize;
 }): ReactNode {
-  const { icon, label, onPress, panel, refusal } = action;
+  const { icon, label, onPress, panel, pending = false, refusal } = action;
   if (panel !== undefined) {
     return (
       <PanelAction
@@ -100,6 +88,7 @@ export function BarAction({
   }
   return (
     <ToolbarButton
+      aria-busy={pending || undefined}
       aria-describedby={refusal?.id}
       aria-pressed={action.checked}
       data-control={CONTROL.barAction}
@@ -109,7 +98,7 @@ export function BarAction({
       size={size}
       title={refusal?.words}
       tone={filled ? "filled" : "quiet"}
-      {...heldPress(refusal !== undefined, onPress)}
+      {...heldPress(pending || refusal !== undefined, onPress)}
     />
   );
 }

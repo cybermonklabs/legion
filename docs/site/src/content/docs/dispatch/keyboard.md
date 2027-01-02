@@ -96,6 +96,7 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
 | `h` | Snooze the selected ask, or every ticked ask. In the single-item layout, open the focused ask at **Snooze** |
 | `e` | Dismiss the selected thread row; in **Done**, move it back to the Inbox |
+| `m` | Mute the selected thread so later replies keep it in **Done**, read |
 | `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
 | `r` | Move the caret into the current thread's reply box. In **Done**, press **Change answer** on the selected answered ask |
 | `f` | Move the focus to the **Search asks** box above the list |
@@ -268,7 +269,7 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row's words; after the last, the first again |
+| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
 | `Escape` | From a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |

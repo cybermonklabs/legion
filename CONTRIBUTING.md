@@ -37,9 +37,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The selection fails when a check that the pull request's list names is manual or gone in the merge, and when a change renames a check that the selector names too, such as `//scripts/e2e/lib:typecheck`; another rename or a removal passes when the list follows it.
   A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
 
-- The required `ci` job selects the Biome test for each part with changes to files Biome reads.
-  Each selected test checks the files changed against the comparison base and reports diagnostics from a whole-part scan.
-  A change to a Biome configuration, a configuration it extends, or a `tsconfig*.json` file makes all five whole-part scans required.
+- The required `ci` job runs all five Biome parts on every pull request.
+  Each part checks its share of the tree for lint, format, and assist errors.
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
