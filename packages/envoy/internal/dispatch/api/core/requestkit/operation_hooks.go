@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // DocumentHooks are the hooks of an operation whose path names a document in {id}.
@@ -34,4 +35,20 @@ func projectOf(
 		s := server()
 		return read(Of(s), ctx, s.Database(), path)
 	}
+}
+
+// WriterOf is the actor that an operation records for its write: the one that the request names, where the
+// caller may name it, or else the caller.
+func WriterOf(callers routing.Callers, supplied *model.Actor) (model.Actor, error) {
+	actor, err := callers.From(supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor.(model.Actor), nil
+}
+
+// WantsTrees says whether the request of ctx asks for the trees of the texts in its answer.
+func WantsTrees(ctx context.Context) bool {
+	request, _ := routing.RequestOf(ctx)
+	return texttrees.WantedBy(request.Headers)
 }

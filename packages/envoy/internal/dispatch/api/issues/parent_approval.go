@@ -36,7 +36,7 @@ import (
 func ParentApprovalOperations(server func() *core.Server) []routing.Binding {
 	approve := func(ctx context.Context, in *approvals.ApproveChildInput) (*approvals.ApproveChildAnswer, error) {
 		s := &Server{Server: server()}
-		session, err := writerOf(in.Callers(), nil)
+		session, err := requestkit.WriterOf(in.Callers(), nil)
 		if err != nil {
 			return nil, err
 		}
