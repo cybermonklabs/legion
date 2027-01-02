@@ -810,8 +810,11 @@ function programsIn(processes: Process[]) {
       (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
     );
     const claude = own.some((each) => each.claude);
-    const leadsToOmp = (each: Process): boolean =>
-      each.name === "omp" || below(each.pid).some(leadsToOmp);
+    const leadsTo =
+      (name: string) =>
+      (each: Process): boolean =>
+        each.name === name || below(each.pid).some(leadsTo(name));
+    const leadsToOmp = leadsTo("omp");
     const omp: Process[] = [];
     for (let next = claude ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
       const direct = omp.length > 0 ? next.filter(({ name }) => name === "omp") : [];
@@ -819,8 +822,9 @@ function programsIn(processes: Process[]) {
       omp.push(oldest);
       next = oldest.name === "omp" ? [] : below(oldest.pid).filter(leadsToOmp);
     }
-    const program = omp.length > 0 ? omp : [...tops];
-    if (claude && !tops.some(({ name }) => name === "claude"))
+    const withClaude = claude ? tops.filter(leadsTo("claude")) : [];
+    const program = omp.length > 0 ? omp : [...(withClaude.length > 0 ? withClaude : tops)];
+    if (claude && !program.some(({ name }) => name === "claude"))
       for (const each of program)
         if (each.name !== "claude")
           program.push(...below(each.pid).filter(({ name }) => name === "claude"));
@@ -2587,12 +2591,13 @@ async function selfTest() {
     "the program without what it started",
     [
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
+      pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(9, 1, "codegraph")),
       pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
       pidsOf(...underLegion),
       programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
-    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+    [[[5, 6]], [[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
