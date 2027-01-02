@@ -114,7 +114,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
-- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer, and how many of them and of the waits hold the launch open.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -131,10 +131,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
+  A disk that ends with its pod takes the journal with it, so the daemon stores with the claim which process ran the turn that the agent owes (`SessionRun.OwedTurnGeneration`): it owes one from the turn's first request to the model, until that turn ends or somebody stops the turn, the claim or its work.
+  A task that leaves its agent, such as a cancelled one, ends the owed turn of a process that served it, unless the agent still has another open task.
+  A project release, a pause and the end of the pod leave the owed turn, and the start order of the next run says so (`cutTurn`).
+  A journal that knows the conversation decides alone and ignores that word; one that does not, as on a new disk, goes on with the turn.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
   While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
@@ -232,6 +237,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
   For Claude Code and Codex that is the ID that the program gives the message.
   Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
+  Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
   It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
   So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
@@ -341,15 +347,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
@@ -591,6 +600,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that was started for a task is given that task in its first turn too, because its first words order it to start the task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
+  A review task always waits for the end of the turn, because it starts a new process.
   After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
@@ -767,6 +777,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.

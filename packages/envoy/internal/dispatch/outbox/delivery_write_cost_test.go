@@ -358,7 +358,7 @@ func deliveryWriteSchema(t *testing.T, database *store.Store) string {
 	return schema
 }
 
-func deliveryWriteRead(t *testing.T, database *store.Store) deliveryWriteSnapshot {
+func deliveryWriteRead(t testing.TB, database *store.Store) deliveryWriteSnapshot {
 	t.Helper()
 	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
 		_, err := conn.Exec(t.Context(), `select pg_stat_force_next_flush()`)

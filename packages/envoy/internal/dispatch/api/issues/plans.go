@@ -84,6 +84,11 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
 		return
 	}
+	input, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
