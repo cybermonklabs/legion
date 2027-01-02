@@ -22,6 +22,8 @@ metadata:
   annotations:
     codegraph-query/image: "@IMAGE@"
     codegraph-query/entry: "@ENTRY@"
+    # The SHA-256 of this file with the image and entry filled (deploy.sh): a deploy with another replaces the Job.
+    codegraph-query/template-sha256: "@TEMPLATE_SHA256@"
 spec:
   parallelism: 1
   completions: 1

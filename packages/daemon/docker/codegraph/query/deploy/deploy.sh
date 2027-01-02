@@ -12,7 +12,8 @@
 #
 # The server's store (/data) lives as long as its pod (see server-job.yaml). So a code change
 # updates the ConfigMap and restarts the server's container in the same pod, which keeps /data;
-# only a new image or entry, or a failed Job, replaces the Job and its pod.
+# only a change of the rendered server-job.yaml (the image, the entry or any other field; the Job
+# carries its SHA-256), or a failed Job, replaces the Job and its pod.
 set -euo pipefail
 
 CONTEXT=${CODEGRAPH_QUERY_CONTEXT:-theorem-us-central1}
@@ -73,14 +74,25 @@ kubectl create configmap codegraph-query-code --namespace "$NAMESPACE" \
   | kubectl label --local -f - -o yaml app.kubernetes.io/name=codegraph-query app.kubernetes.io/component=code \
   > "$work/code-configmap.yaml"
 
-sed -e "s|@IMAGE@|$IMAGE|g" -e "s|@ENTRY@|$ENTRY|g" "$here/server-job.yaml" > "$work/server-job.yaml"
-! grep -n '@[A-Z_]*@' "$work/server-job.yaml" || die "server-job.yaml has a field deploy.sh does not fill"
+# The Job as server-job.yaml gives it, with the image and entry filled. Its SHA-256 (taken before the Job's own
+# template-sha256 annotation is filled) names the template: a Job whose annotation differs runs another pod template,
+# which a Job cannot change in place. test/deploy.test.mjs runs these one-line functions and job_action.
+template_sha() { sed -e "s|@IMAGE@|$2|g" -e "s|@ENTRY@|$3|g" "$1" | sha256sum | cut -d' ' -f1; }
+render_job() { sed -e "s|@IMAGE@|$2|g" -e "s|@ENTRY@|$3|g" -e "s|@TEMPLATE_SHA256@|$4|g" "$1"; }
+template=$(template_sha "$here/server-job.yaml" "$IMAGE" "$ENTRY")
+render_job "$here/server-job.yaml" "$IMAGE" "$ENTRY" "$template" > "$work/server-job.yaml"
+! grep -n '@[A-Z_0-9]*@' "$work/server-job.yaml" || die "server-job.yaml has a field deploy.sh does not fill"
 
 kc() { kubectl --context "$CONTEXT" --namespace "$NAMESPACE" "$@"; }
 apply() { kc apply --server-side --force-conflicts --field-manager="$FIELD_MANAGER" "$@"; }
 
 # The name of the live (Running) server pod, or nothing (and success) while none runs.
 live_pod() { local names; names=$(kc get pods -l "$SELECTOR" --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'); echo "${names%% *}"; }
+
+# What to do with the Job: create (none), replace: <why> (it failed, or its image, entry or template differs from this
+# deploy's), or update (the code only, in place). Args: the Job's name or nothing, its "image entry template-sha256"
+# annotations, its Failed condition status, and this deploy's "image entry template-sha256".
+job_action() { if [ -z "$1" ]; then echo create; elif [ "$3" = True ]; then echo "replace: the Job failed"; elif [ "$2" != "$4" ]; then echo "replace: its image, entry or template differs (live: $2; new: $4)"; else echo update; fi; }
 
 # Waits up to 15 minutes until a live server pod is Ready (its /healthz probe passes) and runs the
 # code $sha; prints that pod's name.
@@ -98,14 +110,15 @@ wait_ready() {
   done
 }
 
-echo "deploy.sh: commit $commit, code $bytes bytes sha256 $sha, image $IMAGE, entry $ENTRY" >&2
+echo "deploy.sh: commit $commit, code $bytes bytes sha256 $sha, image $IMAGE, entry $ENTRY, template sha256 $template" >&2
 
 job=$(kc get job codegraph-query --ignore-not-found -o jsonpath='{.metadata.name}')
 job_spec='' job_failed=''
 if [ -n "$job" ]; then
-  job_spec=$(kc get job codegraph-query -o jsonpath='{.metadata.annotations.codegraph-query/image} {.metadata.annotations.codegraph-query/entry}')
+  job_spec=$(kc get job codegraph-query -o jsonpath='{.metadata.annotations.codegraph-query/image} {.metadata.annotations.codegraph-query/entry} {.metadata.annotations.codegraph-query/template-sha256}')
   job_failed=$(kc get job codegraph-query -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')
 fi
+action=$(job_action "$job" "$job_spec" "$job_failed" "$IMAGE $ENTRY $template")
 
 if [ "$dry_run" = 1 ]; then
   apply --dry-run=server -f "$here/service.yaml" -f "$work/code-configmap.yaml"
@@ -113,7 +126,7 @@ if [ "$dry_run" = 1 ]; then
     # A Job's pod template cannot change, so check the new one under another name.
     sed -e 's|^  name: codegraph-query$|  name: codegraph-query-dry-run|' "$work/server-job.yaml" > "$work/server-job-check.yaml"
     kc create --dry-run=server -f "$work/server-job-check.yaml" -o name
-    echo "deploy.sh: dry run; a Job codegraph-query exists ($job_spec${job_failed:+, Failed=$job_failed})" >&2
+    echo "deploy.sh: dry run; a Job codegraph-query exists; a deploy would ${action}" >&2
   else
     kc create --dry-run=server -f "$work/server-job.yaml" -o name
   fi
@@ -122,9 +135,9 @@ fi
 
 apply -f "$here/service.yaml"
 
-if [ -z "$job" ] || [ "$job_spec" != "$IMAGE $ENTRY" ] || [ "$job_failed" = True ]; then
+if [ "$action" != update ]; then
   if [ -n "$job" ]; then
-    echo "deploy.sh: replacing Job codegraph-query ($job_spec${job_failed:+, Failed=$job_failed}); its /data goes with its pod" >&2
+    echo "deploy.sh: replacing Job codegraph-query (${action#replace: }); its /data goes with its pod" >&2
     kc delete job codegraph-query --cascade=foreground --wait=true --timeout=10m
   fi
   apply -f "$work/code-configmap.yaml"

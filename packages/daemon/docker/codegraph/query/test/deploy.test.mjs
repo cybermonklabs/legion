@@ -97,3 +97,43 @@ test("live_pod prints nothing and succeeds while no server pod runs, else the fi
     }
   }
 });
+
+// D5: a Job's pod template cannot change in place, so a deploy that keeps the Job must not keep a template that differs
+// from server-job.yaml in any field (an env entry, a volume), not only the image or the entry.
+test("a server-job.yaml change in any field replaces the Job; the same template updates it in place", async () => {
+  const dir = tmpdir("cgq-deploy-template.");
+  const template = path.join(dir, "server-job.yaml");
+  const original = fs.readFileSync(path.join(QUERY_DIR, "deploy", "server-job.yaml"), "utf8");
+  const image = "example.invalid/worker@sha256:" + "a".repeat(64);
+  const entry = "/opt/codegraph-query/src/main.mjs";
+  const render = async (text) => {
+    fs.writeFileSync(template, text);
+    const r = await runFunctions(["template_sha", "render_job"], `s=$(template_sha "$T" "$I" "$E"); printf '%s\\n' "$s"; render_job "$T" "$I" "$E" "$s"`, { T: template, I: image, E: entry });
+    assert.equal(r.status, 0, r.stderr);
+    const [sha, ...rest] = r.stdout.toString().split("\n");
+    return { sha, yaml: rest.join("\n") };
+  };
+  const first = await render(original);
+  assert.match(first.sha, /^[0-9a-f]{64}$/);
+  assert.equal((await render(original)).sha, first.sha, "one template gives one SHA-256");
+  assert.doesNotMatch(first.yaml, /@[A-Z_0-9]*@/, "the rendered Job has a field left unfilled");
+  assert.ok(first.yaml.includes(`codegraph-query/template-sha256: "${first.sha}"`), "the Job carries its template's SHA-256");
+  assert.ok(first.yaml.includes(image) && first.yaml.includes(entry));
+  const edited = original.replace("            - {name: CODEGRAPH_QUERY_KUBE_API,", "            - {name: CODEGRAPH_QUERY_EXTRA, value: x}\n            - {name: CODEGRAPH_QUERY_KUBE_API,");
+  assert.notEqual(edited, original, "the test's edit did not apply");
+  const second = await render(edited);
+  assert.notEqual(second.sha, first.sha, "an env entry added to server-job.yaml left its SHA-256 unchanged");
+
+  const want = `${image} ${entry} ${first.sha}`;
+  const action = async (job, live, failed) => {
+    const r = await runFunctions(["job_action"], 'job_action "$J" "$L" "$F" "$W"', { J: job, L: live, F: failed, W: want });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.toString().trim();
+  };
+  assert.equal(await action("", "", ""), "create");
+  assert.equal(await action("codegraph-query", want, ""), "update");
+  assert.match(await action("codegraph-query", `${image} ${entry} ${second.sha}`, ""), /^replace: /, "a Job of another template was kept");
+  assert.match(await action("codegraph-query", `${image} ${entry} `, ""), /^replace: /, "a Job without a template SHA-256 (deployed before D5) was kept");
+  assert.match(await action("codegraph-query", `other@sha256:${"b".repeat(64)} ${entry} ${first.sha}`, ""), /^replace: /, "a Job of another image was kept");
+  assert.match(await action("codegraph-query", want, "True"), /^replace: /, "a failed Job was kept");
+});
