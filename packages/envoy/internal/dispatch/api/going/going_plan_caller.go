@@ -53,25 +53,27 @@ func LockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
 	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('going_plan_writes:' || $1, 0)`, Arg: id})
 }
 
-func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.ResolvedCaller, run string) ([]agentwire.PlanRun, error) {
+func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.ResolvedCaller, run string) ([]agentwire.PlanRun, bool, error) {
 	pool := a.S.Deps.Store.Pool
 	plan, err := goingplan.PlanOf(ctx, pool, run, model.CanonicalLogin(caller.Actor.ID))
 	if err != nil || plan == nil {
-		return nil, err
+		return nil, false, err
 	}
+	wait := goingRowsWait(plan)
 	if plan.State != "approved" {
-		return a.unroutedFiledRows(ctx, run, plan, nil)
+		rows, err := a.unroutedFiledRows(ctx, run, plan, nil)
+		return rows, wait, err
 	}
 	if err := Of(a.S).renewGoingApproval(ctx, run, plan.Number, caller.Actor.ID, nil); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	reader, err := Of(a.S).GoingPlanReader(ctx, pool, caller.Actor)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	landings, err := goingplan.Landings(ctx, pool, run)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	landed := make(map[int]bool)
 	for _, l := range landings {
@@ -84,11 +86,12 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 			continue
 		}
 		if err := goingplan.CheckVisibility(ctx, reader.Lookups, row); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		rows = append(rows, agentwire.PlanRun{PlanRow: agentwire.PlanRow{Plan: plan.Number, Row: row.Number}, Tool: row.Tool, Arguments: row.Arguments, Tries: row.Tries})
 	}
-	return a.unroutedFiledRows(ctx, run, plan, rows)
+	rows, err = a.unroutedFiledRows(ctx, run, plan, rows)
+	return rows, wait, err
 }
 
 type goingTry struct {
