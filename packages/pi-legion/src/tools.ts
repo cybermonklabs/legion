@@ -510,10 +510,7 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe("The agent token from `read_state`, required for an agent action")
       .optional(),
-    part: z
-      .enum(OMITTED_PARTS)
-      .describe("Which omitted goal context records to read")
-      .optional(),
+    part: z.enum(OMITTED_PARTS).describe("Which omitted goal context records to read").optional(),
     after: z
       .string()
       .describe(
