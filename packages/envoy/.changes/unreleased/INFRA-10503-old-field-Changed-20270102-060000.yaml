@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  **Breaking:** an issue in an answer of `/api/v2` no longer has the field `blocked_by`. Read `needs`, which held the same keys beside it. `/api/v1` and the events of an issue keep `blocked_by`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10503
