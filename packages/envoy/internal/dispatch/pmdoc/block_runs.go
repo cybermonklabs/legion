@@ -39,7 +39,7 @@ func blockRuns(before, after []*Node) (runs []BlockRun) {
 	first, last := sameEnds(before, after)
 	add(BlockKept, first)
 	next := first
-	for index, partner := range partnersOf(before[first:len(before)-last], after[first:len(after)-last]) {
+	for index, partner := range partnersOf(idsOf(before[first:len(before)-last]), idsOf(after[first:len(after)-last])) {
 		if partner < 0 {
 			add(BlockDeleted, 1)
 			continue
@@ -72,14 +72,22 @@ func sameEnds(before, after []*Node) (first, last int) {
 	return first, last
 }
 
-func partnersOf(before, after []*Node) []int {
+func idsOf(blocks []*Node) []string {
+	ids := make([]string, len(blocks))
+	for index, block := range blocks {
+		ids[index] = block.ID()
+	}
+	return ids
+}
+
+func partnersOf(before, after []string) []int {
 	first, places := firstPlaces(before), firstPlaces(after)
 	partners, previous := make([]int, len(before)), make([]int, len(before))
 	var ends []int
-	for old, block := range before {
+	for old, id := range before {
 		partners[old] = -1
-		place, found := places[block.ID()]
-		if !found || first[block.ID()] != old {
+		place, found := places[id]
+		if !found || first[id] != old {
 			continue
 		}
 		partners[old] = place
@@ -108,11 +116,11 @@ func partnersOf(before, after []*Node) []int {
 	return partners
 }
 
-func firstPlaces(blocks []*Node) map[string]int {
-	places := make(map[string]int, len(blocks))
-	for index, block := range blocks {
-		if _, found := places[block.ID()]; !found && block.ID() != "" {
-			places[block.ID()] = index
+func firstPlaces(ids []string) map[string]int {
+	places := make(map[string]int, len(ids))
+	for index, id := range ids {
+		if _, found := places[id]; !found && id != "" {
+			places[id] = index
 		}
 	}
 	return places
