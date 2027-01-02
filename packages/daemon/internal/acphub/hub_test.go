@@ -1383,7 +1383,7 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
-		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note"}}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note","L/role":"lead","L/holderEpoch":7}}}`)
 		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
 		asks(`{"jsonrpc":"2.0","id":4,"method":"_session/shell","params":{"sessionId":"ses-1","command":"git status","_meta":{"L/deliveryId":"m-83"}}}`)
 		gets(`{"jsonrpc":"2.0","id":4,"result":{"output":"On branch main","exitCode":0,"ended":"exit"}}`)
