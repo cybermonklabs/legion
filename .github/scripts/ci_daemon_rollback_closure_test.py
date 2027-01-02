@@ -734,6 +734,12 @@ class ReplayClosureTest(unittest.TestCase):
         with self.subTest(path=PG + "pg_test.go"):
             reasons = self.assertSelects(starred, {PG + "pg_test.go": GO_TREE[PG + "pg_test.go"] + "\n// edited\n"})
             self.assertIn(f"changes: {PG}pg_test.go", reasons[-1])
+        # Control: a Bazel file that a Go string names as a path still selects, as a test can read it
+        # (Reviewer19718's r6-n1 of round 6).
+        named = self.tree_edit({PG + "names.go": 'package pg\n\nconst buildFile = "BUILD.bazel"\n'})
+        with self.subTest(path=PG + "BUILD.bazel", named=True):
+            reasons = self.assertSelects(named, {PG + "BUILD.bazel": GO_TREE[PG + "BUILD.bazel"] + "# edited\n"})
+            self.assertIn(f"changes: {PG}BUILD.bazel", reasons[-1])
 
     def test_a_gitattributes_that_git_archive_reads_for_the_closure_selects_the_template_replay(self):
         # The replay's extractTree and plan's extract write the tree with git archive, which applies the
