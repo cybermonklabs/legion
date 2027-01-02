@@ -215,6 +215,8 @@ func TestAKeyedRepeatRefusesForgedFrames(t *testing.T) {
 		{"agent_doubled_topic", subject, `{"topic":"` + subject + `","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
 		{"agent_doubled_dedupe_key", subject, `{"topic":"` + subject + `","dedupe_key":"another","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
 		{"handoff_doubled_dedupe_key", handoffSubject, doubledHandoff, `holds dedupe key "another"`},
+		{"handoff_that_does_not_decode", handoffSubject, `{"envelope":`, "decode sequence 7"},
+		{"another_subject", "notifications.team.a", `{"topic":"notifications.team.a","dedupe_key":"duplicate"}`, "neither a copy for"},
 		{"control:_the_stored_copy", subject, `{"topic":"` + subject + `","dedupe_key":"duplicate"}`, ""},
 		{"control:_the_stored_handoff", handoffSubject, string(handoff), ""},
 		{"control:_a_stored_handoff_whose_envelope_adds_a_typed_case_twin", handoffSubject, typedTwinHandoff, ""},
@@ -223,8 +225,8 @@ func TestAKeyedRepeatRefusesForgedFrames(t *testing.T) {
 			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
 			repeat, err := readKeyedCopy(t.Context(), reader, item, 7)
 			if row.refusal != "" {
-				if !errors.Is(err, errStoredCopyUnread) || !strings.Contains(err.Error(), row.refusal) || repeat != nil {
-					t.Fatalf("keyed repeat door: got %+v, %v; want errStoredCopyUnread naming %s and no repeat", repeat, err, row.refusal)
+				if !errors.Is(err, errStoredCopyRefused) || !strings.Contains(err.Error(), row.refusal) || repeat != nil {
+					t.Fatalf("keyed repeat door: got %+v, %v; want errStoredCopyRefused naming %s and no repeat", repeat, err, row.refusal)
 				}
 				return
 			}
