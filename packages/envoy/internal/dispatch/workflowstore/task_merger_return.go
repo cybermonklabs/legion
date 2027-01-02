@@ -128,9 +128,10 @@ func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 // MergerMergeDelivers reports whether the protected merge of pull delivers source, the work that
 // merger merges (MergedWork), so that the merger's report of the merge commit stands. The merge
 // delivers work that an observation of pull delivered. A converted merger's producer that
-// finished before the import may have a launch with no GitHub ids of its pull request
-// (UnanchoredLegacyPull): no observation delivers it (R34), so the merge carries it when the
-// merged head holds its report, and the producer stays undelivered.
+// finished before the import may have a launch with no GitHub ids of its pull request, in a
+// repository whose id the project had not recorded at the import (UnanchoredLegacyPull): no
+// observation delivers it (R34), so the merge carries it when the merged head holds its report,
+// and the producer stays undelivered.
 func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *TaskPull) bool {
 	if source == nil || pull == nil || w.ReportedPull(source) != pull {
 		return false

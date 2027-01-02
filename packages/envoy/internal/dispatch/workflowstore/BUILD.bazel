@@ -39,6 +39,7 @@ go_library(
         "task_dependent_notices.go",
         "task_generated_roles.go",
         "task_import.go",
+        "task_imported_pulls.go",
         "task_launch_rules.go",
         "task_launches.go",
         "task_legacy_pulls.go",

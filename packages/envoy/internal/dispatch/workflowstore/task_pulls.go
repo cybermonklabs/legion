@@ -352,7 +352,8 @@ func (w *TaskWorkflow) AmbiguousLegacyPull(attempt *TaskAttempt) *report.ResultP
 }
 
 // UnanchoredLegacyPull reports a legacy receipt whose launch recorded no GitHub ids of its pull
-// request: no observation can deliver it (R34).
+// request, and for which the import's recorded repository id found none: no observation can
+// deliver it (R34).
 func (w *TaskWorkflow) UnanchoredLegacyPull(attempt *TaskAttempt) bool {
 	if !w.legacyReceipt(attempt) {
 		return false
