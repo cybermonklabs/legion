@@ -862,7 +862,17 @@ func (p *parentWaitsTree) noDuplicateEffects(moved int64, issues ...string) {
 		seen := map[string]int64{}
 		var sent int
 		var dropped []int64
+		var start int64
 		for _, row := range p.outboxOf(issue) {
+			if row.Kind == string(record.OutboxKindSupervise) {
+				var request record.SuperviseRequest
+				if err := json.Unmarshal([]byte(row.Payload), &request); err != nil {
+					p.t.Fatalf("decode outbox row %d of %s: %v", row.ID, issue, err)
+				}
+				if request.TellsCatchUp() {
+					start = row.ID
+				}
+			}
 			if row.Kind != string(record.OutboxKindNotice) {
 				continue
 			}
@@ -876,6 +886,13 @@ func (p *parentWaitsTree) noDuplicateEffects(moved int64, issues ...string) {
 			input := "the first input"
 			if moved > 0 && row.ID > moved {
 				input = "the person's move"
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(row.Payload), &notice); err != nil {
+				p.t.Fatalf("decode notice row %d of %s: %v", row.ID, issue, err)
+			}
+			if notice.CatchUp != nil && start != 0 {
+				input += fmt.Sprintf(" and the architect's start queued as row %d", start)
 			}
 			if held, twice := seen[input+" "+row.Payload]; twice {
 				p.t.Fatalf("the daemon published the same notice for %s twice for %s, outbox rows %d and %d: %s", issue, input, held, row.ID, row.Payload)
