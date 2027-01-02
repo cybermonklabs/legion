@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -39,6 +41,13 @@ func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 		rec.Census.Sizes.Clone.VersionsPerDocument = copyDistribution{P50: 3}
 		if err := writeProbeProjects(ctx, database, rec, srv.Client(), srv.URL, nil, probeTestNonce); err != nil {
 			return err
+		}
+		pass, err := database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+		if err != nil {
+			return fmt.Errorf("catch up the recipients: %w", err)
+		}
+		if pass.Written == 0 {
+			return errors.New("catch up the recipients: wrote none")
 		}
 		if err := switchProbeProjects(ctx, database.Pool, model.ProjectPrivate, log.New(io.Discard, "", 0)); err != nil {
 			return err

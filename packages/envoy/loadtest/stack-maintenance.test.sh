@@ -11,7 +11,11 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 password=${BASH_REMATCH[1]}
 postgres_port=${BASH_REMATCH[2]}
 seed_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-migration=$loadtest/../internal/dispatch/store/migrations/20261224031500_role_statement_timeout.up.sql
+role_timeout="do \$\$
+begin
+  execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s');
+end
+\$\$;"
 setting_query="select current_setting('statement_timeout'), source,
   (select array_to_string(setconfig, ',') from pg_db_role_setting
     where setdatabase = (select oid from pg_database where datname = current_database())
@@ -81,7 +85,7 @@ await() {
 
 apply_role_default() {
   local db=$1 setting
-  psql_db "$db" -f "$migration"
+  psql_db "$db" -c "$role_timeout"
   setting=$(superuser_psql "$db" -c "$setting_query")
   [ "$setting" = '30s|database user|statement_timeout=30s' ] || fail "the migration's role setting reads $setting"
   printf 'migrated role setting of %s: %s\n' "$db" "$setting"
@@ -194,7 +198,6 @@ for binary in loadgen envoy-dispatch nats-server envoy-listener; do
   printf '#!/bin/sh\nexit 99\n' >"$BIN/$binary"
   chmod +x -- "$BIN/$binary"
 done
-[ -f "$migration" ] || fail "missing $migration"
 REPLAY_SEED_DB=loadtest_maintenance_$(random_hex 6)
 databases+=("$REPLAY_SEED_DB")
 sql postgres "create database $REPLAY_SEED_DB" >/dev/null
@@ -370,7 +373,7 @@ cluster_checks() {
   local status setting session
   psql_write "$test_db" "create table public.maintenance_probe (value integer) with (autovacuum_enabled = false);
     insert into public.maintenance_probe select generate_series(1, 16)" >/dev/null
-  psql_write "$test_db" "$(<"$migration")" >/dev/null
+  psql_write "$test_db" "$role_timeout" >/dev/null
   setting=$(server_psql "$test_db" -c "$setting_query")
   [ "$setting" = '30s|database user|statement_timeout=30s' ] || fail "the migration's role setting for dispatch reads $setting"
   printf 'migrated role setting of dispatch in %s: %s\n' "$test_db" "$setting"

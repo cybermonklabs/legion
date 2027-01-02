@@ -463,6 +463,9 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	if err := plantCommentDeliveries(ctx, database.Pool, sessionTopic, answerCommentA.ID, answerCommentB.ID); err != nil {
 		return fmt.Errorf("plant answers-poll session delivery: %w", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, answersSession, probeProjectA); err != nil {
+		return fmt.Errorf("place the answers-poll session in %s: %w", probeProjectA, err)
+	}
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

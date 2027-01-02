@@ -194,6 +194,7 @@ go_library(
         "valid_document.go",
         "version_block_ids.go",
         "version_source.go",
+        "version_source_spans.go",
         "walk.go",
         "whole_addresses.go",
         "words.go",

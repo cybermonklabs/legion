@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,6 +24,7 @@ import (
 	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
@@ -70,6 +73,19 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 		Events:   broker,
 	}
 	set(&input)
+	if input.Notices == nil {
+		input.Notices = &pglisten.Hub{Owner: "copy-test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, store.ListenerApplicationPrefix+"copy-test")
+		}}
+	}
+	notices := input.Notices
+	notices.SignalOnly(events.EventsChannel)
+	wakes, err := database.Pool.EventWakes()
+	if err != nil {
+		t.Fatalf("open the event wakes' pool: %v", err)
+	}
+	waker := events.NewLogWaker(wakes)
+	waker.Readers = func() { notices.Signal(events.EventsChannel) }
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
@@ -78,11 +94,16 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
+	var heard sync.WaitGroup
+	heard.Go(func() { notices.Run(ctx) })
+	heard.Go(func() { waker.Run(ctx) })
 	var once sync.Once
 	return mux, bg, func() {
 		once.Do(func() {
 			cancel()
+			heard.Wait()
 			bg.Wait()
+			wakes.Close()
 			if err := docSvc.Shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown docs service: %v", err)
 			}
