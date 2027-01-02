@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,11 +47,43 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 func (e *Engine) forgetUndoneDecision(ctx context.Context, tx pgx.Tx, key, ask string, opened record.EventMark, answerAt *time.Time) error {
 	ref := itemRef(key, "ask", ask)
 	decision, err := e.store.ForgetReopenedAsk(ctx, tx, key, ref, opened, answerAt)
-	if err != nil || decision == "" {
+	if err != nil {
 		return err
+	}
+	if err := record.TellTakenBack(ctx, tx, e.store, record.DecisionTakeBackSubject(ref), e.now()); err != nil {
+		return err
+	}
+	if decision == "" {
+		return nil
 	}
 	e.logOnCommit(ctx, "workflow: the ask opened again, so the decision kept on it is no longer owed",
 		"issue", key, "ask", ask, "ref", ref, "decision", decision)
+	return nil
+}
+
+func (e *Engine) forgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskOpened) error {
+	if fact.Kind != record.AskApproval || fact.WithdrawnAnswerAt == nil {
+		return nil
+	}
+	documents := fact.WithdrawnDocuments
+	if len(documents) == 0 && fact.Artifact != "" {
+		documents = []string{fact.Artifact}
+	}
+	forgotten, err := e.store.ForgetWithdrawnApproval(ctx, tx, fact.Key, documents, *fact.WithdrawnAnswerAt)
+	if err != nil {
+		return err
+	}
+	for _, document := range documents {
+		if err := record.TellTakenBack(ctx, tx, e.store, record.ApprovalTakeBackSubject(document), e.now()); err != nil {
+			return err
+		}
+	}
+	if forgotten.Approved == 0 {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: a person took back the answer that gave the approval kept for the tree, so it is no longer owed",
+		"issue", fact.Key, "ask", fact.Ask, "step", forgotten.Step.OrSpec(), "artifact", forgotten.Artifact,
+		"approved", forgotten.Approved, "latest", forgotten.Latest)
 	return nil
 }
 
@@ -78,6 +111,18 @@ func ParkedDecisionTask(ctx context.Context, tx pgx.Tx, store record.Store, step
 	decisions, approval, err := store.UnclaimedKept(ctx, tx, root.Key)
 	if err != nil {
 		return "", nil, err
+	}
+	if approval.Approved > 0 {
+		withdrawn, err := store.KeptApprovalWithdrawn(ctx, tx, root.Key, approval)
+		if err != nil {
+			return "", nil, err
+		}
+		if withdrawn {
+			if _, err := store.ForgetKeptDecisions(ctx, tx, root.Key, record.KeptDecisions{KeptApproval: approval}, 0); err != nil {
+				return "", nil, err
+			}
+			approval = record.KeptApproval{}
+		}
 	}
 	owed := record.KeptDecisions{KeptApproval: approval}
 	for _, d := range decisions {

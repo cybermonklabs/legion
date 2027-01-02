@@ -298,6 +298,10 @@ type Store interface {
 	KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 	OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error
 
+	ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue string, documents []string, answerAt time.Time) (KeptApproval, error)
+
+	KeptApprovalWithdrawn(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) (bool, error)
+
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 
 	DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error

@@ -61,6 +61,11 @@ func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedD
 
 const keptAskReopenedSource = "kept-ask-reopened:"
 
+const (
+	keptApprovalGivenSource = "kept-approval-given"
+	approvalWithdrawnSource = "approval-withdrawn"
+)
+
 func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark, answerAt *time.Time) (DecisionKind, error) {
 	if opened.Seq <= 0 && opened.At.IsZero() && answerAt == nil {
 		return "", nil
@@ -161,7 +166,37 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 	return decisions, nil
 }
 
+// KeepReadmittedApproval keeps approval for root's next start. Where root's gate holds that approval
+// as a person's, with the moment they gave it, the keep remembers that moment, so a take-back of the
+// answer that gave it finds it (ForgetWithdrawnApproval). An approval whose answer a person took back
+// is not kept: nothing is then owed for root.
 func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
+	artifact, givenAt, err := s.givenApproval(ctx, tx, root, approval)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id::jsonb->>'issue' = $2`,
+		keptApprovalGivenSource, root); err != nil {
+		return fmt.Errorf("forget when the approval kept for %s was given: %w", root, err)
+	}
+	if !givenAt.IsZero() {
+		var withdrawn bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
+			and event_id::jsonb->>'artifact' = $2 and (event_id::jsonb->>'at')::timestamptz = $3::timestamptz)`,
+			approvalWithdrawnSource, artifact, givenAt).Scan(&withdrawn); err != nil {
+			return fmt.Errorf("read whether a person took back the approval of %s kept for %s: %w", artifact, root, err)
+		}
+		if withdrawn {
+			return s.DropReadmittedApproval(ctx, tx, root)
+		}
+		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+			values ($1, jsonb_build_object('issue', $2::text, 'step', $3::text, 'artifact', $4::text, 'approved', $5::integer,
+				'at', $6::timestamptz)::text)
+			on conflict do nothing`,
+			keptApprovalGivenSource, root, string(approval.Step.OrSpec()), artifact, approval.Approved, givenAt); err != nil {
+			return fmt.Errorf("remember when the approval kept for %s was given: %w", root, err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
 		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
@@ -174,7 +209,29 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 	return nil
 }
 
+// givenApproval answers the document of approval and the moment a person gave it, as root's gate holds
+// them, or a zero moment where the gate holds no such approval or no moment of it.
+func (s *Postgres) givenApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) (string, time.Time, error) {
+	gates, err := s.GatesOf(ctx, tx, root)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	gate, held := gates[approval.Step.OrSpec()]
+	if !held || approval.Artifact != "" && gate.ArtifactID != approval.Artifact {
+		return "", time.Time{}, nil
+	}
+	person := gate.ApprovedByPerson()
+	if person == nil || person.Version != approval.Approved || gate.ArtifactID == "" {
+		return "", time.Time{}, nil
+	}
+	return gate.ArtifactID, person.Mark.At, nil
+}
+
 func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
+	withdrawn, err := s.KeptApprovalWithdrawn(ctx, tx, root, approval)
+	if err != nil || withdrawn {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
 		on conflict (issue) do nothing`,
@@ -182,6 +239,59 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
 	}
 	return nil
+}
+
+// ForgetWithdrawnApproval records that a person took back the answer they gave at answerAt on an
+// approval request of issue, which reviewed documents, and forgets the approval kept for issue's tree
+// root that answer gave, whatever claims or holds it. It answers the approval it forgot. An approval
+// given at another moment, or of another document, stays owed.
+func (s *Postgres) ForgetWithdrawnApproval(ctx context.Context, tx pgx.Tx, issue string, documents []string,
+	answerAt time.Time) (KeptApproval, error) {
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		select $1, jsonb_build_object('artifact', named.document, 'at', $3::timestamptz)::text
+		from unnest($2::text[]) as named (document)
+		where named.document <> '' and exists (select 1 from issues where key = $4)
+		on conflict do nothing`, approvalWithdrawnSource, documents, answerAt, issue); err != nil {
+		return KeptApproval{}, fmt.Errorf("remember that a person took back the answer on %s of %v: %w", issue, documents, err)
+	}
+	var forgotten KeptApproval
+	err := tx.QueryRow(ctx, `delete from readmitted_approvals kept using issues asked, processed_events given
+		where asked.key = $4 and kept.issue = asked.tree
+		and given.source = $1 and given.event_id::jsonb->>'issue' = kept.issue
+		and given.event_id::jsonb->>'step' = coalesce(nullif(kept.step, ''), $5)
+		and (kept.artifact = '' or given.event_id::jsonb->>'artifact' = kept.artifact)
+		and (given.event_id::jsonb->>'approved')::integer = kept.approved_version
+		and given.event_id::jsonb->>'artifact' = any($2::text[])
+		and (given.event_id::jsonb->>'at')::timestamptz = $3::timestamptz
+		returning kept.step, kept.artifact, kept.approved_version, kept.latest_version`,
+		keptApprovalGivenSource, documents, answerAt, issue, string(DesignStepSpec)).Scan(&forgotten.Step, &forgotten.Artifact,
+		&forgotten.Approved, &forgotten.Latest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return KeptApproval{}, nil
+	}
+	if err != nil {
+		return KeptApproval{}, fmt.Errorf("forget the approval kept for the tree of %s that a taken-back answer gave: %w", issue, err)
+	}
+	return forgotten, nil
+}
+
+// KeptApprovalWithdrawn answers whether a person took back the answer that gave approval, as a keep
+// for root remembered it, or as a keep for any root of approval's document where root is empty.
+func (s *Postgres) KeptApprovalWithdrawn(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) (bool, error) {
+	var withdrawn bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from processed_events given join processed_events withdrawn
+		on withdrawn.source = $2 and withdrawn.event_id::jsonb->>'artifact' = given.event_id::jsonb->>'artifact'
+		and (withdrawn.event_id::jsonb->>'at')::timestamptz = (given.event_id::jsonb->>'at')::timestamptz
+		where given.source = $1 and given.event_id::jsonb->>'step' = $3::text
+		and (given.event_id::jsonb->>'approved')::integer = $4::integer
+		and ($5::text = '' or given.event_id::jsonb->>'issue' = $5::text)
+		and case when $6::text = '' then $5::text <> '' else given.event_id::jsonb->>'artifact' = $6::text end)`,
+		keptApprovalGivenSource, approvalWithdrawnSource, string(approval.Step.OrSpec()), approval.Approved, root,
+		approval.Artifact).Scan(&withdrawn)
+	if err != nil {
+		return false, fmt.Errorf("read whether a person took back the approval of version %d kept for %q: %w", approval.Approved, root, err)
+	}
+	return withdrawn, nil
 }
 
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {

@@ -132,6 +132,9 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark, fact.WithdrawnAnswerAt); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.forgetWithdrawnApproval(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {
 		return intake.Result{}, err
