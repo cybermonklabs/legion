@@ -44,7 +44,9 @@ An entry under an earlier log identity applies only up to the bound that `look.A
 An entry that stands at the number itself is left to the pass, which reads it next and compares it with the one before.
 The other sessions whose chains can lead to this one are found by the same rule, so mail for a replaced session follows the chain of its own number.
 So are the names to which the session's own handover leads, since a chain that leads nowhere leaves the mail with the session that handed over.
-Where the pass itself reads a handover to a name whose list it does not know, it asks for the session's lists again behind that handover.
+Where the pass itself reads a handover to a name whose list it does not know, it asks for the lists of the session that handed over.
+It does the same where the handover leads to a session of the pass, since the names that the other one had replaced now lead there too.
+It does not ask for the successor again, whose record names every session that hands over to it next.
 A walk that ends at an entry which ended by its age, or which is not there, gives no list for that name.
 The pass then hands over one `chain_not_readable` before the session's first copy, and copies nothing by that name's lists.
 A store that gives no answer ends no walk: the session waits, and the pass asks again.
