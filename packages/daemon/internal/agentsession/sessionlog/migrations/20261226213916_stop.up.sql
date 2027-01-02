@@ -496,10 +496,16 @@ create trigger events_guard_calls_fenced_insert before insert on public.events
 create trigger events_guard_calls_fenced_update before update on public.events
     for each row execute function public.agentsession_guard_calls_fenced();
 
+-- Every launch, tool start and model reply asks this, so it reads the session and each ancestor by
+-- key. A root session has no ancestor to read. An ancestor is found by its primary key, never by
+-- a scan of the whole table for a row whose id is in the array: the planner costs that EXISTS as
+-- though a match came early, and on a root session none ever comes.
 create function public.agentsession_blocked(sid uuid) returns boolean
 language sql stable set search_path = pg_catalog, public as $$
-    select cardinality(s.stop_pending) > 0 or cardinality(s.held_by) > 0 or exists (
-        select 1 from public.sessions a where a.id = any(s.ancestors) and cardinality(a.stop_pending) > 0)
+    select cardinality(s.stop_pending) > 0 or cardinality(s.held_by) > 0
+        or (cardinality(s.ancestors) > 0 and exists (
+            select 1 from unnest(s.ancestors) as ancestor(id)
+            where (select cardinality(a.stop_pending) > 0 from public.sessions a where a.id = ancestor.id)))
     from public.sessions s where s.id = sid;
 $$;
 revoke execute on function public.agentsession_blocked(uuid) from public;
@@ -1202,6 +1208,11 @@ create table public.launch_tickets (
 );
 create index launch_tickets_open on public.launch_tickets (session_id, incarnation, generation)
     where state <> 'closed';
+-- The launch, consume, settle and evidence checks read one session's rights by incarnation and
+-- generation, closed ones included, and one call's attempts by call. Without these indexes each
+-- of those reads scans every right of every session.
+create index launch_tickets_session on public.launch_tickets (session_id, incarnation, generation);
+create index launch_tickets_call on public.launch_tickets (session_id, call_id) where call_id is not null;
 create table public.stop_drains (
     drain_id uuid primary key default gen_random_uuid(),
     session_id uuid not null references public.sessions (id),
