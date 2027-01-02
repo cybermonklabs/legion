@@ -465,8 +465,13 @@ func (s *places) place(one named, name string) {
 		_, there := os.Lstat(at)
 		switch {
 		case s.again[at] || s.found[at] && !s.made[at] && (s.absent[at] || errors.Is(there, fs.ErrNotExist)):
-			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else.
-			s.not("it found what it had not made itself and what was not there all the time: "+at, place{q.kind, at})
+			// Somebody beside it put that there, or it took away itself what it had found. The next time it finds something else. Of a file of the
+			// project that is known, so it runs again until it finds what stays.
+			if reason := "it found what it had not made itself and what was not there all the time: " + at; filepath.IsAbs(of) {
+				s.not(reason, place{q.kind, at})
+			} else {
+				s.lost = reason
+			}
 		case s.absent[at]:
 			// The first look of the process found nothing there, and that is the answer that the run got.
 			s.got(q, false)

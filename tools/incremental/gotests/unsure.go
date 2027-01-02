@@ -125,7 +125,7 @@ func (p *plugin) noteUnsure(name, unit string, note *unsure) string {
 // readUnsure says for each process with such a note, before the first one of a run begins, whether its result stands. mu is held.
 func (p *plugin) readUnsure(units map[string]work) {
 	now := map[place]string{}
-	p.sure, p.lost = map[string]any{}, map[string][]string{}
+	p.sure = map[string]any{}
 	for unit, w := range units {
 		name := w.of.Name
 		if p.unsure[name] == nil {
@@ -199,12 +199,13 @@ func (p *plugin) noteLeft() error {
 	return failed
 }
 
-// forget drops the note of a process whose new record needs none.
+// forget drops what was said of the last result of a process that has a new one.
 func (p *plugin) forget(name, unit string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.unsure[name], unit)
 	delete(p.sure, unit)
+	delete(p.lost, unit)
 }
 
 // sayUnsure says of how many processes something is not known, by the kind of it: first of those that are kept all the same, and then of those that

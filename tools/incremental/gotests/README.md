@@ -66,7 +66,7 @@ It runs again when one of these is another one than in its last run:
 Of some processes nobody can know all that they used. `go test` takes no notice of these things either, so `gotests` then keeps the result as `go test` does: while the built test program is the same file and everything that the process itself noted is the same.
 
 - Something outside of the project that changed while the run went on, such as a directory in `/dev/shm` that the test beside it made and removed. `gotests` notes what is there when the last process of the run has ended. Where the next run finds something else, somebody changed it in between, and the process runs again.
-- A file that it found, did not make itself, and that was not there all the time.
+- A file outside of the project that it found, did not make itself, and that was not there all the time. Where the file is one of the project, the process runs again.
 - What the system says of itself and is another thing each time, such as `/proc/net/tcp` or `/proc/uptime`. What can be compared, such as `/proc/cpuinfo` and the settings below `/proc/sys` and `/sys`, counts by what it says.
 - What a program used that a test started.
 
