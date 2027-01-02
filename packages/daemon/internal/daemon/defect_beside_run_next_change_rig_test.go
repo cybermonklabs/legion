@@ -442,7 +442,7 @@ func (s *nextChangeRun) nextChangeStart() string {
 	}
 	var started []string
 	if len(granted) != 0 {
-		if testwait.Holds(stepRecordsWait, testwait.Poll, func() bool { started = s.fixStarts(); return len(started) != 0 }) {
+		if testwait.Holds(15*time.Second, testwait.Poll, func() bool { started = s.fixStarts(); return len(started) != 0 }) {
 			return "the next change started: Dispatch granted " + strings.Join(granted, ", ") + ", and " + strings.Join(started, ", ")
 		}
 		return "the next change was granted and did not start: Dispatch granted " + strings.Join(granted, ", ")
