@@ -53,6 +53,7 @@ const allDone = "held lease delivered page done done; 1 copies left, 1 senders t
 func TestOnlyTheSideThatServesDecides(t *testing.T) {
 	const listeners = "unavailable listener listener unavailable unavailable unavailable; 1 copies left, 1 senders told, 0 pushes, 0 sends charged"
 	const nobodys = "unavailable unavailable unavailable unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 pushes, 0 sends charged"
+	const stops = "unavailable unavailable unavailable unavailable done unavailable; 1 copies left, 0 senders told, 0 pushes, 0 sends charged"
 	side := func(side roleservice.Side) roleservice.Group { return roleservice.Group{Side: side} }
 	service, listener := side(roleservice.SideService), side(roleservice.SideListener)
 	stopped := roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService, StartedAt: time.Unix(1, 0)}
@@ -65,7 +66,8 @@ func TestOnlyTheSideThatServesDecides(t *testing.T) {
 		{"its small group is with the service", roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}, allDone},
 		{"its small group is with a listener", roleservice.Groups{Small: listener, Rest: service, InSmall: inSmall}, listeners},
 		{"it is in the rest, which is with the service", roleservice.Groups{Small: listener, Rest: service}, allDone},
-		{"its group moves", roleservice.Groups{Small: stopped, Rest: service, InSmall: inSmall}, nobodys},
+		{"its group moves away from the service", roleservice.Groups{Small: stopped, Rest: service, InSmall: inSmall}, stops},
+		{"its group moves, and its record names no side that it leaves", roleservice.Groups{Small: side(roleservice.SideMoving), Rest: service, InSmall: inSmall}, nobodys},
 		{"its group has no record", roleservice.Groups{Small: service}, nobodys},
 	} {
 		t.Run(row.what, func(t *testing.T) {
