@@ -1,7 +1,6 @@
+import type { Agent } from "@legion/contracts";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { Agent } from "../../../api/types";
 import { LabelPill } from "../../../components/Pill";
 import { buildInboxPath } from "../../inbox/inbox-route";
 

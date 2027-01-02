@@ -1,0 +1,8 @@
+{
+  "name": "legion-worker-codex-acp",
+  "private": true,
+  "description": "The Agent Client Protocol adapter for Codex, which a launcher of the new way speaks to over the agent's standard input and output (packages/daemon/internal/agentrun). It is pinned and installed like the adapter for Claude Code beside it. Installed with `npm ci --ignore-scripts --omit=dev --omit=optional`: the optional packages are the adapter's own copy of Codex, which the image does not need, because every run names the image's Codex, pinned in the repository's .codex-pin, in CODEX_PATH.",
+  "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  }
+}
