@@ -21,6 +21,14 @@ const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"
 
+// OwnerReadsPlanHolder reads who holds the planning task of one issue, which the caller may not see: the attempt, and the issue, project and run
+// of its team. No answer or refusal may hold what it read of an issue hidden from the caller.
+const OwnerReadsPlanHolder ownerrule.Rule = "read who holds an issue's planning task"
+
+// OwnerChecksTeamRun reads whether a named run of a team still holds the planning task of the team's own issue, and by which attempt. The run
+// and its project come from a stored attempt, or from a daemon that names a run of its own project.
+const OwnerChecksTeamRun ownerrule.Rule = "check that a team's run still holds its plan"
+
 // OwnerPlacesIssueRanks preserves global implicit adjacency and tied-rank rewrites; named targets remain caller-authorized.
 const OwnerPlacesIssueRanks ownerrule.Rule = "place issue ranks in the global order"
 
