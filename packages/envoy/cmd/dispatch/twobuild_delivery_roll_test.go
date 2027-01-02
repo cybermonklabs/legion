@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -949,4 +950,298 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended-deadlocks)
 	}
 	roll.ended(t, "checks")
+}
+
+// Scratch of INFRA-10517's tester: Stops, answers, deletes and a renewal beside the relay, on two servers.
+type stormListener struct {
+	url string
+
+	mu     sync.Mutex
+	down   map[string]bool
+	stored map[string]string
+	twice  []string
+	sends  int
+	asked  map[string]string
+	onSend func(post, session string)
+}
+
+func (l *stormListener) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	role, named := strings.CutPrefix(r.URL.Path, "/v1/roles/")
+	switch {
+	case r.Method == http.MethodGet && named:
+		_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": rollHolderOf(role), "holder_state": "live", "title": rollHolderOf(role), "capabilities": []string{"steer", "aside", "btw"}})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+		session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":%q,"state":"live","roles":[],"capabilities":["steer","aside","btw"]}`, session, session)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+		_, _ = io.WriteString(w, `[]`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		var send struct {
+			TargetSession  string `json:"target_session"`
+			IdempotencyKey string `json:"idempotency_key"`
+		}
+		if json.NewDecoder(r.Body).Decode(&send) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		l.mu.Lock()
+		l.sends++
+		down := l.down[send.TargetSession]
+		l.mu.Unlock()
+		luck := rand.IntN(100)
+		if down || luck < 10 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"storm: down"}`)
+			return
+		}
+		if luck < 13 {
+			time.Sleep(time.Duration(11+rand.IntN(5)) * time.Second)
+		} else {
+			time.Sleep(time.Duration(rand.IntN(40)) * time.Millisecond)
+		}
+		post, _, _ := strings.Cut(send.IdempotencyKey, ":")
+		l.mu.Lock()
+		prior, duplicate := l.stored[send.IdempotencyKey]
+		if duplicate && prior != send.TargetSession {
+			l.twice = append(l.twice, send.IdempotencyKey+" to "+prior+" and "+send.TargetSession)
+		}
+		l.stored[send.IdempotencyKey] = send.TargetSession
+		onSend := l.onSend
+		l.mu.Unlock()
+		if !duplicate && onSend != nil && luck >= 70 {
+			go onSend(post, send.TargetSession)
+			time.Sleep(time.Duration(rand.IntN(60)) * time.Millisecond)
+		}
+		if luck >= 65 && luck < 70 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "env-" + send.IdempotencyKey, "recipient": send.TargetSession, "state": "connected", "duplicate": duplicate})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestTesterStormOnTheHead(t *testing.T) { testerStorm(t, false) }
+
+func TestTesterStormBesideThePrevious(t *testing.T) { testerStorm(t, true) }
+
+func testerStorm(t *testing.T, besidePrevious bool) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	listener := &stormListener{down: map[string]bool{}, stored: map[string]string{}, asked: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(listener.serve))
+	t.Cleanup(server.Close)
+	env := map[string]string{"ENVOY_URL": server.URL, "DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": intentSweep.String()}
+	var servers [2]*dispatchProcess
+	if besidePrevious {
+		servers[0] = builds.startPrevious(t, env)
+	} else {
+		servers[0] = builds.launchCurrent(t, builds.databaseURL(t), env)
+		waitTwoBuildReady(t, servers[0])
+	}
+	servers[1] = builds.startCurrent(t, env)
+
+	conn := testnats.Connect(t, builds.nats)
+	defer conn.Close()
+	project := uniqueProjectKey(t, "ST")
+	servers[0].createProject(t, project, "Stops beside the relay")
+	issues := make([]string, 6)
+	for n := range issues {
+		issues[n], _ = servers[0].createIssueIn(t, project, fmt.Sprintf("Storm %d", n), "")
+	}
+	sessions := make([]string, 10)
+	var mu sync.Mutex
+	postsOf, targetOf, deleted := map[string][]string{}, map[string]string{}, map[string]bool{}
+	sent, withdrawn := map[string]bool{}, map[string]bool{}
+	var faults []string
+	var tooks = map[string][]time.Duration{}
+	fault := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		faults = append(faults, fmt.Sprintf(format, args...))
+	}
+	timed := func(what string, process *dispatchProcess, method, path, body string, header http.Header, want ...int) (httpAnswer, bool) {
+		began := time.Now()
+		answer, err := process.trySend(method, path, body, header)
+		mu.Lock()
+		tooks[what] = append(tooks[what], time.Since(began))
+		mu.Unlock()
+		if err != nil {
+			fault("%s: %v", what, err)
+			return answer, false
+		}
+		if !slices.Contains(want, answer.status) {
+			fault("%s: %s", what, answer)
+			return answer, false
+		}
+		return answer, true
+	}
+	for n := range sessions {
+		sessions[n] = fmt.Sprintf("01a2d50c-3ac8-7468-bb2d-%012d", n+1)
+		session := sessions[n]
+		if n >= 7 {
+			listener.down[session] = true
+		}
+		if _, err := conn.Subscribe(contracts.AgentStreamControlSubject(session), func(m *natsgo.Msg) {
+			if m.Reply == "" {
+				return
+			}
+			mu.Lock()
+			ids := slices.Clone(postsOf[session])
+			mu.Unlock()
+			ids = ids[max(0, len(ids)-40):]
+			rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+			answer, _ := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": ids[:min(len(ids), 12)]})
+			_ = m.Respond(answer)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	listener.onSend = func(post, session string) {
+		mu.Lock()
+		target := targetOf[post]
+		gone := deleted[post]
+		mu.Unlock()
+		if target == "" || gone {
+			return
+		}
+		body, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": session}, "attempt": 1, "target": target, "body": "An answer in the storm"})
+		header := agentBearer()
+		timed("answer", servers[rand.IntN(2)], http.MethodPost, "/api/v2/comments/"+post+"/replies", string(body), header, http.StatusCreated, http.StatusNotFound, http.StatusConflict, http.StatusGone)
+	}
+	before := stormDeadlocks(t, builds)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	var work sync.WaitGroup
+	for range 8 {
+		work.Go(func() {
+			for ctx.Err() == nil {
+				session := sessions[rand.IntN(len(sessions))]
+				target := "session:" + session
+				if rand.IntN(6) == 0 {
+					target = fmt.Sprintf("role:storm-role-%d", rand.IntN(4))
+				}
+				body, _ := json.Marshal(map[string]any{"body": "In the storm", "mentions": []map[string]string{{"target": target}}})
+				answer, ok := timed("post", servers[rand.IntN(2)], http.MethodPost, "/api/v1/issues/"+issues[rand.IntN(len(issues))]+"/comments", string(body), asUser(dispatchTestLogin), http.StatusCreated)
+				var written struct {
+					ID string `json:"id"`
+				}
+				if ok && json.Unmarshal(answer.body, &written) == nil && written.ID != "" {
+					mu.Lock()
+					sent[written.ID], targetOf[written.ID] = true, target
+					if strings.HasPrefix(target, "session:") {
+						postsOf[session] = append(postsOf[session], written.ID)
+					}
+					gone := rand.IntN(20) == 0
+					if gone {
+						deleted[written.ID] = true
+					}
+					mu.Unlock()
+					if gone {
+						timed("delete", servers[rand.IntN(2)], http.MethodDelete, "/api/v1/comments/"+written.ID, "", asUser(dispatchTestLogin), http.StatusOK, http.StatusNoContent)
+					}
+				}
+				time.Sleep(time.Duration(50+rand.IntN(150)) * time.Millisecond)
+			}
+		})
+	}
+	for range 5 {
+		work.Go(func() {
+			for turn := 0; ctx.Err() == nil; turn++ {
+				session := sessions[rand.IntN(len(sessions))]
+				answer, ok := timed("stop", servers[rand.IntN(2)], http.MethodPost, "/api/v2/agents/"+session+"/interrupts", fmt.Sprintf(`{"turn_id":"turn-%d"}`, turn), asUser(dispatchTestLogin), http.StatusOK)
+				var stopped struct {
+					Withdrawn []string `json:"withdrawn"`
+				}
+				if ok && json.Unmarshal(answer.body, &stopped) == nil {
+					mu.Lock()
+					for _, id := range stopped.Withdrawn {
+						withdrawn[id] = true
+					}
+					mu.Unlock()
+				}
+				time.Sleep(time.Duration(20+rand.IntN(120)) * time.Millisecond)
+			}
+		})
+	}
+	work.Wait()
+	after := stormDeadlocks(t, builds)
+	listener.mu.Lock()
+	clear(listener.down)
+	listener.mu.Unlock()
+	settleBy := time.Now().Add(60 * time.Second)
+	owed := -1
+	for owed != 0 && time.Now().Before(settleBy) {
+		if _, err := builds.database.Pool.Exec(context.Background(), `update delivery_intents set next_attempt_at = null where state = 'pending' and next_attempt_at > now() + interval '1 second'`); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * time.Second)
+		if err := builds.database.Pool.QueryRow(context.Background(), `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(2 * time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	for what, all := range tooks {
+		slices.Sort(all)
+		t.Logf("storm %s: n=%d p50=%v p95=%v max=%v", what, len(all), all[len(all)/2], all[len(all)*95/100], all[len(all)-1])
+	}
+	storedOf := map[string]int{}
+	listener.mu.Lock()
+	for key := range listener.stored {
+		post, _, _ := strings.Cut(key, ":")
+		storedOf[post]++
+	}
+	t.Logf("storm sends=%d stored=%d posts=%d deleted=%d withdrawn=%d owed=%d deadlocks=%d faults=%d", listener.sends, len(listener.stored), len(sent), len(deleted), len(withdrawn), owed, after-before, len(faults))
+	twice := slices.Clone(listener.twice)
+	listener.mu.Unlock()
+	var missed, more []string
+	for post := range sent {
+		switch n := storedOf[post]; {
+		case n > 1:
+			more = append(more, post)
+		case n == 0 && !deleted[post]:
+			missed = append(missed, post)
+		}
+	}
+	var unlike, unmarked int
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			where (i.state = 'pending') <> (d.state = 'pending')),
+			(select count(*) from unnest($1::uuid[]) id where not exists (select from comment_deliveries d where d.comment_id = id and d.withdrawn_at is not null))`,
+		slices.Collect(maps.Keys(withdrawn))).Scan(&unlike, &unmarked); err != nil {
+		t.Fatal(err)
+	}
+	for n, process := range servers {
+		bad := process.linesMatching(lineWant{what: "an error", holds: func(line dispatchlog.Line) bool {
+			return line.Level == "ERROR" || strings.Contains(line.Raw, "deadlock") || strings.Contains(line.Raw, "40P01")
+		}})
+		t.Logf("storm server %d logged %d errors, the first of them:\n%s", n, len(bad), rawLines(bad[:min(len(bad), 6)]))
+	}
+	if after != before {
+		t.Errorf("PostgreSQL ended %d statements on a deadlock", after-before)
+	}
+	if len(faults) != 0 {
+		t.Errorf("%d answers were refused, the first: %s", len(faults), strings.Join(faults[:min(len(faults), 6)], "\n"))
+	}
+	if owed != 0 || unlike != 0 || unmarked != 0 || len(missed) != 0 || len(more) != 0 || len(twice) != 0 {
+		t.Errorf("owed %d; rows whose two states differ %d; withdrawals answered and not stored %d; posts never stored %d %v; stored under two keys %d; stored at two sessions %v",
+			owed, unlike, unmarked, len(missed), missed[:min(len(missed), 5)], len(more), twice)
+	}
+}
+
+func stormDeadlocks(t *testing.T, builds *twoBuilds) int {
+	t.Helper()
+	var ended int
+	if err := builds.database.Pool.QueryRow(context.Background(), `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&ended); err != nil {
+		t.Fatalf("read the deadlock count: %v", err)
+	}
+	return ended
 }
