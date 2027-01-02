@@ -52,6 +52,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 		{name: "none of its words name its issue", writes: []string{stored(`'OWN'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
 		{name: "none of its words name its hidden issue", writes: []string{stored(`'HIDE-1'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
 		{name: "only its title was stored", writes: []string{title}, before: memberOnly, after: nobody},
+		{name: "only its title was stored, and neither an item nor a mark holds the row", writes: []string{title}, unheld: true, before: memberOnly, after: nobody},
 		{name: "its title beside a head that nobody read whole", writes: []string{head, title}, before: memberOnly, after: memberOnly},
 		{name: "a commit beside a head that nobody read whole", writes: []string{head, stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, before: memberOnly, after: memberOnly},
 		{name: "its title beside a head that was read whole", writes: []string{head, title}, wholeRead: true, before: both, after: both},
@@ -76,18 +77,16 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 			claims := func() []string {
 				t.Helper()
 				var keys []string
-				if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys from pull_request_items where repo = 'acme/carried' and number = $1`, number).Scan(&keys); err != nil {
+				if err := rig.pool.QueryRow(rig.ctx, `select issue_keys from public.pull_request_item_current_claims('acme/carried', $1)`, number).Scan(&keys); err != nil {
 					t.Fatal(err)
 				}
 				return keys
 			}
-			held := []string{rig.own, hiddenIssue}
 			if tc.unheld {
 				claimMarkExec(t, rig.pool, `delete from pull_request_items`)
 				claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
-			} else {
-				held = claims()
 			}
+			held := claims()
 			rig.requireSpelledAdmission(t, "before the migration", repo, number, tc.before.outsider, tc.before.member)
 
 			if err := database.Migrate(rig.ctx); err != nil {
