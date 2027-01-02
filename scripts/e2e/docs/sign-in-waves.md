@@ -217,7 +217,7 @@ Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, a
 
 - A commit was measured before each round and at the end, each round has its shortest time of a write, and none took less than the wanted time, at the start or the end of a round.
 
-- That shortest time and the rest of a commit beside its write (`beside_us`) are together no less than the wanted time, also where the disk was slower at that moment.
+- The lowest of these times and the shortest rest of a commit beside its write (`beside_us`) in the whole run are together no less than the wanted time, also where the disk was slower at that moment.
 
 Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 

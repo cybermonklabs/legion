@@ -89,6 +89,9 @@ func wavesCommitOf(took, writes []time.Duration) wavesCommit {
 	return wavesCommit{all: middle(took), write: middle(written), beside: middle(beside)}
 }
 
+// wavesUs keeps the parts of a microsecond: the judge adds two such times, and holds the sum to a limit.
+func wavesUs(length time.Duration) float64 { return float64(length.Nanoseconds()) / 1000 }
+
 func (s *wavesServer) oneCommit(t *testing.T) wavesCommit {
 	t.Helper()
 	counted := func() (count int64, ms float64) {
@@ -151,8 +154,8 @@ func (s *wavesServer) holdCommits(t *testing.T, when string) {
 		return s.oneCommit(t)
 	})
 	wavesEmit(t, map[string]any{
-		"kind": "commit", "when": when, "before_us": before.all.Microseconds(), "floor_us": least.Microseconds(), "settled": settled,
-		"one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": took.beside.Microseconds(),
+		"kind": "commit", "when": when, "before_us": before.all.Microseconds(), "floor_us": wavesUs(least), "settled": settled,
+		"one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": wavesUs(took.beside),
 	})
 }
 
