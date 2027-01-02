@@ -347,8 +347,8 @@ records_whole_issue() {
   expect 0 '' .
   expect 0 '' '.program = "codex" | .configured[] = "codex" | .ran[] = ["@agentclientprotocol/codex-acp"]'
   expect 0 '' '.program = "omp" | .configured[] = "omp" | .ran[] = ["omp"]'
-  expect 1 'the daemon refuses the architect on claude: acp_roles takes only implementer' \
-    '.daemon.architect = {takes: false, said: "acp_roles takes only implementer"} | .configured.architect = "omp"'
+  expect 1 'the daemon refuses the architect on claude: worker_backends takes only implementer' \
+    '.daemon.architect = {takes: false, said: "worker_backends takes only implementer"} | .configured.architect = "omp"'
   expect 1 'the daemon refuses the architect on codex: worker_backends takes only implementer' \
     '.program = "codex" | .configured[] = "codex" | .ran[] = ["@agentclientprotocol/codex-acp"] | .daemon.architect = {takes: false, said: "worker_backends takes only implementer"} | .configured.architect = "omp"'
   expect 2 'UNKNOWN the daemon refuses the architect on claude (no), and the image lacks a command to stop a task' \
@@ -1029,9 +1029,8 @@ takes() {
   esac
 }
 with_role() {
-  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --arg file "${2:-}" '
+  jq -c --arg role "$1" --arg program "$program" --arg files "$(setting program)" --arg file "${2:-}" '
     .worker_backends[$role] = $program
-    | if $acp == "" then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
     | if $file == "with" then .[$files][$program] = "@PROGRAM_FILE@" elif $file == "without" then del(.[$files][$program]) else . end' <<<"$config"
 }
 
