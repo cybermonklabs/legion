@@ -279,7 +279,7 @@ func TestAPageHasTimeForAKeptAnswerOnceItsTimeForDispatchIsOver(t *testing.T) {
 	}
 }
 
-func TestAPageOfAThousandWaitingRecordsReadsWhatOneOfTwentyDoes(t *testing.T) {
+func TestAPageOfAThousandWaitingRecordsCostsWhatOneOfTwentyDoes(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
 	ctx := t.Context()
@@ -293,6 +293,13 @@ func TestAPageOfAThousandWaitingRecordsReadsWhatOneOfTwentyDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for oldestFirst, query := range map[bool]string{false: newestPendingPageQuery, true: oldestPendingPageQuery} {
+		want := inOneOrder(t, m, many, bothStates, oldestFirst)
+		if got := walkPending(t, m, many, bothStates, PendingPage{Limit: 50, OldestFirst: oldestFirst}); len(want) != 1000 || !slices.Equal(got, want) {
+			t.Errorf("oldest first %v: the pages of 50 hold %d records and not the list's %d in its order", oldestFirst, len(got), len(want))
+		}
+		if stored, anew := plansOf(t, m, query); stored < 20 || anew != 0 {
+			t.Errorf("oldest first %v: PostgreSQL read %d pages by the stored plan and planned %d anew, want at least 20 and 0", oldestFirst, stored, anew)
+		}
 		recordsRead := func(login string) float64 {
 			read := 0.0
 			plan := explaintest.AnalyzedPlanUnder(t, ctx, m.Store.Pool, query, nil, []string{login}, true, true, 10, nil, nil)
@@ -306,11 +313,22 @@ func TestAPageOfAThousandWaitingRecordsReadsWhatOneOfTwentyDoes(t *testing.T) {
 		if ofFew, ofMany := recordsRead(few), recordsRead(many); ofFew == 0 || ofMany != ofFew {
 			t.Errorf("oldest first %v: a page of 10 reads %.0f records where 20 wait and %.0f where 1,000 do, want the same", oldestFirst, ofFew, ofMany)
 		}
-		want := inOneOrder(t, m, many, bothStates, oldestFirst)
-		if got := walkPending(t, m, many, bothStates, PendingPage{Limit: 50, OldestFirst: oldestFirst}); len(want) != 1000 || !slices.Equal(got, want) {
-			t.Errorf("oldest first %v: the pages of 50 hold %d records and not the list's %d in its order", oldestFirst, len(got), len(want))
-		}
 	}
+}
+
+// plansOf is how often the pool's connections ran query by its stored plan, and how often by a new one.
+func plansOf(t *testing.T, m *Machine, query string) (stored, anew int) {
+	t.Helper()
+	for _, conn := range m.Store.Pool.AcquireAllIdle(t.Context()) {
+		var generic, custom int
+		err := conn.QueryRow(t.Context(), `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements where statement = $1`, query).Scan(&generic, &custom)
+		conn.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, anew = stored+generic, anew+custom
+	}
+	return stored, anew
 }
 
 func TestAPageOfOneStateReadsNoEventOfARecordItsDeadlineRulesOut(t *testing.T) {
