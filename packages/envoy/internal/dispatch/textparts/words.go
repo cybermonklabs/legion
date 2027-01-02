@@ -6,11 +6,8 @@ import (
 )
 
 const (
-	// anchorSize is how many bytes from the start of a word have to stand once in each text for the
-	// two places to be taken as one.
 	anchorSize = 32
-	// nearWords is how many equal bytes between two changes make them one.
-	nearWords = 200
+	nearWords  = 200
 )
 
 // Words answers where the new text of one block differs from the stored one, in order and at whole
@@ -51,7 +48,6 @@ func Words(stored, next string) []Part {
 	return parts
 }
 
-// anchorsOf answers where each anchor of text stands, or -1 for one that stands twice.
 func anchorsOf(text string) map[string]int {
 	out := map[string]int{}
 	for at := 0; at >= 0; at = nextWord(text, at) {

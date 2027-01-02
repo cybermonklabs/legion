@@ -38,19 +38,18 @@ type wordsAnswer struct {
 	} `json:"parts"`
 }
 
-// wordsPiece is some words of one textblock, read and written by themselves. Start is the place of
-// the textblock's first inline node, Inner the range of its content, and Written the range of the
-// block's Markdown that the piece replaces. All three count UTF-16 units.
 type wordsPiece struct {
 	Start    int               `json:"start"`
 	Inner    pmdoc.Range       `json:"inner"`
 	Written  pmdoc.Range       `json:"written"`
 	Markdown string            `json:"markdown"`
 	Content  []json.RawMessage `json:"content"`
+	Counts   struct {
+		Before doctext.Counts `json:"before"`
+		After  doctext.Counts `json:"after"`
+	} `json:"counts"`
 }
 
-// readWords reads the stretches that change some words of one large block with the words around
-// them. A stretch that it cannot answer stays unread.
 func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	editor, answers := r.codec.Editor()
 	if !answers {
@@ -97,8 +96,6 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	return nil
 }
 
-// withinOneBlock answers the stored and the new text of the large block that s changes, where no
-// line around the block changes.
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	l := s.in
 	if s.to != s.from+1 || l.table != nil || !l.large(s.from) {
@@ -130,7 +127,7 @@ func (s *stretch) takeWords(pieces []wordsPiece) {
 			return
 		}
 		within := doctext.Within{From: base + places(piece.Written.From), To: base + places(piece.Written.To)}
-		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: piece.Markdown, Same: true}}
+		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: piece.Markdown, Same: true}, Grew: grewBy(piece.Counts.Before, piece.Counts.After)}
 	}
 	if len(words) > 0 {
 		s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, doctext.Writing{Same: true}
@@ -177,7 +174,6 @@ func inUnits(stored, next string) []wordsChange {
 	return out
 }
 
-// bytesOf answers the byte of text at which a number of UTF-16 units ends.
 func bytesOf(text string) func(units int) int {
 	if textunits.Units16(text) == len(text) {
 		return func(units int) int { return units }

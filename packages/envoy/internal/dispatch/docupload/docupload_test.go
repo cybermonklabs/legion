@@ -208,6 +208,10 @@ func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
 		Written  span   `json:"written"`
 		Markdown string `json:"markdown"`
 		Content  []node `json:"content"`
+		Counts   struct {
+			Before doctext.Counts `json:"before"`
+			After  doctext.Counts `json:"after"`
+		} `json:"counts"`
 	}
 	units := utf16.Encode([]rune(request.Blocks[0].Markdown))
 	words := func(from, to int) string { return string(utf16.Decode(units[from:to])) }
@@ -215,7 +219,9 @@ func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
 	for _, one := range request.Blocks[0].Changes {
 		around := span{one.From - 10, one.To + 10}
 		text := words(around.From, one.From) + one.With + words(one.To, around.To)
-		pieces = append(pieces, piece{Start: 1, Inner: around, Written: around, Markdown: text, Content: []node{{"text", text}}})
+		answer := piece{Start: 1, Inner: around, Written: around, Markdown: text, Content: []node{{"text", text}}}
+		answer.Counts.Before, answer.Counts.After = doctext.Counts{Nodes: 5}, doctext.Counts{Nodes: 3}
+		pieces = append(pieces, answer)
 	}
 	return json.Marshal(map[string]any{"parts": []any{map[string]any{"same": true, "pieces": pieces}}})
 }
@@ -248,6 +254,11 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			}
 			if len(codec.pieces) != test.pieces || len(reading.Changes) != test.changes {
 				t.Errorf("read %d pieces for %d changes, want %d for %d (the whole text: %q)", len(codec.pieces), len(reading.Changes), test.pieces, test.changes, reading.Why)
+			}
+			for _, change := range reading.Changes {
+				if want := (doctext.Counts{Nodes: -2}); !test.declines && change.Grew != want {
+					t.Errorf("a change grew by %+v, want %+v", change.Grew, want)
+				}
 			}
 			tree, got := assemble(stored, reading)
 			if got != text {

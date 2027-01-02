@@ -7,15 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// heldAsk is a stored question that breaks its content rule and that an upload leaves as it is.
 type heldAsk struct {
 	block   *pmdoc.Node
 	text    string
 	standIn string
 }
 
-// withoutBrokenAsks puts a question of one letter in the place of each stored question that breaks
-// its content rule and stands unchanged in text. The editor's code reads no question of their text.
 func (r reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 	top, ok := r.document()
 	if !ok {

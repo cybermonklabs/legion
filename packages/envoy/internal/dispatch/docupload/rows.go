@@ -13,8 +13,6 @@ type table struct {
 	heading *pmdoc.Node
 }
 
-// rowsInside answers the rows of a table that a stretch changes, where the table's first two lines
-// stay as they are.
 func rowsInside(s *stretch) []*stretch {
 	l := s.in
 	block, place := l.blocks[s.from], l.places[s.from]
@@ -75,8 +73,6 @@ func tableLines(text string) (head string, rows []string, ok bool) {
 	return head, rows, true
 }
 
-// spaced is the rows of a table with an empty line between them, so that the finder of changed
-// blocks finds changed rows.
 type spaced struct {
 	text string
 	rows []textparts.Block
@@ -97,7 +93,6 @@ func spacedRows(rows []string) spaced {
 	return out
 }
 
-// at answers the row that starts at or after the byte.
 func (s spaced) at(offset int) int {
 	row := 0
 	for row < len(s.rows) && s.rows[row].Start < offset {
@@ -106,7 +101,6 @@ func (s spaced) at(offset int) int {
 	return row
 }
 
-// rowsOf takes the reading of some rows under the table's first two lines, and answers the rows.
 func (t *table) rowsOf(reading doctext.Reading) (rows []*pmdoc.Node, text string, starts []int, ok bool) {
 	if reading.Written == nil || len(reading.Blocks) != 1 || reading.Blocks[0].Type != "table" {
 		return nil, "", nil, false

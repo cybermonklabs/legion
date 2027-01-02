@@ -1,5 +1,11 @@
 // Package docupload reads the text that an upload gives a document. It hands a doctext.Codec only
 // the parts that differ from the stored text, and the whole text where the parts cannot answer.
+//
+// Each part goes with the unchanged block on each side of it, and holds only where both read as they
+// are stored. A block beside a part is judged by its text before its node, since the nodes of a live
+// document hold things that no Markdown holds. One letter stands for a neighbour that costs more to
+// read than the part, and for a stored question that breaks its content rule: two browsers can leave
+// one, an upload that does not change it keeps it, and the editor's code reads no question of its text.
 package docupload
 
 import (
@@ -12,16 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
 )
 
-// Reading is what an upload makes of a stored document.
+// Reading is what an upload makes of a stored document. Changes replace its blocks, in order: they are
+// empty where the upload changes nothing. A change whose blocks hold a typed block without an id has no
+// Written: the caller gives the ids, and then writes those blocks. Whole is the reading of the whole
+// text instead, where the parts could not answer, and Why says what asked for it.
 type Reading struct {
-	// Changes replace blocks of the stored document, in order. They are empty where Whole is set,
-	// and where the upload changes nothing. A change whose blocks hold a typed block without an id
-	// has no Written: its caller gives the ids, and then writes those blocks.
 	Changes []doctext.Change
-	// Whole is the reading of the whole text, where the parts could not answer.
-	Whole *doctext.Reading
-	// Why says what asked for the whole text.
-	Why string
+	Whole   *doctext.Reading
+	Why     string
 }
 
 const (
@@ -174,7 +178,6 @@ type stretch struct {
 	outer    *stretch
 	inner    []*stretch
 
-	// lead and tail are the blocks read beside the stretch, or -1 where it has none.
 	lead, tail int
 	read       bool
 	blocks     []*pmdoc.Node
@@ -272,11 +275,7 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 			return false
 		}
 	}
-	s.grew = doctext.Counts{
-		Elements: reading.Counts.Elements - old.Counts.Elements,
-		Nodes:    reading.Counts.Nodes - old.Counts.Nodes,
-		Cells:    reading.Counts.Cells - old.Counts.Cells,
-	}
+	s.grew = grewBy(old.Counts, reading.Counts)
 	s.blocks, s.read, s.written = blocks[first:last], true, doctext.Writing{Same: reading.Written != nil}
 	if first == last || reading.Written == nil {
 		return true
@@ -290,6 +289,10 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 		s.written.Starts = append(s.written.Starts, at-starts[first])
 	}
 	return true
+}
+
+func grewBy(before, after doctext.Counts) doctext.Counts {
+	return doctext.Counts{Elements: after.Elements - before.Elements, Nodes: after.Nodes - before.Nodes, Cells: after.Cells - before.Cells}
 }
 
 func (l *level) filledBefore(block int) int {
@@ -308,10 +311,6 @@ func (l *level) filledFrom(block int) int {
 	return block
 }
 
-// largeBlock is the size in bytes from which a block is not read whole where less of it can answer: a
-// letter stands for it beside a changed part, and a change in it is read with the words around it. A
-// letter also stands for a question that breaks its content rule, as two browsers can leave one, since
-// the editor's code reads no question of its text.
 const largeBlock = 1024
 
 func (l *level) lettered(block int) bool {
@@ -334,9 +333,6 @@ func (l *level) beside(block int) string {
 	return marker + " z"
 }
 
-// stands says whether a block read beside a part is the stored one. Its text tells, since the nodes of
-// a live document hold things that no Markdown holds. Its node tells where the part gives a list that
-// stays another marker.
 func (l *level) stands(read *pmdoc.Node, written string, block int) bool {
 	if !l.lettered(block) {
 		place := l.places[block]
