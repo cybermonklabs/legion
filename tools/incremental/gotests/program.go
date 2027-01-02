@@ -23,7 +23,10 @@ import (
 
 // program is a test program as the source says it.
 type program struct {
+	// source is the analysis. Once the program is built only behind reads it, and then nothing (runProgram).
 	source *analysis.Binary
+	// foreign is a package of the project's own with C or assembly code, or empty: what ran of such code nobody hears.
+	foreign string
 	// code is there as soon as the program is built.
 	code *groups.Program
 	// settings are those of the go command that builds it, and dir the directory in which the tests run.
@@ -64,6 +67,12 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 	o.Listed = func(source *analysis.Binary) { hears(source, a.settings["GOFLAGS"]) }
 	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
 		return nil, err
+	}
+	for _, one := range a.source.Packages {
+		if one.Own && len(one.CgoFiles)+len(one.Others) > 0 {
+			a.foreign = one.Path
+			break
+		}
 	}
 	rests, complete := restsOn(p.root, a.source, a.settings)
 	a.complete = complete

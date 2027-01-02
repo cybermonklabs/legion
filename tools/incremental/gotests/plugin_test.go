@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func (h *host) run() (ran []string) {
 		h.t.Fatalf("the engine said nothing of any unit: %v\n%s%s", err, out, said.String())
 	}
 	h.said = string(out) + said.String()
-	h.t.Log(h.said)
+	h.t.Log(h.said[:min(len(h.said), 64<<10)])
 	slices.Sort(ran)
 	return ran
 }
@@ -941,5 +942,74 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 		if s.Unknown == "" || s.Commit != "" || len(s.Gap) > 0 {
 			t.Errorf("without notes it writes of %s %+v, and not that nobody knows", unit, s)
 		}
+	}
+}
+
+// TestAsManyProgramsRunAtOnceAsThereAreProcessors has a test for each processor, and each of them waits until all others are there.
+func TestAsManyProgramsRunAtOnceAsThereAreProcessors(t *testing.T) {
+	n := runtime.GOMAXPROCS(0)
+	if n < 2 {
+		t.Skip("with one processor nothing runs side by side")
+	}
+	code := `package m
+
+import ("os"; "testing"; "time")
+
+func meet(t *testing.T) {
+	at := os.Getenv("MEET")
+	if err := os.WriteFile(at+"/"+t.Name(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for began := time.Now(); time.Since(began) < 20*time.Second; time.Sleep(10*time.Millisecond) {
+		if all, err := os.ReadDir(at); err != nil || len(all) == ` + fmt.Sprint(n) + ` {
+			return
+		}
+	}
+	t.Fatal("the others did not come")
+}
+`
+	for i := range n {
+		code += fmt.Sprintf("func Test%03d(t *testing.T) { meet(t) }\n", i)
+	}
+	h := newHost(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m_test.go": code})
+	h.env = append(h.env, "MEET="+t.TempDir())
+	ran := h.run()
+	if len(ran) != n+1 {
+		t.Errorf("%d units ran, want the program and %d tests", len(ran), n)
+	}
+	for _, unit := range ran {
+		if strings.HasPrefix(unit, "failed ") {
+			t.Errorf("%s: fewer than %d ran at once", unit, n)
+		}
+	}
+}
+
+// TestATestThatPrintsWithoutEndShowsBeginAndEnd prints more than anybody reads, and then fails.
+func TestATestThatPrintsWithoutEndShowsBeginAndEnd(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import ("bytes"; "fmt"; "os"; "testing")
+
+func TestLoud(t *testing.T) {
+	fmt.Println("the begin of it")
+	for range 64 {
+		os.Stdout.Write(bytes.Repeat([]byte("x"), 1<<20))
+	}
+	t.Fatal("the end of it")
+}
+`,
+	})
+	if ran := h.run(); len(ran) != 2 || !slices.ContainsFunc(ran, func(unit string) bool { return strings.HasPrefix(unit, "failed ") }) {
+		t.Errorf("these ran: %q", ran)
+	}
+	for _, part := range []string{"the begin of it", "bytes that the tests printed are left out here", "the end of it"} {
+		if !strings.Contains(h.said, part) {
+			t.Errorf("nobody says %q", part)
+		}
+	}
+	if len(h.said) > 8<<20 {
+		t.Errorf("it says %d bytes", len(h.said))
 	}
 }

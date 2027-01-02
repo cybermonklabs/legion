@@ -39,6 +39,7 @@ go_test(
     srcs = [
         "alone_test.go",
         "behind_test.go",
+        "events_test.go",
         "places_test.go",
         "plugin_test.go",
     ],
