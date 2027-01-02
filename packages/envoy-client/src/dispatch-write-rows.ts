@@ -166,6 +166,13 @@ const uploadedDocument = /* @__PURE__ */ lazySchema("uploadedDocument", () => ({
 
 const actor = InboundActorSchema;
 
+const decision = /* @__PURE__ */ lazySchema("decision", () => ({
+  id: z.string(),
+  outcome: z.string(),
+  actor,
+  text: z.string().nullable(),
+}));
+
 export type WriteRow = Pick<z.ZodType, "safeParse">;
 
 const STORE_NOTHING = new WeakSet<WriteRow>();
@@ -372,18 +379,9 @@ export const WRITE_ROWS = {
   ),
   answerAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.answerAsk", () =>
     writeObject({
-      ...ask,
-      state: z.string(),
-      answer: z
-        .looseObject({
-          user: z.string(),
-          selected: z.array(z.string()).nullable(),
-          text: z.string().nullable(),
-          act: z
-            .looseObject({ session: z.string().optional(), token_name: z.string().optional() })
-            .optional(),
-        })
-        .nullable(),
+      ...decision,
+      selected: z.array(z.string()),
+      ask: z.looseObject({ state: z.string() }).optional(),
     })
   ),
   createProject: /* @__PURE__ */ lazySchema("WRITE_ROWS.createProject", () =>
