@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import {
   DELIVERY_CAPABILITIES,
   type IssueCollaborators,
@@ -185,20 +184,15 @@ export async function setSessionLastSeen(sessionID: string, lastSeen: number): P
   });
 }
 
-const listenerTries = 3;
-const refusalKeptMs = 5_000;
+const listenerTries = 5;
 
-export async function listAgentsOnceEnvoyAnswers(
-  options: ApiOptions,
-  wait: (ms: number) => Promise<unknown> = sleep
-) {
+export async function listAgentsOnceEnvoyAnswers(options: ApiOptions) {
   for (let tried = 1; ; tried++) {
     try {
       return await listAgents(options);
     } catch (error) {
       const silent = error instanceof ApiError && error.code === "ENVOY_UNAVAILABLE";
       if (!silent || tried === listenerTries) throw error;
-      await wait(refusalKeptMs);
     }
   }
 }
