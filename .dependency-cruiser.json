@@ -461,6 +461,7 @@
           "^packages/dispatch/web/src/features/threads/ThreadHead\\.tsx$",
           "^packages/dispatch/web/src/features/threads/held-foot-context\\.ts$",
           "^packages/dispatch/web/src/features/threads/quote-reply\\.ts$",
+          "^packages/dispatch/web/src/features/threads/reply-choices\\.ts$",
           "^packages/dispatch/web/src/features/threads/thread-layout\\.ts$",
           "^packages/dispatch/web/src/features/threads/thread-message-write\\.ts$",
           "^packages/dispatch/web/src/features/threads/thread-order\\.ts$",
