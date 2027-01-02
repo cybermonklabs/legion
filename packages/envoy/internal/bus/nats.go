@@ -2957,18 +2957,20 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, c.refusedAtSend(subject, err)
 	}
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	pending := &PendingForward{replies: replies, arrived: arrived, watch: watch, unconfirmed: err}
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if errors.Is(err, ErrRequestLostWithConnection) && replies.IsValid() && len(arrived) > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+		if errors.Is(err, ErrRequestLostWithConnection) && replies.IsValid() && len(pending.arrived) > 0 {
+			return pending, nil
 		}
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+	return pending, nil
 }
 
 type PendingForward struct {
 	replies     *nats.Subscription
+	arrived     chan *nats.Msg
 	watch       connWatch
 	ctx         context.Context
 	deadline    time.Time

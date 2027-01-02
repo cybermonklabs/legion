@@ -3,7 +3,6 @@ package stores
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -93,12 +92,16 @@ func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, erro
 	connection := s.connection()
 	drawn, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w for %s: %w", ErrLossUnread, stream, err)
+		return Identity{}, lossUnread(stream, err)
 	}
 	info, err := s.afterInfo(ctx, stream)
 	if err != nil {
 		return Identity{}, err
 	}
+	return s.identityOf(info, drawn, loss, connection)
+}
+
+func (s *Store) identityOf(info bus.StreamInfo, drawn BucketReading, loss native.FanoutLoss, connection reconnects) (Identity, error) {
 	if err := recoverySettled(true, info.ID, loss); err != nil {
 		return Identity{}, err
 	}

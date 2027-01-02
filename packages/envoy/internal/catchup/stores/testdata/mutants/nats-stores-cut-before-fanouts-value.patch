@@ -3,10 +3,10 @@
 # must fail: TestAnIdentityJoinsTheStoreWithFanoutsValue
 --- a/packages/envoy/internal/catchup/stores/identity.go
 +++ b/packages/envoy/internal/catchup/stores/identity.go
-@@ -63,7 +63,7 @@
- 	if err != nil {
- 		return Identity{}, err
- 	}
+@@ -102,7 +102,7 @@
+ }
+ 
+ func (s *Store) identityOf(info bus.StreamInfo, drawn BucketReading, loss native.FanoutLoss, connection reconnects) (Identity, error) {
 -	if err := recoverySettled(true, info.ID, loss); err != nil {
 +	if err := recoverySettled(false, info.ID, loss); err != nil {
  		return Identity{}, err

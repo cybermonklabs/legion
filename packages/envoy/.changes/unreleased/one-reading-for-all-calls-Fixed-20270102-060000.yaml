@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The read service asks the NATS servers fewer questions when many sessions send a heartbeat or call for mail.
+  Each call asked for the state of the four stores and for fan-out's two loss values by itself. The calls of one
+  copy now share these readings, at most one every 50 ms for each store, and each call still takes one that began
+  after its own values were read.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-8632

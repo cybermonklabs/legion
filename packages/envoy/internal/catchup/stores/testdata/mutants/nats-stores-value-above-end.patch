@@ -8,11 +8,11 @@
 --- a/packages/envoy/internal/catchup/stores/reads.go
 +++ b/packages/envoy/internal/catchup/stores/reads.go
 @@ -49,7 +49,7 @@
- 			return zero, after, err
+ 			return err
  		}
  	}
--	if got.last > after.State.LastSeq {
+-	if o.got.last > after.State.LastSeq {
 +	if false {
- 		return zero, after, bus.ErrStreamWentBack
+ 		return bus.ErrStreamWentBack
  	}
- 	if err := s.sameConnection(connection); err != nil {
+ 	return nil

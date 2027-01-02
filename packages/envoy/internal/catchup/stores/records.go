@@ -51,26 +51,45 @@ func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 }
 
 func (s *Store) readRecord(ctx context.Context, key string, again bool) (Record, error) {
-	if err := concreteKey(key); err != nil {
-		return Record{}, err
-	}
-	if err := checkRecordSize(key, nil); err != nil {
-		return Record{}, err
-	}
 	connection := s.connection()
-	var asked *bus.SubjectIndex
-	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, before bus.StreamInfo) (got readFacts[bus.StreamValue], err error) {
-		got, asked, err = s.lastRecord(ctx, api, key, before.ID, again)
-		return got, err
-	})
+	value, err := s.openRecord(ctx, key, again)
 	if err != nil {
 		return Record{}, err
 	}
-	if asked != nil {
-		_, session, _ := strings.Cut(key, ".")
-		s.absences.note(session, *asked, connection)
+	after, err := s.recordsInfo(ctx)
+	if err != nil {
+		return Record{}, err
 	}
-	return Record{Key: key, StoreID: after.ID, Recovery: RecoveryOf(after), Value: value, connection: connection}, nil
+	return s.settledRecord(value, after, connection)
+}
+
+func (s *Store) openRecord(ctx context.Context, key string, again bool) (openedKey, error) {
+	if err := concreteKey(key); err != nil {
+		return openedKey{}, err
+	}
+	if err := checkRecordSize(key, nil); err != nil {
+		return openedKey{}, err
+	}
+	var asked *bus.SubjectIndex
+	value, err := openRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, before bus.StreamInfo) (got readFacts[bus.StreamValue], err error) {
+		got, asked, err = s.lastRecord(ctx, api, key, before.ID, again)
+		return got, err
+	})
+	return openedKey{opened: value, key: key, asked: asked}, err
+}
+
+func (s *Store) settledRecord(value openedKey, after bus.StreamInfo, connection reconnects) (Record, error) {
+	if err := value.settledBy(after); err != nil {
+		return Record{}, err
+	}
+	if err := s.sameConnection(connection); err != nil {
+		return Record{}, err
+	}
+	if value.asked != nil {
+		_, session, _ := strings.Cut(value.key, ".")
+		s.absences.note(session, *value.asked, connection)
+	}
+	return Record{Key: value.key, StoreID: after.ID, Recovery: RecoveryOf(after), Value: value.got.value, connection: connection}, nil
 }
 
 func (s *Store) beforeRecordsInfo(ctx context.Context) (bus.StreamInfo, error) {

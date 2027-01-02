@@ -3,8 +3,8 @@
 # must fail: TestAFailedTryLeavesTheListAsOldAsItWas
 --- a/packages/envoy/internal/catchup/stores/list_copy.go
 +++ b/packages/envoy/internal/catchup/stores/list_copy.go
-@@ -185,11 +185,6 @@
- 		return record, ListCopy{}, err
+@@ -205,11 +205,6 @@
+ 		return ListCopy{}, nil
  	}
  	value, err := DecodeListCopy(record.Value.Data)
 -	for _, entry := range []*FinishedList{value.Newest, value.Before} {
@@ -12,6 +12,6 @@
 -			entry.LoggedAt = record.Value.StoredAt.UnixMilli()
 -		}
 -	}
- 	return record, value, err
+ 	return value, err
  }
  

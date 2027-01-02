@@ -3,15 +3,23 @@
 # must fail: TestAListThatLandsWhileASessionIsReadIsNoLoss
 --- a/packages/envoy/internal/catchup/lists/read.go
 +++ b/packages/envoy/internal/catchup/lists/read.go
-@@ -52,6 +52,11 @@
+@@ -80,6 +80,10 @@
+ func stands(at stores.Record) bool { return at.Value.Data != nil }
  
  func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
- 	r := &reading{State: State{Session: session, Gap: c.gap, ask: c.ask}}
 +	early, err := c.store.ReadLogIdentity(ctx)
 +	if err != nil {
 +		return nil, k.failed(session, "the log's identity was not read", err)
 +	}
-+	defer func() { r.Log = early }()
- 	place, value, err := c.store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
- 	if err != nil {
- 		return nil, k.failed(session, "fan-out's place was not read", err)
+ 	got, unread := c.store.ReadStanding(ctx, session)
+ 	if unread != nil {
+ 		err := unread.Err
+@@ -91,7 +95,7 @@
+ 	r := &reading{State: State{
+ 		Session: session, Gap: c.gap, ask: c.ask, Place: got.Place, Row: got.Row, RowStands: got.RowAt.Value.Data != nil,
+ 		FanoutID: got.RowAt.Info.ID, FanoutRecovery: stores.RecoveryOf(got.RowAt.Info),
+-		CopyAt: got.CopyAt, Copy: got.Copy, RecordAt: got.RecordAt, Record: got.Record, Mailboxes: got.Mailboxes, Log: got.Log,
++		CopyAt: got.CopyAt, Copy: got.Copy, RecordAt: got.RecordAt, Record: got.Record, Mailboxes: got.Mailboxes, Log: early,
+ 	}}
+ 	r.recordMayBeNewer = r.RecordAt.Value.Seq > r.CopyAt.Value.Seq
+ 	return r, k.derive(c, r)

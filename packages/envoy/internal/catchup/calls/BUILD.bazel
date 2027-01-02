@@ -185,6 +185,7 @@ go_test(
         "report_test.go",
         "rig_test.go",
         "set_place_live_test.go",
+        "shared_reading_live_test.go",
         "stands_live_test.go",
         "takeover_live_test.go",
         "unseen_live_test.go",

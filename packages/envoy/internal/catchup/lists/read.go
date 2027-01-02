@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type call struct {
@@ -81,29 +80,19 @@ type found struct {
 func stands(at stores.Record) bool { return at.Value.Data != nil }
 
 func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, error) {
-	r := &reading{State: State{Session: session, Gap: c.gap, ask: c.ask}}
-	place, value, err := c.store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
-	if err != nil {
-		return nil, k.failed(session, "fan-out's place was not read", err)
+	got, unread := c.store.ReadStanding(ctx, session)
+	if unread != nil {
+		err := unread.Err
+		if unread.Part == stores.LogIdentityPart {
+			err = fromLog(err)
+		}
+		return nil, k.failed(session, string(unread.Part)+" was not read", err)
 	}
-	row, rowValue, err := c.store.ReadFanoutRow(ctx, session)
-	if err != nil {
-		return nil, k.failed(session, "fan-out's row was not read", err)
-	}
-	r.Place, r.Row, r.RowStands = value, rowValue, row.Value.Data != nil
-	r.FanoutID, r.FanoutRecovery = row.Info.ID, stores.RecoveryOf(row.Info)
-	if r.CopyAt, r.Copy, err = c.store.ReadListCopy(ctx, session); err != nil {
-		return nil, k.failed(session, "the copy of the list was not read", err)
-	}
-	if r.RecordAt, r.Record, err = c.store.ReadSession(ctx, session); err != nil {
-		return nil, k.failed(session, "the session's record was not read", err)
-	}
-	if err := k.identified(ctx, c, r); err != nil {
-		return nil, err
-	}
-	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
-		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
-	}
+	r := &reading{State: State{
+		Session: session, Gap: c.gap, ask: c.ask, Place: got.Place, Row: got.Row, RowStands: got.RowAt.Value.Data != nil,
+		FanoutID: got.RowAt.Info.ID, FanoutRecovery: stores.RecoveryOf(got.RowAt.Info),
+		CopyAt: got.CopyAt, Copy: got.Copy, RecordAt: got.RecordAt, Record: got.Record, Mailboxes: got.Mailboxes, Log: got.Log,
+	}}
 	r.recordMayBeNewer = r.RecordAt.Value.Seq > r.CopyAt.Value.Seq
 	return r, k.derive(c, r)
 }

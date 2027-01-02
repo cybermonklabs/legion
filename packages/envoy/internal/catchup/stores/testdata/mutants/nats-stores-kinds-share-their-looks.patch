@@ -4,30 +4,21 @@
 # must fail: TestAnIndexIsAskedForBesideTheQuestionsOfAnotherKind
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -81,7 +81,7 @@
+@@ -67,7 +67,7 @@
  			p.snapshotMu.Unlock()
  			return info, nil
  		}
--		flight := state.kinds[s.kind].current
-+		flight := state.kinds[0].current
+-		infos := &state.kinds[s.kind].infos
++		infos := &state.kinds[0].infos
+ 		flight := infos.current
  		if flight == nil {
- 			flight = s.queueSnapshot(ctx, stream, state, wait)
- 		} else {
-@@ -121,7 +121,7 @@
+ 			flight = infos.queue(ctx, s, wait, 0, lookAt(stream))
+@@ -95,7 +95,7 @@
+ func (s *Store) snapshotsOf(stream string) *kindSnapshots {
+ 	s.places.snapshotMu.Lock()
+ 	defer s.places.snapshotMu.Unlock()
+-	return &s.places.snapshotsFor(stream).kinds[s.kind]
++	return &s.places.snapshotsFor(stream).kinds[0]
  }
  
- func (s *Store) queueSnapshot(ctx context.Context, stream string, state *storeSnapshots, wait time.Duration) *snapshotFlight {
--	of := &state.kinds[s.kind]
-+	of := &state.kinds[0]
- 	if of.next == nil {
- 		of.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
- 		if !of.running {
-@@ -195,7 +195,7 @@
- 
- func (s *Store) askIndex(ctx context.Context, conn *nats.Conn, stream, subject string, body []byte) (*nats.Msg, error) {
- 	s.places.snapshotMu.Lock()
--	questions := s.places.snapshotsFor(stream).kinds[s.kind].questions
-+	questions := s.places.snapshotsFor(stream).kinds[0].questions
- 	s.places.snapshotMu.Unlock()
- 	reply, _, err := bus.Bounded(ctx, conn, func() (*nats.Msg, error) {
- 		select {
+ func lookAt(stream string) readWith[bus.StreamInfo] {

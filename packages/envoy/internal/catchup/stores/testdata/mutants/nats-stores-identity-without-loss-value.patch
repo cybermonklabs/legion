@@ -3,7 +3,7 @@
 # must fail: TestAnIdentityJoinsTheStoreWithFanoutsValue
 --- a/packages/envoy/internal/catchup/stores/identity.go
 +++ b/packages/envoy/internal/catchup/stores/identity.go
-@@ -87,5 +87,5 @@
+@@ -108,5 +108,5 @@
  	if err := s.sameConnection(connection); err != nil {
  		return Identity{}, err
  	}

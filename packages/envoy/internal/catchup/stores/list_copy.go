@@ -193,8 +193,16 @@ func (s *Store) readListCopy(ctx context.Context, session string, again bool) (R
 		return Record{}, ListCopy{}, err
 	}
 	record, err := s.readRecord(ctx, key, again)
-	if err != nil || record.Value.Data == nil {
+	if err != nil {
 		return record, ListCopy{}, err
+	}
+	value, err := listCopyOf(record)
+	return record, value, err
+}
+
+func listCopyOf(record Record) (ListCopy, error) {
+	if record.Value.Data == nil {
+		return ListCopy{}, nil
 	}
 	value, err := DecodeListCopy(record.Value.Data)
 	for _, entry := range []*FinishedList{value.Newest, value.Before} {
@@ -202,7 +210,7 @@ func (s *Store) readListCopy(ctx context.Context, session string, again bool) (R
 			entry.LoggedAt = record.Value.StoredAt.UnixMilli()
 		}
 	}
-	return record, value, err
+	return value, err
 }
 
 // FindListCopy reads the copy for a caller to whom one that is not found is as good as none. It asks no index, and ends

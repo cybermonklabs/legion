@@ -70,11 +70,15 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 	return s.readNewest(ctx, bus.Stream, native.SessionListPrefix+session)
 }
 
-func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
-	value, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+func newest(ctx context.Context, stream, subject string) func(bus.JetStreamAPI, bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+	return func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
 		value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
 		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
-	})
+	}
+}
+
+func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
+	value, after, err := settledRead(ctx, s, stream, newest(ctx, stream, subject))
 	if err != nil {
 		return MessageReading{}, err
 	}

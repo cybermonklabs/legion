@@ -3,7 +3,7 @@
 # must fail: TestANewValueNeverStandsBesideTheEndThatItsLossTook
 --- a/packages/envoy/internal/catchup/stores/identity.go
 +++ b/packages/envoy/internal/catchup/stores/identity.go
-@@ -73,13 +73,13 @@
+@@ -90,13 +90,13 @@
  
  func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, error) {
  	connection := s.connection()
@@ -13,11 +13,11 @@
 +	}
  	drawn, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
  	if err != nil {
- 		return Identity{}, fmt.Errorf("%w for %s: %w", ErrLossUnread, stream, err)
+ 		return Identity{}, lossUnread(stream, err)
 -	}
 -	info, err := s.afterInfo(ctx, stream)
 -	if err != nil {
 -		return Identity{}, err
  	}
- 	if err := recoverySettled(true, info.ID, loss); err != nil {
- 		return Identity{}, err
+ 	return s.identityOf(info, drawn, loss, connection)
+ }

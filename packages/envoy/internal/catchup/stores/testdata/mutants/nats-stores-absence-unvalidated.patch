@@ -17,11 +17,11 @@
 --- a/packages/envoy/internal/catchup/stores/reads.go
 +++ b/packages/envoy/internal/catchup/stores/reads.go
 @@ -44,7 +44,7 @@
- 			return zero, after, err
+ 			return err
  		}
  	}
--	for _, index := range consulted {
-+	for _, index := range consulted[:0] {
- 		if err := indexBetween(before, index, after); err != nil {
- 			return zero, after, err
+-	for _, index := range o.consulted {
++	for _, index := range o.consulted[:0] {
+ 		if err := indexBetween(o.before, index, after); err != nil {
+ 			return err
  		}

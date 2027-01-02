@@ -13,49 +13,80 @@ type readFacts[T any] struct {
 	index bus.StreamInfo
 }
 
+type opened[T any] struct {
+	got       readFacts[T]
+	before    bus.StreamInfo
+	consulted []bus.StreamInfo
+	err       error
+}
+
+func openRead[T any](ctx context.Context, s *Store, stream string, read func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[T], error)) (opened[T], error) {
+	before, err := s.stateBefore(ctx, stream)
+	if err != nil {
+		return opened[T]{}, err
+	}
+	o := opened[T]{before: before}
+	api := s.api
+	api.Indexed = func(index bus.StreamInfo) { o.consulted = append(o.consulted, index) }
+	o.got, o.err = read(api, before)
+	if o.err != nil && recoveryStore(stream) == "" {
+		return opened[T]{}, o.err
+	}
+	return o, nil
+}
+
+func (o opened[T]) settledBy(after bus.StreamInfo) error {
+	if err := sameStore(o.before, after); err != nil {
+		return err
+	}
+	if o.got.index.ID != "" {
+		if err := indexBetween(o.before, o.got.index, after); err != nil {
+			return err
+		}
+	}
+	for _, index := range o.consulted {
+		if err := indexBetween(o.before, index, after); err != nil {
+			return err
+		}
+	}
+	if o.got.last > after.State.LastSeq {
+		return bus.ErrStreamWentBack
+	}
+	return nil
+}
+
 func settledRead[T any](ctx context.Context, s *Store, stream string, read func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[T], error)) (T, bus.StreamInfo, error) {
 	var zero T
 	connection := s.connection()
-	beforeInfo, afterInfo := s.beforeInfo, s.settledInfo
-	if stream == recordsStream {
-		beforeInfo = func(ctx context.Context, _ string) (bus.StreamInfo, error) { return s.beforeRecordsInfo(ctx) }
-		afterInfo = func(ctx context.Context, _ string) (bus.StreamInfo, error) { return s.recordsInfo(ctx) }
-	}
-	before, err := beforeInfo(ctx, stream)
+	value, err := openRead(ctx, s, stream, read)
 	if err != nil {
 		return zero, bus.StreamInfo{}, err
 	}
-	var consulted []bus.StreamInfo
-	api := s.api
-	api.Indexed = func(index bus.StreamInfo) { consulted = append(consulted, index) }
-	got, readErr := read(api, before)
-	if readErr != nil && recoveryStore(stream) == "" {
-		return zero, bus.StreamInfo{}, readErr
-	}
-	after, err := afterInfo(ctx, stream)
+	after, err := s.stateAfter(ctx, stream)
 	if err != nil {
 		return zero, bus.StreamInfo{}, err
 	}
-	if err := sameStore(before, after); err != nil {
+	if err := value.settledBy(after); err != nil {
 		return zero, after, err
-	}
-	if got.index.ID != "" {
-		if err := indexBetween(before, got.index, after); err != nil {
-			return zero, after, err
-		}
-	}
-	for _, index := range consulted {
-		if err := indexBetween(before, index, after); err != nil {
-			return zero, after, err
-		}
-	}
-	if got.last > after.State.LastSeq {
-		return zero, after, bus.ErrStreamWentBack
 	}
 	if err := s.sameConnection(connection); err != nil {
 		return zero, bus.StreamInfo{}, err
 	}
-	return got.value, after, readErr
+	return value.got.value, after, value.err
+}
+
+func (s *Store) stateBefore(ctx context.Context, stream string) (bus.StreamInfo, error) {
+	if stream == recordsStream {
+		return s.beforeRecordsInfo(ctx)
+	}
+	return s.beforeInfo(ctx, stream)
+}
+
+func (s *Store) stateAfter(ctx context.Context, stream string) (bus.StreamInfo, error) {
+	if stream == recordsStream {
+		return s.recordsInfo(ctx)
+	}
+	return s.settledInfo(ctx, stream)
 }
 
 func indexBetween(before, index, after bus.StreamInfo) error {

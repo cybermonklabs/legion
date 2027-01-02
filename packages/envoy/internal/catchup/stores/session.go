@@ -172,11 +172,18 @@ func (s *Store) ReadSession(ctx context.Context, session string) (Record, Sessio
 		return Record{}, Session{}, err
 	}
 	record, err := s.ReadRecord(ctx, key)
-	if err != nil || record.Value.Data == nil {
+	if err != nil {
 		return record, Session{}, err
 	}
-	value, err := DecodeSession(record.Value.Data)
+	value, err := sessionOf(record)
 	return record, value, err
+}
+
+func sessionOf(record Record) (Session, error) {
+	if record.Value.Data == nil {
+		return Session{}, nil
+	}
+	return DecodeSession(record.Value.Data)
 }
 
 // WriteSession retains the revision and identity from the caller's reading.

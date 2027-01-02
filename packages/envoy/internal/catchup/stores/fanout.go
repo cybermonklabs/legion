@@ -14,11 +14,19 @@ func readFanoutValue[T any](ctx context.Context, s *Store, key string, keyErr er
 		return BucketReading{}, zero, keyErr
 	}
 	reading, err := s.readBucket(ctx, native.FanoutBucket, key)
-	if err != nil || reading.Value.Data == nil {
+	if err != nil {
 		return reading, zero, err
 	}
-	value, err := decode(reading.Value.Data)
+	value, err := decoded(reading, decode)
 	return reading, value, err
+}
+
+func decoded[T any](reading BucketReading, decode func([]byte) (T, error)) (T, error) {
+	if reading.Value.Data == nil {
+		var zero T
+		return zero, nil
+	}
+	return decode(reading.Value.Data)
 }
 
 // ReadFanoutRow reads the session's row in its fixed slice without interpreting its list numbers.
