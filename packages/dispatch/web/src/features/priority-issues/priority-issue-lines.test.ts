@@ -348,7 +348,7 @@ test("a forecast that says late counts the milestone as likely late, in red; one
     TOKYO,
     "ann",
     new Map([
-      ["m1", { at: at("2027-01-12T00:00:00Z"), late: true }],
+      ["m1", { at: at("2028-01-12T00:00:00Z"), late: true }],
       ["m2", { at: at("2027-01-08T00:00:00Z"), late: false, sooner: true }],
       ["m3", { missing: "CORE-9 has unfinished tasks without a forecast" }],
       ["m4", { at: at("2027-01-12T00:00:00Z"), late: true }],
@@ -356,9 +356,10 @@ test("a forecast that says late counts the milestone as likely late, in red; one
   );
   expect(lines.map((line) => line.likelyLate)).toEqual([true, false, false, false]);
   expect(summaryOf(lines).likelyLate).toBe(1);
-  const pieces = lines.map((line) => forecastPiece(line));
+  const days = dayWords("Asia/Tokyo", at("2027-01-05T00:00:00Z"));
+  const pieces = lines.map((line) => forecastPiece(line, days));
   expect(pieces[0]?.tone).toBe("late");
-  expect(pieces[0]?.text).toStartWith("At the speed so far: ");
+  expect(pieces[0]?.text).toBe("At the speed so far: Wed 12 Jan 2028");
   expect(pieces[1]?.tone).toBeUndefined();
   expect(pieces[1]?.text).toEndWith(" or sooner");
   expect(lines[2]?.forecast).toEqual({ missing: "CORE-9 has unfinished tasks without a forecast" });

@@ -466,10 +466,10 @@ export function sameForecasts(
   return true;
 }
 
-export function forecastPiece(line: MilestoneLine): StatePiece | undefined {
+export function forecastPiece(line: MilestoneLine, days: DayWords): StatePiece | undefined {
   const forecast = line.forecast;
   if (forecast === undefined) return undefined;
-  const text = milestoneForecastWords(forecast);
+  const text = milestoneForecastWords(forecast, days.at);
   if (text === undefined) return undefined;
   if ("missing" in forecast) return { text, tone: "quiet" };
   return forecast.late ? { text, tone: "late" } : { text };

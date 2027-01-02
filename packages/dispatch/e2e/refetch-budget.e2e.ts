@@ -235,14 +235,23 @@ test("milestone forecast: the outline timeline and priority table agree without 
     plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
     artifact.id
   );
-  const due = new Date(Date.now() + 24 * 60 * 60 * 1_000).toISOString().slice(0, 10);
+  const dayMS = 24 * 60 * 60 * 1_000;
+  const now = new Date().setUTCHours(12, 0, 0, 0);
+  const due = new Date(now + dayMS).toISOString().slice(0, 10);
+  const finish = new Date(now + 2 * dayMS);
+  const dateStyle: Intl.DateTimeFormatOptions = {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+    year: finish.getUTCFullYear() === new Date(now).getUTCFullYear() ? undefined : "numeric",
+  };
   const milestones = Object.fromEntries(
     members.map(({ key }, index) => [
       `piece-${index + 1}`,
       { name: `Piece ${index + 1}`, issues: [key], ...(index === 0 ? { due_date: due } : {}) },
     ])
   );
-  const alice = await asUser(browser, "alice", { timezoneId: "UTC" });
+  const alice = await asUser(browser, "alice", { locale: "en-US", timezoneId: "UTC" });
   try {
     await withIssuePage(alice, "alice");
     const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
@@ -251,6 +260,7 @@ test("milestone forecast: the outline timeline and priority table agree without 
     });
     expect(seeded.status(), await seeded.text()).toBe(200);
     const page = await alice.newPage();
+    await page.clock.setFixedTime(now);
     await page.goto(presetPath(owner.key, "plan"));
     const timeline = page.locator("[data-timeline]");
     await expect(timeline.locator("[data-timeline-milestone]")).toHaveCount(10);
@@ -263,7 +273,9 @@ test("milestone forecast: the outline timeline and priority table agree without 
       .locator('[data-timeline-milestone="piece-1"]')
       .getByText(/^At the speed so far:/u);
     await expect(date).toHaveClass(/\btext-page-failed\b/u);
-    const forecastWords = (await date.innerText()).trim().replace(/\.$/u, "");
+    await expect(date).toHaveText(
+      `At the speed so far: ${finish.toLocaleDateString("en-US", dateStyle)}.`
+    );
     const missingWords = `No forecast: ${unmeasured.key} has no steps yet`;
     await expect(timeline.locator('[data-timeline-milestone="piece-2"]')).toContainText(
       `${missingWords}.`
@@ -277,7 +289,10 @@ test("milestone forecast: the outline timeline and priority table agree without 
     const datedForecast = table.locator(
       '[data-priority-issue-milestone="piece-1"] [data-priority-issue-forecast] > span'
     );
-    await expect(datedForecast).toHaveText(forecastWords);
+    const priorityDay = finish
+      .toLocaleDateString("en-GB", { ...dateStyle, weekday: "short" })
+      .replace(",", "");
+    await expect(datedForecast).toHaveText(`At the speed so far: ${priorityDay}`);
     await expect(datedForecast).toHaveClass(/\btext-danger\b/u);
     const missingForecast = table.locator(
       '[data-priority-issue-milestone="piece-2"] [data-priority-issue-forecast] > span'

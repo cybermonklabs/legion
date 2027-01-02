@@ -163,8 +163,8 @@ function StateWords({ line }: { line: MilestoneLine }): ReactNode {
   );
 }
 
-function Forecast({ line }: { line: MilestoneLine }): ReactNode {
-  const piece = forecastPiece(line);
+function Forecast({ days, line }: { days: DayWords; line: MilestoneLine }): ReactNode {
+  const piece = forecastPiece(line, days);
   if (piece === undefined) return null;
   return (
     <span className="block" data-priority-issue-forecast="">
@@ -177,7 +177,7 @@ function Days({ days, line }: { days: DayWords; line: MilestoneLine }): ReactNod
   return (
     <span className={`block text-xs ${textSecondaryOnCanvas}`}>
       <Piece piece={lineDay(line, days)} />
-      <Forecast line={line} />
+      <Forecast days={days} line={line} />
     </span>
   );
 }
