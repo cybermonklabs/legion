@@ -47,15 +47,15 @@ export function NewMessageThread({
     return new Map(listed.map((one) => [one.option.target, one]));
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = chosen === undefined ? undefined : parties.get(chosen);
-  const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
+    id: listId,
     labelOf: (target) => {
       const option = parties.get(target)?.option;
       return option === undefined ? target : `${option.title}\n${option.detail}`;
     },
     normalize: (words) => words.toLocaleLowerCase(),
     onMark: (target) =>
-      document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
+      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
     onPick: setChosen,
     options: [...parties.keys()],
     startOn: null,
@@ -73,7 +73,7 @@ export function NewMessageThread({
         </span>
         <SearchBox
           combobox={{
-            activeId: list.active === undefined ? undefined : rowId(list.active),
+            activeId: list.activeId,
             controls: listId,
             expanded: true,
           }}
@@ -99,7 +99,7 @@ export function NewMessageThread({
                 <ListboxOption
                   active={option.target === list.active}
                   data-thread-party={option.target}
-                  id={rowId(option.target)}
+                  id={list.rowId(option.target)}
                   key={option.target}
                   mark="check"
                   onClick={() => setChosen(option.target)}

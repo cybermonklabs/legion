@@ -54,12 +54,18 @@ function LabelRows() {
     setSelected((was) =>
       was.includes(label) ? was.filter((other) => other !== label) : [...was, label]
     );
-  const list = useListbox({ labelOf: itself, normalize: fold, onPick: toggle, options: LABELS });
+  const list = useListbox({
+    id: "label",
+    labelOf: itself,
+    normalize: fold,
+    onPick: toggle,
+    options: LABELS,
+  });
   return (
     <>
       <ListboxHead htmlFor="label-search">
         <ListboxSearch
-          aria-activedescendant={list.active === undefined ? undefined : `label-${list.active}`}
+          aria-activedescendant={list.activeId}
           aria-controls="label-rows"
           aria-label="Search labels"
           id="label-search"
@@ -73,7 +79,7 @@ function LabelRows() {
         {list.visible.map((label) => (
           <ListboxOption
             active={label === list.active}
-            id={`label-${label}`}
+            id={list.rowId(label)}
             key={label}
             mark="box"
             onClick={() => toggle(label)}
