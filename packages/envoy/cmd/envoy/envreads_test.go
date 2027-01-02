@@ -71,17 +71,32 @@ func environmentReadsIn(dir string, allowed ...string) (files []string, reads []
 	return files, reads, nil
 }
 
+type environmentReadLocation struct {
+	dir     string
+	allowed []string
+	holds   string
+}
+
 func TestNoEnvironmentReadsOutsideTheAccessor(t *testing.T) {
-	for _, tc := range []struct {
-		dir     string
-		allowed []string
-		holds   string
-	}{
+	checkEnvironmentReadLocations(t, []environmentReadLocation{
 		{testcheckout.In(t, "."), nil, "main.go"},
 		{testcheckout.In(t, "../../clikit"), []string{"settings.go"}, "settings.go"},
 		{testcheckout.In(t, "../../envoyops"), nil, "envoyops.go"},
 		{testcheckout.In(t, "../../envoyops/envoyopstest/seam"), nil, "seam.go"},
-	} {
+	})
+}
+
+func TestDispatchLauncherNoDirectEnvironmentReads(t *testing.T) {
+	checkEnvironmentReadLocations(t, []environmentReadLocation{
+		{testcheckout.In(t, "../../internal/dispatchdaemon"), nil, "client.go"},
+		{testcheckout.In(t, "../../dispatchlauncher"), nil, "socket.go"},
+		{testcheckout.In(t, "../../internal/dispatchcli/launchercmd"), nil, "add.go"},
+	})
+}
+
+func checkEnvironmentReadLocations(t *testing.T, locations []environmentReadLocation) {
+	t.Helper()
+	for _, tc := range locations {
 		files, reads, err := environmentReadsIn(tc.dir, tc.allowed...)
 		if err != nil {
 			t.Fatal(err)

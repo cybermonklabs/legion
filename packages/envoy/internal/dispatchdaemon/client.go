@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 )
 
 // Client runs daemon commands. Set DispatchURL, Dispatch and CheckOperation for named plan lookups.
-// Getenv and Clock default to the process environment and wall clock. Files is needed for file flags.
+// Getenv supplies settings for a live command. Clock defaults to the wall clock. Files is needed for file flags.
 type Client struct {
 	Getenv         func(string) string
 	Clock          Clock
@@ -35,13 +34,6 @@ func usage(code, format string, args ...any) *Error {
 
 func failure(code, format string, args ...any) *Error {
 	return &Error{ExitCode: 1, Code: code, Detail: fmt.Sprintf(format, args...)}
-}
-
-func (c Client) getenv(name string) string {
-	if c.Getenv == nil {
-		return os.Getenv(name)
-	}
-	return c.Getenv(name)
 }
 
 type wallClock struct{}

@@ -43,7 +43,7 @@ type daemonTarget struct {
 }
 
 func (c Client) daemonTarget() (daemonTarget, error) {
-	base := strings.TrimSpace(c.getenv(daemonURLVar))
+	base := strings.TrimSpace(c.Getenv(daemonURLVar))
 	if base == "" {
 		return daemonTarget{}, failure("NO_DAEMON_URL", "%s is not set. Only an agent that Legion started can run this command.", daemonURLVar)
 	}
@@ -60,10 +60,10 @@ func (c Client) daemonTarget() (daemonTarget, error) {
 
 func (c Client) processKey() (*ecdsa.PrivateKey, error) {
 	setting := processKeyVar
-	path := strings.TrimSpace(c.getenv(setting))
+	path := strings.TrimSpace(c.Getenv(setting))
 	if path == "" {
 		setting = keyDirVar
-		dir := strings.TrimSpace(c.getenv(setting))
+		dir := strings.TrimSpace(c.Getenv(setting))
 		if dir == "" {
 			return nil, failure("NO_PROCESS_KEY", "neither %s nor %s is set", processKeyVar, keyDirVar)
 		}
