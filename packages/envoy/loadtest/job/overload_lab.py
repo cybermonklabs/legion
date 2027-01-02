@@ -5,6 +5,8 @@ overload_lab.py statements OUT FROM TO the statements with the most time between
 overload_lab.py session-writes OUT FROM TO the same for the statements that record a session
 overload_lab.py stacks FILE            the goroutines of a profile (debug=2), grouped by where they stand
 overload_lab.py windows RUN            p95 and p99 of the references list in each minute and each five minutes of a run
+overload_lab.py split RUN              makes each five minutes of a run of one step a step of its own
+overload_lab.py where RUN LOG...       where the slowest references reads of each five minutes of a run spent their time
 overload_lab.py pods EVENTS RUN        each change of a pod during a run, and what callers got around its freeze
 FROM and TO are seconds since 1970. OUT holds what the watcher beside the Job wrote.
 """
@@ -91,6 +93,52 @@ def windows(run):
         print(f"windows {run.rsplit('/', 1)[-1]} minutes {m} to {m + 5}: {len(values)} answers, p95 {at_share(values, .95)} ms, p99 {at_share(values, .99)} ms")
 
 
+def split(run):
+    steps = json.load(open(f"{run}/overload-steps.json"))
+    if len(steps) != 1:
+        return
+    whole = steps[0]
+    first = datetime.datetime.fromisoformat(whole["from"].partition(".")[0].rstrip("Z") + "+00:00")
+    parts = []
+    for i in range(whole["minutes"] // 5):
+        begin = first + datetime.timedelta(minutes=5 * i)
+        parts.append(dict(whole, name=f"search-{i + 1}", minutes=5, **{"from": begin.strftime("%Y-%m-%dT%H:%M:%SZ"), "to": (begin + datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+    json.dump(parts, open(f"{run}/overload-steps.json", "w"))
+
+
+def where(run, logs):
+    steps = json.load(open(f"{run}/overload-steps.json"))
+    first, last = moment(steps[0]["from"]), moment(steps[-1]["to"])
+    spans = collections.defaultdict(list)
+    every = collections.defaultdict(lambda: [0, 0, 0])
+    for log in logs:
+        for line in open(log, errors="replace"):
+            if '"dispatch: request"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            at = moment(e["time"])
+            if not first <= at < last:
+                continue
+            span = int((at - first) // 300)
+            for i, n in enumerate((1, e.get("db_ms", 0), e.get("db_wait_ms", 0))):
+                every[span][i] += n
+            if e.get("method") == "GET" and e.get("route") == "/api/v1/references" and str(e.get("status"))[:1] == "2":
+                spans[span].append((e["elapsed_ms"], e.get("db_ms", 0), e.get("db_wait_ms", 0), e.get("db_first_wait_ms", 0), e.get("db_later_wait_ms", 0), e.get("db_calls", 0)))
+
+    def means(rows):
+        return " ".join(f"{name} {sum(r[i] for r in rows) / len(rows):.0f}" for i, name in enumerate(("whole", "database", "waits", "first-wait", "later-wait", "calls")))
+
+    name = run.rsplit("/", 1)[-1]
+    for span in sorted(spans):
+        rows = sorted(spans[span])
+        slow = rows[int(0.95 * len(rows)):]
+        n, db, wait = every[span]
+        print(f"where {name} minutes {span * 5} to {span * 5 + 5}: all {n} requests: database {db / n:.1f} ms and waits {wait / n:.1f} ms each, {db / 300000:.1f} connections at work on average | {len(rows)} references, ms each: {means(rows)} | their slowest 5 %: {means(slow)}")
+
+
 def pods(events, run):
     steps = json.load(open(f"{run}/overload-steps.json"))
     first, last = moment(steps[0]["from"]), moment(steps[-1]["to"])
@@ -128,4 +176,6 @@ if __name__ == "__main__":
      "session-writes": lambda: statements(rest[0], int(rest[1]), int(rest[2]), SESSION_WRITES),
      "stacks": lambda: stacks(rest[0]),
      "windows": lambda: windows(rest[0]),
+     "split": lambda: split(rest[0]),
+     "where": lambda: where(rest[0], rest[1:]),
      "pods": lambda: pods(rest[0], rest[1])}[command]()
