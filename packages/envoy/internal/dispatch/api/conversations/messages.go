@@ -348,7 +348,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, trees)
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "/message", trees)
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -357,7 +357,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "/message", texttrees.Wanted(r))
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -552,7 +552,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), "/message", trees)
 	routing.WriteJSON(w, http.StatusOK, result)
 }
 

@@ -64,3 +64,45 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/messages/{id}/corrections":    {From: "GET /api/v1/messages/{id}/history", Target: "/api/v2/messages/$correctedMessage/corrections"},
 	"GET /api/v2/_test/messages/queued":        {From: "GET /api/v1/messages/_test/queued", Target: "/api/v2/_test/messages/queued"},
 })
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/comments/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return asOfTargets("/api/v2/comments/"+w.threadRoot, "/api/v2/comments/"+w.longComment, "/api/v2/comments/"+w.deletedComment)
+	}},
+	{Route: "GET /api/v2/comments/{id}/corrections", Reads: asOfPages(func(w *AsOfWorld) string {
+		return "/api/v2/comments/" + w.threadRoot + "/corrections"
+	}, "?limit=1&offset=1")},
+	{Route: "GET /api/v2/issues/{key}/comments", Reads: asOfPages(func(w *AsOfWorld) string {
+		return "/api/v2/issues/" + w.Parent + "/comments"
+	}, "?limit=2&offset=1")},
+	{Route: "GET /api/v2/artifacts/{id}/comments", Reads: asOfPages(func(w *AsOfWorld) string {
+		return "/api/v2/artifacts/" + w.handbook + "/comments"
+	}, "?limit=1", "?limit=1&offset=1")},
+	{Route: "GET /api/v2/issues/{key}/messages", Reads: asOfPages(func(w *AsOfWorld) string {
+		return "/api/v2/issues/" + w.Parent + "/messages"
+	}, "?limit=2&offset=1")},
+	{Route: "GET /api/v2/messages/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return asOfTargets("/api/v2/messages/"+w.delivered, "/api/v2/messages/"+w.editedMessage, "/api/v2/messages/"+w.deletedMessage)
+	}},
+	{Route: "GET /api/v2/messages/{id}/corrections", Reads: asOfPages(func(w *AsOfWorld) string {
+		return "/api/v2/messages/" + w.editedMessage + "/corrections"
+	})},
+})
+
+func asOfTargets(targets ...string) []apitest.AsOfRead {
+	reads := make([]apitest.AsOfRead, len(targets))
+	for index, target := range targets {
+		reads[index] = apitest.AsOfRead{Target: target}
+	}
+	return reads
+}
+
+func asOfPages(list func(w *AsOfWorld) string, pages ...string) func(w *AsOfWorld) []apitest.AsOfRead {
+	return func(w *AsOfWorld) []apitest.AsOfRead {
+		targets := []string{list(w)}
+		for _, page := range pages {
+			targets = append(targets, list(w)+page)
+		}
+		return asOfTargets(targets...)
+	}
+}

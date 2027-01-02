@@ -13,7 +13,7 @@ var (
 	undatedMessageAttempt = asof.UndatedMessageAttempt()
 )
 
-func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index int) string, trees bool) {
+func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index int) string, root string, trees bool) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return
@@ -29,7 +29,7 @@ func messagesAtTheCut(ctx context.Context, reads []messageRead, at func(index in
 	}
 	for index, read := range reads {
 		thread := at(index)
-		visit(thread+"/message", read.Message.Message)
+		visit(thread+root, read.Message.Message)
 		replyAt := asof.ElementsOf(thread + "/replies")
 		for reply, shaped := range read.Replies {
 			visit(replyAt(reply), shaped.Message)
