@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -106,8 +105,8 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
-	RoleClaims         roleresolution.ClaimStore
-	Sessions           roleresolution.SessionLookup
+	RoleHolders        RoleHolders
+	Sessions           HolderSessions
 	KeptLanes          KeptLaneReader
 	RoleSender         rolesend.Sender
 	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
@@ -158,7 +157,7 @@ type Deps struct {
 
 	snapshot        store.Queryer
 	mentionAttempts mentionAttempts
-	roleHolder      func(ctx context.Context, role string) (roleresolution.Resolution, error)
+	roleHolder      func(ctx context.Context, role string) (heldRole, error)
 	counting        bool
 }
 

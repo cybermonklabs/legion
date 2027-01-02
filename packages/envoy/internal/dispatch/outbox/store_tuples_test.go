@@ -37,7 +37,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	held := liveClaim(holder)
 	deps := withRoleService(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: held, Sessions: held})
+		RoleHolders: held, Sessions: held})
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"}},
@@ -55,7 +55,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		graphstore.KindRole, role, true)
 
 	deps = withRoleService(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles})
+		RoleHolders: unclaimedRoles, Sessions: unclaimedRoles})
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"}},
@@ -87,7 +87,7 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, key, nil)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleHolders: unclaimedRoles, Sessions: unclaimedRoles}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	commentID := seedComment(t, database, key, alice, "for three sessions", nil)
 	created := appendEvent(t, database, broker, model.Event{

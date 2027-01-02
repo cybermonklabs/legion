@@ -366,7 +366,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot.RoomFaults.OutageRenewalOff, err = fillOff(env, "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL")
 	problems.invalid("DISPATCH_TEST_ROOM_OUTAGE_RENEWAL", err)
 	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, &boot.RoomFaults.DropLegacy))
-	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", &boot.OIDCGiveUp))
 	problems.invalid("DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", &boot.BrokerTokenGiveUp))
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, &boot.DeliveryCommit))

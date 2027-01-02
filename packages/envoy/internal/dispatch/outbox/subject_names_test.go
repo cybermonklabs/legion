@@ -238,7 +238,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Run("the delivery intents' copy rule reads the session every form of a lane's key names", func(t *testing.T) {
 		t.Parallel()
 		held := liveClaim(namedSession)
-		deps := Deps{RoleClaims: held, Sessions: held}
+		deps := Deps{RoleHolders: held, Sessions: held}
 		for _, form := range sessionForms {
 			holds := sessionHoldsRole(deps, form)
 			if holds == nil || !holds(context.Background(), namedLegion) {

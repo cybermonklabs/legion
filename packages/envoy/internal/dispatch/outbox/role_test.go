@@ -57,7 +57,7 @@ func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEn
 
 func withHeldRoles(deps Deps) Deps {
 	held := heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}
-	deps.RoleClaims, deps.Sessions = held, held
+	deps.RoleHolders, deps.Sessions = held, held
 	if deps.RoleSender == nil {
 		deps.RoleSender = heldRoleSends{deps.Publisher}
 	}
@@ -149,7 +149,7 @@ func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *n
 
 func (r *roleRig) deps() Deps {
 	holders := roleresolution.NewBuckets(r.client, roleresolution.Windows{Now: roleRigNow})
-	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
+	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleHolders: holders, Sessions: holders,
 		KeptLanes: r.client, RoleSender: r.roleService(r.client), Undelivered: nobodyTold{}}
 }
 

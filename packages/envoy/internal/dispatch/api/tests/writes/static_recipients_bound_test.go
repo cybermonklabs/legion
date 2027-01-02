@@ -187,7 +187,7 @@ func newLongRoles(t *testing.T) *longRoles {
 		issue: apitest.CreateInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
 	rig.held = outbox.Deps{
 		Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
-		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{}, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
+		RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{}, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 		Logger:      slog.New(slog.NewTextHandler(rig.logs, nil)),
 	}

@@ -685,7 +685,7 @@ func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher out
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: rig.Database, Publisher: publisher, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
-			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
+			RoleHolders: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -1247,7 +1247,7 @@ func (rig *writersRig) outboxFor(client *envoybustest.Client, wake <-chan struct
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	return outbox.Deps{
 		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener, Events: wake,
-		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
+		RoleHolders: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(rig.Served).Undelivered,
 	}
 }

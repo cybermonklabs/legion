@@ -145,7 +145,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
+		RoleHolders: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 		RoleSender: standInSends{rig.listener},
 	}
 }

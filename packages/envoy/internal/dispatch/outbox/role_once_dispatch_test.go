@@ -151,7 +151,7 @@ func startDispatch(t *testing.T, d *onceDatabase) *onceDispatch {
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	dispatch.outbox = holding(t, Deps{
 		Store: d.store, Publisher: client, Broker: dispatch.broker,
-		RoleClaims: holders, Sessions: holders, KeptLanes: client,
+		RoleHolders: holders, Sessions: holders, KeptLanes: client,
 		Intents: background.RelayIntent, Undelivered: background.Undelivered, RoleSender: sender,
 		Logger: logger,
 	})

@@ -115,7 +115,7 @@ func TestAStuckHolderEndsTheBacklogReadAtItsDeadline(t *testing.T) {
 	})
 	proxy, buckets := farHolders(t, 0, map[string]string{"reviewer": roleHolder})
 	claims := &timedClaims{ClaimStore: buckets}
-	deps := Deps{Store: database, RoleClaims: claims, Sessions: buckets}
+	deps := Deps{Store: database, RoleHolders: claims, Sessions: buckets}
 	requireUnsent(t, deps, "with the holder answered", map[string]int64{sendOwnerTopic: 1, sendRoleForward: 1})
 
 	read, registry := servedBacklog(ampleBudget)

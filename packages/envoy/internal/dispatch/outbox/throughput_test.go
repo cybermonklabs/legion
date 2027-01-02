@@ -728,5 +728,5 @@ func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *envoybuste
 	}
 	holders := roleresolution.NewBuckets(client, windows)
 	return New(withRoleService(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders}))
+		RoleHolders: holders, Sessions: holders}))
 }

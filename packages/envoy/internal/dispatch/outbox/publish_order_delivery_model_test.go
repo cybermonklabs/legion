@@ -338,7 +338,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 	}
 	r.box = New(Deps{
 		Store: r.database, Publisher: r.publisher, Broker: r.broker,
-		RoleClaims: r.roles, Sessions: r.roles, RoleSender: deliveryModelRoleSender{r.publisher}, clock: roleRigNow,
+		RoleHolders: r.roles, Sessions: r.roles, RoleSender: deliveryModelRoleSender{r.publisher}, clock: roleRigNow,
 	})
 	if mode == "mailbox" {
 		r.configureMailbox()

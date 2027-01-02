@@ -15,7 +15,7 @@ type DefinitionAnswerReadForTest = definitionAnswerRead
 
 var ListIssueRootMessagesQueryForTest = listIssueRootMessagesQuery
 
-const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
+const ListenerNotConfiguredTextForTest = withoutEnvoyText
 
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 

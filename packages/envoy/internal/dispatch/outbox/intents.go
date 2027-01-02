@@ -56,11 +56,8 @@ func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool 
 		return nil
 	}
 	return func(ctx context.Context, role string) bool {
-		res, err := resolveRole(ctx, deps, role)
-		if err != nil {
-			return true
-		}
-		return res.Holder == sessionID
+		held, err := resolveRole(ctx, deps, role)
+		return err != nil || held.SessionID == sessionID
 	}
 }
 
@@ -656,7 +653,7 @@ func (o *Outbox) resolveIntentPassRoles(ctx context.Context, intents []model.Del
 			names = append(names, role)
 		}
 	}
-	if len(names) == 0 || o.deps.RoleClaims == nil || o.deps.Sessions == nil {
+	if len(names) == 0 || o.deps.RoleHolders == nil || o.deps.Sessions == nil {
 		return nil
 	}
 	resolved := resolveRoles(ctx, o.deps, names)

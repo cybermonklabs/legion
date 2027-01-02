@@ -20,12 +20,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var sourceCommit string
@@ -38,11 +37,6 @@ type provenance struct {
 	Commit string `json:"commit"`
 }
 
-type effectiveWindows struct {
-	Live    int64 `json:"live_ns"`
-	Horizon int64 `json:"horizon_ns"`
-}
-
 type productConfig struct {
 	ProductCommit      string             `json:"product_commit"`
 	ProductEnvironment map[string]*string `json:"product_environment"`
@@ -51,45 +45,24 @@ type productConfig struct {
 type runtimeProvenance struct {
 	provenance
 	productConfig
-	EffectiveWindows effectiveWindows `json:"effective_windows"`
 }
 
-func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roleresolution.Windows, caller dispatchenvoy.RoleCaller, err error) {
+func capturedSettings(path, commit string) (config productConfig, machine string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("read -product-config failed")
+		return productConfig{}, "", errors.New("read -product-config failed")
 	}
 	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
-		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("-product-config must identify this executable's product commit")
+		return productConfig{}, "", errors.New("-product-config must identify this executable's product commit")
 	}
-	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON"} {
-		value, present := config.ProductEnvironment[name]
-		if !present {
-			return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has no captured value for %s", name)
-		}
-		if value != nil {
-			duration, err := time.ParseDuration(*value)
-			if err != nil || duration <= 0 {
-				return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
-			}
-		}
+	captured := config.ProductEnvironment["ENVOY_MACHINE_ID"]
+	if captured == nil {
+		return productConfig{}, "", errors.New("-product-config has no captured value for ENVOY_MACHINE_ID")
 	}
-	machine := config.ProductEnvironment["ENVOY_MACHINE_ID"]
-	if machine == nil {
-		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, errors.New("-product-config has no captured value for ENVOY_MACHINE_ID")
+	if _, err := dispatchenvoy.NewRoleCaller(*captured); err != nil {
+		return productConfig{}, "", fmt.Errorf("-product-config has an invalid ENVOY_MACHINE_ID: %w", err)
 	}
-	if caller, err = dispatchenvoy.NewRoleCaller(*machine); err != nil {
-		return productConfig{}, roleresolution.Windows{}, dispatchenvoy.RoleCaller{}, fmt.Errorf("-product-config has an invalid ENVOY_MACHINE_ID: %w", err)
-	}
-	environment := func(name string) (string, bool) {
-		value := config.ProductEnvironment[name]
-		if value == nil {
-			return "", false
-		}
-		return *value, true
-	}
-	windows.Live, windows.Horizon, err = roleresolution.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
-	return config, windows, caller, err
+	return config, *captured, nil
 }
 
 type destination struct {
@@ -120,8 +93,8 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	fs.SetOutput(stderr)
 	version := fs.Bool("version", false, "print the embedded source commit and API schema as JSON")
 	install := fs.String("install", "", "copy this executable to the existing runner volume, then print its provenance")
-	checkConfig := fs.Bool("check-config", false, "validate captured product settings and print them raw, with the effective role windows and role delivery")
-	configPath := fs.String("product-config", "", "existing outbox-sampler.json with the actual product commit and captured role-window and role-delivery environment")
+	checkConfig := fs.Bool("check-config", false, "validate captured product settings and print them raw")
+	configPath := fs.String("product-config", "", "existing outbox-sampler.json with the actual product commit and the captured ENVOY_MACHINE_ID")
 	expected := fs.String("expect-commit", "", "required full source commit; refuse a different executable before reading credentials")
 	pgFile := fs.String("pg-file", "", "file containing the existing run database URL")
 	natsURL := fs.String("nats", "", "existing run NATS URLs, separated by commas; use its configured environment identity")
@@ -169,14 +142,11 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	if *configPath == "" {
 		return refuse("needs -product-config with the run's captured product settings")
 	}
-	captured, windows, caller, err := capturedSettings(*configPath, commit, stderr)
+	captured, machine, err := capturedSettings(*configPath, commit)
 	if err != nil {
 		return refuse(err.Error())
 	}
-	runtimeProof := runtimeProvenance{
-		provenance: proof, productConfig: captured,
-		EffectiveWindows: effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
-	}
+	runtimeProof := runtimeProvenance{provenance: proof, productConfig: captured}
 	if *checkConfig {
 		if *pgFile != "" || *natsURL != "" || *out != "" {
 			return refuse("-check-config cannot start a sampler")
@@ -223,18 +193,26 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	defer pool.Close()
 	database := &store.Store{Pool: store.NewPool(pool)}
 	urls := strings.Split(*natsURL, ",")
-	client, err := bus.Connect(urls, bus.WithEnvironment(os.LookupEnv), bus.WithName("outbox-oldest-sampler"), bus.WithConnectInBackground())
+	caller, err := dispatchenvoy.NewRoleCaller(machine)
 	if err != nil {
-		return unavailable("open existing run NATS identity failed")
+		return unavailable("name the run's Dispatch to the role service failed")
 	}
-	defer client.Close()
 	roleService, err := envoybus.ConnectRoleService("outbox-oldest-sampler", urls, os.LookupEnv, caller.ReplyPrefix, caller.Subject)
 	if err != nil {
 		return unavailable("open the run's NATS identity for the role service failed")
 	}
 	defer roleService.Close()
-	holders := dispatchenvoy.NewRoleReader(caller, roleService, clock.Real(), slog.New(slog.NewTextHandler(stderr, nil)))
-	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: roleresolution.NewBuckets(client, windows)}
+	sessions, err := envoybus.ConnectDispatchSessions("outbox-oldest-sampler-sessions", urls, os.LookupEnv, natsgrant.DispatchEndpointsReplyPrefix(machine), machine)
+	if err != nil {
+		return unavailable("open the run's NATS identity for its sessions failed")
+	}
+	defer sessions.Close()
+	clk, log := clock.Real(), slog.New(slog.NewTextHandler(stderr, nil))
+	holders := dispatchenvoy.NewRoleReader(caller, roleService, clk, log)
+	deps := outbox.Deps{
+		Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
+		RoleHolders: holders, Sessions: dispatchenvoy.NewDirect(sessions, nil, holders, clk, log),
+	}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1
@@ -261,11 +239,11 @@ func readOldest(ctx context.Context, deps outbox.Deps) reading {
 	r := reading{ObservedAt: began.UTC(), State: "none"}
 	timing := &readTiming{}
 	ctx = context.WithValue(ctx, timingKey{}, timing)
-	if deps.RoleClaims != nil {
-		deps.RoleClaims = timedSamplerClaims{ClaimStore: deps.RoleClaims, timing: timing}
+	if deps.RoleHolders != nil {
+		deps.RoleHolders = timedSamplerHolders{RoleHolders: deps.RoleHolders, timing: timing}
 	}
 	if deps.Sessions != nil {
-		deps.Sessions = timedSamplerSessions{SessionLookup: deps.Sessions, timing: timing}
+		deps.Sessions = timedSamplerSessions{HolderSessions: deps.Sessions, timing: timing}
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

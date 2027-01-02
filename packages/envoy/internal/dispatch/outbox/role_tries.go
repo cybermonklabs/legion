@@ -29,7 +29,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	case errors.Is(err, bus.ErrWindowDeadline), errors.Is(err, errNoRunningController), errors.Is(err, errPastRoleLimit):
 		return nil
 	case f.err != nil:
-		if f.heldState != heldStateUnresolved && f.heldState != heldStateUndated {
+		if f.heldState != heldStateUnresolved {
 			return nil
 		}
 		return &roleTry{reason: f.err.Error()}

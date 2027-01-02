@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -50,7 +49,7 @@ type OwedDestination struct {
 
 // OldestOwed reads the oldest thing the outbox owes a destination, nil where it owes none, by the
 // rules that send it: no destination is taken from an earlier record. It reads through Store,
-// UnsentReads, TaskPlanDependents, RoleClaims and Sessions of deps, and writes and sends nothing. It
+// UnsentReads, TaskPlanDependents, RoleHolders and Sessions of deps, and writes and sends nothing. It
 // answers an error, and nothing beside it, where any of its reads failed or it ran out of time.
 func OldestOwed(ctx context.Context, deps Deps) (*Owed, error) {
 	at := time.Now()
@@ -375,9 +374,6 @@ func (r *owedReader) owedBy(ctx context.Context, deps Deps, event *batchEvent) (
 
 func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent, dest destination) (bool, error) {
 	if dest.forward != nil && dest.forward.heldState == heldStateUnresolved && event.holderDecides(dest) {
-		if errors.Is(dest.forward.err, errSendRefused) {
-			return true, nil
-		}
 		return false, dest.forward.err
 	}
 	if dest.postIntentComment == "" {
@@ -385,12 +381,12 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 	}
 	// A copy that waits after a holder could not be read may be owed or not, so that read fails the count.
 	var unread error
-	deps.roleHolder = func(ctx context.Context, role string) (roleresolution.Resolution, error) {
-		resolution, err := r.holders.holder(ctx, role)
-		if err != nil && !errors.Is(err, errSendRefused) {
+	deps.roleHolder = func(ctx context.Context, role string) (heldRole, error) {
+		held, err := r.holders.holder(ctx, role)
+		if err != nil {
 			unread = fmt.Errorf("resolve the holder of role:%s: %w", role, err)
 		}
-		return resolution, err
+		return held, err
 	}
 	state, err := decideIntentCopy(ctx, deps, &chainSend{event: event, dest: dest})
 	if err != nil {
@@ -405,8 +401,8 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 		}
 		holder := ""
 		if role := intentRole(one.intent); role != "" {
-			resolution, _ := deps.roleHolder(ctx, role)
-			holder = resolution.Holder
+			held, _ := deps.roleHolder(ctx, role)
+			holder = held.SessionID
 		}
 		if intentKey(one.intent, holder) == dest.key() || intentKey(one.intent, "") == dest.owedKey() {
 			return false, nil

@@ -34,7 +34,7 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 		return KeptRoleReplier{}, nil
 	}
 	if s.Deps.Envoy == nil {
-		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "%s", listenerNotConfiguredText)
+		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, core.WithoutEnvoyText)
 	}
 	holder, err := s.Deps.Envoy.Role(ctx, role)
 	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {

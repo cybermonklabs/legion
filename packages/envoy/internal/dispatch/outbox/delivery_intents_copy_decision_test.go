@@ -290,7 +290,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				}
 			}
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, row.others)}
-			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: holders}
+			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: holders, Sessions: holders}
 			resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
 			if row.holder != "" {
 				resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: row.holder}
@@ -502,7 +502,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			if row.unread {
 				sessions.err = errors.New("the session's record does not answer")
 			}
-			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: sessions, relaying: relaying}
+			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: holders, Sessions: sessions, relaying: relaying}
 			skip, key, err := decidePostIntentCopy(t.Context(), deps, comment, event.ID, reader, targets, lost)
 			if !errors.Is(err, want) || skip != row.skip || key != row.key {
 				t.Errorf("the copy for %s is skipped: %t, with the key %q (%v), want %t with %q", reader, skip, key, err, row.skip, row.key)
@@ -566,7 +566,7 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 			}
 			recordHolderAtSend(t, database, comment, row.heldAtSend, new(int64(1)))
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": "s-next"})}
-			skip, keys, err := decideRoleIntentCopy(t.Context(), Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: holders},
+			skip, keys, err := decideRoleIntentCopy(t.Context(), Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: holders, Sessions: holders},
 				comment, event.ID, "legion-t-t-1-planner", row.holder, []string{other}, nil)
 			if err != nil || skip {
 				t.Fatalf("the copy is skipped: %t (%v), want it to go", skip, err)
@@ -800,7 +800,7 @@ func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T
 			}
 			listener := newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder})
 			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: listener}
-			deps := Deps{Store: database, RoleClaims: holders, Sessions: holders}
+			deps := Deps{Store: database, RoleHolders: holders, Sessions: holders}
 			resolved, err := resolveRole(ctx, deps, role)
 			if err != nil || resolved.Holder != holder {
 				t.Fatalf("the role resolves to %+v (%v), want holder %q", resolved, err, holder)
@@ -922,9 +922,9 @@ func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
 				holders[role] = row.holder
 			}
 			claims := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, holders)}
-			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: claims, Sessions: claims}
+			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: claims, Sessions: claims}
 			if row.unreadable {
-				deps.RoleClaims = unreadableRoleClaims{}
+				deps.RoleHolders = unreadableRoleClaims{}
 			}
 			if row.unrecorded {
 				deps.Sessions = recordedSessions{standInRoles: claims, err: errors.New("the session's record does not answer")}
@@ -1020,7 +1020,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 				name     string
 				attempts mentionAttempts
 			}{{name: "read by a query"}, {name: "loaded for a page", attempts: loaded}} {
-				deps := Deps{Store: database, RoleClaims: claims, Sessions: claims, RoleSender: &toldRoles{}, mentionAttempts: read.attempts}
+				deps := Deps{Store: database, RoleHolders: claims, Sessions: claims, RoleSender: &toldRoles{}, mentionAttempts: read.attempts}
 				skip, key, err := decideUndecidedCopy(t.Context(), deps, comment, eventID, session, nil)
 				if err != nil || skip || key != row.key {
 					t.Errorf("with the attempts %s, the copy is decided skip=%v key=%q err=%v, want it sent under %q",

@@ -382,7 +382,7 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: writes.database, Publisher: censusStream{}, Broker: writes.broker,
-			Listen: writes.database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Listen: writes.database.Pool.Listener, RoleHolders: holders, Sessions: holders,
 		}).Run(ctx)
 		close(done)
 	}()

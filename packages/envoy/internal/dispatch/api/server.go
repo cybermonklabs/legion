@@ -95,36 +95,10 @@ type DepsInput struct {
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
-	EnvoyURL            string
-	EnvoyDirectory      func(*envoy.Client) envoy.Directory
-	AgentRelay          acpview.Dial
-	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
-	// none.
-	EnvoyToken string
-	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
-	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
-	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
-	// mark, and the post a role publish delivers, from.
-	EnvoyAccountTokenFile string
-	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
-	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
-	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
-	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
-	// source dispatch, which the listener takes from Dispatch's identity alone, and a publish for a
-	// role no live session holds whose project answers carries that source and the post it
-	// delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
-	// (publishForRole).
-	EnvoyGoogleAudience string
-	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
-	// a test exercising a receipt timeout sets a short one rather than waiting that out.
-	EnvoyTimeout time.Duration
-	// EnvoyCallDeadline ends every listener call at its moment, or at no moment, in place of the
-	// client's window and EnvoyTimeout (envoy.WithCallDeadline); a call's own context still ends it
-	// first. The zero value keeps the window. Only a test sets it: one that holds a call at its
-	// stand-in listener until a fact it waits on gives its own give-up (testwait.GiveUpAt).
-	EnvoyCallDeadline clock.Deadline
+	// EnvoyDirectory is how the API reads Envoy's sessions and sends to them. It is nil in a Dispatch that runs
+	// without NATS.
+	EnvoyDirectory envoy.Directory
+	AgentRelay     acpview.Dial
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:
@@ -226,35 +200,10 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	if input.Events == nil {
 		input.Events = events.NewBroker()
 	}
-	var directory envoy.Directory
-	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm),
-			envoy.WithCallDeadline(input.EnvoyCallDeadline)}
-		if input.EnvoyAccountTokenFile != "" {
-			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
-		}
-		if input.EnvoyGoogleAudience != "" {
-			options = append(options, envoy.WithGoogleIdentity(input.EnvoyGoogleAudience))
-		}
-		if input.EnvoyTimeout > 0 {
-			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
-		}
-		if input.Clock != nil {
-			options = append(options, envoy.WithClock(input.Clock))
-		}
-		if input.RoleHolders != nil {
-			options = append(options, envoy.WithRoleReader(input.RoleHolders))
-		}
-		client := envoy.New(envoyURL, options...)
-		directory = client
-		if input.EnvoyDirectory != nil {
-			directory = input.EnvoyDirectory(client)
-		}
-	}
 	agents := core.AgentsDeps(input.AgentsDepsInput)
-	if directory != nil && input.AgentRelay != nil {
+	if input.EnvoyDirectory != nil && input.AgentRelay != nil {
 		clk := cmp.Or(input.Clock, clock.Real())
-		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory, clk), agents.AgentStream, clk)
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, input.EnvoyDirectory, clk), agents.AgentStream, clk)
 	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
@@ -288,7 +237,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
 		AskCompare:               input.AskCompare,
-		Envoy:                    directory,
+		Envoy:                    input.EnvoyDirectory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,

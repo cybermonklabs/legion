@@ -206,8 +206,8 @@ func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: f.Database, Publisher: apitest.AcceptingPublisher{}, Broker: f.Deps.Events,
-			Listen:     f.Database.Pool.Listener,
-			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
+			Listen:      f.Database.Pool.Listener,
+			RoleHolders: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
 			Intents: api.ServerBackgroundForTest(f.Served).RelayIntent,
 		}).Run(ctx)
 	}()

@@ -27,7 +27,7 @@ func TestTheBacklogCountsRoleClaimsTheBusRefuses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, buckets := farHolders(t, 0, map[string]string{"reviewer": roleHolder})
-	deps := Deps{Store: database, RoleClaims: buckets, Sessions: buckets}
+	deps := Deps{Store: database, RoleHolders: buckets, Sessions: buckets}
 	var first model.Event
 	for index, row := range []struct {
 		role  string
@@ -143,7 +143,7 @@ func TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution(t *testing.T) {
 	}
 	claims := &changingBacklogClaims{}
 	deps := withHeldRoles(Deps{Store: database})
-	deps.RoleClaims = claims
+	deps.RoleHolders = claims
 	var destinations [][]OwedDestination
 	if err := readOwed(t.Context(), deps, ampleBudget, func(ctx context.Context, reader *owedReader) error {
 		return reader.each(ctx, 1, func(owed owedEvent) bool {
@@ -172,7 +172,7 @@ func TestACountKeepsOneClaimAcrossFullPages(t *testing.T) {
 	}
 	claims := &changingBacklogClaims{}
 	deps := withHeldRoles(Deps{Store: database})
-	deps.RoleClaims = claims
+	deps.RoleHolders = claims
 	requireUnsent(t, deps, "with the second page written by the role's holder", map[string]int64{
 		sendOwnerTopic: 2 * owedReadPage, sendRoleForward: owedReadPage,
 	})
@@ -207,9 +207,9 @@ func TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample(t *testing.T) {
 		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	deps := withHeldRoles(Deps{Store: database})
-	claims := &stoppedRoleClaims{ClaimStore: deps.RoleClaims,
+	claims := &stoppedRoleClaims{ClaimStore: deps.RoleHolders,
 		asked: make(chan struct{}), ended: make(chan struct{}), release: make(chan struct{})}
-	deps.RoleClaims = claims
+	deps.RoleHolders = claims
 	read, registry := servedBacklog(ampleBudget)
 	fake := clocktest.New(fixtureTime)
 	read.clock = fake

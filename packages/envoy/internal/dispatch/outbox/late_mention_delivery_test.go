@@ -275,7 +275,7 @@ func TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn(t *testing.
 	// the role reads it live and holding.
 	claim := liveClaim(holder)
 	outbox := holding(t, withRoleService(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: claim, Sessions: claim}))
+		RoleHolders: claim, Sessions: claim}))
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	routed := appendEvent(t, database, broker, model.Event{

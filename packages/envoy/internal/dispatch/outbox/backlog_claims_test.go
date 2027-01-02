@@ -29,7 +29,7 @@ func TestSimpleSessionCopiesReadSixteenClaimsAtOnce(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		deps := withHeldRoles(Deps{})
-		deps.RoleClaims, deps.Sessions = slowNamedBacklogClaims{}, silentHolderSessions{}
+		deps.RoleHolders, deps.Sessions = slowNamedBacklogClaims{}, silentHolderSessions{}
 		reader := newOwedReader(deps, nil)
 		events := make([]*batchEvent, 40)
 		for index := range events {
@@ -120,7 +120,7 @@ func TestTheBacklogCountsACopyWaitingOnARefusedRoleMention(t *testing.T) {
 	if _, err := buckets.RoleClaim(t.Context(), role); !errors.Is(err, envoybustest.ErrRefused) {
 		t.Fatalf("control: the actual role bucket returned %v, want refusal for the stored role mention", err)
 	}
-	deps := Deps{Store: database, RoleClaims: buckets, Sessions: buckets}
+	deps := Deps{Store: database, RoleHolders: buckets, Sessions: buckets}
 	read, registry := servedBacklog(ampleBudget)
 	read.readAt(t.Context(), deps, read.clock.Now())
 	requireBacklogSample(t, registry, "with a refused pending role mention", true, 0)
@@ -135,7 +135,7 @@ func TestTheBacklogCountsACopyWaitingOnARefusedRoleMention(t *testing.T) {
 			{Kind: sendIntent, Key: contracts.RoleTopicPrefix + role},
 		},
 	})
-	deps.RoleClaims = unreadableRoleClaims{}
+	deps.RoleHolders = unreadableRoleClaims{}
 	read.readAt(t.Context(), deps, read.clock.Now())
 	requireBacklogSample(t, registry, "with an ordinary failed pending-role read", false, 1)
 	if got, err := OldestOwed(t.Context(), deps); err == nil || got != nil {

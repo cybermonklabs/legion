@@ -76,7 +76,7 @@ func withRoleService(deps Deps) Deps {
 }
 
 func (s claimedRoleSends) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
-	switch held, err := roleresolution.ResolveHolder(ctx, s.deps.RoleClaims, s.deps.Sessions, request.Role); {
+	switch held, err := roleresolution.ResolveHolder(ctx, s.deps.RoleHolders, s.deps.Sessions, request.Role); {
 	case err != nil:
 		return rolesend.Answer{Outcome: rolesend.Unavailable}
 	case held.State == roleresolution.Live:

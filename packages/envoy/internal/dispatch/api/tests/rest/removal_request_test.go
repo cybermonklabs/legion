@@ -793,7 +793,7 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: refusingPublisher{Client: client, refused: &rig.refused}, Broker: deps.Events, Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
+			RoleHolders: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
 		}).Run(ctx)
 	}()
 	stop := sync.OnceFunc(func() {

@@ -68,7 +68,7 @@ func newTriedRig(t *testing.T) *triedRig {
 	rig := &triedRig{bus: &failingBus{}, claims: &brokenClaims{}}
 	rig.servedRig = newServedRig(t, func(deps *Deps) {
 		rig.bus.Publisher, deps.Publisher = deps.Publisher, rig.bus
-		rig.claims.ClaimStore, deps.RoleClaims = deps.RoleClaims, rig.claims
+		rig.claims.ClaimStore, deps.RoleHolders = deps.RoleHolders, rig.claims
 		rig.ends = capturedEnds(deps)
 		deps.clock = func() time.Time { return time.Now().Add(time.Duration(rig.ahead.Load())) }
 	})

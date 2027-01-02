@@ -160,7 +160,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			before := f.beforeResolve
 			f.beforeResolve = nil
 			observe := f.observeResolve
-			deps := outbox.Deps{Store: f.db, RoleClaims: f.claims, Sessions: f.sessions}
+			deps := outbox.Deps{Store: f.db, RoleHolders: f.claims, Sessions: f.sessions}
 			f.mu.Unlock()
 			if before != nil {
 				before()

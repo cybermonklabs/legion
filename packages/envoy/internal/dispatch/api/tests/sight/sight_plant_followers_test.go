@@ -44,7 +44,7 @@ func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.
 
 func nameSightRecipients(tour *testserver.RouteTour, f *testserver.SightFixture) {
 	holders := sightRoleHolders{f: f}
-	deps := outbox.Deps{Store: tour.Database, RoleClaims: holders, Sessions: holders}
+	deps := outbox.Deps{Store: tour.Database, RoleHolders: holders, Sessions: holders}
 	api.ServerDepsForTest(tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, deps, ids)
 	}

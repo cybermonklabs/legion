@@ -19,7 +19,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -55,16 +54,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
-	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
-	if envoyURL == "" {
-		envoyURL = defaultEnvoyURL
-	}
-	if value, err := httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
-		problems.invalid("ENVOY_URL", err)
-	} else {
-		boot.EnvoyURL = value
-	}
-
 	boot, issuersJudged := collectBootIdentityServiceTokens(env, boot, problems)
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
@@ -125,28 +114,20 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 }
 
 func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {
-	if value := env.get(roleDeliverySetting); value != "" && value != roleDeliveryService {
-		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s or unset): Dispatch sends to a role through Envoy's role service alone",
-			roleDeliverySetting, value, roleDeliveryService))
-	}
+	refuseOtherDelivery(env, roleDeliverySetting, roleDeliveryService, "Dispatch sends to a role through Envoy's role service alone", problems)
+	refuseOtherDelivery(env, sessionDeliverySetting, sessionDeliveryEnvoy, "Dispatch reads sessions and sends to them over NATS alone", problems)
 	if !boot.NATSDisabled {
 		requireCallerID(*boot, problems)
 	}
-	boot.SessionDelivery = deliveryValue(env, sessionDeliverySetting, sessionDeliveryEnvoy, *boot, problems)
 	if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
 		boot.RoleCaller = caller
 	}
 }
 
-func deliveryValue(env settingValues, setting, native string, boot bootConfig, problems *settingProblems) string {
-	value, err := envconf.Delivery(env.lookup, setting, native)
-	switch {
-	case err != nil:
-		problems.invalid(setting, err)
-	case value == native && boot.NATSDisabled:
-		problems.invalid(setting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", setting, native))
+func refuseOtherDelivery(env settingValues, setting, only, why string, problems *settingProblems) {
+	if value := env.get(setting); value != "" && value != only {
+		problems.invalid(setting, fmt.Errorf("%s=%q (expected %s or unset): %s", setting, value, only, why))
 	}
-	return value
 }
 
 func requireCallerID(boot bootConfig, problems *settingProblems) {
@@ -254,9 +235,6 @@ func devSignInFence(boot bootConfig, env settingValues, problems *settingProblem
 	}
 	if boot.AgentSecretsURL != "" && !routes.LoopbackURL(boot.AgentSecretsURL) {
 		problems.invalid("DISPATCH_AGENT_SECRETS_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.AgentSecretsURL)))
-	}
-	if boot.EnvoyURL != "" && !routes.LoopbackURL(boot.EnvoyURL) {
-		problems.invalid("ENVOY_URL", fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(boot.EnvoyURL)))
 	}
 }
 

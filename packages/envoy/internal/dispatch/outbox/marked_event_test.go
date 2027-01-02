@@ -688,7 +688,7 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	instance := holding(t, deps).instance
 	scanWithRoleHeldBy := func(holder string) {
 		t.Helper()
-		deps.RoleClaims, deps.Sessions = liveClaim(holder), liveClaim(holder)
+		deps.RoleHolders, deps.Sessions = liveClaim(holder), liveClaim(holder)
 		if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
 			t.Fatalf("scan the batch with the role held by %s: %v", holder, err)
 		}
@@ -731,7 +731,7 @@ func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
 		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
 	logs := &logtest.Buffer{}
 	publisher := &countingPublisher{}
-	deps := withRoleService(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: unclaimedRoles, Sessions: unclaimedRoles,
+	deps := withRoleService(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleHolders: unclaimedRoles, Sessions: unclaimedRoles,
 		Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan the batch: %v", err)
@@ -770,7 +770,7 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	for _, subject := range owners {
 		publisher.failTopics[subject] = errors.New("the stream answered that its storage is full")
 	}
-	deps := withRoleService(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleClaims: liveClaim("session-holder"), Sessions: liveClaim("session-holder")})
+	deps := withRoleService(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleHolders: liveClaim("session-holder"), Sessions: liveClaim("session-holder")})
 	lost, next := holding(t, deps).instance, uuid.New()
 	publisher.published = func(topic string) {
 		if topic != roleSubject {

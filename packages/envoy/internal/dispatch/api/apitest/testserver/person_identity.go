@@ -161,9 +161,9 @@ func (r *IdentityRig) Publish(t *testing.T, issue string) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: r.Database, Publisher: apitest.AcceptingPublisher{}, Broker: r.Deps.Events,
-			Listen:     r.Database.Pool.Listener,
-			Intents:    RelayOf(r.Deps),
-			RoleClaims: holder, Sessions: holder,
+			Listen:      r.Database.Pool.Listener,
+			Intents:     RelayOf(r.Deps),
+			RoleHolders: holder, Sessions: holder,
 		}).Run(ctx)
 	}()
 	defer func() {

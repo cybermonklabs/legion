@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func writeRoleSends(event *batchEvent, state outcomeState) {
@@ -41,48 +41,58 @@ type roleForward struct {
 }
 
 const (
-	heldStateUndated = "undated"
-	// heldStateUnresolved: the claim or the holder's session could not be read.
 	heldStateUnresolved = "unresolved"
 
 	heldControllerVacant = "unclaimed-controller"
 )
 
-type roleResolution struct {
-	resolution roleresolution.Resolution
-	err        error
-	at         time.Time
+// RoleHolders says who holds a role. Its error matches envoy.ErrNoRoleHolder where nobody does.
+type RoleHolders interface {
+	Holder(ctx context.Context, role string) (envoy.RoleHolder, error)
 }
 
-func (r roleResolution) live() bool { return r.resolution.State == roleresolution.Live }
+// HolderSessions says how a session stands. Its error matches envoy.ErrNotFound for one that is gone.
+type HolderSessions interface {
+	Session(ctx context.Context, sessionID string) (envoy.Session, error)
+}
+
+type heldRole struct {
+	envoy.RoleHolder
+	session envoy.Session
+}
+
+func (h heldRole) vacant() bool { return h.SessionID == "" || h.session.State == envoy.StateGone }
+
+type roleResolution struct {
+	held heldRole
+	err  error
+	at   time.Time
+}
+
+func (r roleResolution) live() bool { return r.held.session.State == envoy.StateLive }
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
 func eventRoleForward(event *batchEvent, role string, result roleResolution) *roleForward {
-	resolution, feed := result.resolution, event.event.Type == model.ControllerFeedEventType
-	forward := &roleForward{holder: resolution.Holder, resolvedAt: result.at}
-	lapsed := resolution.State == roleresolution.Lapsed
-	undated := lapsed && resolution.LastSeen == 0
-	vacant := resolution.State == roleresolution.Unclaimed || lapsed && !undated && resolution.HolderState == roleresolution.SessionGone
+	held, feed := result.held, event.event.Type == model.ControllerFeedEventType
+	forward := &roleForward{holder: held.SessionID, resolvedAt: result.at}
+	vacant := held.vacant()
 	if vacant {
 		forward.holder = ""
 	}
 	switch {
 	case result.err != nil:
 		forward.heldState, forward.err = heldStateUnresolved, fmt.Errorf("resolve the role's holder: %w", result.err)
-	case vacant && !roleresolution.Valid(role):
+	case vacant && !contracts.ValidRoleName(role):
 		forward.skip = "no session can hold a role of that name"
 	case result.live() && event.item.SourceSession != "" && event.item.SourceSession == forward.holder:
 		forward.skip = "the role's holder is the event's actor"
 	case feed && vacant:
 		forward.heldState, forward.err = heldControllerVacant, errControllerVacant
-	case feed && undated:
-		forward.heldState = heldStateUndated
-		forward.err = fmt.Errorf("the role's holder %s has no session record and nothing dates it", forward.holder)
-	case feed && lapsed:
-		forward.heldState = string(resolution.HolderState)
-		forward.err = fmt.Errorf("the role's holder %s is %s: it has not heartbeated since %s",
-			forward.holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))
+	case feed && !result.live():
+		forward.heldState = held.session.State
+		forward.err = fmt.Errorf("the role's holder %s is %s: it was last seen at %s",
+			forward.holder, held.session.State, time.UnixMilli(held.session.LastSeen).UTC().Format(time.RFC3339))
 	default:
 		second, _ := model.SecondIssue(event.event)
 		forward.service = &serviceSend{role: role, connectedOnly: feed, projects: rolesend.Projects(event.event.Project, second)}
@@ -90,37 +100,56 @@ func eventRoleForward(event *batchEvent, role string, result roleResolution) *ro
 	return forward
 }
 
-func resolveRole(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
+func resolveRole(ctx context.Context, deps Deps, role string) (heldRole, error) {
 	if deps.roleHolder != nil {
 		return deps.roleHolder(ctx, role)
 	}
-	resolution, err := readRoleHolder(ctx, deps, role)
-	switch {
-	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
-		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
-	case err == nil && resolution.State == roleresolution.Lapsed:
-		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
-			"holder", resolution.Holder, "holder_state", resolution.HolderState,
-			"last_seen", resolution.LastSeen, "claim_released", false)
+	held, err := readClaim(ctx, deps, role)
+	if err == nil {
+		held, err = readHolder(ctx, deps, held)
 	}
-	return resolution, err
+	if state := held.session.State; err == nil && held.SessionID != "" && state != envoy.StateLive {
+		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
+			"holder", held.SessionID, "holder_state", state, "last_seen", held.session.LastSeen, "claim_released", false)
+	}
+	return held, err
 }
 
-func readRoleHolder(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
-	if deps.RoleClaims == nil || deps.Sessions == nil {
-		return roleresolution.Resolution{}, errNoRoleReaders
+func readClaim(ctx context.Context, deps Deps, role string) (heldRole, error) {
+	if deps.RoleHolders == nil || deps.Sessions == nil {
+		return heldRole{}, errNoRoleReaders
 	}
-	return roleresolution.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+	holder, err := deps.RoleHolders.Holder(ctx, role)
+	if errors.Is(err, envoy.ErrNoRoleHolder) {
+		return heldRole{}, nil
+	}
+	return heldRole{RoleHolder: holder}, err
+}
+
+func readHolder(ctx context.Context, deps Deps, held heldRole) (heldRole, error) {
+	if held.SessionID == "" {
+		return held, nil
+	}
+	session, err := deps.Sessions.Session(ctx, held.SessionID)
+	switch {
+	case errors.Is(err, envoy.ErrNotFound):
+		held.session = envoy.Session{SessionID: held.SessionID, State: envoy.StateGone}
+	case err != nil:
+		return held, fmt.Errorf("read the session %s that holds the role: %w", held.SessionID, err)
+	default:
+		held.session = session
+	}
+	return held, nil
 }
 
 const holderReadsAtOnce = 16
 
 type holderRead struct {
 	gate     chan struct{}
-	claim    roleresolution.RoleClaim
+	held     heldRole
 	claimErr error
 	claimed  bool
-	result   roleResolution
+	err      error
 	resolved bool
 }
 
@@ -144,73 +173,63 @@ func (h *holderReads) entry(role string) *holderRead {
 	return h.read[role]
 }
 
-func (h *holderReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
-	read := h.entry(role)
+func enter(ctx context.Context, gate chan struct{}) error {
 	select {
-	case read.gate <- struct{}{}:
+	case gate <- struct{}{}:
+		return nil
 	case <-ctx.Done():
-		return roleresolution.RoleClaim{}, ctx.Err()
+		return ctx.Err()
+	}
+}
+
+func (h *holderReads) claim(ctx context.Context, role string) (heldRole, error) {
+	read := h.entry(role)
+	if err := enter(ctx, read.gate); err != nil {
+		return heldRole{}, err
 	}
 	defer func() { <-read.gate }()
 	if read.claimed {
-		return read.claim, read.claimErr
+		return read.held, read.claimErr
 	}
-	if h.deps.RoleClaims == nil {
-		return roleresolution.RoleClaim{}, errNoRoleReaders
-	}
-	select {
-	case h.slots <- struct{}{}:
-	case <-ctx.Done():
-		return roleresolution.RoleClaim{}, ctx.Err()
+	if err := enter(ctx, h.slots); err != nil {
+		return heldRole{}, err
 	}
 	defer func() { <-h.slots }()
-	read.claim, read.claimErr = h.deps.RoleClaims.RoleClaim(ctx, role)
+	read.held, read.claimErr = readClaim(ctx, h.deps, role)
 	read.claimed = true
-	return read.claim, read.claimErr
+	return read.held, read.claimErr
 }
 
-func (h *holderReads) holder(ctx context.Context, role string) (roleresolution.Resolution, error) {
-	if _, err := h.RoleClaim(ctx, role); err != nil {
-		return roleresolution.Resolution{}, err
+func (h *holderReads) holder(ctx context.Context, role string) (heldRole, error) {
+	if _, err := h.claim(ctx, role); err != nil {
+		return heldRole{}, err
 	}
 	read := h.entry(role)
-	select {
-	case read.gate <- struct{}{}:
-	case <-ctx.Done():
-		return roleresolution.Resolution{}, ctx.Err()
+	if err := enter(ctx, read.gate); err != nil {
+		return heldRole{}, err
 	}
 	defer func() { <-read.gate }()
 	if read.resolved {
-		return read.result.resolution, read.result.err
+		return read.held, read.err
 	}
-	select {
-	case h.slots <- struct{}{}:
-	case <-ctx.Done():
-		return roleresolution.Resolution{}, ctx.Err()
+	if err := enter(ctx, h.slots); err != nil {
+		return heldRole{}, err
 	}
 	defer func() { <-h.slots }()
-	deps := h.deps
-	deps.RoleClaims = fixedRoleClaim{claim: read.claim}
-	read.result.resolution, read.result.err = readRoleHolder(ctx, deps, role)
+	read.held, read.err = readHolder(ctx, h.deps, read.held)
 	read.resolved = true
-	return read.result.resolution, read.result.err
-}
-
-type fixedRoleClaim struct{ claim roleresolution.RoleClaim }
-
-func (c fixedRoleClaim) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return c.claim, nil
+	return read.held, read.err
 }
 
 func (h *holderReads) copyNeedsHolder(ctx context.Context, event *batchEvent, dest destination) bool {
 	if !event.holderDecides(dest) {
 		return false
 	}
-	if dest.intent != nil || dest.postIntentComment != "" || !roleresolution.Valid(dest.role) {
+	if dest.intent != nil || dest.postIntentComment != "" || !contracts.ValidRoleName(dest.role) {
 		return true
 	}
-	claim, err := h.RoleClaim(ctx, dest.role)
-	return err != nil || claim.HolderSessionID == event.item.SourceSession
+	held, err := h.claim(ctx, dest.role)
+	return err != nil || held.SessionID == event.item.SourceSession
 }
 
 func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*batchEvent) {
@@ -231,7 +250,7 @@ func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*ba
 	}
 	var reads sync.WaitGroup
 	for role := range needed {
-		reads.Go(func() { _, _ = h.RoleClaim(ctx, role) })
+		reads.Go(func() { _, _ = h.claim(ctx, role) })
 	}
 	reads.Wait()
 	resolveHoldersOf(ctx, deps, events, func(event *batchEvent, dest destination) bool {
@@ -249,7 +268,7 @@ func (e *batchEvent) holderDecides(dest destination) bool {
 			return beside.postIntentComment != "" && !e.delivered.has(beside.subject)
 		})
 	}
-	return dest.role != "" && (dest.postIntentComment != "" || e.item.SourceSession != "" || !roleresolution.Valid(dest.role))
+	return dest.role != "" && (dest.postIntentComment != "" || e.item.SourceSession != "" || !contracts.ValidRoleName(dest.role))
 }
 
 func resolveHoldersOf(ctx context.Context, deps Deps, events []*batchEvent, needed func(*batchEvent, destination) bool) {
@@ -305,7 +324,7 @@ func holderOf(resolved map[string]roleResolution, role string) string {
 	if !ok || result.err != nil {
 		return ""
 	}
-	return result.resolution.Holder
+	return result.held.SessionID
 }
 
 func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]roleResolution {
@@ -315,7 +334,7 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 	for _, role := range names {
 		wg.Go(func() {
 			var result roleResolution
-			result.resolution, result.err = resolveRole(ctx, deps, role)
+			result.held, result.err = resolveRole(ctx, deps, role)
 			result.at = time.Now()
 			mu.Lock()
 			resolved[role] = result

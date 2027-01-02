@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
@@ -33,14 +32,11 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		return bootConfig{}
 	}
 	boot := bootConfig{
-		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
-		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		WebDist:               env.get("DISPATCH_WEB_DIST"),
-		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
-		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
-		EnvoyToken:            env.get("ENVOY_TOKEN"),
-		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
-		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		DatabaseURL:      strings.TrimSpace(env.get("DATABASE_URL")),
+		NATSDisabled:     env.get("DISPATCH_NATS_DISABLED") == "1",
+		WebDist:          env.get("DISPATCH_WEB_DIST"),
+		FileStoreBucket:  strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
+		LargeFileStorage: strings.TrimSpace(env.get(largeFileStorageVariable)),
 	}
 	boot = resolveBootIssuesCore(env, boot)
 	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
@@ -65,10 +61,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	boot = collectBootGitHubAPIBase(env, boot, problems)
 	boot = collectBootProjectsCore(env, boot, problems)
-	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
-		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
-	}
 	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
 	boot = collectBootGitHubLink(env, boot, problems)
 	boot = collectBootIdentityCore(env, boot, problems)
@@ -104,7 +96,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	if problems.stop() {
 		return boot
 	}
-	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
@@ -172,23 +163,6 @@ func onOffSetting(env settingValues, name string) (string, error) {
 	default:
 		return "", fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
-}
-
-func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
-	lookup := env.lookup
-	live, horizon, err := roleresolution.SessionWindows(problems.logger, lookup)
-	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
-		const name = "ENVOY_SESSION_LIVE_WINDOW"
-		problems.invalid(name, err)
-		live, horizon, err = roleresolution.SessionWindows(problems.logger, func(key string) (string, bool) {
-			if key == name {
-				return "", false
-			}
-			return lookup(key)
-		})
-	}
-	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roleresolution.Windows{Live: live, Horizon: horizon}
 }
 
 var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}

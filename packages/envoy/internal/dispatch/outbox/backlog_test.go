@@ -141,7 +141,7 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 			database := storetest.Open(t)
 			deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{failures: 1 << 30}, Broker: events.NewBroker()})
 			if tc.claims != nil {
-				deps.RoleClaims = tc.claims
+				deps.RoleHolders = tc.claims
 			}
 			written := tc.seed(t, database)
 			_, _, version := deliveryRecord(t, database, written[0].ID)
@@ -440,7 +440,7 @@ func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
 			t.Fatalf("address the delivery to the role: %v", err)
 		}
 		deps := withHeldRoles(Deps{Store: database})
-		deps.RoleClaims = silentRoleClaims{}
+		deps.RoleHolders = silentRoleClaims{}
 		read, registry := servedBacklog(10 * time.Second)
 		read.readAt(t.Context(), deps, read.clock.Now())
 		requireBacklogSample(t, registry, "with the claim store silent", true, 0)
@@ -462,7 +462,7 @@ func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
 		database := storetest.Open(t)
 		routedEvents(t, database, events.NewBroker(), "T-1", "-reviewer", backlogAlice, 1)
 		deps := withHeldRoles(Deps{Store: database})
-		deps.RoleClaims = unreadableRoleClaims{}
+		deps.RoleHolders = unreadableRoleClaims{}
 		read, registry := servedBacklog(ampleBudget)
 		read.readAt(t.Context(), deps, read.clock.Now())
 		requireBacklogSample(t, registry, "with the claim unreadable", false, 1)
@@ -509,7 +509,7 @@ func TestABacklogReadAsksForSixteenHoldersAtOnce(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		deps := withHeldRoles(Deps{})
-		deps.RoleClaims = slowRoleClaims{}
+		deps.RoleHolders = slowRoleClaims{}
 		reader := newOwedReader(deps, nil)
 		names := make([]string, 40)
 		for index := range names {

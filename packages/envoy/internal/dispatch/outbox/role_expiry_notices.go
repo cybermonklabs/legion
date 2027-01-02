@@ -16,13 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var keptExpiryNotices = bus.KeptExpiredSubject(">")
@@ -192,7 +192,7 @@ func readExpiryNotice(stored bus.StoredMessage) expiryNotice {
 	case read.refusal != nil:
 	case len(notice.Role) > maxNoticedRoleBytes:
 		read.refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
-	case !roleresolution.Valid(notice.Role):
+	case !contracts.ValidRoleName(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)

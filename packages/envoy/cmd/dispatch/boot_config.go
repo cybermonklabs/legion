@@ -13,19 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type bootConfig struct {
-	RoleCaller      dispatchenvoy.RoleCaller
-	SessionDelivery string
+	RoleCaller dispatchenvoy.RoleCaller
 	bootTestSettings
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
-	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
@@ -84,11 +81,6 @@ type bootConfig struct {
 	PprofAddr                string
 	WebDist                  string
 	RUM                      *routes.RUMConfig
-	EnvoyToken               string
-	EnvoyAccountTokenFile    string
-	EnvoyGoogleAudience      string
-	EnvoyCallDeadline        clock.Deadline
-	RoleHolderWindows        roleresolution.Windows
 	identityBootConfig
 	projectsBootConfig
 	issuesBootConfig

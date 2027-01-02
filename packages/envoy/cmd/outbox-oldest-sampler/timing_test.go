@@ -82,7 +82,7 @@ func TestSamplerMeasuresTheAuthoritativeReadIncludingUnavailable(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		holder := delayedSamplerHolder{fail: fail}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		got := readOldest(ctx, outbox.Deps{Store: database, RoleClaims: holder, Sessions: holder})
+		got := readOldest(ctx, outbox.Deps{Store: database, RoleHolders: holder, Sessions: holder})
 		cancel()
 		encoded, err := json.Marshal(got)
 		if err != nil {

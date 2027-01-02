@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const owedCopiesTimeout = 5 * time.Second
@@ -46,7 +45,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
-		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
+		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), unclaimed-controller (no live session holds the controller's role) or unresolved (who holds the role, or the holder's session, could not be read)",
 	)
 	outboxWindows := met.NewCounter(
 		"envoy_dispatch_outbox_windows_total",
@@ -65,9 +64,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.SendTimes, deps.RoundTrips = outboxSendTimes, startup.outboxRoundTrips
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.boot.OutboxLaneWindow
-		deps.RoleClaims, deps.Sessions = startup.roleHolders, holders
+		deps.RoleHolders, deps.Sessions = startup.roleHolders, startup.envoyDirectory
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
@@ -109,9 +107,8 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
-	if startup.natsClient != nil && startup.roleHolders != nil {
-		holders := roleresolution.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
-		deps.RoleClaims, deps.Sessions = startup.roleHolders, holders
+	if startup.envoyDirectory != nil {
+		deps.RoleHolders, deps.Sessions = startup.roleHolders, startup.envoyDirectory
 	}
 	return deps
 }

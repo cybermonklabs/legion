@@ -845,8 +845,8 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 				holder := roleClaimStub{
 					holder: bound, seenAgo: 2 * roleresolution.GoneHorizon, windows: roleresolution.Windows{Now: roleRigNow},
 				}
-				deps.RoleClaims, deps.Sessions = holder, holder
-				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleClaims, deps.Sessions, mentioned)
+				deps.RoleHolders, deps.Sessions = holder, holder
+				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleHolders, deps.Sessions, mentioned)
 				if err != nil {
 					t.Fatal(err)
 				}

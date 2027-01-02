@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
@@ -100,13 +99,8 @@ type AppContextOptions struct {
 	PushPublicKey            string
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
-	EnvoyURL                 string
 	AgentRelay               acpview.Dial
-	EnvoyToken               string
-	EnvoyAccountTokenFile    string
-	EnvoyGoogleAudience      string
-	EnvoyCallDeadline        clock.Deadline
-	EnvoyDirectory           func(*envoy.Client) envoy.Directory
+	EnvoyDirectory           envoy.Directory
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
 	AskCompare               *core.AskCompare
@@ -208,12 +202,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		WhoamiOrigins:            hosts.origins,
 		PushPublicKey:            opts.PushPublicKey,
 		PushEndpointOrigins:      opts.PushEndpointOrigins,
-		EnvoyURL:                 opts.EnvoyURL,
 		AgentRelay:               opts.AgentRelay,
-		EnvoyToken:               opts.EnvoyToken,
-		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
-		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		EnvoyDirectory:           opts.EnvoyDirectory,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,

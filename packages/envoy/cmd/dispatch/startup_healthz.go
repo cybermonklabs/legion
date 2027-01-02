@@ -24,11 +24,10 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client          *bus.Client
-	outbox          outboxStatus
-	presence        *streamPresence
-	sessionDelivery string
-	access          natsAccesses
+	client   *bus.Client
+	outbox   outboxStatus
+	presence *streamPresence
+	access   natsAccesses
 }
 
 type outboxStatus interface {
@@ -254,7 +253,6 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			outboxBody
 			MissingStreams     []string             `json:"missing_streams"`
 			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
-			SessionDelivery    string               `json:"session_delivery"`
 			Refused            []string             `json:"refused"`
 			Files              *bool                `json:"files"`
 			SignIn             *bool                `json:"signin"`
@@ -268,8 +266,8 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
 			RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
-			SessionDelivery:    nats.sessionDelivery, Refused: nats.access.refused(),
-			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			Refused:            nats.access.refused(),
+			Files:              filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 		})

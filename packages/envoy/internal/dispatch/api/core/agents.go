@@ -34,8 +34,11 @@ func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRo
 	return roster, true
 }
 
-// AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
-// Answered lists none, and its Reason or Err says why, except where no listener is configured.
+// WithoutEnvoyText is what Dispatch answers about sessions where it runs without NATS and so has no Envoy to ask.
+const WithoutEnvoyText = "this Dispatch runs without NATS and reaches no agent"
+
+// AskedRoster returns Envoy's answer with every session, whoever asks. A roster that is not
+// Answered lists none, and its Reason or Err says why, except in a Dispatch without NATS.
 func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
 	if s.Deps.Envoy == nil {
 		return RouteRoster{}, nil
@@ -50,7 +53,7 @@ func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
 func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, roster RouteRoster) {
 	switch {
 	case s.Deps.Envoy == nil:
-		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		WriteError(w, r, apicode.EnvoyUnavailable, WithoutEnvoyText)
 	case roster.Reason == model.RouteReasonRefilling:
 		WriteEnvoyRefilling(w, r, roster.RetryAfter)
 	default:

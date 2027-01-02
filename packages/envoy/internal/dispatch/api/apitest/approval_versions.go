@@ -33,9 +33,9 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: AcceptingPublisher{}, Broker: events.NewBroker(),
-			Listen:     database.Pool.Listener,
-			Events:     wake,
-			RoleClaims: UnclaimedRoles{}, Sessions: UnclaimedRoles{},
+			Listen:      database.Pool.Listener,
+			Events:      wake,
+			RoleHolders: UnclaimedRoles{}, Sessions: UnclaimedRoles{},
 		}).Run(ctx)
 	}()
 	defer func() {

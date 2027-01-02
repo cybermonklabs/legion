@@ -338,7 +338,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			roles := &apitest.HeldRoles{}
 			roles.Hold(role, architect)
 			api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-				return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database, RoleClaims: roles, Sessions: roles}, ids)
+				return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database, RoleHolders: roles, Sessions: roles}, ids)
 			}
 			removeID := uuid.NewString()
 			remove := func() *httptest.ResponseRecorder {

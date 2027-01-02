@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -45,12 +44,6 @@ func prepareStartup(build buildOptions) *startupState {
 	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
 
-	if boot.EnvoyGoogleAudience != "" {
-		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
-			slog.Error("dispatch: Envoy listener identity", "error", err)
-			os.Exit(1)
-		}
-	}
 	processes.HeartbeatInterval = cmp.Or(boot.ProcessHeartbeat, processes.HeartbeatInterval)
 	processes.LiveWindow = cmp.Or(3*boot.ProcessHeartbeat, processes.LiveWindow)
 

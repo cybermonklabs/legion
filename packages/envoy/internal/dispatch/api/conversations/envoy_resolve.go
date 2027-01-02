@@ -9,14 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) DeliveryTarget {
 	if s.Deps.Envoy == nil {
-		return DeliveryTarget{resolveError: listenerNotConfiguredText}
+		return DeliveryTarget{resolveError: withoutEnvoyText}
 	}
 	var target dispatchenvoy.Session
 	var err error
@@ -69,19 +69,15 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 
 func unheldRoleText(role string) string { return "no holder for role " + role }
 
-const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
+const withoutEnvoyText = "envoy: " + core.WithoutEnvoyText
 
 const listenerUnreachablePrefix = "envoy listener: "
 
 const listenerAnsweredPrefix = "envoy listener answered: "
 
-const listenerAccountTokenPrefix = "envoy listener account token: "
-
 func deliveryErrorText(err error) string {
-	reason := strings.TrimPrefix(err.Error(), "envoy listener unavailable: ")
+	reason := strings.TrimPrefix(err.Error(), dispatchenvoy.ErrUnavailable.Error()+": ")
 	switch {
-	case errors.Is(err, dispatchenvoy.ErrAccountToken):
-		return listenerAccountTokenPrefix + err.Error()
 	case errors.Is(err, dispatchenvoy.ErrUnreachable):
 		return listenerUnreachablePrefix + reason
 	case errors.Is(err, dispatchenvoy.ErrUnavailable):
@@ -93,17 +89,10 @@ func deliveryErrorText(err error) string {
 const listenerTakeoverWindow = 12 * time.Second
 
 func retryableDeliveryFailure(failure string) bool {
-	switch {
-	case failure == listenerNotConfiguredText:
-		return false
-	case failure == receiptTimeoutText,
-		failure == storeUnconfirmedText,
-		strings.HasPrefix(failure, listenerUnreachablePrefix),
-		strings.HasPrefix(failure, listenerAccountTokenPrefix),
-		strings.HasPrefix(failure, contracts.NoLiveSession):
-		return true
-	}
-	return false
+	return failure == receiptTimeoutText ||
+		failure == storeUnconfirmedText ||
+		strings.HasPrefix(failure, listenerUnreachablePrefix) ||
+		strings.HasPrefix(failure, contracts.NoLiveSession)
 }
 
 type AttemptClaim struct {

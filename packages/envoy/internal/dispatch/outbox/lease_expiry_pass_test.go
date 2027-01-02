@@ -167,7 +167,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of a role's holder",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.RoleClaims = gatedClaims{ClaimStore: deps.RoleClaims, role: expiryPassRole, gate: gate}
+			deps.RoleHolders = gatedClaims{ClaimStore: deps.RoleHolders, role: expiryPassRole, gate: gate}
 		},
 		recorded: true,
 	},
@@ -210,7 +210,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *envoybustest.Client, deps *Deps) {
 		row.client = client
 		holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
-		deps.RoleClaims, deps.Sessions, deps.KeptLanes = holders, holders, client
+		deps.RoleHolders, deps.Sessions, deps.KeptLanes = holders, holders, client
 		call.gateOn(deps, row.gate)
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {

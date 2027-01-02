@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type listenerCounts struct {
@@ -32,9 +31,9 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 	for i := range sessions {
 		row := &sessions[i]
 		switch row.State {
-		case roleresolution.SessionLive:
+		case listenerwire.SessionLive:
 			sample.counts.LiveSessions++
-		case roleresolution.SessionUnresponsive:
+		case listenerwire.SessionUnresponsive:
 			sample.counts.UnresponsiveSessions++
 		default:
 			return listenerCensusSample{}, fmt.Errorf("unknown session state %q", row.State)

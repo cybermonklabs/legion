@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -373,15 +374,15 @@ func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, 
 		read.holderAtSend == nil || *read.holderAtSend != sessionID || read.holderEpochAtSend == nil {
 		return false, nil
 	}
-	resolved, err := resolveRole(ctx, deps, role)
+	held, err := resolveRole(ctx, deps, role)
 	if err != nil {
-		if resolved.Holder != "" && resolved.Holder != sessionID {
+		if held.SessionID != "" && held.SessionID != sessionID {
 			return false, nil
 		}
 		return false, err
 	}
-	lacksMode := resolved.Entry.UpdatedAt != 0 && !slices.Contains(resolved.Entry.Capabilities, read.sentAs)
-	sameClaim := resolved.Holder == sessionID && resolved.HolderEpoch == uint64(*read.holderEpochAtSend)
+	lacksMode := held.session.State != envoy.StateGone && !slices.Contains(held.session.Capabilities, read.sentAs)
+	sameClaim := held.SessionID == sessionID && held.Epoch == uint64(*read.holderEpochAtSend)
 	return sameClaim && !lacksMode, nil
 }
 
@@ -433,8 +434,8 @@ func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, ses
 	if !ofRole {
 		return false
 	}
-	resolved, err := resolveRole(ctx, deps, role)
-	return resolved.Holder == sessionID || err != nil && resolved.Holder == ""
+	held, err := resolveRole(ctx, deps, role)
+	return held.SessionID == sessionID || err != nil && held.SessionID == ""
 }
 
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {

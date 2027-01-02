@@ -22,16 +22,10 @@ type SessionCopy struct{ Subject, Topic string }
 // never the session's, or contracts.NoProject where the event has none.
 // A copy that the form cannot name keeps its agent subject and returns the naming error.
 func (on SessionCopyForm) Place(project, session string) (SessionCopy, error) {
-	subject, topic, err := contracts.DispatchSessionCopyNames(on.SendProject(project), session)
-	return SessionCopy{Subject: subject, Topic: topic}, err
-}
-
-// SendProject is the project that Dispatch names to the listener in a send of an event of project
-// (listenerwire.SendRequest), which has the listener store the copy where Place does: with the form
-// it is never empty, and without it always.
-func (on SessionCopyForm) SendProject(project string) string {
-	if !on {
-		return ""
+	named := ""
+	if on {
+		named = cmp.Or(project, contracts.NoProject)
 	}
-	return cmp.Or(project, contracts.NoProject)
+	subject, topic, err := contracts.DispatchSessionCopyNames(named, session)
+	return SessionCopy{Subject: subject, Topic: topic}, err
 }

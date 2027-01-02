@@ -104,7 +104,7 @@ func (r *recorder) sent(eventID string) []string {
 }
 
 // heldRoles is the role and session buckets the outbox resolves a role route's holder from
-// (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
+// (outbox.Deps.RoleHolders and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
 type heldRoles struct{ roleresolution.Windows }
@@ -290,7 +290,7 @@ func (r *rig) publishAll(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
-			RoleClaims: heldRoles{}, Sessions: heldRoles{},
+			RoleHolders: heldRoles{}, Sessions: heldRoles{},
 			Intents: r.relay,
 		}).Run(ctx)
 	}()

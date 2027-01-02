@@ -7,7 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 type readDurations struct {
@@ -66,24 +67,24 @@ func (samplerSQLTiming) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-type timedSamplerClaims struct {
-	roleresolution.ClaimStore
+type timedSamplerHolders struct {
+	outbox.RoleHolders
 	timing *readTiming
 }
 
-func (c timedSamplerClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+func (h timedSamplerHolders) Holder(ctx context.Context, role string) (envoy.RoleHolder, error) {
 	began := time.Now()
-	defer c.timing.add("role_claim", began)
-	return c.ClaimStore.RoleClaim(ctx, role)
+	defer h.timing.add("role_claim", began)
+	return h.RoleHolders.Holder(ctx, role)
 }
 
 type timedSamplerSessions struct {
-	roleresolution.SessionLookup
+	outbox.HolderSessions
 	timing *readTiming
 }
 
-func (s timedSamplerSessions) Holder(ctx context.Context, id string) (roleresolution.SessionEntry, error) {
+func (s timedSamplerSessions) Session(ctx context.Context, id string) (envoy.Session, error) {
 	began := time.Now()
 	defer s.timing.add("session", began)
-	return s.SessionLookup.Holder(ctx, id)
+	return s.HolderSessions.Session(ctx, id)
 }

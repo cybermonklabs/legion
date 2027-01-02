@@ -89,7 +89,7 @@ type startupState struct {
 	agentRelay         acpview.Dial
 	agentPublisher     core.AgentPublisher
 	natsAccess         natsAccesses
-	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	envoyDirectory     dispatchenvoy.Directory
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
 	roleHolders        *dispatchenvoy.RoleReader

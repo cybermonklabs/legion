@@ -7,10 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
-
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 const (
@@ -19,20 +16,12 @@ const (
 
 type ProvedSessionHoldsTheRole struct{}
 
-func (ProvedSessionHoldsTheRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: BrokerTestSession}, nil
+func (ProvedSessionHoldsTheRole) Holder(context.Context, string) (dispatchenvoy.RoleHolder, error) {
+	return dispatchenvoy.RoleHolder{SessionID: BrokerTestSession}, nil
 }
 
-func (ProvedSessionHoldsTheRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
-}
-
-func (ProvedSessionHoldsTheRole) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
-	return roleresolution.Windows{}.EntryState(entry)
-}
-
-func (ProvedSessionHoldsTheRole) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
+func (ProvedSessionHoldsTheRole) Session(_ context.Context, sessionID string) (dispatchenvoy.Session, error) {
+	return liveSession(sessionID), nil
 }
 
 func BearerTokenRequest(t *testing.T, handler http.Handler, method, target, credential string, body any) *httptest.ResponseRecorder {

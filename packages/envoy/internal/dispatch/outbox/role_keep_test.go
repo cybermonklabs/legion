@@ -119,7 +119,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 		t.Parallel()
 		database, broker, event := keptRoleEvent(t, "T-1", "-reviewer")
 		publisher, served := &recordingPublisher{}, &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
-		deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+		deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleHolders: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -142,7 +142,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 		tooLong := strings.Repeat("r", 256)
 		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
 		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
-		deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+		deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleHolders: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 

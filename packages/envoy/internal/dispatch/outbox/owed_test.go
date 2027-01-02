@@ -154,7 +154,7 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsNotOwed(t *testing.T) {
 	}
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: reader})}
 	recordHolderAtSend(t, database, comment, reader, new(int64(holders.listener.epochOf(role))))
-	counted := Deps{Store: database, RoleClaims: holders, Sessions: holders}
+	counted := Deps{Store: database, RoleHolders: holders, Sessions: holders}
 	requireOldestOwed(t, counted, "before the batch", nil)
 	requireUnsent(t, counted, "before the batch", map[string]int64{})
 	unread := counted
@@ -165,7 +165,7 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsNotOwed(t *testing.T) {
 
 	publisher, sender := &recordingPublisher{}, &toldRoles{}
 	holding(t, Deps{
-		Store: database, RoleClaims: holders, Sessions: holders, Publisher: publisher, Broker: broker, RoleSender: sender,
+		Store: database, RoleHolders: holders, Sessions: holders, Publisher: publisher, Broker: broker, RoleSender: sender,
 	}).scan(t.Context(), unfenced{})
 	if sent := publisher.all(); len(sent) != 0 || len(sender.requests()) != 0 {
 		t.Errorf("the batch sent %+v, and %d messages through the role service, want none", sent, len(sender.requests()))

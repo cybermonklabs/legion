@@ -119,7 +119,7 @@ func (row *Subscriber) describe(session envoy.Session) {
 
 func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) ([]Subscriber, bool) {
 	if s.Deps.Envoy == nil {
-		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		core.WriteError(w, r, apicode.EnvoyUnavailable, core.WithoutEnvoyText)
 		return nil, false
 	}
 	interests := make(map[string]listenerwire.InterestRow)
@@ -230,7 +230,7 @@ type UnsubscribeAnswer struct{}
 
 func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ...EventSubject) (exact []string, err error) {
 	if s.Deps.Envoy == nil {
-		return nil, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return nil, core.Errorf(apicode.EnvoyUnavailable, core.WithoutEnvoyText)
 	}
 	var matched []string
 	for _, subject := range subjects {

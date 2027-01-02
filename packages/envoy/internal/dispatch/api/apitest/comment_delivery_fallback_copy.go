@@ -10,9 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type CommentCreatedState struct {
@@ -33,25 +32,17 @@ func CommentCreatedRow(t *testing.T, database *store.Store, commentID string) Co
 
 type ClaimedRole struct{}
 
-func (ClaimedRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: "role-holder"}, nil
+func (ClaimedRole) Holder(context.Context, string) (dispatchenvoy.RoleHolder, error) {
+	return dispatchenvoy.RoleHolder{SessionID: "role-holder"}, nil
 }
 
-// Holder, EntryState and LastSeenEntry are roles.SessionLookup: the holder is always a session that
-// registered just now, so every role route this fixture resolves reaches a live holder.
-func (ClaimedRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (ClaimedRole) Session(_ context.Context, sessionID string) (dispatchenvoy.Session, error) {
+	return liveSession(sessionID), nil
 }
 
-func (ClaimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
-	return roleresolution.Windows{}.EntryState(entry)
+func liveSession(sessionID string) dispatchenvoy.Session {
+	return dispatchenvoy.Session{SessionID: sessionID, State: dispatchenvoy.StateLive, LastSeen: time.Now().UnixMilli()}
 }
-
-func (ClaimedRole) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
-}
-
-func (ClaimedRole) TTL() time.Duration { return 5 * time.Minute }
 
 type RecordingOutboxPublisher struct {
 	envoybustest.NoBatches

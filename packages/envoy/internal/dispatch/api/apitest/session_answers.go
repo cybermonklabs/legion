@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/roleresolution"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/presence"
 )
 
 const (
@@ -27,24 +26,18 @@ func AnswersActor(session string) map[string]any {
 	return map[string]any{"kind": "session", "id": session}
 }
 
-type UnclaimedRoles struct{ roleresolution.Windows }
+type UnclaimedRoles struct{}
 
-func (UnclaimedRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{}, nil
+func (UnclaimedRoles) Holder(context.Context, string) (dispatchenvoy.RoleHolder, error) {
+	return dispatchenvoy.RoleHolder{}, dispatchenvoy.ErrNoRoleHolder
 }
 
-// Holder is read only for a claimed role, so here it answers that no record stands.
-func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
-}
-
-func (UnclaimedRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func (UnclaimedRoles) Session(context.Context, string) (dispatchenvoy.Session, error) {
+	return dispatchenvoy.Session{}, dispatchenvoy.ErrNotFound
 }
 
 // HeldRoles resolves each role to the session that Hold gave it last, and every other role as one that nobody claims.
 type HeldRoles struct {
-	roleresolution.Windows
 	mu      sync.Mutex
 	holders map[string]string
 	silent  map[string]int64
@@ -75,22 +68,27 @@ func (h *HeldRoles) Of(role string) string {
 	return h.holders[role]
 }
 
-func (h *HeldRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: h.Of(role)}, nil
-}
-
-func (h *HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEntry, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	lastSeen, silent := h.silent[id]
-	if !silent {
-		lastSeen = time.Now().UnixMilli()
+func (h *HeldRoles) Holder(_ context.Context, role string) (dispatchenvoy.RoleHolder, error) {
+	holder := h.Of(role)
+	if holder == "" {
+		return dispatchenvoy.RoleHolder{}, dispatchenvoy.ErrNoRoleHolder
 	}
-	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: lastSeen}, nil
+	return dispatchenvoy.RoleHolder{SessionID: holder}, nil
 }
 
-func (*HeldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func (h *HeldRoles) Session(_ context.Context, sessionID string) (dispatchenvoy.Session, error) {
+	h.mu.Lock()
+	lastSeen, silent := h.silent[sessionID]
+	h.mu.Unlock()
+	if !silent {
+		return liveSession(sessionID), nil
+	}
+	seen := presence.PresenceEntry{StoredAt: time.UnixMilli(lastSeen)}
+	state := presence.SessionPresence{Present: true, Entries: []presence.PresenceEntry{seen}}.StateAt(time.Now())
+	if state == dispatchenvoy.StateGone {
+		return dispatchenvoy.Session{}, dispatchenvoy.ErrNotFound
+	}
+	return dispatchenvoy.Session{SessionID: sessionID, State: string(state), LastSeen: lastSeen}, nil
 }
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {

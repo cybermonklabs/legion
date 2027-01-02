@@ -26,7 +26,7 @@ var ErrHolderUnjudged = errors.New("claim holder was not covered by the liveness
 func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder model.IssueClaim, viewer model.Viewer) (HolderLiveness, error) {
 	if s.Deps.Envoy == nil {
 		return HolderLiveness{}, core.Errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working",
+			core.WithoutEnvoyText+", so it cannot tell whether %s is still working",
 			s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
 	}
 	session, err := s.Deps.Envoy.Session(ctx, holder.Actor.ID)

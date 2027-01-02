@@ -114,7 +114,7 @@ func TestASessionsCopyWhoseSendWasLostIsStoredOnceInOrder(t *testing.T) {
 				rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
 				rig.claim(t, role, session, roleresolution.SessionEntry{SelfSubscribed: true})
 				roles := rig.deps()
-				scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roles.RoleClaims, roles.Sessions
+				scene.outbox.deps.RoleHolders, scene.outbox.deps.Sessions = roles.RoleClaims, roles.Sessions
 				scene.route(t, route.value)
 				written := scene.appendHuman(t, 3)
 				schedule := newFaultSchedule(t, scene, written)

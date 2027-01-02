@@ -191,7 +191,7 @@ func routedTo(answer *model.WriteEventDestinations, subject string) {
 }
 
 func holderCopy(item *batchEvent, resolution roleResolution) (judged access.SessionCopy, asked bool) {
-	holder := resolution.resolution.Holder
+	holder := resolution.held.SessionID
 	return access.SessionCopy{Session: holder, Project: item.project()}, item.somebodyMisses && item.protected.Login == nil && holder != ""
 }
 

@@ -144,10 +144,10 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			deps.Publisher = publisher
 			if row.seenAgo != 0 {
 				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roleresolution.Windows{Now: roleRigNow}}
-				deps.RoleClaims, deps.Sessions = holder, holder
+				deps.RoleHolders, deps.Sessions = holder, holder
 			}
 			if row.lookupFailing {
-				deps.RoleClaims = laterRoleLookup{deps.RoleClaims.(standInRoles)}
+				deps.RoleHolders = laterRoleLookup{deps.RoleHolders.(standInRoles)}
 			}
 			outbox := holding(t, deps)
 			requireCopies := func(when string) {

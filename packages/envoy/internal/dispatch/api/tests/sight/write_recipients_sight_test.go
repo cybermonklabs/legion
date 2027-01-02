@@ -52,7 +52,7 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	testcleanup.Add(t, listener.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: w.roles, Sessions: w.roles}, ids)
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleHolders: w.roles, Sessions: w.roles}, ids)
 	}
 	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		w.SightFixture = f

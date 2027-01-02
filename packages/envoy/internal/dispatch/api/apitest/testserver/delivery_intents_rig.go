@@ -53,10 +53,10 @@ func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outb
 func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
 	deps := outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
-		Broker:     api.ServerDepsForTest(served).Events,
-		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
-		Events:     wake,
-		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
+		Broker:      api.ServerDepsForTest(served).Events,
+		Listen:      api.ServerDepsForTest(served).Store.Pool.Listener,
+		Events:      wake,
+		RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
 		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,
 	}

@@ -417,7 +417,7 @@ func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 	}
 	storetest.ForgetRecipients(t, w.Database, ids...)
 	chosen, err := outbox.SelectWriteDestinations(ctx, t.Context, outbox.Deps{
-		Store: w.Database, RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
+		Store: w.Database, RoleHolders: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 	}, ids)
 	if err != nil {
 		t.Fatalf("the lookup path's choice for events %v: %v", ids, err)

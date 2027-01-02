@@ -121,7 +121,6 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	}
 
 	clk, logger := clock.Real(), slog.Default()
-	asksEnvoyOfSessions := boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess)
 	if !boot.NATSDisabled && runner.allows(jobNATSAccess) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
@@ -134,8 +133,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 		}
 		state.roleHolders = dispatchenvoy.NewRoleReader(boot.RoleCaller, client, clk, logger)
-	}
-	if asksEnvoyOfSessions {
+
 		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
 		if err != nil {
 			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)
@@ -145,9 +143,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		state.natsAccess = append(state.natsAccess,
 			natsAccess{name: sessionEndpointReplies, right: sessions},
 			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
-		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(client, sessions, sends, state.roleHolders)
-		}
+		state.envoyDirectory = dispatchenvoy.NewDirect(sessions, sends, state.roleHolders, clk, logger)
 		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
 			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
 		}

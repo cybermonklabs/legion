@@ -120,9 +120,9 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 	}
 	rig.told.stores = rig.client
 	deps := rig.deps()
-	rig.held.claims = deps.RoleClaims
+	rig.held.claims = deps.RoleHolders
 	sends, holders := sender(rig), leaseReader(t, rig.held)
-	deps.RoleSender, deps.RoleClaims = sends, holders
+	deps.RoleSender, deps.RoleHolders = sends, holders
 	t.Cleanup(func() { storetest.RequireEpochOfEachRoleSession(t, rig.database) })
 	seedIssue(t, rig.database, servedIssue, nil)
 	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.url, func(input *api.DepsInput) {
