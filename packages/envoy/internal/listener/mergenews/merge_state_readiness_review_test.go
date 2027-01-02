@@ -1,4 +1,4 @@
-package main
+package mergenews
 
 import (
 	"context"
@@ -9,13 +9,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMergeStateNotReadyKeepsWebhooksServing(t *testing.T) {
 	t.Parallel()
-	gate := &mergeStateReadiness{}
+	gate := &State{}
 	for _, tc := range []struct {
 		name, event, action, ref string
 	}{
@@ -41,7 +43,7 @@ type rereviewReadyGitHub struct{ calls int }
 
 func (g *rereviewReadyGitHub) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	return conflictingRead(pulls, "new-head"), nil
+	return mergenewstest.ConflictingRead(pulls, "new-head"), nil
 }
 
 type rereviewReadyLog struct{ cancel context.CancelFunc }
@@ -66,9 +68,9 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			name = tc.event + "/trigger-while-opening"
 		}
 		t.Run(name, func(t *testing.T) {
-			client := setupTestNATS(t)
+			client := parttest.OwningClient(t)
 			p := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
-			storeSessionList(t, client, "s1", mergestate.Topic(p))
+			mergenewstest.StoreSessionList(t, client, "s1", mergestate.Topic(p))
 			if err := mergestate.Open(t.Context(), client, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +86,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, client, ghrename.Renames{}), Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness(false)
+			gate := New(false)
 			open := func() {
 				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
 			}
@@ -137,7 +139,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				t.Fatal(err)
 			}
 			github := &rereviewReadyGitHub{}
-			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Installation: oneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: github, Installation: mergenewstest.OneInstallation, Now: listener.Now, NewResolver: func() mergestate.RepositoryResolver {
 				return func(context.Context, mergestate.PullRequest) ([]mergestate.PullRequest, error) {
 					return []mergestate.PullRequest{p}, nil
 				}
@@ -168,9 +170,9 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 		{name: "an intake-mode push refused while the store opens", opening: true, intake: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			client := setupTestNATS(t)
+			client := parttest.OwningClient(t)
 			pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
-			storeSessionList(t, client, "s1", mergestate.Topic(pull))
+			mergenewstest.StoreSessionList(t, client, "s1", mergestate.Topic(pull))
 			if err := mergestate.Open(t.Context(), client, 1); err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +208,7 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 				return record
 			}
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, client, ghrename.Renames{}), Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness(row.intake)
+			gate := New(row.intake)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			body := map[string]any{
 				"ref": "refs/heads/main",
@@ -234,7 +236,7 @@ func TestAListenerRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T)
 				observe()
 			}
 			opening := make(chan struct{})
-			held, release := newRelease(t)
+			held, release := parttest.NewRelease(t)
 			go gate.open(t.Context(), listener, func(context.Context) error {
 				close(opening)
 				select {

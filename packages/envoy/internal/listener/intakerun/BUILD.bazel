@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "intakerun",
+    srcs = [
+        "intake.go",
+        "intake_repeats.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/listener/intakerun",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/reader",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "intakerun_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "intake_lifecycle_test.go",
+        "intake_settings_test.go",
+        "testmain_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":intakerun"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "//packages/envoy/internal/intake/queue/queuetest",
+        "//packages/envoy/internal/listener/answer/answertest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+    ],
+)

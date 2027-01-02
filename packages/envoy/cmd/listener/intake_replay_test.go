@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -28,6 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/reader"
 	"github.com/sjawhar/envoy/internal/listener/cirun"
 	"github.com/sjawhar/envoy/internal/listener/ciruntest"
+	"github.com/sjawhar/envoy/internal/listener/intakerun"
+	"github.com/sjawhar/envoy/internal/listener/mergenews"
+	"github.com/sjawhar/envoy/internal/listener/mergenewstest"
 	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -65,7 +69,7 @@ func withIntakeReplayQueues(t *testing.T, test func(*testing.T, *queuetest.Fixtu
 
 func openIntakeReplayRoutes(t *testing.T, gate *startup.Gate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string, opts ...webhook.GitHubOption) {
 	t.Helper()
-	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, logging.New("test").Slog())
+	guard := intakerun.OpenRepeatGuard(testwait.Context(t), client, 1, logging.New("test").Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: secret, MergeWindowAppID: intakeReplayApp},
 		Slack:      &webhook.SlackWebhook{Secret: secret},
@@ -622,7 +626,7 @@ func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
 		return "", false
 	}))
 	logger := logging.NewWithWriter("test", io.Discard)
-	guard := openIntakeRepeatGuard(ctx, client, 1, logger.Slog())
+	guard := intakerun.OpenRepeatGuard(ctx, client, 1, logger.Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: parttest.WebhookSecret},
 		Slack:      &webhook.SlackWebhook{Secret: parttest.WebhookSecret},
@@ -765,7 +769,7 @@ type intakeMergeRead struct {
 
 func (g *intakeMergeRead) MergeStates(_ context.Context, _ int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	return conflictingRead(pulls, "reopened-head"), nil
+	return mergenewstest.ConflictingRead(pulls, "reopened-head"), nil
 }
 
 func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
@@ -791,7 +795,7 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	push := intakeGitHub("push", eventID, `{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`, stamp.Now())
 	logger := logging.NewWithWriter("test", io.Discard)
 	first := startup.NewGate("webhook", logger)
-	openIntakeReplayRoutes(t, first, client, client, nil, nil, newMergeStateReadiness(true), stamp, parttest.WebhookSecret)
+	openIntakeReplayRoutes(t, first, client, client, nil, nil, mergenews.New(true), stamp, parttest.WebhookSecret)
 	stop := startIntakeReplay(t, first, stamp, parttest.WebhookSecret, nil, taken, failed)
 	putIntakeReplay(t, writer, push)
 	if got := testwait.Receive(t, "settlement before merge state opens", taken.settled); got.id != eventID || got.confirmed || got.err != nil {
@@ -807,16 +811,23 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	stamp.Advance(time.Minute)
 	replacement := parttest.ConnectOwning(t, url)
 	bucket = &mergestate.Bound{Client: replacement}
-	merge := newMergeStateReadiness(true)
-	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: followsOf(t, replacement, ghrename.Renames{})}, func(ctx context.Context) error {
-		return mergestate.Open(ctx, replacement, 1)
-	}, logger.Slog())
+	merge := mergenews.New(true)
+	working, stopWorking := context.WithCancel(ctx)
+	defer stopWorking()
+	loops := merge.Start(working, working, mergenews.Config{
+		Client: replacement, Follows: mergenews.NewFollows(ghrename.Renames{}, mergenewstest.SessionLists(t, replacement), logger.Slog()), Publisher: replacement, Replicas: 1, Logger: logger.Slog(),
+	})
+	testwait.Until(t, "the merge state to open", func() (error, bool) {
+		err := merge.Observe(ctx, "push", nil)
+		return err, err == nil
+	})
 	second := startup.NewGate("webhook", logger)
 	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
 	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 	taken.confirm(t, eventID)
-	if err := merge.listener.Load().WorkPushes(ctx); err != nil {
-		t.Fatal(err)
+	stopWorking()
+	for _, loop := range loops {
+		testwait.Receive(t, "the merge state to work off its pushes and end", loop)
 	}
 
 	raw, _, err := bucket.Get(mergestate.Key(pull))
@@ -844,10 +855,11 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 		ctx := testwait.Context(t)
 		client := parttest.ConnectOwning(t, testnats.URL(t))
 		pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
-		storeSessionList(t, client, "ses_intake_merge", "notifications.github.acme.widgets.pr.7.>")
-		subscriptions := followsOf(t, client, ghrename.Renames{})
-		if got := followersOf(t, subscriptions, pull).Sessions(pull); len(got) != 1 {
-			t.Fatalf("the pull request's followers = %v, want the one session", got)
+		mergenewstest.StoreSessionList(t, client, "ses_intake_merge", "notifications.github.acme.widgets.pr.7.>")
+		subscriptions := mergenews.NewFollows(ghrename.Renames{}, mergenewstest.SessionLists(t, client), slog.Default())
+		followers, err := subscriptions.Read(ctx, pull)
+		if err != nil || len(followers.Sessions(pull)) != 1 {
+			t.Fatalf("the pull request's followers = %v (%v), want the one session", followers, err)
 		}
 		if err := mergestate.Open(ctx, client, 1); err != nil {
 			t.Fatal(err)
@@ -858,7 +870,7 @@ func TestIntakeReplayKeepsReopenedPullRequestAfterLateClose(t *testing.T) {
 		gh := &intakeMergeRead{}
 		mergeReader := &mergestate.Reader{
 			Bucket: func() (mergestate.Bucket, error) { return bucket, nil },
-			GitHub: gh, Installation: oneInstallation, Now: stamp.Now, Log: logger.Slog(),
+			GitHub: gh, Installation: mergenewstest.OneInstallation, Now: stamp.Now, Log: logger.Slog(),
 		}
 		gate := startup.NewGate("webhook", logger)
 		server := httptest.NewServer(gate)

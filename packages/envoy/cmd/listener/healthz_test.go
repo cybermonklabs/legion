@@ -96,7 +96,7 @@ func (c hangingCache) WatchErr() error {
 
 func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 	// Not parallel: /healthz must answer within 1 s of its 5 s healthzDeadline.
-	released, _ := newRelease(t)
+	released, _ := parttest.NewRelease(t)
 	handler := healthzOf(&listenerDeps{client: parttest.Client(t), caches: []listenerCache{{name: "hanging", cache: hangingCache{released: released}}}}, nil)
 	started := time.Now()
 	code, health := askHealthz(t, handler)
@@ -111,7 +111,7 @@ func TestHealthzAnswers503WhenADependencyHangsPastTheDeadline(t *testing.T) {
 
 func TestHealthzAnswersUnhealthyWhileTheCIWatcherIsDead(t *testing.T) {
 	t.Parallel()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	ci, storeConn := openCIStoreOnItsOwnConnection(t, client.Conn.ConnectedUrl())
 	handler := healthzOf(&listenerDeps{client: client, ciStore: ci, caches: listenerCaches(ci, nil)}, nil)
 	wantHealthy(t, handler, "before the watcher ends")

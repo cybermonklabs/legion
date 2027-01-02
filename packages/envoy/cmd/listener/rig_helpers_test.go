@@ -6,29 +6,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unsafe"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/mergestate"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -77,15 +67,6 @@ func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-ch
 		}
 	}()
 	return answered
-}
-
-func newRelease(t *testing.T) (<-chan struct{}, func()) {
-	t.Helper()
-	ch := make(chan struct{})
-	var once sync.Once
-	release := func() { once.Do(func() { close(ch) }) }
-	t.Cleanup(release)
-	return ch, release
 }
 
 type heldScanKV struct {
@@ -175,41 +156,5 @@ func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *r
 }
 
 func listenerOrigin(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
-
-func storeSessionList(t testing.TB, client *bus.Client, session string, topics ...string) {
-	t.Helper()
-	const lane = native.SessionListPrefix + ">"
-	js, wait := client.JS(), natsgo.Context(testwait.Context(t))
-	info, err := js.StreamInfo(bus.Stream, wait)
-	if err != nil {
-		t.Fatalf("read %s before it carries the session lists: %v", bus.Stream, err)
-	}
-	if !slices.Contains(info.Config.Subjects, lane) {
-		bustest.SetStreamSubjects(t, js, append(slices.Clone(info.Config.Subjects), lane))
-	}
-	header, body, err := listentry.Encode(listentry.Entry{Write: strings.Repeat("a", 32), Count: 1, List: listentry.List{
-		ContextID: strings.Repeat("c", 64), ListID: "list", Scope: json.RawMessage(`{}`), Topics: topics, TakenOff: map[string][]string{},
-	}})
-	if err != nil {
-		t.Fatalf("encode the list of %s: %v", session, err)
-	}
-	if _, err := js.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body}, wait); err != nil {
-		t.Fatalf("store the list of %s: %v", session, err)
-	}
-}
-
-func followsOf(t testing.TB, client *bus.Client, renames ghrename.Renames) *follows {
-	t.Helper()
-	return &follows{renames: renames, lists: store.OpenListFollowers(t.Context(), client, clocktest.TimeoutsAtGiveUp(t, clock.Real()), bustest.Logger(t))}
-}
-
-func followersOf(t testing.TB, from *follows, pulls ...mergestate.PullRequest) mergestate.Followers {
-	t.Helper()
-	found, err := from.Read(testwait.Context(t), pulls...)
-	if err != nil {
-		t.Fatalf("read who follows %v: %v", pulls, err)
-	}
-	return found
-}
 
 const readyLine = `"msg":"envoy-listener ready (NATS connected)"`

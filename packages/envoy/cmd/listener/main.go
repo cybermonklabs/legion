@@ -31,10 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/listener/callers"
 	"github.com/sjawhar/envoy/internal/listener/checkwait"
 	"github.com/sjawhar/envoy/internal/listener/cirun"
+	"github.com/sjawhar/envoy/internal/listener/intakerun"
 	"github.com/sjawhar/envoy/internal/listener/legionregistry"
+	"github.com/sjawhar/envoy/internal/listener/mergenews"
 	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/programcalls"
@@ -355,11 +356,11 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	intake, err := readIntakeSettings(os.LookupEnv)
+	intake, err := intakerun.ReadSettings(os.LookupEnv)
 	if err != nil {
 		fatalListener(err)
 	}
-	if intake.enabled() && webhooks.GitHub == nil && webhooks.Slack == nil {
+	if intake.Enabled() && webhooks.GitHub == nil && webhooks.Slack == nil {
 		fatalListener("cloud intake requires an enabled webhook route")
 	}
 	logger.Info(webhook.DescribeBodyBudget(webhooks.BodyBudget))
@@ -463,7 +464,7 @@ func main() {
 	publisher := ghrename.Publishing(client, renames, logger)
 	programs, stopPrograms := context.WithCancel(context.Background())
 	listFollowers := store.OpenListFollowers(programs, client, clock.Real(), logger.Slog(), store.WithAllListTopics())
-	follows := &follows{renames: renames, lists: listFollowers, logger: logger.Slog()}
+	follows := mergenews.NewFollows(renames, listFollowers, logger.Slog())
 	programCalls, err := programcalls.New(programs, programcalls.Config{
 		Client: client, Clock: clock.Real(), Logger: logger, MachineID: cfg.MachineID,
 		Caller: programCaller, Followers: listFollowers, LegionKeyPolicy: string(legionKeys),
@@ -475,15 +476,15 @@ func main() {
 	passes, stopPasses := context.WithCancel(context.Background())
 	pushes, stopPushes := context.WithCancel(context.Background())
 	var repeats *webhook.RepeatGuard
-	if intake.enabled() {
-		repeats = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())
+	if intake.Enabled() {
+		repeats = intakerun.OpenRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())
 	}
 	var loops []<-chan struct{}
 	var ciStore *cistore.Store
 	if github := webhooks.GitHub; github != nil {
 		describeGitHubWebhook(github, logger)
 		ciStore = openCIStore(starting, start, client, github, cfg.NATSReplicas, awaitBuckets, logger)
-		mergeState := newMergeStateReadiness(intake.enabled())
+		mergeState := mergenews.New(intake.Enabled())
 		var copies []webhook.GitHubOption
 		var followers func(context.Context, string) (bool, error)
 		if github.CICopies {
@@ -498,7 +499,9 @@ func main() {
 			cistore.StartSummaryLoop(passes, ciStore, publisher, envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second), listenerCISummaryTick,
 				met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back"), logger),
 		)
-		loops = append(loops, startMergeState(passes, pushes, mergeState, mergeStateListener(client, follows, publisher, github, logger), cfg.NATSReplicas, logger)...)
+		loops = append(loops, mergeState.Start(passes, pushes, mergenews.Config{
+			Client: client, Follows: follows, Publisher: publisher, Forms: github.MergeStateForm, Replicas: cfg.NATSReplicas, Logger: logger.Slog(),
+		})...)
 	} else {
 		openWebhooks(webhookGate, hooks, publisher, nil, nil, nil, nil, repeats)
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
@@ -542,7 +545,7 @@ func main() {
 	if !startEnded() {
 		exitListener(1)
 	}
-	if err := parts.startIntakeReader(stopping, intake, webhookGate, webhooks, met, logger.Slog()); err != nil {
+	if parts.stopIntake, parts.intakeDone, err = intakerun.Start(stopping, intake, webhookGate, webhooks, met, logger.Slog()); err != nil {
 		fatalListener(err)
 	}
 	awaitFirstReads(stopping, clock.Real(), programCalls, logger)
@@ -676,36 +679,4 @@ func openCILane(ctx context.Context, client *bus.Client, github *webhook.GitHubW
 	}
 	logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 	return client
-}
-
-func mergeStateListener(client *bus.Client, follows mergestate.Subscribers, publisher mergestate.Publisher, github *webhook.GitHubWebhook, logger *logging.Logger) *mergestate.Listener {
-	listener := &mergestate.Listener{
-		Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
-		Subscribers: follows,
-		Publisher:   publisher,
-		Client:      client,
-		Log:         logger.Slog(),
-	}
-	if github.MergeStateForm {
-		listener.Forms = client
-	}
-	return listener
-}
-
-func startMergeState(passes, pushes context.Context, state *mergeStateReadiness, listener *mergestate.Listener, replicas int, logger *logging.Logger) []<-chan struct{} {
-	run := func(work func()) <-chan struct{} {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			work()
-		}()
-		return done
-	}
-	return []<-chan struct{}{
-		run(func() {
-			state.open(passes, listener, func(ctx context.Context) error { return mergestate.Open(ctx, listener.Client, replicas) }, logger.Slog())
-		}),
-		state.startPushes(pushes, listener.Client),
-		run(func() { state.run(passes, logger.Slog()) }),
-	}
 }

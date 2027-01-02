@@ -1,4 +1,4 @@
-package main
+package mergenews
 
 import (
 	"context"
@@ -13,17 +13,25 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-type follows struct {
+// Follows answers who follows a pull request or a subject.
+type Follows struct {
 	renames ghrename.Renames
 	lists   *store.ListFollowers
 	logger  *slog.Logger
 }
 
-func (f *follows) Followed(ctx context.Context, subject string) (bool, error) {
+// NewFollows reads lists under the names that renames gives a repository.
+func NewFollows(renames ghrename.Renames, lists *store.ListFollowers, logger *slog.Logger) *Follows {
+	return &Follows{renames: renames, lists: lists, logger: logger}
+}
+
+// Followed is whether any session's list holds subject, or the subject that it had under the
+// repository's former name.
+func (f *Follows) Followed(ctx context.Context, subject string) (bool, error) {
 	return f.lists.Follows(ctx, subject, f.renames.FormerTopic(subject)), nil
 }
 
-func (f *follows) names(p mergestate.PullRequest) []mergestate.PullRequest {
+func (f *Follows) names(p mergestate.PullRequest) []mergestate.PullRequest {
 	names := []mergestate.PullRequest{subjectName(mergestate.PullRequest{Owner: p.Owner, Repo: p.Repo, Number: p.Number})}
 	for _, pair := range f.renames.Pairs() {
 		owner, repo, _ := strings.Cut(pair.Current, "/")
@@ -35,7 +43,9 @@ func (f *follows) names(p mergestate.PullRequest) []mergestate.PullRequest {
 	return names
 }
 
-func (f *follows) Read(ctx context.Context, pulls ...mergestate.PullRequest) (mergestate.Followers, error) {
+// Read returns the followers of pulls, or those of every pull request where pulls is empty. Where the
+// lists cannot be read it returns no error but followers that are not Whole.
+func (f *Follows) Read(ctx context.Context, pulls ...mergestate.PullRequest) (mergestate.Followers, error) {
 	var subjects []string
 	for _, pull := range pulls {
 		for _, name := range f.names(pull) {
@@ -112,7 +122,9 @@ func (f *followedPulls) Subscriptions() ([]mergestate.Subscription, error) {
 	return out, nil
 }
 
-func (f *follows) MovedRepository(p mergestate.PullRequest) (mergestate.PullRequest, bool) {
+// MovedRepository returns p under the current name of its repository. It is false where p has that
+// name already.
+func (f *Follows) MovedRepository(p mergestate.PullRequest) (mergestate.PullRequest, bool) {
 	for _, pair := range f.renames.Pairs() {
 		if strings.EqualFold(pair.Former, p.Owner+"/"+p.Repo) {
 			owner, repo, _ := strings.Cut(pair.Current, "/")

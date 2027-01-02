@@ -539,7 +539,7 @@ Run the non-model Go checks from `packages/envoy`:
 ```sh
 go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
 go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
-go test $(scripts/nats-server-stamp.sh) -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
+go test $(scripts/nats-server-stamp.sh) -count=1 -p 2 ./cmd/listener ./internal/listener/mergenews -run '^TestMergeState'
 ```
 
 For the publication negative control, plant a no-op publication decision in the listener and
