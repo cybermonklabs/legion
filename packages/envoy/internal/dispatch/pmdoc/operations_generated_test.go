@@ -216,8 +216,8 @@ func stepsRead(quote string, search func(quoteStep, matchFilter) ([]quoteMatch, 
 	steps := map[string][]any{}
 	for _, of := range quotesIn(quote) {
 		for index, read := range quoteCascade {
-			step, ok := read(of.text)
-			if !ok {
+			step, ok, err := read(finder.read, of.text)
+			if err != nil || !ok {
 				continue
 			}
 			name := fmt.Sprintf("step %d of a %s", index, of.kind)

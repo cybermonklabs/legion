@@ -32,8 +32,8 @@ func (s wholeSearch) answers(quote string, occurrence *int) map[string][]any {
 	for _, of := range quotesIn(quote) {
 		var matches, spans []quoteMatch
 		for _, read := range of.readings {
-			step, ok := read(of.text)
-			if !ok {
+			step, ok, err := read(s.finder.read, of.text)
+			if err != nil || !ok {
 				continue
 			}
 			found, across := s.step(step, of.kept)
@@ -58,7 +58,11 @@ func (s wholeSearch) answers(quote string, occurrence *int) map[string][]any {
 func editAnswers(finder *QuoteFinder, quote string, occurrence *int) map[string][]any {
 	answers := map[string][]any{}
 	for _, of := range quotesIn(quote) {
-		matches := finder.cascade(of.readings, of.text, of.kept)
+		matches, err := finder.cascade(of.readings, of.text, of.kept)
+		if err != nil {
+			answers[of.kind] = []any{err}
+			continue
+		}
 		match, err := finder.choose(quote, matches, occurrence)
 		answers[of.kind] = []any{placed(matches), match.Range, finder.spelling(match), err}
 	}

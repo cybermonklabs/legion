@@ -14,6 +14,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+func TestAFinderAsksTheGivenReaderForAQuoteInMarkdown(t *testing.T) {
+	t.Parallel()
+	doc := parseFixture(t, "# Ship *now*\n\nThe **train** leaves.\n")
+	find := (*QuoteFinder).Find
+	plain := (*QuoteFinder).FindPlain
+	for name, row := range map[string]struct {
+		find       func(*QuoteFinder, string, *int) (Range, error)
+		quote      string
+		occurrence *int
+		asked      []string
+		want       Range
+		missing    bool
+	}{
+		"bold":                     {find: find, quote: "The **train**", asked: []string{"The **train**"}, want: Range{From: 11, To: 20}},
+		"a heading":                {find: find, quote: "# Ship *now*", asked: []string{"Ship *now*"}, want: Range{From: 1, To: 9}},
+		"literal words":            {find: find, quote: "train leaves", want: Range{From: 15, To: 27}},
+		"bold, sought literally":   {find: plain, quote: "The **train**", missing: true},
+		"past the last occurrence": {find: plain, quote: "train", occurrence: new(1), missing: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked []string
+			finder := NewQuoteFinder(doc).ReadQuotesWith(func(quote string) (*Node, error) {
+				asked = append(asked, quote)
+				return readMarkdownQuote(quote)
+			})
+			got, err := row.find(finder, row.quote, row.occurrence)
+			if got != row.want || errors.Is(err, ErrTargetNotFound) != row.missing || (err != nil) != row.missing {
+				t.Errorf("finds %v, %v; want %v, missing %t", got, err, row.want, row.missing)
+			}
+			if !slices.Equal(asked, row.asked) {
+				t.Errorf("asks the reader for %q, want %q", asked, row.asked)
+			}
+			unread := errors.New("nobody read it")
+			_, err = row.find(NewQuoteFinder(doc).ReadQuotesWith(func(string) (*Node, error) { return nil, unread }), row.quote, row.occurrence)
+			if errors.Is(err, unread) != (row.asked != nil) {
+				t.Errorf("with a reader that gives no answer it ends with %v, want its error: %t", err, row.asked != nil)
+			}
+		})
+	}
+}
+
 // findNear returns the only match of quote, or the one nearest to near where there are several.
 func findNear(finder *QuoteFinder, quote string, near int) (Range, error) {
 	found, err := finder.Find(quote, nil)
