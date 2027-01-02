@@ -48,44 +48,55 @@ type ReportAnswer struct {
 // KeepReportReceipt keeps the reply to a report that Dispatch took. kept is false when the claim of the
 // key no longer stands. The caller holds the lock of the claim.
 func KeepReportReceipt(ctx context.Context, tx pgx.Tx, key ReportKey, submission []byte, session, receipt string, reply []byte) (kept bool, err error) {
-	tag, err := tx.Exec(ctx, `
-		insert into workflow_run_report_answers
-			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
-		select login, idempotency_key, request_digest, $5, $6, $7, $8
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, session, receipt, reply, submission)
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			insert into workflow_run_report_answers
+				(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
+			select login, idempotency_key, request_digest, $5, $6, $7, $8
+			from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, key.Owner, key.Key, key.Attempt, key.CreatedAt, session, receipt, reply, submission)
+		kept = tag.RowsAffected() == 1
+		return err
+	})
 	if err != nil {
 		return false, fmt.Errorf("keep the accepted report answer: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return kept, nil
 }
 
 // KeepReportRefusal keeps the refusal of a report. kept is false when the claim of the key no longer
 // stands. It locks the claim first, so no other request takes the key before this one commits.
 func KeepReportRefusal(ctx context.Context, tx pgx.Tx, key ReportKey, submission []byte, start ReportedStart, refusal ReportRefusal) (kept bool, err error) {
-	held, err := store.ExecLockWaitTag(ctx, tx, `
-		select request_digest from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		for update
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt)
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+		held, err := store.ExecLockWaitTag(ctx, tx, `
+			select request_digest from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+			for update
+		`, key.Owner, key.Key, key.Attempt, key.CreatedAt)
+		if err != nil {
+			return fmt.Errorf("lock the refused report's request key: %w", err)
+		}
+		if held.RowsAffected() != 1 {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `
+			insert into workflow_run_report_answers
+				(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest)
+			select login, idempotency_key, request_digest, $5, $6, $7, $8, $9, $10, $11, $12
+			from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, key.Owner, key.Key, key.Attempt, key.CreatedAt, start.Issue, start.Run, start.Launch, start.Session, refusal.Status, refusal.Code, refusal.Reason, submission)
+		if err != nil {
+			return fmt.Errorf("keep the refused report answer: %w", err)
+		}
+		kept = tag.RowsAffected() == 1
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("lock the refused report's request key: %w", err)
+		return false, err
 	}
-	if held.RowsAffected() != 1 {
-		return false, nil
-	}
-	tag, err := tx.Exec(ctx, `
-		insert into workflow_run_report_answers
-			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest)
-		select login, idempotency_key, request_digest, $5, $6, $7, $8, $9, $10, $11, $12
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, key.Owner, key.Key, key.Attempt, key.CreatedAt, start.Issue, start.Run, start.Launch, start.Session, refusal.Status, refusal.Code, refusal.Reason, submission)
-	if err != nil {
-		return false, fmt.Errorf("keep the refused report answer: %w", err)
-	}
-	return tag.RowsAffected() == 1, nil
+	return kept, nil
 }
 
 // ReadReportAnswer reads the answer that Dispatch keeps for a report key, and answers pgx.ErrNoRows for
