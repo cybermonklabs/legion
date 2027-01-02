@@ -49,12 +49,15 @@ test("one line names the removed words, cut at a word, and a press opens them wh
 test("a screen reader hears the first line once, whatever happens to the notice after it", async () => {
   const user = userEvent.setup();
   const artifactId = "lost-words-said-once";
-  render(<LostWords artifactId={artifactId} login={LOGIN} putBack={undefined} />);
-  const status = screen.getByRole("status");
-  expect(status, "the region stands before the notice does").toBeEmptyDOMElement();
+  const { container } = render(
+    <LostWords artifactId={artifactId} login={LOGIN} putBack={undefined} />
+  );
+  const spoken = () => [...container.querySelectorAll("[aria-live], [role=status], [role=alert]")];
+  const [region] = spoken() as [Element];
+  expect(region, "the region stands before the notice does").toBeEmptyDOMElement();
   const said: (string | null)[] = [];
-  const watch = new MutationObserver(() => said.push(status.textContent));
-  watch.observe(status, { characterData: true, childList: true, subtree: true });
+  const watch = new MutationObserver(() => said.push(region.textContent));
+  watch.observe(region, { characterData: true, childList: true, subtree: true });
 
   keep(artifactId, piece("1:1", "Carry a rope."));
   await user.click(screen.getByRole("button", { name: /Your words were removed/u }));
@@ -64,8 +67,7 @@ test("a screen reader hears the first line once, whatever happens to the notice 
   await waitFor(() => expect(said).toHaveLength(1));
 
   expect(said).toEqual(["Your words were removed: “Carry a rope.”"]);
-  expect(screen.getAllByRole("status")).toEqual([status]);
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(spoken()).toEqual([region]);
   watch.disconnect();
 });
 

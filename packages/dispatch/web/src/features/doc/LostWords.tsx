@@ -200,7 +200,7 @@ export function LostWords({
   };
   return (
     <>
-      <p className="sr-only" role="status">
+      <p aria-live="polite" className="sr-only">
         {announced}
       </p>
       {only === undefined ? null : (

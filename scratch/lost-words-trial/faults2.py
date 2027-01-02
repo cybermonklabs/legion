@@ -11,7 +11,7 @@ F={
  'one-paragraph':(E,'text.split("\\n")','[text]'),
  'not-cut':(W,'all.slice(0, words)','all.slice(0)'),
  'said-each-time':(W,'useEffect(() => setAnnounced(any ? firstLine(latest.current) : ""), [any]);','useEffect(() => setAnnounced(any ? firstLine(entries) : ""), [any, entries]);'),
- 'region-comes-late':(W,'      <p className="sr-only" role="status">\n        {announced}\n      </p>\n','      {any ? <p className="sr-only" role="status">{announced}</p> : null}\n'),
+ 'region-comes-late':(W,'      <p aria-live="polite" className="sr-only">\n        {announced}\n      </p>\n','      {any ? <p aria-live="polite" className="sr-only">{announced}</p> : null}\n'),
  'refused-is-done':(W,'if (done !== undefined) answerLostWords','answerLostWords'),
  'place-not-told':(W,'answerLostWords(artifactId, words.key, done)','answerLostWords(artifactId, words.key)'),
  'always-put-back':(W,'      {onPutBack === undefined ? null : (\n        <Button onClick={() => onPutBack(words)}','      {(\n        <Button onClick={() => onPutBack?.(words)}'),
