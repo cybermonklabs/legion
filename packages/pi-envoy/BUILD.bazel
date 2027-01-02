@@ -564,10 +564,13 @@ workspace_sources(name = "tree")
     name = "measure_role_topics_%d" % copy,
     size = "small",
     srcs = ["extensions/role-topics.test.ts"],
-    bun_args = _TIMEOUT,
+    bun_args = _TIMEOUT + [
+        "-t",
+        "'while another session holds its role'",
+    ],
     data = _STACK_DATA,
     env = _STACK_ENV,
     script = None,
-    tags = ["cpu:4"],
+    tags = ["cpu:1"],
     tools = ["envoy_stack"],
-) for copy in range(32)]
+) for copy in range(96)]
