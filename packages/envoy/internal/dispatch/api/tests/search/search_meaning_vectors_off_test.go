@@ -147,6 +147,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		{"no header", present, "", false, false},
 		{"another value", present, "off", false, false},
 		{"the header", present, "on", true, false},
+		{"the header on a search of documents alone", "/api/v1/search/results?q=tidewater&kind=document", "on", false, true},
 		{"the header for all kinds", present, "all", true, true},
 		{"the header for all kinds on the older route", "/api/v1/search" + query, "all", true, true},
 		{"the header for all kinds on the v2 route", "/api/v2/search-results" + query, "all", true, true},
