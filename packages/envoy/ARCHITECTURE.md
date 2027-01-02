@@ -229,6 +229,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Fan-out's row names two identities of the log, its own and that of its list, and the number of the list counts under the second alone.
   After a loss in the log fan-out stores the row of a session only once it owes that session something.
   Until then an earlier row that names the list in force is no sign that fan-out has passed it over, and a heartbeat does not call the list read.
+  A list leaves with its age only where fan-out's row names that very list.
+  A row that still names the one before it says nothing of what came after, so a list or a handover that the log has lost goes back into it and brings a gap, also once the one before it has left the log.
 
 - The service keeps no page of a session's mail and no answer: each call reads the stores anew.
   What a page has found stands in the session's record before the page goes out, so a stop between the two can tell a loss twice and never hides one.
@@ -861,7 +863,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
-- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules.
+- Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The list of what a person said to asks (`asks.Reads.SaidBy`) uses the narrower `access.ProjectClause`: a row of no project is of an ask on a file of an agent's conversation, which has no address that the list could give, and the wider rule names the ask, which `person_answers_page` does not hold, so each count would read the table in place of the index alone.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
@@ -1042,7 +1044,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The rows that a process keeps of a comment list hold display trees, so they are kept under the block schema that was served before the list was read.
 
 - A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
-  Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
+  Without that setting, the limit is a third of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to as much as twice what is live before a collection and the caches need room beside it.
+  The runs that measured a third cover a server with 24 GiB that holds up to about 4 GiB beside its documents.
   A document that does not fit closes others that nothing uses, the one used longest ago first and one that an agent's edit keeps open too.
   A load, a write and the end of a page count as uses, and a read of the open document does not.
   Where nothing unused is left, a page waits for a close that is under way, because that close gives its space back.
@@ -1052,7 +1055,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Once the server stops, a page that waits gets its 503 at once and starts no load (`EndWaitsForSpace`), because the stop waits for it.
 
 - An open document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
-  Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
+  Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that the heap tests load (`chargeCoversOpenDocuments` in `room_limit_heap_test.go`).
   Once it is loaded, it is charged for what it holds (`openCharge`): what the ygo fork counts in the document (`crdt.Doc.HeldBytes`), what cuts can still add to it (`crdt.Doc.CutBytes`), and two bytes for each stored byte, for the kept rendering of its text.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
   What its rendering keeps is charged as it changes (`roomRendering.chargeKept`): 192 bytes for each block, and the blocks of the last read until the next edit drops them.
@@ -2820,7 +2823,6 @@ The six share one module, which pins their dependency versions, and one image; t
   `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
   Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
   The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
-  A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
   A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
@@ -2993,6 +2995,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   `native` is the layout of servers that start with it and hold the mail, the role stores, fan-out's state and the session records, without the notification stream.
   Such servers hold no stream yet, so they can start with sessions, programs and stores in accounts of their own, which a server with streams reaches only in steps.
+  Programs that follow topics under their own name stand at `native` in `PROGRAMS`, apart from the sessions, so a right to send that they get later brings no crossing to a session.
+  The two steps of the move have no place for them.
   What this document says of a layout step, of the first hold or of the containment cut is about the two steps of that move, `first-hold` and `containment`, unless it names `native`.
   Its crossings follow from the rights in `natsgrant`: each entry that reaches a store there becomes an import from that store's account, and an entry that no store of any server takes stops the declaration with the entry's name.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
@@ -3017,6 +3021,8 @@ The six share one module, which pins their dependency versions, and one image; t
   At `native` it refuses a layout whose logins or crossings are not those that `reviewed` lists, a right on a store that nothing carries there, and a crossing that no right needs.
   It also refuses what would let the server's answer to a request reach a store that the request names as its reply address, or a session's live mail and its answers from the read service and the role service.
   What Dispatch sends a session for the live view crosses as streams, and a stream can carry such an answer.
+  One subject may reach an account from two others only for the read service's calls and answers, from `SESSION` and `PROGRAMS`.
+  So each answer of the read service reaches both accounts, and only the grants there keep a session from a program's answer, and a program from a session's.
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
   It reads the accounts alone for `natsproof`, with what each server said of itself before its first answer and after its last.
@@ -3549,6 +3555,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
+
+- The lookup of the sessions that replaced a session goes over both message paths, since a session that gets its mail from the read service is replaced in its list alone.
+  The listener decides with the read service's own rule whether a handover in a list counts, so that both lead to the same session.
+  A session on the new path is the person or service that the rights in its last list entry name, whatever it last registered as.
+  The record of its moves counts before that entry, as for a direct message.
+  Where the list cannot be read, or that record for a session with a list, the lookup is unavailable and never a shorter chain: Dispatch takes a session that is not named for refused, and tries an unavailable lookup again.
+  For an edge, and for a caller whose token lacks a private project, the lookup reads no list and goes by the listener's own records alone.
+  Those records also decide what such a caller may see, and a list can name newer rights than they do.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
@@ -4495,6 +4509,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
 
+- A program that follows topics has the name that `program.Name` makes from the account and the issuer of its token, and the rights of `program.Rights`, which are the same for every program but for that name.
+  So its sign-in and the program itself work out both from one token, and no setting, store or question holds them.
+  The name stands where a session has its id, and the read service and fan-out treat it as one.
+  An account that several programs can run as gets no name, since they would share one list of topics.
+
+- `natsgrant.Program` is what `natsgrant.NativeSession` holds for the read service, from one helper, and no more: a program sends no message, reaches no role and calls no store.
+  The auth service gives it to nobody yet.
+  The call `read` brings the full text of a message that came for the program, and also stored messages of a topic that it does not follow, since NATS sees one subject for both; the read service judges each message by the stated rights.
+  A program has no consumer of its own on the log, because a private project's messages stand on the same topics as all others, and nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
+
 - Every grant built from `natsgrant` that the auth service issues or a hub renders denies each protected consumer call its allow reaches unless the owner list keeps that call.
   The inventory is built from the stack's project list and listener machine ids; the auth service starts only with both lists, and a hub requires them beside a static user that it builds from `natsgrant` with a grant that names protected consumers by wildcard.
   Inventory ids name distinct listener durables, so two spellings of one durable cannot give it two owners.
@@ -4505,6 +4529,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener, the listener beside Dispatch under an entry of its own (`DispatchListener`), the tool that moves a session (`SessionMove`) and the storage logins of the role service and the read service (`RoleStorage`, `CatchupStore`) take these denies from the auth service's answer alone: a hub's static edge user brings its own rules, which have to hold them.
   Some of these denies are in a builder too: `Host` denies `notifications.legion.*.wake`, `bus.PrivateLegionWakeSubjects` and the unused `private.*.notifications.legion.*.wake`, which login level 1 denies, `listenerGrant` the barriers of the notification stream and of the session mailboxes' stream, and `RoleStorage` that of the role mailboxes' stream.
   `Host`, `ListenerHost` and `WebhookListenerHost`, whose plain `notifications.>` subscribe would hear it, also refuse the subscribe of a session's list (`notifications.envoy.list.>`), the one family whose content a reader may not see.
+  A listener reads one session's last list entry at the log's leader, by the stored-message get that it has for every message of the log, to learn which session replaced it.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
   `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
   In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
