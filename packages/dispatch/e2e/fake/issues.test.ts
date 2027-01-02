@@ -118,7 +118,7 @@ const PAGE_PARTS =
 test.each([
   ["CORE-12", 1],
   ["CORE-41", 0],
-])("the page's read of %s holds each part, and names a document's newest version in its row", async (key, documents) => {
+])("the page's read of %s holds each part, and a row names its newest version", async (key, documents) => {
   const running = documentPanelFake();
   const before = await readIssue(running, key);
   const read = await call(running, "GET", `/api/v2/issues/${key}${PAGE_PARTS}`);

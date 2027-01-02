@@ -1940,10 +1940,7 @@ export class DispatchApiClient {
 
   async getIssue(key: string, artifacts: "all" | "documents" = "all"): Promise<IssueDetails> {
     const include = [...ISSUE_PAGE_PARTS];
-    return issueDetailsOf(
-      await this.read("/api/v2/issues/{key}", { key }, { include }),
-      artifacts
-    );
+    return issueDetailsOf(await this.read("/api/v2/issues/{key}", { key }, { include }), artifacts);
   }
 
   getIssueAlone(key: string) {
