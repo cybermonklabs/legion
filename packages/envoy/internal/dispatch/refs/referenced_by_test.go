@@ -280,7 +280,7 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 func referencedByArmNames() []string {
 	var names []string
 	for _, arm := range graphViewArms {
-		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil {
+		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil && arm.fromKind != BlockNodeKind {
 			continue
 		}
 		if arm.toKind == "" || arm.toKind == "issue" {

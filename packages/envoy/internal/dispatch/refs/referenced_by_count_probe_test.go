@@ -66,12 +66,12 @@ func TestReferencedByReadsTheTuplesInOrderAndEachLinkTableOnce(t *testing.T) {
 	}
 }
 
-// The count reads each counted block's row of document_blocks once, for the test that its loader
-// answers a node (referencedByBlockTest): over the probe fixture (seedBlockRefProbe), counted for
-// alice, who reads PROBE, whose access rule holds each source, the plan's reads of document_blocks
-// run at most once for each of the 1,700 blocks that mention PROBE-1, in the plan Postgres builds
-// for the statement's values and in its generic plan.
-func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
+// The count reads each counted block's row of document_blocks once, and the document that holds its
+// blocks once, whatever their number: over the probe fixture (seedBlockRefProbe), counted for alice,
+// who reads PROBE, whose access rule holds each source, the 1,700 blocks that mention PROBE-1 are
+// counted, five to a document, in the plan Postgres builds for the statement's values and in its
+// generic plan. One read more finds the documents attached to the issue.
+func TestTheCountReadsEachBlocksRowAndEachDocumentOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -84,19 +84,23 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 		t.Fatalf("write the count's statement: %v", err)
 	}
 	statement := explaintest.Statement{SQL: sql, Args: args}
+	if count, err := ReferencedByCount(ctx, database.Pool, reader.who, query); err != nil || count != probeIssueCiters {
+		t.Errorf("the count is %d (%v), want the %d blocks that mention PROBE-1", count, err, probeIssueCiters)
+	}
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-		reads := 0.0
-		var scans []string
+		reads, scans := map[string]float64{}, map[string][]string{}
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "document_blocks" && node.Loops > 0 {
-				reads += node.Loops
-				scans = append(scans, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
+			if node.Loops > 0 {
+				reads[node.Relation] += node.Loops
+				scans[node.Relation] = append(scans[node.Relation], fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
 			}
 		}
-		if reads == 0 || reads > probeIssueCiters {
-			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
-				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
+		for relation, most := range map[string]float64{"document_blocks": probeIssueCiters, "artifacts": probeIssueCiters/5 + 1} {
+			if reads[relation] == 0 || reads[relation] > most {
+				t.Errorf("under %s the count reads %s %.0f times, want at most %.0f:\n  %s",
+					mode, relation, reads[relation], most, strings.Join(scans[relation], "\n  "))
+			}
 		}
 	}
 }
