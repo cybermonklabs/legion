@@ -51,8 +51,6 @@ const DefaultSocketCheckBoundForTest = DefaultSocketCheckBound
 
 var ServedAtForTest = ServedAt
 
-var AnnouncedForTest = Announced
-
 var PossibleDuplicateUnreadableTextForTest = possibleDuplicateUnreadableText
 
 func KeptPlaceNamesOfForTest(p KeptPlace) []KeptName { return p.Names }

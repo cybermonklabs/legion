@@ -53,7 +53,7 @@ func (document contentWriteDocument) requestProperties(t *testing.T, schema json
 // multipart one. No other route's body names it, so a route that stores no caller's content in a
 // document, an agent's upload among them, offers no count it would never read. A content write
 // added later without the field fails here, and one added without the declaration fails
-// TestOnlyDeclaredRoutesWriteContent.
+// TestOnlyDeclaredRoutesWriteContent. No document describes a route that has ended.
 func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Parallel()
 	documents := map[string]contentWriteDocument{}
@@ -71,10 +71,13 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	declared, bodies := 0, 0
 	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
 	for _, route := range apptest.Table(true) {
+		visits.Add(route)
+		if route.HasEnded() {
+			continue
+		}
 		name := route.Method + " " + route.Pattern
 		document := documentOf(route)
 		operation, held := document.Paths[route.Pattern][strings.ToLower(route.Method)]
-		visits.Add(route)
 		if !slices.ContainsFunc(core.RoutesAndEntries([]core.ApiRouteForTest{route}), func(answering core.ApiRouteForTest) bool { return answering.WritesContent }) {
 			for media, body := range operation.RequestBody.Content {
 				bodies++
