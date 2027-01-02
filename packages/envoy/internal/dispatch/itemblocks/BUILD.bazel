@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "align.go",
         "bounds.go",
+        "place.go",
         "split.go",
         "windows.go",
     ],
@@ -27,6 +28,7 @@ go_test(
         "decision_test.go",
         "lone_cr_reader_copy_test.go",
         "notice_bounds_test.go",
+        "place_test.go",
         "small_text_cases_test.go",
         "split_lone_cr_test.go",
         "split_test.go",

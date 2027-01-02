@@ -735,6 +735,77 @@ func describeRevision(revision *int) string {
 	return fmt.Sprint(*revision)
 }
 
+// A comment or a message that nobody edits keeps its blocks and their ids, also where this build
+// divides its text otherwise: the routes list the stored blocks, and the writer of its windows
+// does not owe it a new index.
+func TestAnItemKeepsTheBlocksItWasStoredWith(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stored blocks", "before")
+	const table = "| a |\n|---|\n| 1 |"
+	body := map[string]any{"body": "Results 😀:\n" + table + "\n\nDone."}
+	for _, item := range []struct {
+		kind             refs.ItemKind
+		id               string
+		column, revision string
+		changed          int
+	}{
+		{refs.ItemComment, apitest.CreateThreadComment(t, handler, issue.Key, body, "alice").ID, ", changed_revision", ", 1", 1},
+		{refs.ItemMessage, apitest.CreateIssueMessage(t, handler, issue.Key, body, "alice").ID, "", "", 0},
+	} {
+		kind := string(item.kind)
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(t.Context())
+		for _, write := range []struct {
+			statement string
+			args      []any
+		}{
+			{`update ` + kind + `_blocks set type = 'paragraph', position = 2 where ` + kind + `_id = $1 and block_id = 'b2'`, []any{item.id}},
+			{`update ` + kind + `_blocks set type = 'paragraph', text_sha256 = $2 where ` + kind + `_id = $1 and block_id = 'b1'`, []any{item.id, itemblocks.Hash("Results 😀:")}},
+			{`insert into ` + kind + `_blocks (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at` + item.column + `)
+				values ($1::uuid, 'b3', '` + kind + `/' || $1::text || '#b3', 1, 'table', $2, '| a |', now(), now()` + item.revision + `)`, []any{item.id, itemblocks.Hash(table)}},
+		} {
+			if tag, err := tx.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store the %s's blocks as another reader divides its text: %s: %v (%v)", kind, write.statement, tag, err)
+			}
+		}
+		if written, err := refs.WriteItemWindows(t.Context(), tx, item.kind, item.id); err != nil || !written {
+			t.Errorf("write the %s's windows = %v (%v), want them written for the stored blocks", kind, written, err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if item.kind == refs.ItemMessage {
+			block := refs.Target{Kind: item.kind.BlockKind(), ID: kind + "/" + item.id + "#b3"}
+			alone, err := refs.CurrentItemBlockText(t.Context(), database.Pool, item.kind, block.ID)
+			if err != nil || alone != table {
+				t.Errorf("the text of the message's block b3 = %q (%v), want %q", alone, err, table)
+			}
+			texts, _, err := refs.BlockTexts(t.Context(), database.Pool, model.ServerReader, []refs.Target{block})
+			if err != nil || texts[block] != table {
+				t.Errorf("the text of the message's block b3, read with others = %q (%v), want %q", texts[block], err, table)
+			}
+		}
+		owed := apitest.OweBlockGrammar(t, database, kind, item.id)
+		if indexed, err := refs.ReindexOwed(t.Context(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
+			t.Fatalf("index the %s again = %v (%v), want it indexed", kind, indexed, err)
+		}
+
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/"+kind+"s/"+item.id+"/blocks", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the %s's blocks: status=%d body=%s", kind, response.Code, response.Body.String())
+		}
+		ref := "dispatch://" + issue.Key + "/" + kind + "/" + item.id + "#b-"
+		want := fmt.Sprintf("b1:paragraph:0-11:%[1]d:Results 😀::%[2]sb1 | b3:table:12-29:%[1]d:%[3]s:%[2]sb3 | b2:paragraph:31-36:%[1]d:Done.:%[2]sb2", item.changed, ref, table)
+		if got := apitest.DescribeItemBlocks(apitest.DecodeBody[displaymodel.ItemBlocks](t, response).Blocks); got != want {
+			t.Errorf("the %s's blocks = %q, want those it was stored with, %q", kind, got, want)
+		}
+	}
+}
+
 // The blocks routes list a comment's or message's current blocks in body order: each block's id,
 // type, whole text, reference, and where it stands in the stored body in UTF-16 code units (an
 // emoji counts two, as a JavaScript string index does); a comment's revision and each block's
