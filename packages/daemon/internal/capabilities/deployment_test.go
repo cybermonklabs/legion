@@ -131,7 +131,7 @@ func TestLiveRowsAreUncheckedUntilASessionReports(t *testing.T) {
 		WebSearch:            "no session has reported yet (dispatch://LEGION-663): searches the web through the web-search tool",
 		MCP:                  "no session has reported yet (dispatch://LEGION-663): reaches the MCP servers the deployment configures",
 		RepositoryExtensions: "no session has reported yet (dispatch://LEGION-629): loads the Oh My Pi extensions the repository it works carries",
-		DispatchEnvoyTools:   "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools",
+		DispatchEnvoyTools:   "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through its Envoy tools",
 		GitHub:               "no session has reported yet (dispatch://LEGION-631): reads and writes GitHub through its plain `gh` and `git` on its role's App token file",
 	} {
 		if got := report[name]; got.Status != StatusUnchecked || got.Detail != want {

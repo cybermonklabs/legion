@@ -6,7 +6,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -44,17 +43,6 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 		return below(strconv.Itoa(made))
 	}
 	return runtime.DriftReason{}, false
-}
-
-// PodLacksProgram reads what the claim's launcher said in its hello, since neither the pod's image nor its
-// contract says which programs its launcher runs.
-func (r *Runtime) PodLacksProgram(token claim.Token, program string) (string, bool) {
-	issue, _ := token.Issue()
-	pod, live := r.IssuePodContract(issue)
-	if !live || !r.launchers.LacksProgram(token, pod.Pod, program) {
-		return "", false
-	}
-	return pod.Pod, true
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
