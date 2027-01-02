@@ -2561,6 +2561,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   roleTransferFrom: string | undefined
   roleAwaited: AwaitedRole | undefined
   cameFrom: string | undefined
+  resumed: string | undefined
   regained: RoleRegainHook | undefined
   roleTransferFailureReported: boolean
   registrationFailed: boolean
@@ -2613,6 +2614,7 @@ function newChannelSessionState(
     roleTransferFrom: undefined,
     roleAwaited: undefined,
     cameFrom: undefined,
+    resumed: undefined,
     regained: undefined,
     roleTransferFailureReported: false,
     registrationFailed: false,
@@ -2938,6 +2940,16 @@ function installChannelSetup<Host extends object, Mod>(
   const showStatus = (content: string, line?: StatusLine): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.status(content, line)
   const handoffFile = handoffFileOf({ options })
+  const sessionBefore = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      return await readLeftSession(options.stateDirectory, sessionId)
+    } catch (error) {
+      sessionStderr(
+        `envoy-channel: could not read which session ${sessionId} replaces (${messageFor(error)}); its next start reads it again\n`,
+      )
+      return undefined
+    }
+  }
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
     const result = vars.registryWrites.then(() => write())
@@ -3042,6 +3054,7 @@ function installChannelSetup<Host extends object, Mod>(
     tellAnswer,
     showStatus,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
@@ -5107,8 +5120,8 @@ function installRoleRecord(
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
-    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, ownRecord(persisted.role))
+    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     return "settled"
   }
 
@@ -5272,6 +5285,7 @@ function installSessionAdoption(
     userTopics,
     retireRecords,
     handoffFile,
+    sessionBefore,
     deregister,
     restoreTurns,
     closingRelays,
@@ -5294,7 +5308,8 @@ function installSessionAdoption(
     }
     const isEnded =
       native !== undefined && (await options.native?.startsNew?.(previous, next)) === true
-    const cameFrom = await readLeftSession(options.stateDirectory, next)
+    const isResumed = vars.sessionEnd !== undefined && vars.sessionEnd !== "clear"
+    const cameFrom = isResumed ? undefined : await sessionBefore(next)
     const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
@@ -5344,6 +5359,7 @@ function installSessionAdoption(
     const moved = Promise.withResolvers<void>()
     const isCleared =
       vars.sessionEnd === "clear" || (options.notesEveryMove !== true && cameFrom === previous)
+    vars.resumed = isResumed ? next : undefined
     if (!isCleared) {
       vars.cleared?.moved()
       vars.cleared = undefined
@@ -5561,7 +5577,8 @@ function nativeChannelHost(
       log,
     }),
     recordOf: native.recordOf ?? scope.recordOf,
-    left: (sessionID) => readLeftSessions(options.stateDirectory, sessionID),
+    left: async (sessionID) =>
+      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
     async openRelay(runtime, link) {
       await vars.replayWriters.get(link.sessionId)?.idle()
       const view = await runtime.read()
@@ -5681,6 +5698,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     turnStopLifetime,
     turnStop,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
@@ -5842,10 +5860,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   followedTopics.follow(vars.directSubject)
   await restoreTurns()
-  vars.cameFrom =
-    handoffFile === undefined
-      ? undefined
-      : await readLeftSession(options.stateDirectory, identity.id)
+  vars.cameFrom = handoffFile === undefined ? undefined : await sessionBefore(identity.id)
   vars.startOpening = openDelivery()
   await vars.startOpening.catch(() => undefined)
   if (!areInterestsAdopted) {

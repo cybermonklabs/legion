@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
+import { legacyAgentSubject } from "@legion/contracts"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
 import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
-import { noteClearedSession, readLeftSession, sessionHandoffFile } from "../src/session-identity"
+import {
+  leftSessionFile,
+  noteClearedSession,
+  noteLeftSession,
+  readLeftSession,
+  sessionHandoffFile,
+} from "../src/session-identity"
+import { agentMailTo } from "./agent-mail"
 import { recordingClient } from "./channel-session-harness"
 import {
   agentMail,
@@ -401,6 +409,42 @@ test.each([
   },
   60_000,
 )
+
+test("a /resume of a session that an old note names as the next one replaces nobody at Envoy", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, process, reach, service } = run
+  await noteLeftSession(machine.stateDirectory, ELSEWHERE, SESSION)
+  await run.during("the /resume", process.change(ELSEWHERE, "resume"))
+  const isOpen = () => service.isLive(ELSEWHERE, envoy.library.options.process)
+  await reach("the resumed session to be open", isOpen)
+  expect(envoy.library.options.start.replaced).toEqual([])
+  expect(envoy.requests.at(-1)?.replaces ?? []).toEqual([])
+})
+
+test("a session whose note of the one before cannot be read gets its mail all the same, and keeps the note", async () => {
+  const run = await startWithRoles()
+  const { envoy, machine, reach, service } = run
+  await run.process.kill()
+  const note = leftSessionFile(machine.stateDirectory, ELSEWHERE)
+  await mkdir(note, { recursive: true })
+  const starting = claudeProcess("a terminal", machine, {
+    native: envoy.options,
+    client: recordingClient([]),
+    heartbeatMs: 100,
+    startsAs: ELSEWHERE,
+    reads: ELSEWHERE,
+  })
+  await run.during("the next process to start", starting)
+  const isOpen = () => service.isLive(ELSEWHERE, envoy.library.options.process)
+  await reach("the session to be open at Envoy", isOpen)
+  const word = envoy.library.give("m-own", agentMailTo(legacyAgentSubject(ELSEWHERE), "own"))
+  await reach(
+    "its mail to show",
+    async () => (await machine.shown(wordsOf("own"), ELSEWHERE)) === 1,
+  )
+  expect(await word).toBe("handled")
+  await expect(readLeftSession(machine.stateDirectory, ELSEWHERE)).rejects.toThrow("EISDIR")
+})
 
 test("after a /clear whose process died, the role stays where another terminal has the old session, and the agent hears that once", async () => {
   const run = await startWithRoles()

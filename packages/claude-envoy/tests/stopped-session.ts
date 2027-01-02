@@ -51,6 +51,7 @@ import { type ModSession, modSession } from "../src/mod-session"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
 import {
+  forgetNotesOf,
   noteClearedSession,
   SessionIdentity,
   sessionHandoffFile,
@@ -1024,6 +1025,7 @@ export async function claudeProcess(
     async change(next: string, reason: "clear" | "resume"): Promise<void> {
       session.observe({ kind: "session-end", reason })
       if (reason === "clear") await noteClearedSession(machine.stateDirectory, handoff, next)
+      else await forgetNotesOf(machine.stateDirectory, next)
       await writeSessionHandoff(handoff, next)
       await until(`the session to be ${next}`, () => identity.id === next)
     },

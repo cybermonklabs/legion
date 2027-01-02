@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile, rm, stat } from "node:fs/promises"
+import { readdir, readFile, rm, stat } from "node:fs/promises"
 import { uptime } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -60,8 +60,11 @@ const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile
 
 const ROLES_DIRECTORY = "roles"
 
+const LEFT_SESSION_SUFFIX = ".left"
+
 export function leftSessionFile(stateDirectory: string, sessionId: string): string {
-  return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.left`)
+  const name = `${encodeURIComponent(sessionId)}${LEFT_SESSION_SUFFIX}`
+  return join(stateDirectory, ROLES_DIRECTORY, name)
 }
 
 export function roleStateFile(stateDirectory: string, sessionId: string): string {
@@ -175,6 +178,20 @@ export async function readLeftSessions(
     const left = await readLeftSession(stateDirectory, sessions.at(-1) ?? sessionId)
     if (left === undefined || sessions.includes(left)) return sessions.slice(1)
     sessions.push(left)
+  }
+}
+
+/** @internal Removes each note that names this session as the one before, since the person is back in it. */
+export async function forgetNotesOf(stateDirectory: string, sessionId: string): Promise<void> {
+  const directory = join(stateDirectory, ROLES_DIRECTORY)
+  const names = await readdir(directory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  for (const name of names) {
+    if (!name.endsWith(LEFT_SESSION_SUFFIX)) continue
+    const note = join(directory, name)
+    if ((await readSessionHandoff(note)) === sessionId) await rm(note, { force: true })
   }
 }
 
