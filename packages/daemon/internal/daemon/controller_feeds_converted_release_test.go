@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var _ = convertedStep{order: 95, name: "a_project_release_in_its_own_project_passes_its_bound", prepare: boundReleasePrepare, run: boundReleaseStep}.add()
+var _ = convertedStep{order: 95, name: "a_project_release_in_its_own_project_passes_its_bound", prepare: boundReleasePrepare, run: boundReleaseStep}.toNoticesTest()
 
 const boundReleaseCameLine = "project release: the bound came while a role of the pod was in a turn or reported background work; the release stops the pod's roles, which cuts any turn"
 
@@ -39,11 +39,7 @@ func boundReleasePrepare(o *convertedOptions) {
 		if !ours(project) {
 			return inner
 		}
-		program, ok := inner.(agentProgramRuntime)
-		if !ok {
-			program = agentProgramRuntime{Runtime: inner}
-		}
-		wrapped := &boundReleaseRuntime{agentProgramRuntime: program}
+		wrapped := &boundReleaseRuntime{agentProgramRuntime: agentProgramRuntime{Runtime: inner}}
 		boundReleaseRuntimes.Store(project, wrapped)
 		return wrapped
 	})

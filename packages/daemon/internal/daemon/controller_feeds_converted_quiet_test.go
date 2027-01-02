@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var _ = convertedStep{order: 40, name: "daemon_notices_stay_off_the_controller", prepare: quietPrepare, run: quietStep}.add()
+var _ = convertedStep{order: 40, name: "daemon_notices_stay_off_the_controller", prepare: quietPrepare, run: quietStep}.toNoticesTest()
 
 var quietRuntimes sync.Map
 
@@ -52,11 +52,7 @@ func quietPrepare(o *convertedOptions) {
 		if !ours(project) {
 			return inner
 		}
-		program, ok := inner.(agentProgramRuntime)
-		if !ok {
-			program = agentProgramRuntime{Runtime: inner}
-		}
-		wrapped := &quietRuntime{agentProgramRuntime: program, refuse: map[claim.Token]int{}, refused: map[claim.Token]int{},
+		wrapped := &quietRuntime{agentProgramRuntime: agentProgramRuntime{Runtime: inner}, refuse: map[claim.Token]int{}, refused: map[claim.Token]int{},
 			refuseRole: map[string]int{}, refusedRole: map[string]int{}}
 		quietRuntimes.Store(project, wrapped)
 		return wrapped

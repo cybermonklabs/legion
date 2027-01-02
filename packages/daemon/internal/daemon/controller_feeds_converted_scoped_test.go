@@ -29,7 +29,7 @@ const scopedQuiet = 2 * time.Second
 
 var _ = convertedStep{order: 50, name: "the facts that name no issue", run: (*convertedFeeds).scopedFacts}.add()
 
-var _ = convertedStep{order: 99, name: "a release of one project", prepare: scopedReleasePods, run: (*convertedFeeds).releaseOfOneProject}.add()
+var _ = convertedStep{order: 99, name: "a release of one project", prepare: scopedReleasePods, run: (*convertedFeeds).releaseOfOneProject}.toPodsTest()
 
 func (s *convertedFeeds) scopedFacts(t *testing.T) {
 	unowned := s.a.rig.create(asSession, "Write the upgrade notes", nil)
@@ -199,14 +199,14 @@ func (s *convertedFeeds) priorityThatNamesNoIssue(t *testing.T) {
 
 func scopedReleasePods(o *convertedOptions) {
 	var mu sync.Mutex
-	var first string
+	var seen []string
 	released := func(project string) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		if first == "" {
-			first = project
+		if !slices.Contains(seen, project) {
+			seen = append(seen, project)
 		}
-		return project != first
+		return len(seen) > 1 && seen[1] == project
 	}
 	o.configuring(func(project string, cfg *config.Config) {
 		if released(project) {
@@ -219,11 +219,10 @@ func scopedReleasePods(o *convertedOptions) {
 		}
 	})
 	o.wrapping(func(project string, inner runtime.Runtime) runtime.Runtime {
-		program, ok := inner.(agentProgramRuntime)
-		if !released(project) || !ok {
+		if !released(project) {
 			return inner
 		}
-		return scopedPods{agentProgramRuntime: program}
+		return scopedPods{agentProgramRuntime: agentProgramRuntime{Runtime: inner}}
 	})
 }
 

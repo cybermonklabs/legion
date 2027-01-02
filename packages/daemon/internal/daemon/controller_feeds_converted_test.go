@@ -32,12 +32,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -127,6 +130,30 @@ func TestTheLauncherSendsItsKeptTurnEndsToTheRestartedDaemonAndAStopHoldsOnlyIts
 }
 
 var convertedRestartSteps []convertedStep
+
+func TestTheDaemonKeepsItsOwnNoticesOffAControllerThatTheLauncherRuns(t *testing.T) {
+	t.Parallel()
+	runConvertedSteps(t, convertedNoticeSteps)
+}
+
+var convertedNoticeSteps []convertedStep
+
+func (s convertedStep) toNoticesTest() bool {
+	convertedNoticeSteps = append(convertedNoticeSteps, s)
+	return true
+}
+
+func TestAControllerThatTheLauncherRunsActsOnlyOnThePodsAndTheReleaseOfItsOwnProject(t *testing.T) {
+	t.Parallel()
+	runConvertedSteps(t, convertedPodSteps)
+}
+
+var convertedPodSteps []convertedStep
+
+func (s convertedStep) toPodsTest() bool {
+	convertedPodSteps = append(convertedPodSteps, s)
+	return true
+}
 
 func (s convertedStep) afterRestart() bool {
 	convertedRestartSteps = append(convertedRestartSteps, s)
@@ -219,11 +246,14 @@ func (s *convertedFeeds) project(o convertedOptions, shares *convertedProject) *
 	rig.bootRuntime = p.fake
 	environ := tmuxBootEnviron(rig.cfg.StateDir, claudeCodeInstalled(t)...)
 	rig.tune = func(ov *overrides) {
-		var inner runtime.Runtime = agentProgramRuntime{Runtime: p.fake}
-		for _, wrap := range o.wraps {
-			inner = wrap(name, inner)
-		}
+		inner, err := composeConvertedRuntime(name, agentProgramRuntime{Runtime: p.fake}, o.wraps)
 		ov.runtime = fakeRuntime(inner, &built{}).runtime
+		if err != nil {
+			ov.runtime = func(context.Context, *stream.Listener, string, appauth.Source, appauth.RoleApps,
+				func(context.Context, string) (ghrepo.Repository, string, error), *store.Store, func() []ghrepo.Repository, func() bool) (runtime.Runtime, error) {
+				return nil, err
+			}
+		}
 		ov.environ = environ
 		ov.bootAgentRuns = func(runs *taskwayRuns) {
 			p.mu.Lock()

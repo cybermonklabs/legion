@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var _ = convertedStep{order: 60, name: "unsaved_conversations", run: (*convertedFeeds).unsavedConversations}.add()
+var _ = convertedStep{order: 60, name: "unsaved_conversations", run: (*convertedFeeds).unsavedConversations}.toNoticesTest()
 
 const feedsUnsavedRefusal = "read the database URL file: it does not exist"
 
