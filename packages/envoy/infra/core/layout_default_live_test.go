@@ -122,6 +122,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.NoError(t, err, "the probe's own subject did not come back")
 			case natsgrant.KindAuditRead:
 				hearsAnAuditEvent(t, store, c.Conn)
+			case natsgrant.KindWakeAdvisories:
+				hearsAWakeReadersTerm(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
 			case natsgrant.KindConnectionCut:
