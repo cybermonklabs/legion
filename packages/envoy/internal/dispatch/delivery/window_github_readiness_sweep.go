@@ -269,6 +269,9 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 		maps.Copy(uncovered, missing)
 		return err
 	}
+	if _, err := r.readQueue(ctx, repo, cost); err != nil { // CONTROL: the merge-queue read this change removes
+		return err
+	}
 	census, err := r.readReadinessCensus(ctx, windowReadinessRepo{windowRepo: repo}, cost, windowReadinessSubjectSelection, start, func(pulls []windowGitHubPull, started time.Time) error {
 		observations := make([]windowReadinessSubject, 0, len(pulls))
 		for _, p := range pulls {
