@@ -181,6 +181,18 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	}
 }
 
+func TestAnotherAppsJWTCallsAreCountedAsAppCalls(t *testing.T) {
+	t.Parallel()
+	counter := githubrate.NewCounter()
+	_, client := startRateGitHub(t, WithAppIDScope(5151), WithRateCounter(counter))
+	if _, err := client.ReadInstallations(githubrate.WithCaller(t.Context(), "webhook_redelivery")); err != nil {
+		t.Fatalf("list the installations: %v", err)
+	}
+	if got := fmt.Sprint(counter.AppJWT()); got != "map[webhook_redelivery:1]" {
+		t.Errorf("the App-JWT counter recorded %s, want the listing under webhook_redelivery", got)
+	}
+}
+
 func TestLocalMintRefusalKeepsTheRepositoryInstallation(t *testing.T) {
 	t.Parallel()
 	const lookup, mint = "GET /repos/acme/web/installation", "POST /app/installations/7/access_tokens"

@@ -27,10 +27,9 @@ var taggedIntegerSettingCases = map[string]integerSettingCase{}
 
 // Each integer setting of the server and its subcommands refuses a leading plus where the boot
 // reads it, with the one refusal of the one integer parser: NAME="+…" (expected …), in the words
-// of its row. Most cases start the server in the mode that reads the setting;
-// DISPATCH_CANCEL_APP_ID and DISPATCH_APP_ID call the reader the boot calls for them (cancelApp,
-// loadAppCredentials). Each case first takes the same value without the plus, so the plus is the
-// one fault. The cases are an inventory of the settings table's integer rows: an integer row with
+// of its row. Most cases start the server in the mode that reads the setting; DISPATCH_APP_ID
+// calls the reader the boot calls for it (loadAppCredentials). Each case first takes the same value
+// without the plus, so the plus is the one fault. The cases are an inventory of the settings table's integer rows: an integer row with
 // no case fails, and so does a case whose row has no integer kind.
 func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 	t.Parallel()
@@ -140,20 +139,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(commandBarModel, nil)), commandBarModel+"TOKENS_PER_MINUTE", "40000")
-		},
-		"DISPATCH_CANCEL_APP_ID": func(t *testing.T) {
-			_, pem := githubtest.Key(t)
-			load := func(value string) (*auth.AppConfig, error) {
-				var problems settingProblems
-				app := cancelApp(envGetter(cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": value})), nil, &problems)
-				return app, problems.first()
-			}
-			if app, err := load("4242"); err != nil || app == nil || app.ID != 4242 {
-				t.Fatalf("DISPATCH_CANCEL_APP_ID=4242: app %+v, %v; want App 4242, so that the plus below is the one fault", app, err)
-			}
-			if app, err := load("+4242"); err == nil || !strings.Contains(err.Error(), refusal("DISPATCH_CANCEL_APP_ID", "+4242")) {
-				t.Errorf("DISPATCH_CANCEL_APP_ID=+4242: app %+v, %v; want a refusal holding %s", app, err, refusal("DISPATCH_CANCEL_APP_ID", "+4242"))
-			}
 		},
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")

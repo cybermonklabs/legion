@@ -38,7 +38,7 @@ type eligibilityAuditTx struct {
 func (tx eligibilityAuditTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx eligibilityAuditTx) audit(sql string) {
-	for _, legacy := range []string{"pull_request_reviews", "merge_window_code_owners", "pull_request_window_files"} {
+	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
 		if strings.Contains(sql, legacy) {
 			*tx.queries = append(*tx.queries, legacy)
 		}
@@ -88,6 +88,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	for _, query := range []string{
 		`select count(*) from pull_request_reviews where repo=$1`,
+		`select count(approval_check_name) from pull_request_window_facts where repo=$1`,
 		`select count(*) from merge_window_code_owners where repo=$1`,
 		`select count(*) from pull_request_window_files where repo=$1`,
 	} {
@@ -100,7 +101,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, legacy := range []string{"pull_request_reviews", "merge_window_code_owners", "pull_request_window_files"} {
+	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
 		if !slices.Contains(audit.legacy, legacy) {
 			t.Fatalf("legacy control did not detect %s: %v", legacy, audit.legacy)
 		}
@@ -120,7 +121,8 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		t.Fatal("the probe did not observe GitHub's rules, review and check reads")
 	}
 	t.Run("no_review_records", func(t *testing.T) {
-		if slices.Contains(audit.legacy, "pull_request_reviews") || strings.Contains(graphql, "approvalCheck:") {
+		if slices.Contains(audit.legacy, "pull_request_reviews") || slices.Contains(audit.legacy, "approval_check_name") ||
+			strings.Contains(graphql, "approvalCheck:") {
 			t.Fatalf("admission read legacy approval evidence: SQL=%v GraphQL=%s", audit.legacy, graphql)
 		}
 	})
@@ -148,10 +150,13 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	t.Run("retained_rows_do_not_change_snapshot", func(t *testing.T) {
 		result, err := r.pool.Exec(ctx, `
 			update pull_request_window_facts
-			set conflicting_head = head_sha, conflicting_base_ref = 'main'
-			where repo = $1 and number = 7 and head_sha = 'head-7'`, repo)
+			set conflicting_head = head_sha, conflicting_base_ref = 'main',
+				approval_check_head = 'old-head', approval_check_name = 'dispatch-approval',
+				approval_check_run_id = 41, approval_check_app_id = 7,
+				approval_check_conclusion = 'success', approval_check_completed_at = $2
+			where repo = $1 and number = 7 and head_sha = 'head-7'`, repo, now)
 		if err != nil || result.RowsAffected() != 1 {
-			t.Fatalf("plant retained conflict: %v, %v", result, err)
+			t.Fatalf("plant retained conflict and approval check: %v, %v", result, err)
 		}
 		if _, err := r.pool.Exec(ctx, `
 			insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)

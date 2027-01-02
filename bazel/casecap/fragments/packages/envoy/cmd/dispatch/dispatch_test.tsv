@@ -101,15 +101,13 @@
 ["TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer"]	120
 ["TestCIPurgeRunsAsTheOperatorThroughTheAuthService"]	120
 ["TestCIVerificationReadsWithoutGitHubLoops"]	120
-["TestCancelCredentialsRespectDevSignInFence"]	120
-["TestCancelSettingsRefusePartialCredentials"]	120
 ["TestCheckDomainShapeTakesTheSharedSignInDomainVectors"]	120
 ["TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering"]	120
 ["TestConcurrentSignInsUnderTwoSubjectsLeaveOnePrincipal"]	120
 ["TestConfigCheckAndMigrateHelpFailWhenStdoutCannotBeWritten"]	120
-["TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection"]	120
 ["TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired"]	120
 ["TestConfigCheckCollectsWritingAndPoolBudgetProblems"]	120
+["TestConfigCheckHoldsADevSignInsAppKeyToALoopbackHost"]	120
 ["TestConfigCheckIgnoresAnEmptyRemovedSetting"]	120
 ["TestConfigCheckIgnoresVariablesOutsideTheTable"]	120
 ["TestConfigCheckJudgesEachSetValueBesideARefusedChoice"]	120
@@ -125,7 +123,6 @@
 ["TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind"]	120
 ["TestConfigCheckPassesAValidEnvironment"]	120
 ["TestConfigCheckPrintsNoValueAndNoPathOnEitherStream"]	120
-["TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently"]	120
 ["TestConfigCheckReportsIndependentMergeWindowErrors"]	120
 ["TestConfigCheckTakesTheAnswerersRetiredSettings"]	120
 ["TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules"]	120
@@ -208,10 +205,6 @@
 ["TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp"]	120
 ["TestMergeBotWriteErrorsCarryNoGrantCredential"]	120
 ["TestMergeBotWritingModeNeedsTheAppKey"]	120
-["TestMergeGroupCancelDisabledMakesNoCalls"]	120
-["TestMergeGroupCancelInTwoDispatchProcesses"]	120
-["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]	120
-["TestMergeGroupCancelsSetting"]	120
 ["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120
 ["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120
 ["TestMergeWindowQueueCapsSetting"]	120
