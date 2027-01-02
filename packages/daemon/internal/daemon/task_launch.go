@@ -731,7 +731,7 @@ func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role
 		if agent == string(claim.RoleArchitect) {
 			continue
 		}
-		agents[agent] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		agents[agent] = taskDefinitionRuntimeRole(attempt.Definition, slot.Role)
 	}
 	return agents
 }
@@ -812,7 +812,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
 		return fmt.Errorf("task %s requests a pod workspace, which the tmux runtime cannot provide", slot.Key)
 	}
-	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	role := taskDefinitionRuntimeRole(attempt.Definition, slot.Role)
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	start := taskStartOf(snapshot, slot, attempt, w.dispatchProject)
 	afterClose := start == supervise.RetroAfterClose
@@ -1116,7 +1116,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
-		role := taskRuntimeRole(launch.Definition.Role)
+		role := taskDefinitionRuntimeRole(launch.Definition, "")
 		if launch.usesRepositoryRole(role) {
 			launch.DefaultBranch, launch.RepositoryRole, err = w.readOutsideTaskRole(ctx, repo, placement.RepositoryID, role)
 			return launch, err
@@ -1225,7 +1225,9 @@ func (w *workflowRuntime) servedTaskRole(ctx context.Context, builder supervise.
 		return claimRole{}, err
 	}
 	resolved, _, err := resolvedTaskRole(ctx, builder, worker, role, launch)
-	if undefined := (undefinedTaskRoleError{}); errors.As(err, &undefined) {
+	var undefined undefinedTaskRoleError
+	var unavailable unavailableTaskModelError
+	if errors.As(err, &undefined) || errors.As(err, &unavailable) {
 		return claimRole{}, nil
 	}
 	return resolved, err
