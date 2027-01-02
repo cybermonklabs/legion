@@ -62,6 +62,14 @@ async function seedFrame(): Promise<{ key: string; posts: readonly string[] }> {
   return { key: issue.key, posts };
 }
 
+async function seedFrameWithoutPosts(): Promise<{ key: string }> {
+  await createProject({ key: "FRM", name: "Frame" });
+  const issue = await createIssue({ project: "FRM", spec: SPEC, title: "The one page's frame" });
+  const waiting = await createIssue({ project: "FRM", title: "A question for the reader" });
+  await createAsk(waiting.key, { question: "Is the frame ready?" }, AGENT);
+  return { key: issue.key };
+}
+
 const WIDTHS = [320, 390, 768, 1024, 1280, 1440] as const;
 
 const PHONE_FIRST = [390, ...WIDTHS.filter((width) => width !== 390)] as const;
@@ -778,16 +786,16 @@ for (const width of [1440, 800, 390]) {
         await leaveForThePage(page);
         const id = await page.evaluate(() => {
           const room = document.documentElement.scrollHeight - window.innerHeight;
+          let last: { at: number; id: string | null } | null = null;
           for (const row of document.querySelectorAll<HTMLElement>(
             '[data-testid="tree-tab"] [role="treeitem"]'
           )) {
-            const top = row.getBoundingClientRect().top + window.scrollY;
-            if (top > window.innerHeight && top - 10 < room) {
-              window.scrollTo({ behavior: "instant", top: top - 10 });
-              return row.getAttribute("data-tree-row");
-            }
+            const at = row.getBoundingClientRect().top + window.scrollY - 10;
+            if (at > 0 && at <= room) last = { at, id: row.getAttribute("data-tree-row") };
           }
-          return null;
+          if (last === null) return null;
+          window.scrollTo({ behavior: "instant", top: last.at });
+          return last.id;
         });
         expect(id, "no row has room below it to be scrolled under the top").not.toBeNull();
         const row = treeRow(page, id ?? "");
@@ -969,7 +977,7 @@ const RECALCULATED_FOR_ONE_ROW = 100;
 test("adding one row to a page of many rows recalculates the style of that row alone, not of the whole page", async ({
   browser,
 }) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
+  await phase(browser, seedFrameWithoutPosts, async (page, { key }) => {
     for (const width of [390, 1440]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
