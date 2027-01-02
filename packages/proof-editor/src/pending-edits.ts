@@ -30,7 +30,6 @@ import {
   restored,
   rowParks,
   sameBytes,
-  sameKey,
   visibleTo,
 } from "./pending-rows";
 
@@ -319,9 +318,10 @@ export async function openPendingEdits(
     async restoreRows() {
       return (await readable()).filter((row) => restorable(row, deleteCount)).map(restored);
     },
-    async parkedOf(keys) {
-      const parked = (await readable()).filter(rowParks);
-      return keys.filter((key) => parked.some((row) => sameKey(row, key))).length;
+    async setApart() {
+      return withMemoryRows(await readable(), memoryDocumentRows(artifactId), writer.login)
+        .filter(rowParks)
+        .map(restored);
     },
     drop(keys) {
       forget();
@@ -335,12 +335,15 @@ export async function openPendingEdits(
         )
       );
     },
-    replace({ add, park }) {
+    replace({ add, drop = [], park }) {
       forget();
       return written(
         inOrder(() =>
           write((store) => {
             parkRows(store, park);
+            for (const key of drop) {
+              store.delete(key);
+            }
             for (const { kind, update } of add) {
               const row = nextRow(update, kind);
               lastWritten = Math.max(lastWritten, row.seq);

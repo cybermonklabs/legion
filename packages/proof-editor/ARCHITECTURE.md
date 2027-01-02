@@ -67,7 +67,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A document socket names `document-delete` and `document-too-large` in `web_capabilities`, so the server can give each page a refusal reason that it knows to keep without resending.
   Both `DOC_UPDATE_REFUSED` and `DOC_TOO_LARGE` at 4413 park the refused rows and their dependent edits before recovery reopens from the server.
-  The refusal outcome keeps its reason, and only the acknowledgement of a later user edit clears the page's size notice; recovery, restored rows and derived updates cannot clear it.
+  The refusal outcome keeps its reason.
+  The page's size notice goes once a later user edit is acknowledged, or once the browser holds no unsent edit of the document and had kept the refused one; recovery, restored rows and derived updates cannot clear it.
+  A recovery row is never sent with what another row has set apart: a refusal and each admission take it out, and a recovery row that holds refused content of no other row is set apart whole.
 
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.

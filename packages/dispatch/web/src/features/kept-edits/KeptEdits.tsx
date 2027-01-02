@@ -319,7 +319,11 @@ function useCurrentDocument({
   const [sending, setSending] = useState(false);
   const [opened, setOpened] = useState(0);
   const [unopened, setUnopened] = useState(false);
-  const [refused, setRefused] = useState<{ artifactId: string; notice: string | undefined }>();
+  const [refused, setRefused] = useState<{
+    artifactId: string;
+    kept: number;
+    notice: string | undefined;
+  }>();
   const [busy, setBusy] = useState(false);
   const writerDocument = useRef(document);
   writerDocument.current = document;
@@ -390,7 +394,7 @@ function useCurrentDocument({
             show();
             void outcome.then((refusal) => {
               if (refusal.dropped > 0) {
-                setRefused({ artifactId, notice: refusalNotice(refusal) });
+                setRefused({ artifactId, kept: refusal.kept, notice: refusalNotice(refusal) });
               }
               if (stopped) return;
               if (refusal.changed) openToSend();
@@ -401,6 +405,11 @@ function useCurrentDocument({
             if (stopped) return;
             if (state.count === 0) {
               setSending(false);
+              if (state.kept === 0) {
+                setRefused((current) =>
+                  current !== undefined && current.kept > 0 ? undefined : current
+                );
+              }
             }
             if (kept !== undefined && state.kept !== kept) {
               void queryClient.invalidateQueries({ queryKey: ["kept-edits", "rows", artifactId] });

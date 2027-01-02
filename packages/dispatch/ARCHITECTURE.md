@@ -24,7 +24,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot or notification line and a document address's not-found branch open.
   Each row records the signed-in login and shows only to it; a row with no login, as an older build's tab writes, shows to whoever is signed in.
   The Inbox's line reads the store through `@legion/proof-editor/pending-store`, which loads no Yjs.
-  A size refusal appears in the same notification line as a busy-server response, with the kept-edit link and the store's actual retention state; it remains through recovery until a later user edit is saved.
+  A size refusal appears in the same notification line as a busy-server response, with the kept-edit link and the store's actual retention state; it remains through recovery until a later user edit is saved, or until the kept edit is discarded or saved.
   A page with no connection dot, such as the Verification or the Plan tab, gives each other refusal, the read-only notice and the notice of an edit that stays unconfirmed for 30 seconds in that line too, and there the line keeps the link while the browser keeps an edit.
 
 ## Modules
