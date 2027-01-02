@@ -1,9 +1,31 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { Ask, AskRead, CommentRead, CommentThreadPage, DispatchEvent, Handoff, HandoffSummary, IssueDetails, MessageRead, MessageThreadPage, MyReplyRow, MyReplyThreadRow, UserIssueState } from "@legion/contracts";
+import type {
+  Ask,
+  AskRead,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueDetails,
+  MessageRead,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, within as inside, render, renderHook, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import {
+  act,
+  cleanup,
+  within as inside,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, use, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -11,8 +33,17 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName, heldNotDisabled, pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
-import { dwellOn, type IntersectionControl, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import {
+  focusedName,
+  heldNotDisabled,
+  pressHeld,
+  pressWithoutConnection,
+} from "../../__tests__/held-press";
+import {
+  dwellOn,
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { expectNothingActsAtOnce, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -21,7 +52,17 @@ import { answerAskAnswers, answerIssueStates } from "../../__tests__/send-answer
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api, errorWorthRetry, NetworkError } from "../../api/client";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
-import { askThreadQuery, handoffQuery, handoffsQuery, inboxQuery, issueQuery, myRepliesOwnerQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
+import { keepItemRefusals } from "../../api/item-refusals";
+import {
+  askThreadQuery,
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  issueQuery,
+  myRepliesOwnerQuery,
+  userStateQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { forgetUndrawnReads, refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
@@ -46,8 +87,14 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
-import { entryRecord, issueAskThreadsQuery, issueCommentThreadsQuery, issueMessageThreadsQuery, useIssueThread, useIssueThreads } from "./useIssueThreads";
-import { keepItemRefusals } from "../../api/item-refusals";
+import {
+  entryRecord,
+  issueAskThreadsQuery,
+  issueCommentThreadsQuery,
+  issueMessageThreadsQuery,
+  useIssueThread,
+  useIssueThreads,
+} from "./useIssueThreads";
 
 const ISSUE = {
   key: "CORE-1",

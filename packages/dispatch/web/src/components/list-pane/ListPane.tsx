@@ -1,23 +1,46 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
 import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
+import { focusLost, scrollToNearest } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";
-import { type OwnSendHold, useInboxOwnSend, type SendHoldInput } from "./own-send-landing";
+import {
+  ALL_GROUP_KEY,
+  type AskAnswered,
+  type InboxDismissRow,
+  ROW_ATTRIBUTE,
+  ROW_SELECTOR,
+  type RowWindow,
+} from "./list-types";
+import { type OwnSendHold, type SendHoldInput, useInboxOwnSend } from "./own-send-landing";
+import type { ReadingItem } from "./PhoneReadingView";
 import { type ListAddress, type PaneSelection, usePaneSelection } from "./pane-selection";
 import { PANE_SCROLLER_SELECTOR, type ReadingViewTarget } from "./ReadingView";
 import type { RowPaneKeys } from "./row-pane-keys";
 import type { ListRow, PlacedRow } from "./selection-place";
 import { useInboxHandOff } from "./useInboxHandOff";
-import { type InboxMode, useInboxLayout, usePhoneItem, type ListFoot, scrollsInItself, useReadingViewPlace } from "./useInboxLayout";
+import {
+  type InboxMode,
+  type ListFoot,
+  scrollsInItself,
+  useInboxLayout,
+  usePhoneItem,
+  useReadingViewPlace,
+} from "./useInboxLayout";
 import { focusedRow, type PhoneBarFocus, rowAround, useListFocus } from "./useListFocus";
 import { type RowFacts, useListKeys } from "./useListKeys";
 import { useListOpening } from "./useListOpening";
-import { focusLost, scrollToNearest } from "../focus-place";
-import { ALL_GROUP_KEY, type AskAnswered, type InboxDismissRow, ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
-import type { ReadingItem } from "./PhoneReadingView";
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = '[role="checkbox"]';

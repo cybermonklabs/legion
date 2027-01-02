@@ -1,13 +1,18 @@
 import type { IDCandidate, IssueDetails } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { ApiError, ambiguousItems } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { referenceNodeQuery, useWholeRouteRead } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { askInDocument, commentInDocument, type DispatchReferenceRoute, documentAddress } from "../refs/routes";
+import {
+  askInDocument,
+  commentInDocument,
+  type DispatchReferenceRoute,
+  documentAddress,
+} from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
 

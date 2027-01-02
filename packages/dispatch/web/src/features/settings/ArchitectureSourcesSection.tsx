@@ -1,4 +1,3 @@
-import type { ArchitectureSource } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";

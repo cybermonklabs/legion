@@ -1,4 +1,5 @@
 import type { FocusEvent, ReactNode, RefObject } from "react";
+import type { InboxListRow } from "../../features/inbox/list-row";
 import { InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import { InboxItemFocusContext } from "../../features/inbox/useAnswerFormFocus";
 import { focusVisibleRing } from "../../theme/shell-classes";
@@ -11,7 +12,6 @@ import { INBOX_REPLY_BOX } from "./ReadingView";
 import type { ListRow } from "./selection-place";
 import type { useInboxHandOff } from "./useInboxHandOff";
 import { columnTemplate, type InboxMode, type usePhoneItem } from "./useInboxLayout";
-import type { InboxListRow } from "../../features/inbox/list-row";
 
 export interface ShownItem {
   readonly id: string;

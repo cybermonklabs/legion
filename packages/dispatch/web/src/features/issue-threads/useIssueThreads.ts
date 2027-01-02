@@ -1,12 +1,42 @@
-import type { AskRead, CommentRead, Handoff, HandoffSummary, InboxRow, MessageRead, MyReplyRow } from "@legion/contracts";
-import { hashKey, infiniteQueryOptions, type QueryKey, replaceEqualDeep, type UseQueryResult, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  HandoffSummary,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "@legion/contracts";
+import {
+  hashKey,
+  infiniteQueryOptions,
+  type QueryKey,
+  replaceEqualDeep,
+  type UseQueryResult,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, isMissingOrForbidden } from "../../api/client";
 import { readFailed, usePageReads, useReadState } from "../../api/page-error";
-import { handoffQuery, handoffsQuery, inboxQuery, myRepliesOwnerQuery, userStateQuery } from "../../api/queries";
+import {
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  myRepliesOwnerQuery,
+  userStateQuery,
+} from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import { type ButtonRead, nextPageRead, ownRead, type ReadRetry, readOut } from "../../hooks/read-button";
+import {
+  type ButtonRead,
+  nextPageRead,
+  ownRead,
+  type ReadRetry,
+  readOut,
+} from "../../hooks/read-button";
 import { issueProject } from "../../lib/issue-key";
 import type { PageRead } from "../../lib/page-read";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -18,7 +48,20 @@ import { stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
-import { askReadRow, comparePositions, type IssueOfThreads, type IssueThreadSource, type IssueThreadStream, inboxAskThread, issueAskRow, issueEventMarks, issueThreadRow, mergeIssueThreads, threadPosition, withIssuePriority } from "./issue-thread-rows";
+import {
+  askReadRow,
+  comparePositions,
+  type IssueOfThreads,
+  type IssueThreadSource,
+  type IssueThreadStream,
+  inboxAskThread,
+  issueAskRow,
+  issueEventMarks,
+  issueThreadRow,
+  mergeIssueThreads,
+  threadPosition,
+  withIssuePriority,
+} from "./issue-thread-rows";
 import { threadEventsQuery } from "./thread-events";
 import type { ThreadsSection } from "./threads-view";
 import { waitingAsks, waitingRows } from "./waiting";

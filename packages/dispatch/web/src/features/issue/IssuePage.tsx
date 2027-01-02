@@ -1,8 +1,24 @@
 import type { Artifact, IssueDetails, IssuePriority } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { type ComponentProps, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Navigate, NavigationType, useLocation, useNavigate, useNavigationType, parsePath } from "react-router-dom";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Navigate,
+  NavigationType,
+  parsePath,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { currentTextKey } from "../../api/artifact-version";
 import { usePageRead } from "../../api/page-error";
 import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
@@ -34,7 +50,15 @@ import { PlanTab } from "../plan/PlanTab";
 import { ServingSteps } from "../plan/ServingSteps";
 import { blockFragment } from "../refs/block-reference";
 import { IssueFootReferences } from "../refs/IssueReferencedBy";
-import { buildIssuePath, type IssueRoute, type IssueTab, isTreeModeKind, parseIssuePath, treeRowOf, treeRowPath } from "../refs/page-routes";
+import {
+  buildIssuePath,
+  type IssueRoute,
+  type IssueTab,
+  isTreeModeKind,
+  parseIssuePath,
+  treeRowOf,
+  treeRowPath,
+} from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
@@ -44,21 +68,31 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
-import { keptConversationSwitch, useConversationPage, useThreadsRuledOut } from "./conversation-switch";
+import {
+  keptConversationSwitch,
+  useConversationPage,
+  useThreadsRuledOut,
+} from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueRefreshFailed } from "./IssueRefreshFailed";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
+import { issueDocuments } from "./issue-documents";
 import { issuePriority } from "./issue-priority";
-import { useItemTabLanding, type ItemTabLanding } from "./item-tab-landing";
+import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
-import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding, queriedItem } from "./useItemLanding";
-import { issueDocuments } from "./issue-documents";
+import {
+  type ItemLanding,
+  type ItemRoute,
+  isItemRoute,
+  queriedItem,
+  useItemLanding,
+} from "./useItemLanding";
 
 const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))

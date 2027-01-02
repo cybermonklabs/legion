@@ -1,24 +1,64 @@
-import type { InboxRow, AskRead } from "@legion/contracts";
+import type { AskRead, InboxRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useCredentialRequests } from "../../api/credential-pending";
 import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { type PageRead, usePageRead } from "../../api/page-error";
-import { askThreadQuery, whoAmIQuery, agentMessageThreadQuery, inboxKey, inboxThreadsKey } from "../../api/queries";
+import {
+  agentMessageThreadQuery,
+  askThreadQuery,
+  inboxKey,
+  inboxThreadsKey,
+  whoAmIQuery,
+} from "../../api/queries";
+import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
-import { barActionOrMoreIn, type ControlSize, controlPadding } from "../../components/control-names";
+import {
+  barActionOrMoreIn,
+  type ControlSize,
+  controlPadding,
+} from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
-import { armAtRowMarks, causedByReader, firstFocusableIn, focusLost, ownStopOf, pressMadeIn, pressOfWrite, pressSaveStarts } from "../../components/focus-place";
+import {
+  armAtRowMarks,
+  causedByReader,
+  firstFocusableIn,
+  focusLost,
+  ownStopOf,
+  pressMadeIn,
+  pressOfWrite,
+  pressSaveStarts,
+} from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
-import { type ListAddress, ListPane, type ListPaneState, type PlacedRow, type Placement, type RowFacts, type ListRow } from "../../components/list-pane/ListPane";
+import { withHeld } from "../../components/list-pane/hold-rows";
+import {
+  type ListAddress,
+  ListPane,
+  type ListPaneState,
+  type ListRow,
+  type PlacedRow,
+  type Placement,
+  type RowFacts,
+} from "../../components/list-pane/ListPane";
+import type { RowSend, SendHoldInput } from "../../components/list-pane/own-send-landing";
 import { pickEntry } from "../../components/list-pane/pane-selection";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
@@ -33,10 +73,22 @@ import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { usePressOfRead, useReadButton } from "../../hooks/read-button";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { capSearchQuery, useAddressNavigate, useNavigationState, usePageAddress } from "../../lib/page-address";
+import {
+  capSearchQuery,
+  useAddressNavigate,
+  useNavigationState,
+  usePageAddress,
+} from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText, focusVisibleRing, secondaryButtonBorder, secondaryButtonHoverBorder, secondaryButtonText } from "../../theme/shell-classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+} from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
+import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
@@ -44,7 +96,16 @@ import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
-import { INBOX_ANSWERED_BY, INBOX_GROUP_BYS, INBOX_SORTS, type InboxAnsweredBy, type InboxGroupBy, type InboxShow, type InboxSort } from "../refs/routes";
+import { commentQuery, messageQuery } from "../refs/reference-target";
+import {
+  INBOX_ANSWERED_BY,
+  INBOX_GROUP_BYS,
+  INBOX_SORTS,
+  type InboxAnsweredBy,
+  type InboxGroupBy,
+  type InboxShow,
+  type InboxSort,
+} from "../refs/routes";
 import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -64,33 +125,102 @@ import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOn
 import { useBackToTheRow } from "./back-to-the-row";
 import { ComposeDialog } from "./ComposeDialog";
 import { type RowDismiss, RowDismissContext } from "./DismissControl";
-import { DONE_AGREE_SELECTOR, DONE_CHANGE_SELECTOR, DoneControl, type DoneView, DoneViewContext, useDoneView } from "./DoneControls";
-import { DISMISSED_CARD_ROW_PX, DISMISSED_SHORT_ROW_PX, DismissedWindow, type DismissedWindowHandle } from "./dismissed-window";
+import {
+  DONE_AGREE_SELECTOR,
+  DONE_CHANGE_SELECTOR,
+  DoneControl,
+  type DoneView,
+  DoneViewContext,
+  useDoneView,
+} from "./DoneControls";
+import {
+  DISMISSED_CARD_ROW_PX,
+  DISMISSED_SHORT_ROW_PX,
+  DismissedWindow,
+  type DismissedWindowHandle,
+} from "./dismissed-window";
 import { inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { changedInboxViewFields, type InboxEntryState, inboxEntryState, inboxSignInAddress } from "./entry-state";
-import { ALL_GROUP_KEY, DIMENSION_LABELS, fieldNarrows, group, type InboxFilters, type InboxGroup, inFieldFilter, sortRows } from "./grouping";
+import {
+  changedInboxViewFields,
+  type InboxEntryState,
+  inboxEntryState,
+  inboxSignInAddress,
+} from "./entry-state";
+import {
+  ALL_GROUP_KEY,
+  DIMENSION_LABELS,
+  fieldNarrows,
+  group,
+  type InboxFilters,
+  type InboxGroup,
+  inFieldFilter,
+  sortRows,
+} from "./grouping";
 import { priorityPickHere, priorityPicksOut, withHeldBands } from "./held-rows";
-import { emptyStateMessage, InboxWithoutFirstScreenContent, NOTHING_MATCHES_FILTERS } from "./InboxEmptyState";
+import {
+  emptyStateMessage,
+  InboxWithoutFirstScreenContent,
+  NOTHING_MATCHES_FILTERS,
+} from "./InboxEmptyState";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { AnsweredCardRow, InboxCardRow, InboxShortRow, ROW_LEFT_WORDS, RowLeftEnds, ThreadCardRow } from "./InboxRows";
+import {
+  AnsweredCardRow,
+  InboxCardRow,
+  InboxShortRow,
+  ROW_LEFT_WORDS,
+  RowLeftEnds,
+  ThreadCardRow,
+} from "./InboxRows";
 import { type InboxDraws, inboxDraws } from "./inbox-draws";
-import { appliedFilters, type InboxAgentNarrowing, inboxFilterCount, inboxFilterFields, labelsKnown } from "./inbox-filter-fields";
+import {
+  appliedFilters,
+  type InboxAgentNarrowing,
+  inboxFilterCount,
+  inboxFilterFields,
+  labelsKnown,
+} from "./inbox-filter-fields";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, INBOX_THREAD_SEND, inboxThreadSentBy } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, INBOX_THREAD_SEND, inboxThreadSentBy, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
-import { type AnsweredAsk, type InboxListRow, rowDocumentAddress, rowId, rowIssueKey, rowLastActivityAt, inboxRowOf } from "./list-row";
+import {
+  type AnsweredAsk,
+  type InboxListRow,
+  inboxRowOf,
+  rowDocumentAddress,
+  rowId,
+  rowIssueKey,
+  rowLastActivityAt,
+} from "./list-row";
 import { MARK_ALL_REFUSED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { AskAnswerWritesContext, AskClarificationWritesContext, AskDeclineWritesContext, AskReplyWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import {
+  AskAnswerWritesContext,
+  AskClarificationWritesContext,
+  AskDeclineWritesContext,
+  AskReplyWritesContext,
+  useOutstandingAnswerWrites,
+} from "./outstanding-answers";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { type InboxNarrowing, narrowingOf, useRememberedView, withRemembered } from "./remembered-view";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
-import { type InboxSection, inAssigneeFilter, isOwnList, sectionOf, sectionTitles } from "./sections";
+import {
+  type InboxSection,
+  inAssigneeFilter,
+  isOwnList,
+  sectionOf,
+  sectionTitles,
+} from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { usePeopleRead } from "./use-people-read";
@@ -101,12 +231,6 @@ import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { type InboxThreadRows, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
-import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
-import { withHeld } from "../../components/list-pane/hold-rows";
-import type { RowSend, SendHoldInput } from "../../components/list-pane/own-send-landing";
-import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { commentQuery, messageQuery } from "../refs/reference-target";
-import { useInboxOpenTiming } from "./inbox-open-timing";
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
 const MARK_ALL_GLYPH = "check";
