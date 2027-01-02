@@ -21,6 +21,7 @@ on:
       - infra-9347/realhub-1481-remote-pack-compression
       - infra-9347/realhub-1481-overlap
       - infra-9347/realhub-1481-workers
+      - infra-9347/realhub-1481-warm
 
 permissions:
   contents: read

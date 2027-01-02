@@ -1,14 +1,15 @@
 {
-  "label": "realhub-1481-workers",
+  "label": "realhub-1481-warm",
   "brief": {
     "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
     "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
   },
   "record": [
-    "Fourth run for row 1481, and the narrowest: one invocation of the brief's three labels, as the brief writes it.",
-    "Run 53257189635 answered the placement question. Its arm a-single-three, the brief's command unchanged, placed realhub_test at 06:06:47.136Z for 34.606 s and testnats_test_shard_1 at 06:06:54.596Z for 3.706 s, so the sibling ran inside realhub's window: on this Bazel (8.9.0, the .bazelversion of the tested commit) a test tagged exclusive-if-local is not held alone when it executes remotely. Run 53249660064 saw no overlap for want of that timing, not for want of permission.",
-    "That run's worker answer was not an answer. The driver wrote a 22,995,160-byte gRPC log and its reader found 7 strings in it, because it read the file as one protobuf message instead of the stream of length-delimited records Bazel writes. Version 2 of the driver reads the records, counts them, and still says UNKNOWN when it reads none. Its controls are run against a stream, a cut stream, a stream with no worker field, an empty file and an absent file, and against a broken copy of the reader first.",
-    "So this run asks one question: which workers of rocq/legion-ci ran these three actions. It keeps the same Build Event Protocol evidence, which run 53257189635 already shows holds no hostname for a remote attempt (executionInfo has strategy and timingBreakdown only).",
+    "Fifth run for row 1481: the brief's command in one invocation, once cold and once warm, with each test attempt's worker.",
+    "Three cold runs of that command gave one overlap in three. Run 53257189635's a-single-three put testnats_test_shard_1 inside realhub_test's window for 3.706 s; runs 53249660064 and 53260622213 put the three tests one after the other. Bazel's console in run 53260622213 says why: GoCompilePkg and GoLink of listener_serverchange_test were still running while realhub_test ran (Critical Path: 285.84s), so listener's test could not start earlier. The cause is the build order of a cold build under --remote_accept_cached=false, not a scheduler that holds realhub alone.",
+    "CI does not build cold: it accepts cached results, so its test actions are ready together. Arm d-warm-three copies that. A warm-up invocation accepts cached results in one output base; then the brief's command, unchanged, runs in that output base, so its three tests run again, uncached and remote, and only Bazel's scheduler decides their placement. a-single-three runs first as the fourth cold sample.",
+    "Run 53260622213 read the workers from the gRPC log, but only as a count over all build actions. Version 3 of the driver reads each ActionResult.execution_metadata with its execution clock and joins it to the BEP attempt whose start and duration it equals (Bazel 8.4.0 RemoteSpawnRunner and Utils.createSpawnResult set a remote spawn's start time and wall time from execution_start_timestamp and execution_completed_timestamp). An attempt with no single match says UNKNOWN and the distance to the nearest start.",
+    "This repository is public, so worker names leave the run only as hashes with a salt the run keeps in memory, as the brief's measure.py does: equal hashes mean the same worker, or the same node, within this run. The raw names of run 53260622213 are in its archive on INFRA-9347 only; its GitHub artifacts were deleted.",
     "Chosen by BUILDS (INFRA-9385 owner). Nothing here changes the brief's command, its tags or its target settings."
   ],
   "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
@@ -21,11 +22,11 @@
   },
   "inputs": [
     {
-      "artifact": "realhub-1481-overlap-py@2",
+      "artifact": "realhub-1481-overlap-py@3",
       "file": "realhub-1481-overlap-py",
       "as": "measure.py",
-      "sha256": "06d8fab152faea41b223f83fdc8bd3145b0bfa574d216c146face8dc34e8bf7c",
-      "derived_from": "realhub-1481-overlap-py@1 sha256 3f9e838184d068e085ae538fbc26c7353f84283cde866ef69a795686483e2bc4; the worker reader reads the gRPC log's records, the verdict judges every arm that ran, and --only picks the arms"
+      "sha256": "a67bd685e6fe3409bddab363b9661905914bf11ac56789001c62f32a3fad3e2b",
+      "derived_from": "realhub-1481-overlap-py@2 sha256 06d8fab152faea41b223f83fdc8bd3145b0bfa574d216c146face8dc34e8bf7c; adds arm d-warm-three, joins each attempt to its worker by the execution clock, and publishes worker names only as salted hashes"
     },
     {
       "artifact": "realhub-1481-packed-driver-compression-py@1",
@@ -46,13 +47,14 @@
     "--inputs",
     "/work/in",
     "--out",
-    "/work/tmp/art/realhub-1481-workers",
+    "/work/tmp/art/realhub-1481-warm",
     "--only",
-    "a-single-three"
+    "a-single-three,warm-three,d-warm-three"
   ],
-  "out": "/work/tmp/art/realhub-1481-workers",
+  "out": "/work/tmp/art/realhub-1481-warm",
   "arms": [
-    "a-single-three"
+    "a-single-three",
+    "d-warm-three"
   ],
   "deadline_seconds": 7200
 }

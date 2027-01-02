@@ -1,25 +1,27 @@
-"""INFRA-9347 row 1481: get one real overlapping remote reading of f0fcc5a2, and say what serializes it.
+"""INFRA-9347 row 1481: get one real overlapping remote reading of f0fcc5a2, and say what decides it.
 
 Run 53249660064 ran the brief's single `bazel test` of the three labels on rocq/legion-ci. Every attempt was
 remote, uncached and PASSED, but the three ran one after the other, so measure.py ended with "the realhub
 action overlapped no remote sibling". This script keeps the brief's command and adds the arms that settle
-why, and one arm that produces the overlapping reading with every tag and target setting intact.
+why, and the arms that produce the overlapping reading with every tag and target setting intact.
 
-  a-single-three   The brief's command, unchanged: the three labels in one invocation. Control: it must
-                   reproduce the serial placement of run 53249660064.
-  b-single-pair    The same invocation with the realhub label left out. Control: it must show that this
-                   client does overlap two remote test actions, so the serializer belongs to realhub.
+  a-single-three   The brief's command, unchanged: the three labels in one invocation, built cold.
+  b-single-pair    The same invocation with the realhub label left out. Control: this client does
+                   overlap two remote test actions.
+  d-warm-three     The brief's command in one invocation after a warm-up build in the same output base,
+                   as CI finds its build when the remote cache holds it: every test action is ready at
+                   once, so only Bazel's scheduler decides whether realhub runs beside a sibling.
   c1-realhub       realhub alone, and
-  c2-siblings      the two siblings, started together in two Bazel servers after a warm-up build. The
-                   reading: realhub's remote attempt against a sibling's remote attempt, same route, same
-                   flags, tags and target settings untouched.
+  c2-siblings      the two siblings, started together in two Bazel servers after a warm-up build.
 
 Every invocation keeps its Build Event Protocol file (progress events dropped, everything else kept, with a
-count per event key) so a reader can check the attempt clocks and see for themselves whether the BEP names
-the worker that ran each action. Bazel's gRPC log is also kept when the client accepts the option, because
-ActionResult.execution_metadata.worker is the only place the worker's name appears.
+count per event key). A remote attempt's BEP holds no hostname, so each attempt's worker is read from Bazel's
+gRPC log instead: ActionResult.execution_metadata holds the worker and the execution clock, and the BEP takes
+a remote attempt's start and duration from that clock, so the two join exactly. Worker names leave the run
+only as hashes with a salt the run keeps in memory, as the brief's measure.py did, because this repository
+is public. --only picks the arms.
 
-  realhub-1481-overlap.py --inputs /work/in --out /work/tmp/art/realhub-1481-overlap
+  realhub-1481-overlap.py --inputs /work/in --out /work/tmp/art/realhub-1481-overlap [--only ARM,...]
 """
 
 import argparse
@@ -49,8 +51,8 @@ DOWNLOAD_REGEX = (r'--remote_download_regex=.*testlogs/.*/'
                   r'(test[.]log|test[.]xml|test[.]outputs/casecap/go-[^/]*[.]jsonl)$')
 # Each arm's share of the deadline, in seconds. The arms run in the order below; an arm that no longer fits
 # in the time left is recorded as SKIPPED rather than left to be killed halfway.
-BUDGET = {'a-single-three': 2400, 'b-single-pair': 600, 'warm-realhub': 900, 'warm-siblings': 900,
-          'c-pair': 1500}
+BUDGET = {'a-single-three': 2400, 'b-single-pair': 600, 'warm-three': 1500, 'd-warm-three': 600,
+          'warm-realhub': 900, 'warm-siblings': 900, 'c-pair': 1500}
 RESERVE = 240
 
 
@@ -150,6 +152,108 @@ def read_varint(blob, index):
     return None, index
 
 
+def parse_message(blob):
+    """Returns [(field, wire, value)] when every byte of BLOB parses as one protobuf message, else None."""
+    out, index, end = [], 0, len(blob)
+    while index < end:
+        key, index = read_varint(blob, index)
+        if key is None or key >> 3 == 0:
+            return None
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            value, index = read_varint(blob, index)
+            if value is None:
+                return None
+        elif wire == 2:
+            size, index = read_varint(blob, index)
+            if size is None or index + size > end:
+                return None
+            value, index = blob[index:index + size], index + size
+        elif wire in (1, 5):
+            width = 8 if wire == 1 else 4
+            if index + width > end:
+                return None
+            value, index = blob[index:index + width], index + width
+        else:
+            return None
+        out.append((field, wire, value))
+    return out
+
+
+def timestamp_ms(blob):
+    """google.protobuf.Timestamp {seconds = 1; nanos = 2} in milliseconds, or None."""
+    parsed = parse_message(blob)
+    if parsed is None:
+        return None
+    seconds = next((v for f, w, v in parsed if f == 1 and w == 0), 0)
+    nanos = next((v for f, w, v in parsed if f == 2 and w == 0), 0)
+    return seconds * 1000 + nanos // 1_000_000 if seconds else None
+
+
+def execution_metadata(blob, found=None, depth=0):
+    """Finds every ActionResult.execution_metadata (field 9) in BLOB, at any depth, as
+    {worker, start_ms, end_ms}: ExecutedActionMetadata's worker (1), execution_start (7) and
+    execution_completed (8). Bazel's BEP takes a remote test attempt's start and duration from 7 and 8."""
+    found = [] if found is None else found
+    parsed = parse_message(blob) if depth < 24 else None
+    if not parsed:
+        return found
+    for field, wire, value in parsed:
+        if wire != 2:
+            continue
+        if field == 9:
+            inner = parse_message(value)
+            if inner:
+                worker = next((v for f, w, v in inner if f == 1 and w == 2), None)
+                start = next((timestamp_ms(v) for f, w, v in inner if f == 7 and w == 2), None)
+                end = next((timestamp_ms(v) for f, w, v in inner if f == 8 and w == 2), None)
+                try:
+                    name = worker.decode() if worker is not None else None
+                except UnicodeDecodeError:
+                    name = None
+                if name and start and end:
+                    found.append({'worker': name, 'start_ms': start, 'end_ms': end})
+                    continue
+        execution_metadata(value, found, depth + 1)
+    return found
+
+
+def hashed(salt, text):
+    return hashlib.sha256(salt + text.encode()).hexdigest()[:16]
+
+
+def node_of(worker):
+    """Buildbarn names a worker as JSON, for example {"node": ..., "pod": ..., "runner": ...}."""
+    try:
+        return json.loads(worker).get('node')
+    except (ValueError, AttributeError):
+        return None
+
+
+def name_attempt_workers(rows, entries, salt, tolerance_ms=5):
+    """Gives each BEP attempt the worker whose execution clock matches its start and duration.
+
+    The names are published only as hashes with a salt this run keeps in memory, as the brief's own
+    measure.py did, because this repository is public: two attempts with the same hash ran on the same
+    worker, and the same node hash means the same machine. An attempt with no single match says UNKNOWN.
+    """
+    named = []
+    for row in rows:
+        matches = [e for e in entries if abs(e['start_ms'] - row['start_ms']) <= tolerance_ms
+                   and abs((e['end_ms'] - e['start_ms']) - row['duration_ms']) <= tolerance_ms]
+        workers = {e['worker'] for e in matches}
+        if len(workers) == 1:
+            worker = workers.pop()
+            node = node_of(worker)
+            named.append(row | {'worker': hashed(salt, worker),
+                                'worker_node': hashed(salt, node) if node else 'UNKNOWN'})
+        else:
+            nearest = min((abs(e['start_ms'] - row['start_ms']) for e in entries), default=None)
+            named.append(row | {'worker': 'UNKNOWN', 'worker_node': 'UNKNOWN',
+                                'worker_why': f'{len(workers)} workers match; nearest start {nearest} ms away'})
+    return named
+
+
 def grpc_log_records(blob):
     """Splits Bazel's gRPC log into its records: each is a varint length and that many bytes.
 
@@ -167,31 +271,33 @@ def grpc_log_records(blob):
     return records, broken
 
 
-def workers_from_grpc_log(path):
-    """Reads ActionResult.execution_metadata.worker (field 9 then field 1) out of Bazel's gRPC log.
+def workers_from_grpc_log(path, salt=b''):
+    """Reads every ActionResult.execution_metadata out of Bazel's gRPC log.
 
-    Returns UNKNOWN when the log is absent, when no record could be read, or when the records hold no
-    such field. An answer of 'no worker' is never given as a fact about the route on its own: the count
-    of records read says whether this reader saw the log at all.
+    Returns (entries, summary). The summary holds counts and hashes, never a worker's name, and says
+    UNKNOWN when the log is absent, when no record could be read, or when the records hold no such
+    field: a count of records read says whether this reader saw the log at all.
     """
     if not path or not Path(path).exists():
-        return {'workers': 'UNKNOWN', 'why': 'the client wrote no gRPC log'}
+        return [], {'workers': 'UNKNOWN', 'why': 'the client wrote no gRPC log'}
     blob = Path(path).read_bytes()
     records, broken = grpc_log_records(blob)
-    found, strings = {}, 0
-    for number, record in enumerate(records):
-        for route, text in walk_proto(record):
-            strings += 1
-            if route[-2:] == (9, 1):
-                found.setdefault(text, []).append(number)
+    entries = []
+    for record in records:
+        execution_metadata(record, entries)
+    names = {entry['worker'] for entry in entries}
+    nodes = {node_of(name) for name in names} - {None}
     note = {'log_bytes': len(blob), 'records_read': len(records), 'unreadable_tail': bool(broken),
-            'strings_read': strings}
+            'executions_read': len(entries)}
     if not records:
-        return {'workers': 'UNKNOWN', 'why': 'no record could be read from the gRPC log', **note}
-    if not found:
-        return {'workers': 'UNKNOWN', 'why': 'the records hold no ActionResult.execution_metadata.worker',
-                **note}
-    return {'workers': {name: len(where) for name, where in sorted(found.items())}, **note}
+        return entries, {'workers': 'UNKNOWN', 'why': 'no record could be read from the gRPC log', **note}
+    if not entries:
+        return entries, {'workers': 'UNKNOWN', 'why': 'the records hold no ActionResult.execution_metadata',
+                         **note}
+    return entries, {'workers': {'distinct_workers': len(names), 'distinct_nodes': len(nodes),
+                                 'executions_per_worker': sorted(
+                                     [[hashed(salt, name), sum(e['worker'] == name for e in entries)]
+                                      for name in names], key=lambda pair: -pair[1])}, **note}
 
 
 def attempts_of(helper, bep, names):
@@ -242,6 +348,9 @@ class Run:
         if not self.bazel:
             raise ValueError('pinned Bazel is unavailable')
         self.record = {}
+        # One salt per run, kept in memory only: worker names leave this run as hashes (see
+        # name_attempt_workers), so two hashes compare within the run and map back to nothing.
+        self.salt = os.urandom(32)
 
     def left(self):
         return self.deadline - time.monotonic()
@@ -283,6 +392,8 @@ class Run:
         staging = self.out / '.staging' / arm
         staging.mkdir(parents=True, exist_ok=True)
         rows, problems, elapsed = attempts_of(self.helper, files / 'test.bep.json', result['labels'])
+        entries, workers = workers_from_grpc_log(files / 'grpc.log', self.salt)
+        rows = name_attempt_workers(rows, entries, self.salt)
         for label in capture:
             trouble = copy_reports(result['output_base'], staging, label)
             if trouble:
@@ -291,8 +402,7 @@ class Run:
                    'wall_seconds': result['seconds'], 'elapsed_ms': elapsed, 'attempts': rows,
                    'overlap_ms': overlaps(rows), 'problems': problems,
                    'bep_hostnames': sorted({str(row['bep_hostname']) for row in rows}),
-                   'workers': workers_from_grpc_log(files / 'grpc.log'),
-                   'command_tail': result['command_tail'],
+                   'workers': workers, 'command_tail': result['command_tail'],
                    **keep_bep(files / 'test.bep.json', staging / 'bep.events.jsonl')}
         (staging / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
         shutil.copyfile(files / 'bazel.log', staging / 'bazel.log')
@@ -330,8 +440,8 @@ def main():
     print(f'Staged the change-base snapshots for {BASE}', flush=True)
 
     run = Run(helper, flags, private, args.out, snapshots, deadline)
-    bases = {name: private / f'output-{name}' for name in ('ab', 'realhub', 'siblings')}
-    caches = {name: private / f'repo-cache-{name}' for name in ('ab', 'c')}
+    bases = {name: private / f'output-{name}' for name in ('ab', 'realhub', 'siblings', 'd')}
+    caches = {name: private / f'repo-cache-{name}' for name in ('ab', 'c', 'd')}
     summary = {'head': HEAD, 'base': BASE, 'route': 'Buildbarn rocq/legion-ci', 'arms': {},
                'skipped': [], 'record': run.record}
 
@@ -354,6 +464,25 @@ def main():
                             timeout=BUDGET['b-single-pair'])
         summary['arms']['b-single-pair'] = run.finish(result)
     subprocess.run([run.bazel, f'--output_base={bases["ab"]}', 'shutdown'], timeout=300, check=False)
+
+    # CI's own placement: one invocation of the three labels with the build already done, as CI's runs
+    # find it when the remote cache holds the build, so each test action is ready at once and only the
+    # scheduler decides whether realhub runs beside a sibling. The warm-up accepts cached results; the
+    # measured invocation is the brief's command unchanged in the same output base, so its tests run
+    # again, uncached and remote (--nocache_test_results, --remote_accept_cached=false).
+    if afford('warm-three') and afford('d-warm-three'):
+        result = run.invoke('warm-three', LABELS, bases['d'], caches['d'], timeout=BUDGET['warm-three'],
+                            extra=['--remote_accept_cached=true', '--cache_test_results=yes'])
+        summary['arms']['warm-three'] = {'exit': result['exit'], 'wall_seconds': result['seconds'],
+                                         'note': 'warm-up build in the output base d-warm-three uses'}
+        shutil.rmtree(result['files'], ignore_errors=True)
+        if result['exit'] == 0:
+            result = run.invoke('d-warm-three', LABELS, bases['d'], caches['d'],
+                                timeout=BUDGET['d-warm-three'])
+            summary['arms']['d-warm-three'] = run.finish(result, capture=[REALHUB])
+        else:
+            summary['skipped'].append(f'd-warm-three: the warm-up exited {result["exit"]}')
+        subprocess.run([run.bazel, f'--output_base={bases["d"]}', 'shutdown'], timeout=300, check=False)
 
     warm = {'warm-realhub': (REALHUB,), 'warm-siblings': SIBLINGS}
     ready = {}
@@ -411,7 +540,7 @@ def main():
                 and sum(row['label'] == REALHUB for row in rows) == 1}
 
     sources, pair = {}, [summary['arms'].get('c1-realhub'), summary['arms'].get('c2-siblings')]
-    for name in ('a-single-three', 'b-single-pair'):
+    for name in ('a-single-three', 'b-single-pair', 'd-warm-three'):
         arm = summary['arms'].get(name)
         if isinstance(arm, dict) and 'attempts' in arm:
             sources[f'{name} (one invocation)'] = judge(arm['attempts'])
