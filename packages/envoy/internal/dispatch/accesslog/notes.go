@@ -31,6 +31,30 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 	}
 }
 
+// NoteDryRun marks a request that only tries what its route does. Its line says dry_run, and its time
+// is observed beside the route's, as a route of its own. Call it on the handler's goroutine before any
+// response write.
+func NoteDryRun(ctx context.Context) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.dryRun = true
+	}
+}
+
+// NoteComparison records on the request's line how long the comparison of a question waited for each
+// of its steps. What is left of elapsed_ms is the server's own work.
+func NoteComparison(ctx context.Context, waited []slog.Attr) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.comparison = waited
+	}
+}
+
+func (rec *recorder) observedRoute() string {
+	if rec.dryRun {
+		return rec.route + "?dry_run=true"
+	}
+	return rec.route
+}
+
 // NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
 // Both IDs are assigned by the servers. No message content is recorded.
 func NoteDirectSend(ctx context.Context, id, envelopeID string) {

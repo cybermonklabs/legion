@@ -727,12 +727,16 @@ describe("executeDispatchTool", () => {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          id: "ask-1",
-          issue_key: "DSP-41",
-          question: body.question,
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            id: "ask-1",
+            issue_key: "DSP-41",
+            question: body.question,
+            urgency: "med",
+          },
+          201
+        )
       );
     };
 
@@ -1220,12 +1224,16 @@ describe("executeDispatchTool", () => {
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
-            routeAnswer(route, {
-              ...owner,
-              id: "ask-1",
-              question: body["question"],
-              urgency: body["urgency"] ?? "med",
-            })
+            routeAnswer(
+              route,
+              {
+                ...owner,
+                id: "ask-1",
+                question: body["question"],
+                urgency: body["urgency"] ?? "med",
+              },
+              201
+            )
           );
         }
         throw new Error(`unexpected request for ${field}: ${target.pathname}`);
@@ -16019,13 +16027,17 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/asks")) {
         return init?.method === "POST"
           ? response(
-              routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                id: "ask-42",
-                issue_key: null,
-                artifact_id: artifact.id,
-                question: runbookQuestion,
-                urgency: "med",
-              })
+              routeAnswer(
+                "POST /api/v2/artifacts/{id}/asks",
+                {
+                  id: "ask-42",
+                  issue_key: null,
+                  artifact_id: artifact.id,
+                  question: runbookQuestion,
+                  urgency: "med",
+                },
+                201
+              )
             )
           : response([]);
       }
@@ -16113,13 +16125,17 @@ describe("executeDispatchTool", () => {
         if (request.pathname.endsWith("/asks")) {
           return init?.method === "POST"
             ? response(
-                routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                  id: "ask-42",
-                  issue_key: null,
-                  artifact_id: artifact.id,
-                  question: runbookQuestion,
-                  urgency: "med",
-                })
+                routeAnswer(
+                  "POST /api/v2/artifacts/{id}/asks",
+                  {
+                    id: "ask-42",
+                    issue_key: null,
+                    artifact_id: artifact.id,
+                    question: runbookQuestion,
+                    urgency: "med",
+                  },
+                  201
+                )
               )
             : response([]);
         }

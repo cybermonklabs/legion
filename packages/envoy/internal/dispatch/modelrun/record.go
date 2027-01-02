@@ -1,7 +1,7 @@
-// Package modelrun is what a run of a person's model aid, Rewrite, Define or the command bar's
-// card, keeps beside its row: the one line each finished run logs, which the production checks
-// read to say where a run's time went. A log line can reach people other than the person who
-// pressed, so it holds the run's times, counts and names, and no text of any kind.
+// Package modelrun is what a run of a model aid, Rewrite, Define, the command bar's card or the
+// comparison of a new ask, keeps beside its row: the one line each finished run logs, which the
+// production checks read to say where a run's time went. A log line can reach people other than the
+// person whom the run is for, so it holds the run's times, counts and names, and no text of any kind.
 package modelrun
 
 import (
@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// Record is one finished run. Aid is rewrite, define or bar-card; Run the run's id (an
-// ask_rewrites run, a definition's id, a going request's id); Outcome rewritten, failed or
-// not_applied for a Rewrite, defined or failed for a Define, and answered or failed for a card;
+// Record is one finished run. Aid is rewrite, define, bar-card or ask-compare; Run the run's id (an
+// ask_rewrites run, a definition's id, a going request's id, an ask comparison's id); Outcome
+// rewritten, failed or not_applied for a Rewrite, defined or failed for a Define, answered or failed
+// for a card, and compared or failed for a comparison, whatever the comparison then says;
 // Build the commit the server was built from. Started is when the run began. FirstPiece,
 // FirstText, Whole and Refined measure the time since then to the model's first piece of reply
 // and to storing the first words, whole answer and refine for the page, respectively. A zero
@@ -22,8 +23,8 @@ import (
 // pacer. Card runs measure neither FirstPiece nor Queued and leave both nil.
 // The token counts are the provider's, summed over the run's model calls. ThinkingTokens is
 // the part of OutputTokens the provider counted as reasoning, even if the model was asked for
-// none. It is nil if no call's provider reported it. Card is what only a card's run observes,
-// nil for a Rewrite and a Define.
+// none. It is nil if no call's provider reported it. Card is what only a card's run observes, and
+// nil for every other run.
 type Record struct {
 	Aid, Run, Outcome, Build                                     string
 	Started                                                      time.Time
