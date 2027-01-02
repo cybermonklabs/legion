@@ -33,11 +33,13 @@ import (
 // whose place in that order leaves Share when divided by Shares.
 //
 // The sessions sign in to Servers. Send writes to LogServers, which are the same where there are none. Clocks are the
-// addresses of the members of the run, which hear Word.
+// addresses of the members of the run, which hear Word. Without Login no session signs in anywhere, and the servers
+// must let it in as it is.
 type Config struct {
 	Servers, LogServers []string
 	Clocks              []string
 	Word                string
+	Login               *Login
 	Replay              io.Reader
 	Arrangement         fanouttest.Arrangement
 	Sessions            int
@@ -155,7 +157,7 @@ func (d *Driver) casts() error {
 					return err
 				case s == nil:
 				case i < len(w.Standing):
-					_ = s.takes(of)
+					_ = s.takes(d.ctx, of)
 				default:
 					d.changes = append(d.changes, change{after: of.Time.Sub(w.Start), s: s, list: of})
 				}
@@ -193,7 +195,7 @@ func (d *Driver) Come(over time.Duration) error {
 	err := d.each(func(i int, s *session) error {
 		select {
 		case <-time.After(time.Until(began.Add(over * time.Duration(i) / time.Duration(len(d.sessions))))):
-			return s.comes()
+			return s.comes(coming)
 		case <-coming.Done():
 			return nil
 		}
@@ -226,6 +228,20 @@ func (d *Driver) each(do func(i int, s *session) error) error {
 	return errors.Join(errs...)
 }
 
+// Forget has every session that was here before lose the record of its topics, as a host does whose disk is gone. At
+// its next start it is no new session, and it does not know what it followed. None may be here then.
+func (d *Driver) Forget() error {
+	d.turn.Lock()
+	defer d.turn.Unlock()
+	if d.isHere.Load() {
+		return errors.New("driver: the sessions are here, and only one that is gone can lose its topics: have them leave first")
+	}
+	return d.each(func(_ int, s *session) error { s.losesItsTopics(); return nil })
+}
+
+// Register registers every session of the driver at the auth service, where Config.Login names a registrar.
+func (d *Driver) Register(ctx context.Context) error { return d.cfg.Login.registers(ctx, d.sessions) }
+
 // Play has the sessions change their topics, end and first come when they did on the day, whose play began at began.
 func (d *Driver) Play(began time.Time) error {
 	d.turn.Lock()
@@ -241,7 +257,7 @@ func (d *Driver) Play(began time.Time) error {
 			case <-d.ctx.Done():
 				return
 			}
-			takes := func() { d.fails(c.s.takes(c.list)) }
+			takes := func() { d.fails(c.s.takes(d.ctx, c.list)) }
 			if c.list.Kind == fanouttest.OwnEndKind {
 				d.work.Go(takes)
 				continue

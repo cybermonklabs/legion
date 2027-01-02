@@ -54,9 +54,9 @@ The driver can use any servers on which fan-out and the read service run already
 - Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
 - [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
 - `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
-- The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything.
+- The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything. With `-auth` each session has [a login of its own](#sign-in-at-the-auth-service) instead.
 
-[`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this.
+[`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
 
 Build it in a clean checkout, from `packages/envoy`. Each connection's name then holds the commit, by which an operator finds the driver.
 
@@ -81,6 +81,34 @@ export PACE_WORD=<a secret that you choose>
 
 One driver with 21,700 sessions has one connection for each, so allow it 1,000 open files more than that. It took up to two thirds of a processor and 5.4 GiB of memory.
 
+### Sign in at the auth service
+
+With these flags each session gets a token from the auth service, `cipherd`, and signs in to NATS with it, as an agent's session does:
+
+```bash
+./driver run … -auth=https://auth.example -pod-token=<file> -registrar-token=<file>
+```
+
+- `-pod-token` is a file with the token of one Kubernetes pod. Every session shows this one token. It must name two audiences: that of `BROKER_K8S_OIDC_AUDIENCE`, or of `BROKER_POD_REGISTRATION_AUDIENCE` where that is set, and that of `BROKER_EXCHANGE_K8S_AUDIENCE`.
+- `-registrar-token` is a file with the token of another account, the registrar. It needs only the first of the two audiences. It must belong to another pod than `-pod-token`, since the auth service lets no pod register itself.
+- With `-registrar-token` the driver registers each of its sessions before it prints `commands at`. So start the clock of your run after that line. A registration lasts 24 hours.
+- Without `-registrar-token`, register the sessions yourself before the clock starts, with `POST /v1/oauth/exchange/pod-sessions`.
+- The driver reads each file again whenever it needs the token, so a token may be renewed there. It asks Kubernetes for nothing: any issuer that the auth service trusts may sign both.
+- Each start of a session makes a new key and gets a new token, as the start of an agent's program does.
+
+The auth service needs these settings:
+
+| Setting | Value |
+| --- | --- |
+| `BROKER_K8S_OIDC_ISSUER` | The issuer of both tokens |
+| `BROKER_EXCHANGE_ACCOUNTS` | An entry for the pod's account |
+| `BROKER_SERVICE_LOGINS` | An entry for the registrar's account |
+| `BROKER_POD_REGISTRARS` | `<registrar's account>=<pod's account>` |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy,native` |
+| `BROKER_NATS_NEW_SESSION_PATH` | `native` |
+| `BROKER_NATS_NATIVE_INSTALL` | One line of any text, such as `example-host 1.2.3` |
+| `BROKER_NATS_SERVICES` | The entries of [fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) |
+
 ### Tell it what to do
 
 ```bash
@@ -91,9 +119,10 @@ This gives each named driver one command at the same moment, and prints how each
 
 | Command | What the driver does |
 | --- | --- |
-| `come` | Its sessions sign in, all at once or, with `-over=<time>`, evenly over that time. That time is for all drivers together: each spreads its own share over the whole of it. It answers when the last session has started. After a `leave` they come back. |
+| `come` | Its sessions sign in, all at once or, with `-over=<time>`, evenly over that time. That time is for all drivers together: each spreads its own share over the whole of it. It answers when the last session has started, and with `-auth` each has its token by then. After a `leave` they come back. |
 | `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all. |
 | `leave` | Its sessions stop as an agent's do whose program ends. They keep their topics and what they had saved. It answers when the last one has left. It cuts short a `come` that is still under way, which then answers with an error. |
+| `forget` | Its sessions lose their record of what they follow, as on a machine whose disk is gone. It works only after a `leave`. At the next `come` the read service gives each its topics again. Where that has no list of the session either, the session follows nothing from then on, and `words.tsv` has `topics gone` for it. |
 | `play` | Its sessions change their topics, end and first come when they did on the staged day. `-began=<time>` is the moment at which the day's mail began to play, such as `2027-01-01T12:00:00Z`. |
 | `state` | Nothing but the answer. |
 | `end` | Its sessions leave, and it closes its record. It answers when the record is whole, and then the program ends. |
@@ -156,7 +185,7 @@ A length of time is in nanoseconds too.
 
 | File | A line for | Columns |
 | --- | --- | --- |
-| `messages.tsv` | each time that a session got a message | the session, the message's number, when the session got it, when the receipt for it was answered, and the message's id |
+| `messages.tsv` | each time that a session got a message | the session, the message's number, when the session got it, when the receipt for it was answered, the message's id, and its number in the mailbox |
 | `sent.tsv` | each message of `send` | the session, the message's number, when the log had answered, and the message's id |
 | `returns.tsv` | each return of a session | the session, when it started to come back, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
 | `sign-ins.tsv` | each connection of a session | the session, when it was made, and the name of the session's rights, which its mailbox's subject holds too |
@@ -179,6 +208,15 @@ It goes by what the read service said was waiting. So it does not show mail that
 After a recovery of the log a message can have another number there. So compare the ids, which stay the same.
 It is right only where the session left and came back between the two, and the receipt of the earlier line never came.
 A session that leaves before its receipt is answered gets the message again after its return, unless the receipt had reached the read service and only its answer was lost.
+
+After the loss of a mailbox's last messages, new mail can get numbers there that earlier mail had, while the numbers in the log go on. `mailbox_seq` shows it.
+
+**What does a gap say?**
+A gap in `words.tsv` is mail that the read service says the session does not get. Its last column holds the gap's id, its `kind`, and two more values:
+- `since` is the time from which on mail can be lost, in milliseconds since 1970.
+- `last_lost` is the mailbox's number of the last lost message. It is 0 where the service does not know it, and where a gap of the kind `went_back` or `went_to` lost nothing.
+
+The word says how the gap came: `gap in the mail` in its place among the messages, and `gap with the list` with the answer to the session's list. One gap can come both ways, and then the id is the same.
 
 **How exact is a time?**
 It can be too late by what `late.tsv` says in its first line at or after that time.

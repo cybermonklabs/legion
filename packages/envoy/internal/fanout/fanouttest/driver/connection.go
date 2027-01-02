@@ -25,6 +25,9 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
 	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: s.d.cfg.Servers, Session: s.name, Name: "driver"})(ctx, rights, events)
 	if err != nil {
 		s.hears(time.Now(), "no connection", err.Error())
+		if s.login != nil {
+			s.login.keeper.Failed(err)
+		}
 		return nil, err
 	}
 	s.d.record.signIns.line(s.name, time.Now(), rights.Context)

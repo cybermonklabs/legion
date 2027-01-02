@@ -96,6 +96,8 @@ func writesDay(t *testing.T) string {
 
 type drivers struct {
 	t       *testing.T
+	s       *servers
+	owed    map[mail]bool
 	at      []string
 	records []string
 	done    []*exec.Cmd
@@ -112,13 +114,13 @@ func startDrivers(t *testing.T, s *servers, n, sessions int) *drivers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &drivers{t: t, ids: map[mail]string{}}
+	d := &drivers{t: t, s: s, owed: map[mail]bool{}, ids: map[mail]string{}}
 	day := writesDay(t)
 	for i := range n {
 		out := filepath.Join(cmp.Or(os.Getenv(outSetting), t.TempDir()), fmt.Sprintf("record-%d", i))
-		c := exec.CommandContext(context.Background(), self, "run", "-listen=127.0.0.1:0", "-out="+out, "-servers="+strings.Join(s.urls, ","),
-			"-clocks="+strings.TrimPrefix(clockOf.URL, "http://"), "-replay="+day, "-arrangement=busiest-15m", "-short-play="+play.String(),
-			"-sessions="+strconv.Itoa(sessions), fmt.Sprintf("-share=%d/%d", i, n))
+		c := exec.CommandContext(context.Background(), self, append([]string{"run", "-listen=127.0.0.1:0", "-out=" + out, "-servers=" + strings.Join(s.urls, ","),
+			"-clocks=" + strings.TrimPrefix(clockOf.URL, "http://"), "-replay=" + day, "-arrangement=busiest-15m", "-short-play=" + play.String(),
+			"-sessions=" + strconv.Itoa(sessions), fmt.Sprintf("-share=%d/%d", i, n)}, s.login...)...)
 		c.Env = append(os.Environ(), asDriver+"=1")
 		said, err := c.StderrPipe()
 		if err != nil {
@@ -310,6 +312,46 @@ func sessionsOf(mails []mail) []string {
 	return slices.Compact(names)
 }
 
+func (d *drivers) dispatches(project string, readers ...string) {
+	d.t.Helper()
+	for set := range sets {
+		at := d.s.comments(fmt.Sprintf("%sS%d", project, set))
+		for _, reader := range readers {
+			d.owed[mail{fanouttest.SetName(reader, set, sets), int64(at)}] = true
+		}
+	}
+}
+
+func (d *drivers) lists(what, session string, holds func(listentry.Entry) bool) {
+	d.t.Helper()
+	for set := range sets {
+		name := fanouttest.SetName(session, set, sets)
+		testwait.Until(d.t, fmt.Sprintf("%s of %s", what, name), func() (listentry.Entry, bool) {
+			entry, isFound := d.s.listOf(name)
+			return entry, isFound && holds(entry)
+		})
+	}
+}
+
+func follows(project string) func(listentry.Entry) bool {
+	return func(e listentry.Entry) bool {
+		return e.Kind() == listentry.OwnList && len(e.List.Topics) == 1 && strings.HasPrefix(e.List.Topics[0], "notifications.dispatch.issue."+project+"S")
+	}
+}
+
+func (d *drivers) haveAll() {
+	d.t.Helper()
+	testwait.UntilPolling(d.t, 500*time.Millisecond, "each message and its receipt in the record", func() (string, bool) {
+		state := d.tell(driver.AskState)
+		if state.Got < int64(len(d.owed)) {
+			return fmt.Sprintf("the hosts got %d of %d, words %v", state.Got, len(d.owed), d.words()), false
+		}
+		missing, open, wrong := d.lacks(d.owed)
+		return fmt.Sprintf("%d missing, such as %v, %d without a receipt, such as %v, %d faults, such as %q, words %v", len(missing), some(missing), len(open), some(open), len(wrong), some(wrong), d.words()), len(missing)+len(open)+len(wrong) == 0
+	})
+	d.holds(d.owed)
+}
+
 func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	sessions, n := setting(t, sessionsSetting, 48), setting(t, driversSetting, 2)
 	s := startServers(t, int64(max(64, sessions/50))<<20)
@@ -328,16 +370,6 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	stopReading := startsReading()
 	d := startDrivers(t, s, n, sessions)
 
-	owed := map[mail]bool{}
-	dispatches := func(project string, readers ...string) {
-		t.Helper()
-		for set := range sets {
-			at := s.comments(fmt.Sprintf("%sS%d", project, set))
-			for _, reader := range readers {
-				owed[mail{fanouttest.SetName(reader, set, sets), int64(at)}] = true
-			}
-		}
-	}
 	sends := func(each int) (sent []mail) {
 		t.Helper()
 		before := len(d.table(driver.SentFile))
@@ -348,66 +380,38 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 		}
 		for _, line := range lines {
 			m := mail{line[0], d.number(line[1])}
-			if strings.HasPrefix(m.session, "ends-") || owed[m] {
+			if strings.HasPrefix(m.session, "ends-") || d.owed[m] {
 				continue
 			}
-			owed[m], d.ids[m], sent = true, line[3], append(sent, m)
+			d.owed[m], d.ids[m], sent = true, line[3], append(sent, m)
 			if line[3] == "" {
 				t.Fatalf("the record has no id of %v", m)
 			}
 		}
 		return sent
 	}
-	lists := func(what, session string, holds func(listentry.Entry) bool) {
-		t.Helper()
-		for set := range sets {
-			name := fanouttest.SetName(session, set, sets)
-			testwait.Until(t, fmt.Sprintf("%s of %s", what, name), func() (listentry.Entry, bool) {
-				entry, isFound := s.listOf(name)
-				return entry, isFound && holds(entry)
-			})
-		}
-	}
-	follows := func(project string) func(listentry.Entry) bool {
-		return func(e listentry.Entry) bool {
-			return e.Kind() == listentry.OwnList && len(e.List.Topics) == 1 && strings.HasPrefix(e.List.Topics[0], "notifications.dispatch.issue."+project+"S")
-		}
-	}
-	allHave := func() {
-		t.Helper()
-		testwait.UntilPolling(t, 500*time.Millisecond, "each message and its receipt in the record", func() (string, bool) {
-			state := d.tell(driver.AskState)
-			if state.Got < int64(len(owed)) {
-				return fmt.Sprintf("the hosts got %d of %d, words %v", state.Got, len(owed), d.words()), false
-			}
-			missing, open, wrong := d.lacks(owed)
-			return fmt.Sprintf("%d missing, such as %v, %d without a receipt, such as %v, %d faults, such as %q, words %v", len(missing), some(missing), len(open), some(open), len(wrong), some(wrong), d.words()), len(missing)+len(open)+len(wrong) == 0
-		})
-		d.holds(owed)
-	}
-
 	began := time.Now()
 	d.tell(fmt.Sprintf("-over=%ds", setting(t, startSetting, 0)), driver.AskCome)
 	d.waits("the sessions to sign in", func(state driver.State) bool { return state.SignedIn == int64(sessions-sets) })
 	t.Logf("%d sessions signed in within %s", sessions-sets, time.Since(began).Round(time.Millisecond))
 	for _, name := range []string{"stays", "changes", "ends"} {
-		lists("the first list", name, follows("DEMO"))
+		d.lists("the first list", name, follows("DEMO"))
 	}
-	dispatches("DEMO", "stays", "changes", "ends")
-	allHave()
+	d.dispatches("DEMO", "stays", "changes", "ends")
+	d.haveAll()
 	d.tell("-began="+time.Now().Format(time.RFC3339Nano), driver.AskPlay)
-	lists("the other topic", "changes", follows("OTHER"))
-	lists("the first list", "comes", follows("DEMO"))
-	lists("the own end", "ends", func(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd })
-	dispatches("DEMO", "stays", "comes")
-	dispatches("OTHER", "changes")
+	d.lists("the other topic", "changes", follows("OTHER"))
+	d.lists("the first list", "comes", follows("DEMO"))
+	d.lists("the own end", "ends", func(e listentry.Entry) bool { return e.Kind() == listentry.OwnEnd })
+	d.dispatches("DEMO", "stays", "comes")
+	d.dispatches("OTHER", "changes")
 	sends(2)
-	allHave()
+	d.haveAll()
 
 	leaves := func() {
 		t.Helper()
 		d.tell(driver.AskLeave)
-		dispatches("OTHER", "changes")
+		d.dispatches("OTHER", "changes")
 		sends(2)
 	}
 	comesSlowly := func() (since time.Time) {
@@ -415,7 +419,7 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 		since = time.Now()
 		d.tell(fmt.Sprintf("-over=%ds", setting(t, returnSetting, 1)), driver.AskCome)
 		d.waits("the sessions to have their mail", func(state driver.State) bool { return state.Returning == 0 && state.Here == int64(sessions-sets) })
-		allHave()
+		d.haveAll()
 		return since
 	}
 	leaves()
@@ -444,7 +448,7 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	d.tell(driver.AskCome)
 	testwait.Pause(withoutReading)
 	d.tell(driver.AskState)
-	missing, _, _ := d.lacks(owed)
+	missing, _, _ := d.lacks(d.owed)
 	byName := func(a, b mail) int { return cmp.Or(strings.Compare(a.session, b.session), cmp.Compare(a.log, b.log)) }
 	slices.SortFunc(missing, byName)
 	slices.SortFunc(waits, byName)
@@ -463,18 +467,15 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 		return state.Returning == 0 || look > 0 && time.Since(since) >= look
 	})
 	if look == 0 {
-		allHave()
+		d.haveAll()
 	}
-	d.tell(driver.AskEnd)
-	for i, ended := range d.ended {
-		if err := testwait.Receive(t, "a driver to end", ended); err != nil {
-			t.Fatal(err)
-		}
-		use := d.done[i].ProcessState
+	d.ends()
+	for i, done := range d.done {
+		use := done.ProcessState
 		t.Logf("driver %d took %s of processor time", i, use.UserTime()+use.SystemTime())
 	}
 	back = d.returned(since)
-	missing, open, wrong := d.lacks(owed)
+	missing, open, wrong := d.lacks(d.owed)
 	if lacks := sessionsOf(missing); !slices.Equal(lacks, back.withoutMail) {
 		t.Errorf("%d sessions lack mail, such as %v, and the record names %d, such as %v", len(lacks), some(lacks), len(back.withoutMail), some(back.withoutMail))
 	}
@@ -488,6 +489,16 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	}
 	t.Logf("back at once, %d sessions without their mail after %s: %s", len(back.withoutMail), time.Since(since).Round(time.Second), back)
 	d.readsTheRest()
+}
+
+func (d *drivers) ends() {
+	d.t.Helper()
+	d.tell(driver.AskEnd)
+	for _, ended := range d.ended {
+		if err := testwait.Receive(d.t, "a driver to end", ended); err != nil {
+			d.t.Fatal(err)
+		}
+	}
 }
 
 func (d *drivers) readsTheRest() {

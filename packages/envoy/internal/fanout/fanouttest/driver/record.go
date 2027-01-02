@@ -40,7 +40,7 @@ func newRecord(dir string) (*record, error) {
 		name  string
 		names []any
 	}{
-		{&r.messages, MessagesFile, []any{"session", "log_seq", "got_ns", "receipt_ns", "message_id"}},
+		{&r.messages, MessagesFile, []any{"session", "log_seq", "got_ns", "receipt_ns", "message_id", "mailbox_seq"}},
 		{&r.signIns, SignInsFile, []any{"session", "at_ns", "rights"}},
 		{&r.returns, ReturnsFile, []any{"session", "asked_ns", "all_ns", "receipt_ns"}},
 		{&r.words, WordsFile, []any{"session", "at_ns", "word", "about"}},

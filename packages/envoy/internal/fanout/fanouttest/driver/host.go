@@ -3,6 +3,7 @@ package driver
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -26,9 +27,8 @@ type comeback struct {
 }
 
 type session struct {
-	d      *Driver
-	name   string
-	rights nativeclient.Rights
+	d    *Driver
+	name string
 
 	turn     sync.Mutex
 	isListed bool
@@ -37,6 +37,9 @@ type session struct {
 	day      []string
 
 	mu      sync.Mutex
+	isLost  bool
+	login   *signIn
+	rights  nativeclient.Rights
 	client  *nativeclient.Session
 	mail    nativeclient.SessionMail
 	follows []string
@@ -47,17 +50,16 @@ type session struct {
 }
 
 func newSession(d *Driver, name string) (*session, error) {
-	rights, err := nativeclient.NewRights(name, native.TokenAnswer{
-		Scope: native.RoleScopePublic, Projects: []string{}, BindingGeneration: 1, OnBehalfOf: "person:driver@example.com", Member: native.TokenMemberFull,
-	})
-	if err != nil {
-		return nil, err
+	s := &session{d: d, name: name, mail: nativeclient.SessionMail{IsNew: true}}
+	if d.cfg.Login != nil {
+		return s, nil
 	}
-	rights.PathChange = new(uint64)
-	return &session{d: d, name: name, rights: rights, mail: nativeclient.SessionMail{IsNew: true}}, nil
+	var err error
+	s.rights, err = madeRights(name)
+	return s, err
 }
 
-func (s *session) takes(list fanouttest.ReplayList) error {
+func (s *session) takes(ctx context.Context, list fanouttest.ReplayList) error {
 	s.turn.Lock()
 	defer s.turn.Unlock()
 	if list.Kind == fanouttest.OwnEndKind {
@@ -70,18 +72,18 @@ func (s *session) takes(list fanouttest.ReplayList) error {
 	s.isListed, s.owesEnd = true, false
 	s.follow(list.Topics)
 	if s.d.isHere.Load() && !s.isHere() {
-		return s.starts()
+		return s.starts(ctx)
 	}
 	return nil
 }
 
-func (s *session) comes() error {
+func (s *session) comes(ctx context.Context) error {
 	s.turn.Lock()
 	defer s.turn.Unlock()
 	if s.isHere() || !s.isListed && !s.owesEnd {
 		return nil
 	}
-	if err := s.starts(); err != nil {
+	if err := s.starts(ctx); err != nil {
 		return err
 	}
 	if s.owesEnd {
@@ -104,9 +106,17 @@ func (s *session) isHere() bool {
 	return s.client != nil
 }
 
-func (s *session) starts() error {
+func (s *session) starts(ctx context.Context) error {
+	var login *signIn
+	if s.d.cfg.Login != nil {
+		var err error
+		if login, err = s.signsIn(ctx); err != nil {
+			return fmt.Errorf("sign in %s: %w", s.name, err)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.login = login
 	mail := s.mail
 	mail.Changes = slices.Clone(mail.Changes)
 	if mail.ListConfirmedAt.IsZero() {
@@ -120,6 +130,7 @@ func (s *session) starts() error {
 		Session: s.name, ClientInstanceID: id.New(), Host: s, Rights: s.rights, Dial: s.dial, Presence: presence, Log: s.d.log, Mail: &mail,
 	})
 	if err != nil {
+		go login.ends()
 		return err
 	}
 	s.client, s.wasHere, s.mail.IsNew = client, true, false
@@ -133,7 +144,7 @@ func presence() native.Presence {
 
 func (s *session) stops(forGood bool) {
 	s.mu.Lock()
-	client := s.client
+	client, login := s.client, s.login
 	s.mu.Unlock()
 	if forGood {
 		if err := client.End(context.Background()); err != nil {
@@ -142,6 +153,7 @@ func (s *session) stops(forGood bool) {
 	} else {
 		client.Stop(context.Background())
 	}
+	login.ends()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mail.ListConfirmedAt = laterOf(s.mail.ListConfirmedAt, client.MailStatus().ListConfirmedAt)
@@ -153,8 +165,22 @@ func (s *session) stops(forGood bool) {
 		s.writes(m, time.Time{})
 	}
 	s.returns(time.Time{})
-	s.client, s.open = nil, nil
+	s.client, s.login, s.open = nil, nil, nil
 	s.d.here.Add(-1)
+}
+
+func (s *session) losesItsTopics() {
+	s.turn.Lock()
+	defer s.turn.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.wasHere {
+		return
+	}
+	if s.mail.List != nil {
+		s.d.signedIn.Add(-1)
+	}
+	s.mail, s.day, s.follows, s.isLost = nativeclient.SessionMail{}, nil, nil, true
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -207,6 +233,10 @@ func (s *session) hears(at time.Time, word, about string) {
 	s.d.record.words.line(s.name, at, word, about)
 }
 
+func aboutGap(g native.SessionMailPageGap) string {
+	return fmt.Sprintf("%s kind=%s since=%d last_lost=%d", g.GapID, g.Kind, g.Since, g.LastLost)
+}
+
 // Give takes one item and answers it at once.
 func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	got := time.Now()
@@ -226,23 +256,18 @@ func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(na
 	case mail.Unreadable != nil:
 		s.hears(got, "unreadable", mail.Unreadable.MessageID)
 	case mail.Gap != nil:
-		s.hears(got, "gap", mail.Gap.Gap.GapID)
+		s.hears(got, "gap in the mail", aboutGap(mail.Gap.Gap))
 	}
 	answer(nativeclient.Handled)
 	return nil
 }
 
-// Tell writes the word down. The driver's rights never change, so the new ones that a session wants are the same.
+// Tell writes the word down. Where the sessions sign in, one that wants new rights signs in anew. Else its rights
+// never change, and it gets the same ones again.
 func (s *session) Tell(w nativeclient.Word) {
 	s.hears(time.Now(), string(w.Kind), cmp.Or(w.Reason, w.MessageID, w.Project))
 	if w.Kind == nativeclient.WordRightsWanted {
-		go func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.client != nil {
-				s.client.SetRights(s.rights)
-			}
-		}()
+		go s.givesRights()
 	}
 }
 
@@ -262,7 +287,7 @@ func (s *session) Save(_ context.Context, news nativeclient.SessionNews, stored 
 		s.hears(at, "topics gone", "")
 	}
 	if news.Gap != nil {
-		s.hears(at, "gap", news.Gap.Gap.GapID)
+		s.hears(at, "gap with the list", aboutGap(news.Gap.Gap))
 	}
 	for _, m := range news.Missing {
 		s.hears(at, "mail can be missing", m.Project)
@@ -300,6 +325,7 @@ func (s *session) keeps(news nativeclient.SessionNews) {
 			c.WasFollowed = c.WasFollowed && (c.Topic != n.Topic || c.Ends)
 		}
 	}
+	s.isLost = s.isLost && news.List == nil && !news.FollowsGone
 	if news.FollowsGone {
 		s.follows = nil
 		if s.mail.List != nil {
@@ -320,12 +346,13 @@ func (s *session) WholeList(_ context.Context, answer func([]nativeclient.TopicC
 		}
 		all = append(all, s.mail.Changes[at])
 	}
+	isKnown := !s.isLost
 	s.mu.Unlock()
-	answer(all, true, nil)
+	answer(all, isKnown, nil)
 }
 
 func (s *session) writes(m message, receipt time.Time) {
-	s.d.record.messages.line(s.name, m.log, m.got, receipt, m.id)
+	s.d.record.messages.line(s.name, m.log, m.got, receipt, m.id, m.seq)
 }
 
 func (s *session) hasAll(at time.Time) {

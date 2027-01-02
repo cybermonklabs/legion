@@ -57,9 +57,18 @@ type servers struct {
 	js    nats.JetStreamContext
 
 	recordsID string
+	login     []string
 }
 
 func startServers(t *testing.T, mailboxBytes int64) *servers {
+	t.Helper()
+	s, keys := startHub(t, mailboxBytes)
+	s.givesToken("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln")
+	s.admits(s.urls[0], keys)
+	return s
+}
+
+func startHub(t *testing.T, mailboxBytes int64) (*servers, testnats.CalloutKeys) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, admin := testnats.User(t)
@@ -67,10 +76,6 @@ func startServers(t *testing.T, mailboxBytes int64) *servers {
 		NKey: admin, Publish: []string{">"}, Subscribe: []string{">"},
 	})+fmt.Sprintf("\nno_auth_user: %s\n", admin), seed)
 	s := &servers{t: t, urls: cluster.URLs(), token: filepath.Join(t.TempDir(), "token")}
-	token := "e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln"
-	if err := os.WriteFile(s.token, []byte(token), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	s.conn = testnats.Connect(t, cluster.URL())
 	t.Cleanup(s.conn.Close)
 	var err error
@@ -78,8 +83,14 @@ func startServers(t *testing.T, mailboxBytes int64) *servers {
 		t.Fatal(err)
 	}
 	s.makesStores(mailboxBytes)
-	s.admits(cluster.URL(), keys)
-	return s
+	return s, keys
+}
+
+func (s *servers) givesToken(token string) {
+	s.t.Helper()
+	if err := os.WriteFile(s.token, []byte(token), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *servers) makesStores(mailboxBytes int64) {

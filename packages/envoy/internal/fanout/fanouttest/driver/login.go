@@ -1,0 +1,214 @@
+package driver
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+// Login is how the sessions sign in at the real auth service. Auth is its address. Pod is the file with the token of
+// one pod, which each session shows for its own. Registrar is the file with the token of an account that may register
+// sessions for that pod. Where it is empty, the sessions are registered already.
+type Login struct {
+	Auth, Pod, Registrar string
+}
+
+const (
+	podSessionsPath   = "/v1/oauth/exchange/pod-sessions"
+	registersAtOnce   = 32
+	registrationLimit = 30 * time.Second
+	nativePath        = "native"
+)
+
+func (l *Login) registers(ctx context.Context, sessions []*session) error {
+	if l == nil || l.Registrar == "" {
+		return nil
+	}
+	places, errs := make(chan struct{}, registersAtOnce), make([]error, len(sessions))
+	var all sync.WaitGroup
+	for i, s := range sessions {
+		places <- struct{}{}
+		all.Go(func() {
+			defer func() { <-places }()
+			errs[i] = l.register(ctx, s.name)
+		})
+	}
+	all.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("register %s at the auth service: %w", sessions[i].name, err)
+		}
+	}
+	return nil
+}
+
+func (l *Login) register(ctx context.Context, session string) error {
+	pod, err := os.ReadFile(l.Pod)
+	if err != nil {
+		return err
+	}
+	registrar, err := os.ReadFile(l.Registrar)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]string{"pod_token": strings.TrimSpace(string(pod)), "session": session})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, registrationLimit)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(l.Auth, "/")+podSessionsPath, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(registrar)))
+	response, err := cipherclient.HTTPClient().Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		said, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		return fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(said)))
+	}
+	return nil
+}
+
+type signIn struct {
+	session string
+	client  *cipherclient.Client
+	option  nats.Option
+	keeper  natscred.Keeper
+	stop    context.CancelFunc
+	over    chan struct{}
+}
+
+func (s *session) signsIn(ctx context.Context) (*signIn, error) {
+	key, err := proof.NewKey()
+	if err != nil {
+		return nil, err
+	}
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(s.d.cfg.Login.Auth), Key: key, Subject: cipherclient.NewProjectedToken(s.d.cfg.Login.Pod),
+		Session: s.name, Paths: []string{"legacy", nativePath}, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: s.d.log,
+	})
+	if err != nil {
+		return nil, err
+	}
+	in, hasRights := &signIn{session: s.name, client: client, over: make(chan struct{})}, make(chan struct{})
+	in.option, in.keeper = natscred.Session(client)
+	running, stop := context.WithCancel(s.d.ctx)
+	in.stop = stop
+	first := sync.OnceFunc(func() { close(hasRights) })
+	var ended error
+	go func() {
+		defer close(in.over)
+		ended = client.Run(running, func(_ context.Context, token *cipherclient.Token) error {
+			rights, err := in.rights(token)
+			if err != nil {
+				s.hears(time.Now(), "no rights", err.Error())
+				return nil
+			}
+			s.givenRights(rights)
+			first()
+			return nil
+		})
+		if ended != nil {
+			s.hears(time.Now(), "no login", ended.Error())
+		}
+	}()
+	select {
+	case <-hasRights:
+		return in, nil
+	case <-in.over:
+		stop()
+		return nil, cmp.Or(ended, context.Canceled)
+	case <-ctx.Done():
+		in.ends()
+		return nil, ctx.Err()
+	}
+}
+
+func (i *signIn) rights(token *cipherclient.Token) (nativeclient.Rights, error) {
+	if token.Path != nativePath {
+		return nativeclient.Rights{}, fmt.Errorf("the auth service names the path %q for the session, and not %q: %s", token.Path, nativePath, token.PathProblem)
+	}
+	answer, err := token.Authority()
+	if err != nil {
+		return nativeclient.Rights{}, err
+	}
+	rights, err := nativeclient.NewRights(i.session, answer, i.option)
+	if token.PathPlace != nil {
+		place := uint64(*token.PathPlace)
+		rights.PathChange = &place
+	}
+	return rights, err
+}
+
+func (i *signIn) renews(ctx context.Context) (nativeclient.Rights, error) {
+	token, err := i.client.Token(ctx)
+	if err == nil {
+		i.client.Drop(token)
+		token, err = i.client.Token(ctx)
+	}
+	if err != nil {
+		return nativeclient.Rights{}, err
+	}
+	return i.rights(token)
+}
+
+func (i *signIn) ends() {
+	if i != nil {
+		i.stop()
+		<-i.over
+	}
+}
+
+func (s *session) givesRights() {
+	s.mu.Lock()
+	rights, login := s.rights, s.login
+	s.mu.Unlock()
+	if login != nil {
+		var err error
+		if rights, err = login.renews(s.d.ctx); err != nil {
+			s.hears(time.Now(), "no login", err.Error())
+			return
+		}
+	}
+	s.givenRights(rights)
+}
+
+func (s *session) givenRights(rights nativeclient.Rights) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rights = rights
+	if s.client != nil {
+		s.client.SetRights(rights)
+	}
+}
+
+func madeRights(session string) (nativeclient.Rights, error) {
+	rights, err := nativeclient.NewRights(session, native.TokenAnswer{
+		Scope: native.RoleScopePublic, Projects: []string{}, BindingGeneration: 1, OnBehalfOf: "person:driver@example.com", Member: native.TokenMemberFull,
+	})
+	rights.PathChange = new(uint64)
+	return rights, err
+}
