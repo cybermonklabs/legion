@@ -410,10 +410,8 @@ func preparedTaskPod(c supervise.Claim, l store.SavedTaskLaunch) *runtime.Locato
 	pod := l.PreparedPod
 	if l.Claim != c.Token || l.Issue != c.Issue ||
 		l.ProcessGeneration != c.Generation && (l.ProcessGeneration != 0 || c.State != supervise.StateQueued) ||
-		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask || pod.Claim != c.Token {
-		return nil
-	}
-	if generation, launched := pod.LauncherGeneration(); !launched || generation != c.Generation {
+		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask ||
+		pod.Claim != c.Token || pod.Sandbox == nil || pod.Sandbox.Generation != c.Generation {
 		return nil
 	}
 	return pod
