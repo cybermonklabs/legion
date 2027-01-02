@@ -621,6 +621,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
+		if r.neverReady(r.storedPod(s.Name)) && !errors.Is(err, context.Canceled) {
+			release()
+			silent := r.silent(ctx, loc.Sandbox.PodUID, r.answerWait)
+			var cut error
+			if release, cut = r.lockPod(ctx, l.name); cut != nil {
+				release = func() {}
+			}
+			if cut != nil || !silent || !r.silent(ctx, loc.Sandbox.PodUID, r.lastAnswerWait) {
+				return fail("wait for its role launcher", err)
+			}
+		}
 		if !podServes(r.storedPod(s.Name)) {
 			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}

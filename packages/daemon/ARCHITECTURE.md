@@ -1177,6 +1177,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Once the round replaces that pod, each role launched into it is launched a second time, through the wake pacing: that is what keeping the pod costs.
   An end of a round names a role as one that was in the round's pod only where an agent of that role registered in that pod, or where the daemon cannot know which pods it registered in (`roundWorkers`).
 
+- The daemon ends a pod whose launchers are silent, and the disk of a pod that keeps no volume goes with it.
+  A pod that was ready ends once Kubernetes has marked it not ready and one more whole probe has passed.
+  A pod that was never ready ends only when its container has run for `worker_boot_timeout_seconds` and no launcher of the pod, of any role, has answered the daemon itself for 3 minutes more.
+  Kubernetes alone does not prove that silence: it also never marks a pod ready whose node went silent at its start, and such a node can come back after 2 minutes with its agents at work.
+  The daemon waits without the pod's launch turn, so a start, a stop and a delete get through, and asks once more under the turn before it ends the pod (`Runtime.silent`).
+  Its look at an agent, its search for an agent's process and a failed start all follow this rule.
+  So a pod stays where the launcher of one agent hangs and that of another one answers: a failed start there counts for its agent alone.
+
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
   An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).

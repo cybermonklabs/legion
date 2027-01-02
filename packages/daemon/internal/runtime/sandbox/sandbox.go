@@ -53,6 +53,8 @@ func (*Runtime) SupportsTaskWorktrees() bool { return true }
 
 const apiTimeout = 30 * time.Second
 
+const launcherAnswerWait = 3 * time.Minute
+
 const recheckInterval = 500 * time.Millisecond
 
 type Runtime struct {
@@ -145,6 +147,7 @@ type Runtime struct {
 	gitCA                                    []byte
 	originTips                               workspace.OriginTips
 	launchersClosed                          <-chan struct{}
+	answerWait, lastAnswerWait               time.Duration
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -166,6 +169,7 @@ type Runtime struct {
 	transitionLaunches       int
 	lastTransitionLaunch     time.Time
 	podTurns                 map[string]chan struct{}
+	asking                   sync.Map
 	stranded                 map[string]string
 	strandedGen              uint64
 	lostCreates              map[string]bool
@@ -417,7 +421,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, answerWait: launcherAnswerWait, lastAnswerWait: apiTimeout, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
@@ -441,7 +445,6 @@ func configureProber(opts Options) (*Runtime, error) {
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
 	r.launchers.Reported = r.launcherReported
-	r.launchers.answerWait += r.terminationGrace
 	r.Agents = r.launchers.Agents()
 	r.podShapes = podShapes(r)
 	return r, nil
