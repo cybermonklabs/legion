@@ -605,13 +605,16 @@ func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyed
 
 func (call keyedCall) sentOnce(t *testing.T, route core.ApiRouteForTest, name string) (keyedChange, bool) {
 	t.Helper()
+	call.dieBeforeSettling(t)
 	before := call.stateBefore(t)
-	answer, reached := call.serve(t, call.request(t), name)
+	sent := call.request(t)
+	answer, reached := call.serve(t, sent, name)
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
-	change := before.change(t, call.withoutRewriteLog(t, before, call.State(t)))
-	call.requireFirstAnswerAgain(t, route, name, answer)
+	after := call.State(t)
+	change := before.change(t, call.withoutRewriteLog(t, before, after))
+	call.repeatAfterDeath(t, name, sent, answer)
 	return change, reached
 }
 
