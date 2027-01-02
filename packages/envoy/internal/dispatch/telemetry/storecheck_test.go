@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -341,6 +342,65 @@ func TestAReadTheLoginMayNotMakeIsUnknownAndSentOnce(t *testing.T) {
 	}
 	if sent != 1 {
 		t.Errorf("the check sent the refused keeper read %d times, want once", sent)
+	}
+}
+
+// hangingStatement answers as its fakeCopy does, except a statement that holds fragment, which it
+// holds until the client gives up on it.
+type hangingStatement struct {
+	*fakeCopy
+	fragment string
+	held     atomic.Int32
+}
+
+func (h *hangingStatement) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	if strings.Contains(string(body), h.fragment) {
+		h.held.Add(1)
+		<-r.Context().Done()
+		return
+	}
+	r.Body = io.NopCloser(strings.NewReader(string(body)))
+	h.fakeCopy.ServeHTTP(w, r)
+}
+
+// A read that does not end within the copy's bound is unknown with no code, and is sent once: a
+// case apart from a refused read (TestAReadTheLoginMayNotMakeIsUnknownAndSentOnce), as nothing
+// refused it. The check ends within its bound. A rewrite read cut at its bound leaves that copy
+// out of the copies the rewrite phase reads again.
+func TestAReadThatDoesNotEndInTimeIsUnknownAndSentOnce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, fragment, item string
+		read                 func(*telemetry.StoreCheck) telemetry.CheckResult
+	}{
+		{"keeper", "system.zookeeper_connection", telemetry.CheckKeeper, func(check *telemetry.StoreCheck) telemetry.CheckResult {
+			return check.Done(t.Context(), cleanSnapshot, nil)
+		}},
+		{"rewrite", "MATERIALIZE COLUMN", telemetry.CheckRewrite, func(check *telemetry.StoreCheck) telemetry.CheckResult {
+			return check.Rewrite(t.Context())
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			hanging := &hangingStatement{fakeCopy: cleanCopy(t), fragment: c.fragment}
+			check := checkOf(t, hanging)
+			check.CopyTimeout = 2 * time.Second
+			began := time.Now()
+			result := c.read(check)
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("the check took %s with a read that does not end, want it within its bound", took)
+			}
+			if got := result.Copies[0].Items[c.item]; got.State != telemetry.CheckUnknown || got.Code != 0 || got.Coverage != 0 {
+				t.Errorf("%s = %+v, want unknown with no code and no coverage", c.item, got)
+			}
+			if held := hanging.held.Load(); held != 1 {
+				t.Errorf("the check sent the read that does not end %d times, want once", held)
+			}
+			if watched := telemetry.RewriteWatched(result); len(watched) != 0 {
+				t.Errorf("RewriteWatched = %v, want none: a cut read is not read again", watched)
+			}
+		})
 	}
 }
 
