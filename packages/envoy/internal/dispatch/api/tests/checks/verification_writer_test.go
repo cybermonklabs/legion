@@ -448,6 +448,10 @@ func TestARequiredCheckResultArrivingAtTheHeadTurnsTheRunToSuccess(t *testing.T)
 	}
 	r.Pass(t, "k1", apitest.HeadCommit)
 	settle()
+	tag, err := w.pool.Exec(t.Context(), `delete from verification_owed where issue_key = $1`, r.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("plant a lost verification wake for %s: removed %d marks (%v); want 1", r.issue, tag.RowsAffected(), err)
+	}
 	w.pass()
 	after := w.revision(70)
 	if run, _ := w.run(apitest.HeadCommit); after <= before || run.Conclusion != "success" {

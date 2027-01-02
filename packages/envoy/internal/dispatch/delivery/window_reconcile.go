@@ -1322,7 +1322,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 	}
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
-	recoverHeads := slices.Contains(r.recoverHeads, repo.full)
+	recoverHeads := false
 	var failed []error
 	defer func() {
 		if len(failed) > 0 {
