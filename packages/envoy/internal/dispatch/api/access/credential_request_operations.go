@@ -47,7 +47,7 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 	}
 	said, err := s.settleCredentialRequest(ctx, client, credentialDecision{
 		Decision: cipher.Decision{Approver: model.CanonicalLogin(person.(model.Actor).ID), Code: in.Body.Code, Scopes: in.Body.Scopes},
-		RecordID: in.ID, State: in.Body.State, Browser: browser,
+		RecordID: in.ID, State: in.Body.State, Browser: browser, AsDecided: true,
 	})
 	if failed, ok := errors.AsType[*brokerCallError](err); ok {
 		return nil, &brokerCallError{call: credentialrequests.Relayed(failed.call), err: failed.err}
@@ -62,8 +62,8 @@ func (h credentialRequestHandlers) decide(ctx context.Context, in *credentialreq
 	return &credentialrequests.DecideAnswer{Body: decided}, nil
 }
 
-// decidedOf reads what the broker said of a request once it stood in state: the record that its code
-// reads, the decision alone where no code was sent, or the dismissal.
+// decidedOf reads what the broker said of a request once it stood in state: the decision, the
+// dismissal, or the record that its code reads where it stood so already.
 func decidedOf(id, state string, said json.RawMessage) (credentialrequests.Decided, error) {
 	var record struct {
 		CredentialID *string    `json:"credential_id"`
@@ -91,6 +91,8 @@ type credentialDecision struct {
 	cipher.Decision
 	RecordID, State string
 	Browser         bool
+	// AsDecided takes the broker's answer to the decision itself, with no look-up of the record after it.
+	AsDecided bool
 }
 
 // settleCredentialRequest asks the broker for one decision or dismissal, and returns what the broker then
@@ -139,7 +141,7 @@ func (s *Server) settleCredentialRequest(ctx context.Context, client *cipher.Cli
 		return nil, &brokerCallError{call: brokercall.Decision, err: err}
 	}
 	core.OutsideWriteMayStand(ctx)
-	if asked.Code == nil {
+	if asked.Code == nil || asked.AsDecided {
 		return decided, nil
 	}
 	record, raw, err := lookupMachineRecord(ctx, client, *asked.Code, asked.Browser)

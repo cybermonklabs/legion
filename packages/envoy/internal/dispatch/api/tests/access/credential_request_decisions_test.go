@@ -65,10 +65,9 @@ func TestADecisionAnswersInItsDeclaredMembersAlone(t *testing.T) {
 			"an approval with a code", map[string]any{"state": "approved", "code": "ABCD-1234", "scopes": []string{"person"}},
 			map[string]string{
 				decisionRelay("approved"): `{"state":"approved","credential_id":"cred1"}`,
-				lookup: `{"record_id":"rec1","state":"approved","approver":"alice","note":"` + canary + `",` +
-					`"decided":{"at":"2026-11-19T00:00:00Z","by":"alice","credential_id":"cred1","note":"` + canary + `"}}`,
+				lookup: `{"record_id":"rec1","state":"pending","approver":"alice","note":"` + canary + `"}`,
 			},
-			map[string]any{"record_id": "rec1", "state": "approved", "decided_at": "2026-11-19T00:00:00Z", "credential_id": "cred1"},
+			map[string]any{"record_id": "rec1", "state": "approved", "decided_at": nil, "credential_id": "cred1"},
 		},
 		{
 			"a denial", map[string]any{"state": "denied"},
@@ -93,6 +92,11 @@ func TestADecisionAnswersInItsDeclaredMembersAlone(t *testing.T) {
 			}
 			if got := decidedMembers(t, response); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("the answer = %v, want %v and no other member", got, tc.want)
+			}
+			for route := range tc.broker {
+				if asked := relayedTo(rig, route); asked != 1 {
+					t.Errorf("the broker got %d requests at %s, want 1", asked, route)
+				}
 			}
 		})
 	}
