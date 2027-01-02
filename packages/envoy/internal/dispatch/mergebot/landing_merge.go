@@ -33,7 +33,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		pull := pulls[i]
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", l.leaveNotReady(ctx, m, pull.Head, "member head, state or base changed", []int{})
+			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", nil, []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
 			return false, "", gitHubWait(m, factLayerBase, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
@@ -98,7 +98,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if cause != nil {
 			return false, "", cause
 		}
-		return false, "", l.leaveNotReady(ctx, unready, prs[unready.Number].Head, fact, unreadyNamed)
+		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, fact, cause, unreadyNamed)
 	}
 	if waits != nil {
 		return false, "", waits
