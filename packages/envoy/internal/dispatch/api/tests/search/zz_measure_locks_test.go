@@ -23,7 +23,7 @@ func TestMeasureCandidateLocks(t *testing.T) {
 	w := newArmsWorld(t, "MLKA", testserver.TestServerOptions{})
 	ctx := t.Context()
 	apitest.SeedExec(t, w.database, "277 more projects", `insert into projects (key, name, default_assignee)
-		select 'ML' || chr(65 + g / 26) || chr(65 + g % 26), 'P' || g, 'alice' from generate_series(1, 277) g`)
+		select 'MZ' || chr(65 + g / 26) || chr(65 + g % 26), 'P' || g, 'alice' from generate_series(1, 277) g`)
 	graphs(t, w.database)
 	var parts int
 	if err := w.database.Pool.QueryRow(ctx, `select count(*) from pg_inherits where inhparent = 'public.meaning_vectors'::regclass`).Scan(&parts); err != nil {
