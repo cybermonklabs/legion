@@ -17,6 +17,13 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -116,6 +123,154 @@ func (p *podSpy) remove(_ context.Context, pod string) (bool, error) {
 	return p.gone, nil
 }
 
+// lateAPI is a fake Kubernetes API of the rescue pods whose create the API server's own timeout ends
+// (504 Timeout), and which commits the pod after it answered, within that timeout, as an API server
+// whose write to its store was already on its way does. It deletes a pod that is there, and
+// answers NotFound for one that is not.
+type lateAPI struct {
+	kube        *fake.Clientset
+	commitAfter time.Duration
+
+	mu        sync.Mutex
+	present   map[string]bool
+	committed map[string]chan struct{}
+}
+
+func newLateAPI(commitAfter time.Duration) *lateAPI {
+	api := &lateAPI{kube: fake.NewClientset(), commitAfter: commitAfter, present: map[string]bool{}, committed: map[string]chan struct{}{}}
+	notFound := func(name string) error { return apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, name) }
+	api.kube.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod)
+		api.commitLate(pod.Name)
+		return true, nil, apierrors.NewTimeoutError("request did not complete within the allotted timeout", 0)
+	})
+	api.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		name := action.(k8stesting.GetAction).GetName()
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if !api.present[name] {
+			return true, nil, notFound(name)
+		}
+		return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: actorrequests.RescueNamespace, Name: name}}, nil
+	})
+	api.kube.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		name := action.(k8stesting.DeleteAction).GetName()
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if !api.present[name] {
+			return true, nil, notFound(name)
+		}
+		delete(api.present, name)
+		return true, nil, nil
+	})
+	return api
+}
+
+// commitLate commits the pod name commitAfter from now, as a create of it that got no answer.
+func (a *lateAPI) commitLate(name string) {
+	committed := make(chan struct{})
+	a.mu.Lock()
+	a.committed[name] = committed
+	a.mu.Unlock()
+	time.AfterFunc(a.commitAfter, func() {
+		a.mu.Lock()
+		a.present[name] = true
+		a.mu.Unlock()
+		close(committed)
+	})
+}
+
+// afterCommit waits until the late create of name has committed, and says whether the pod is still there.
+func (a *lateAPI) afterCommit(t *testing.T, name string) bool {
+	t.Helper()
+	a.mu.Lock()
+	committed := a.committed[name]
+	a.mu.Unlock()
+	if committed == nil {
+		t.Fatalf("no create of the rescue pod %s was sent", name)
+	}
+	select {
+	case <-committed:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the late create of the rescue pod %s did not commit", name)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.present[name]
+}
+
+// The review's round-2 defect 4: a rescue pod's create that got no answer may still commit, so the
+// record keeps the rescue until a NotFound read taken once no create can commit confirms the pod
+// absent. The fake API ends each create with its own timeout (504) and commits the pod half a
+// create timeout later. The rescue's copy fails with actorrequests.ErrRescuePodMayRemain; the rescue
+// waits out the create, then deletes the pod that committed and ends the rescue. A daemon that did
+// not run the rescue, as after a restart, counts from the time the record took it: its resume
+// waits out a create that the daemon before it sent, then deletes that pod and resumes the actor.
+// The control ends the rescue on the first NotFound: the rescue and the resume end at once, and the
+// late pod, which may mount the work volume, stays.
+func TestARescueWhoseCreateGotNoAnswerEndsOnlyOnceNoCreateCanCommit(t *testing.T) {
+	t.Parallel()
+	const createTimeout = time.Second
+	const image = "us-docker.pkg.dev/theorem/copy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	api := newLateAPI(createTimeout / 2)
+	pods := api.kube.CoreV1().Pods(actorrequests.RescueNamespace)
+	var copiedBy []string
+	g := newRig(t, func(o *Options) {
+		o.Rescue = &Rescue{Claims: &claimSpy{}, CreateTimeout: createTimeout,
+			Placements: actorrequests.Placements{"local": {NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "local"}}},
+			Copy: func(ctx context.Context, claim actorrequests.IssuedClaim, pod string, placement actorrequests.Placement, sendBy time.Time, out io.Writer) error {
+				copiedBy = append(copiedBy, pod)
+				return actorrequests.CopyClaim(ctx, pods, func(context.Context, string, string, []string, io.Writer) error {
+					return errors.New("the copy ran, although the pod's create got no answer")
+				}, claim, pod, image, placement, sendBy, out)
+			},
+			RemovePod: func(ctx context.Context, pod string) (bool, error) { return actorrequests.RemovePod(ctx, pods, pod) },
+		}
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatal(err)
+	}
+	result, err := g.r.Serve(g.ctx, actorrequests.OpRescue, owner.Atespace, owner.UID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, ok := result.(actorrequests.StreamResult)
+	if !ok {
+		t.Fatalf("Serve(rescue) = %T, want a StreamResult", result)
+	}
+	if err := stream(io.Discard); !errors.Is(err, actorrequests.ErrRescuePodMayRemain) {
+		t.Fatalf("a rescue whose pod's create got no answer = %v, want actorrequests.ErrRescuePodMayRemain", err)
+	}
+	if len(copiedBy) != 1 {
+		t.Fatalf("the rescue copied through the pods %q, want one", copiedBy)
+	}
+	if api.afterCommit(t, copiedBy[0]) {
+		t.Errorf("the rescue pod %s, whose create committed after it got no answer, is still there after the rescue ended", copiedBy[0])
+	}
+	if sleep := g.owners.sleepOf(owner.UID); !sleep.Suspended || sleep.Transition != "" || sleep.Phase != "" {
+		t.Fatalf("the record holds %+v after the rescue, want the actor suspended with the rescue ended", sleep)
+	}
+
+	// A daemon that did not run the rescue: the record took it now, and its pod's create, which the daemon before
+	// the restart sent, commits late.
+	const before = "rescue-before-restart"
+	g.owners.setSleep(owner.UID, Sleep{Suspended: true, Transition: rescueTransition(before), Phase: SleepRescuing})
+	api.commitLate(before)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpResume, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatalf("a resume once the rescue pod's create can no longer commit = %v, want the pod removed and the actor resumed", err)
+	}
+	if api.afterCommit(t, before) {
+		t.Errorf("the rescue pod %s, whose create the daemon before a restart sent and which committed late, is still there after the actor resumed", before)
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateRunning {
+		t.Fatalf("Agent Substrate's actor after the rescue ended = %+v (held %t), want it RUNNING", actor, held)
+	}
+}
+
 func (p *podSpy) answer(gone bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -147,7 +302,7 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	g = newRig(t, func(o *Options) {
 		placements := actorrequests.Placements{"local": local, "mvm-8g": mvm8g}
 		o.Rescue = &Rescue{Claims: claims, RemovePod: pods.remove, Placements: placements, Copy: func(_ context.Context, claim actorrequests.IssuedClaim, pod string,
-			placement actorrequests.Placement, out io.Writer) error {
+			placement actorrequests.Placement, _ time.Time, out io.Writer) error {
 			held, _ := g.r.keys.Load(testIssue)
 			if mu, ok := held.(*sync.Mutex); ok && !mu.TryLock() {
 				lockHeld = true

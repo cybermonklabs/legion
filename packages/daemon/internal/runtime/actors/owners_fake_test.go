@@ -22,6 +22,8 @@ type fakeOwners struct {
 	writes   []Sleep          // each RecordSleep, in order
 	answers  []Owner          // the record after each RecordActor, in order
 	revision int64
+	// since holds, by actor UID, when each record took the transition it holds, as the store's transition_started_at.
+	since map[string]time.Time
 
 	// closeAtBind closes each unbound record, as another writer would, when Bind comes for it.
 	closeAtBind bool
@@ -35,7 +37,7 @@ type fakeRow struct {
 }
 
 func newFakeOwners(project string) *fakeOwners {
-	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}, sleeps: map[string]Sleep{}}
+	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}, sleeps: map[string]Sleep{}, since: map[string]time.Time{}}
 }
 
 func (f *fakeOwners) addIssue(issue, tree string) {
@@ -323,10 +325,23 @@ func (f *fakeOwners) RecordSleep(ctx context.Context, uid string, revision int64
 	case row.Revision != revision:
 		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
 	}
-	f.sleeps[uid] = sleep
+	f.took(uid, sleep)
 	f.writes = append(f.writes, sleep)
 	row.Revision = f.next()
 	return row.Owner, nil
+}
+
+// took writes what the record of uid holds of a transition, and the time it took the transition when that changed, as
+// the store keeps transition_started_at across a transition's phases. The caller holds f.mu.
+func (f *fakeOwners) took(uid string, sleep Sleep) {
+	switch {
+	case sleep.Transition == "":
+		delete(f.since, uid)
+	case sleep.Transition != f.sleeps[uid].Transition:
+		f.since[uid] = time.Now().UTC()
+	}
+	sleep.Since = time.Time{}
+	f.sleeps[uid] = sleep
 }
 
 // Sleeps reads each live record, of an issue or of the controller, not intended deleted, that is intended
@@ -340,6 +355,7 @@ func (f *fakeOwners) Sleeps(ctx context.Context) ([]OwnerSleep, error) {
 		if row.closed || row.Deleting() || row.UID == "" || (!sleep.Suspended && sleep.Transition == "") {
 			continue
 		}
+		sleep.Since = f.since[row.UID]
 		out = append(out, OwnerSleep{Owner: row.Owner, Sleep: sleep})
 	}
 	return out, nil
@@ -363,7 +379,7 @@ func (f *fakeOwners) written() []Sleep {
 func (f *fakeOwners) setSleep(uid string, sleep Sleep) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.sleeps[uid] = sleep
+	f.took(uid, sleep)
 	if row := f.byUID(uid); row != nil {
 		row.Revision = f.next()
 	}

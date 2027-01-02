@@ -23,7 +23,8 @@ const (
 	// SleepResuming: the daemon calls ResumeActor, and waits until the actor's launcher serves its link.
 	SleepResuming = "resuming"
 	// SleepRescuing: a rescue pod, which the transition names, may mount the suspended actor's work volume. The actor
-	// resumes only once the pod's removal is confirmed.
+	// resumes only once the pod's removal is confirmed, by a NotFound read taken once no create of the pod can still
+	// commit (rescueCreateSettled).
 	SleepRescuing = "rescuing"
 )
 
@@ -37,6 +38,9 @@ type Sleep struct {
 	// Deadline is the earliest timer deadline of the actor's agents that the suspend holds, and zero when there is
 	// none: the daemon resumes the actor before it.
 	Deadline time.Time
+	// Since is when the record took its transition, as the store read it back (Sleeps); a write ignores it, and the
+	// store sets it when the transition changes.
+	Since time.Time
 }
 
 // OwnerSleep is a live record with what it holds of a suspend.
@@ -378,6 +382,22 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	if r.rescue == nil || r.rescue.RemovePod == nil {
 		return owner, sleep, fmt.Errorf("%s, and this daemon has no rescue set up (runtime.actors.operators) to remove it", waits)
 	}
+	settled, err := r.rescueSettled(sleep)
+	if err != nil {
+		return owner, sleep, fmt.Errorf("%s: %w", waits, err)
+	}
+	if wait := settled.Sub(r.now()); wait > 0 {
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(settled) {
+			return owner, sleep, fmt.Errorf("%s: a create of the pod may still commit until %s", waits, settled.UTC().Format(time.RFC3339))
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return owner, sleep, fmt.Errorf("%s: a create of the pod may still commit until %s: %w", waits, settled.UTC().Format(time.RFC3339), ctx.Err())
+		case <-timer.C:
+		}
+	}
 	gone, err := r.rescue.RemovePod(ctx, pod)
 	switch {
 	case err != nil:
@@ -390,7 +410,38 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	if err != nil {
 		return owner, sleep, fmt.Errorf("record the end of the rescue of actor %s: %w", owner.Name, err)
 	}
+	r.rescueCreates.Delete(sleep.Transition)
 	return ended, done, nil
+}
+
+// rescueSettled is when no create of the pod of the rescue that sleep holds can still commit, so that a NotFound read
+// taken from then on confirms the pod absent. This daemon knows it for a rescue it ran (rescueCreates): now, once the
+// create answered or was refused, or rescueCreateSettled from the rescue's start when it got no answer. For another
+// rescue, as one that a daemon before a restart ran, it is rescueCreateSettled from the time the record took the
+// rescue (Sleep.Since), which is no earlier than the start that rescue's copy counted from.
+func (r *Runtime) rescueSettled(sleep Sleep) (time.Time, error) {
+	if known, ok := r.rescueCreates.Load(sleep.Transition); ok {
+		return known.(time.Time), nil
+	}
+	if sleep.Since.IsZero() {
+		return time.Time{}, errors.New("the record holds no time it took the rescue, so when no create of the pod can still commit is unknown")
+	}
+	return r.rescueCreateSettled(sleep.Since), nil
+}
+
+// rescueCreateTimeout is the server-side timeout each create of a rescue pod carries (Rescue.CreateTimeout).
+func (r *Runtime) rescueCreateTimeout() time.Duration {
+	if r.rescue != nil && r.rescue.CreateTimeout > 0 {
+		return r.rescue.CreateTimeout
+	}
+	return actorrequests.RescueCreateTimeout
+}
+
+// rescueCreateSettled is when no create of a rescue pod whose copy counted from start can still commit: the copy sends
+// the create only before start plus the create's server-side timeout (its send-by), the API server ends the create
+// within that timeout of its arrival, and a third timeout covers the request's latency and the skew of the clocks.
+func (r *Runtime) rescueCreateSettled(start time.Time) time.Time {
+	return start.Add(3 * r.rescueCreateTimeout())
 }
 
 // recordAnswer writes what a lifecycle answer said of the owner's actor into its record (Answer): the UID of its

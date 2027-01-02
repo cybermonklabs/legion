@@ -57,7 +57,11 @@ func readActorOperators(block *config.ActorOperators) (*actorOperators, error) {
 	if err != nil {
 		return nil, err
 	}
-	copier := actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Image: block.RescueImage}
+	pods, err := actorrequests.RescuePods(rc)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", actorOperatorsKey, err)
+	}
+	copier := actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Pods: pods, Image: block.RescueImage}
 	return &actorOperators{
 		caller: actorrequests.KubernetesCaller(kube.AuthenticationV1().TokenReviews(), kube.AuthorizationV1().SubjectAccessReviews()),
 		rescue: &actors.Rescue{

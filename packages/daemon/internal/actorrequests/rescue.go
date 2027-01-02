@@ -189,7 +189,25 @@ func (p Placements) For(workerPool string) (string, Placement, error) {
 	return class, p[class], nil
 }
 
-var errRescuePodMayRemain = errors.New("the rescue pod's removal is unconfirmed")
+// ErrRescuePodMayRemain is a copy whose rescue pod may remain or still be made: its create got no answer, as when the
+// API server's own timeout ended it, which does not undo a write it had sent on, or its removal is unconfirmed.
+var ErrRescuePodMayRemain = errors.New("the rescue pod's removal is unconfirmed")
+
+// RescueCreateTimeout is the server-side timeout that each request of a rescue pod carries (the request's timeout
+// parameter, RescuePods): the API server ends a create within it of the create's arrival (and caps it at 34s).
+const RescueCreateTimeout = 30 * time.Second
+
+// RescuePods is the pods of RescueNamespace on the cluster of cfg, through a client whose every request carries the
+// server-side timeout RescueCreateTimeout, and is bounded by it on the client too.
+func RescuePods(cfg *rest.Config) (coreclient.PodInterface, error) {
+	timed := rest.CopyConfig(cfg)
+	timed.Timeout = RescueCreateTimeout
+	core, err := coreclient.NewForConfig(timed)
+	if err != nil {
+		return nil, fmt.Errorf("the client of the rescue pods: %w", err)
+	}
+	return core.Pods(RescueNamespace), nil
+}
 
 func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*corev1.Pod, error) {
 	if len(validation.IsDNS1123Subdomain(claim.ClaimName)) != 0 || CheckRescueCopy(image) != nil {
@@ -226,20 +244,28 @@ type Exec func(ctx context.Context, pod, container string, command []string, out
 // CopyClaim mounts the claim read-only in the rescue pod name, placed as placement says, writes
 // /work from it to out as a tar stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
 // discovers a persistent volume or a claim. The caller records the pod's name before the call, so
-// that a pod whose removal is not confirmed is found again (RemovePod).
-func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image string, placement Placement, out io.Writer) (err error) {
+// that a pod whose removal is not confirmed is found again (RemovePod). The pod's create is sent only before sendBy,
+// and the client stops waiting for its answer then: with the server-side timeout that pods' requests carry
+// (RescuePods), no create of the pod commits later than that timeout after sendBy, less the request's latency. A create
+// with no answer, or a refusal other than forbidden, invalid or unauthorized, is ErrRescuePodMayRemain.
+func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image string, placement Placement, sendBy time.Time, out io.Writer) (err error) {
 	pod, err := rescuePod(claim, name, image, placement)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	pod, err = pods.Create(ctx, pod, metav1.CreateOptions{})
+	if !time.Now().Before(sendBy) {
+		return fmt.Errorf("the create of the rescue pod %s/%s was due before %s: nothing is sent", RescueNamespace, name, sendBy.UTC().Format(time.RFC3339Nano))
+	}
+	creating, cancelCreate := context.WithDeadline(ctx, sendBy)
+	pod, err = pods.Create(creating, pod, metav1.CreateOptions{})
+	cancelCreate()
 	if err != nil {
 		if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsUnauthorized(err) {
 			return err
 		}
-		return errors.Join(err, errRescuePodMayRemain)
+		return errors.Join(err, ErrRescuePodMayRemain)
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -257,7 +283,7 @@ func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, cla
 			deleteErr = nil
 		}
 		if deleteErr != nil {
-			err = errors.Join(err, deleteErr, errRescuePodMayRemain)
+			err = errors.Join(err, deleteErr, ErrRescuePodMayRemain)
 		}
 	}()
 	if err := wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
@@ -280,15 +306,17 @@ func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, cla
 	return exec(ctx, pod.Name, rescueContainer, []string{"tar", "-C", "/work", "--exclude=./" + ActorStateDir, "-cf", "-", "."}, out)
 }
 
-// KubernetesCopy copies a claim out through a rescue pod on the cluster that holds RescueNamespace.
+// KubernetesCopy copies a claim out through a rescue pod on the cluster that holds RescueNamespace. Pods is that
+// cluster's RescuePods, whose requests carry the server-side timeout; Core runs the copy's exec, which carries none.
 type KubernetesCopy struct {
 	Config *rest.Config
 	Core   coreclient.CoreV1Interface
+	Pods   coreclient.PodInterface
 	Image  string
 }
 
-func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, placement Placement, out io.Writer) error {
-	return CopyClaim(ctx, k.Core.Pods(RescueNamespace), func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
+func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, placement Placement, sendBy time.Time, out io.Writer) error {
+	return CopyClaim(ctx, k.Pods, func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
 		request := k.Core.RESTClient().Post().Resource("pods").Namespace(RescueNamespace).Name(pod).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
 		exec, err := remotecommand.NewSPDYExecutor(k.Config, http.MethodPost, request.URL())
@@ -296,12 +324,12 @@ func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string,
 			return err
 		}
 		return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: out, Stderr: io.Discard})
-	}, claim, pod, k.Image, placement, out)
+	}, claim, pod, k.Image, placement, sendBy, out)
 }
 
 // RemovePod deletes the rescue pod name in RescueNamespace on the cluster that holds it.
 func (k KubernetesCopy) RemovePod(ctx context.Context, name string) (bool, error) {
-	return RemovePod(ctx, k.Core.Pods(RescueNamespace), name)
+	return RemovePod(ctx, k.Pods, name)
 }
 
 // RemovePod deletes the rescue pod name, when it is still there, and answers whether it is gone: a

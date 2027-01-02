@@ -160,6 +160,9 @@ type Runtime struct {
 	activations sync.Map
 	// fenced holds, by actor UID, each actor whose admission a delete holds closed while it reads the actor (fence).
 	fenced sync.Map
+	// rescueCreates holds, by rescue transition, the time.Time from which no create of the rescue's pod can still
+	// commit, for each rescue this daemon ran (rescueSettled): zero once the create answered or was refused.
+	rescueCreates sync.Map
 
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator

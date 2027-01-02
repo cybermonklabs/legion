@@ -19,14 +19,17 @@ import (
 // the worker pool that the actor's record holds picks one; the copy of that claim out as a tar
 // stream through the rescue pod of the name it is given, placed as the placement says; and the
 // removal of a rescue pod, which answers whether the pod is gone. The actor resumes only once its
-// rescue pod is gone.
+// rescue pod is gone. Copy sends the pod's create only before its sendBy, with the server-side
+// timeout CreateTimeout (zero is actorrequests.RescueCreateTimeout, which actorrequests.RescuePods
+// sends), and answers actorrequests.ErrRescuePodMayRemain when the create got no answer.
 type Rescue struct {
 	Claims interface {
 		Issue(ctx context.Context, req actorrequests.ClaimRequest) (actorrequests.IssuedClaim, error)
 	}
-	Placements actorrequests.Placements
-	Copy       func(ctx context.Context, claim actorrequests.IssuedClaim, pod string, placement actorrequests.Placement, out io.Writer) error
-	RemovePod  func(ctx context.Context, pod string) (gone bool, err error)
+	Placements    actorrequests.Placements
+	Copy          func(ctx context.Context, claim actorrequests.IssuedClaim, pod string, placement actorrequests.Placement, sendBy time.Time, out io.Writer) error
+	RemovePod     func(ctx context.Context, pod string) (gone bool, err error)
+	CreateTimeout time.Duration
 }
 
 // rescueRemoveBound bounds the removal of a rescue pod after its copy, also once the operator's
@@ -155,7 +158,9 @@ func (r *Runtime) suspendAtRequest(ctx context.Context, owner Owner) (Outcome, e
 // record holds, whose nodes attach the volume; a record with no pool, or a pool of no class with a
 // rescue placement, is refused. Before the rescue pod is made, the record takes the rescue with the
 // pod's name; the record holds the actor suspended again only once the pod's removal is confirmed,
-// and until then no spawn or resume resumes the actor.
+// and until then no spawn or resume resumes the actor. A create of the pod that got no answer may
+// still commit, so its removal is confirmed only by a read taken once no create can commit
+// (rescueCreateSettled), which the removal waits for.
 func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) error {
 	defer r.lock(owner.Key)()
 	current, err := r.ownedActor(ctx, owner.Atespace, owner.UID)
@@ -196,13 +201,21 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 	}
 	pod := "rescue-" + strings.ToLower(rand.Text())
 	rescuing := Sleep{Suspended: true, Transition: rescueTransition(pod), Phase: SleepRescuing, Deadline: sleep.Deadline}
+	// start is no later than the time the record takes the rescue (Sleep.Since), so a daemon after a restart, which
+	// counts from that, waits no less than this one.
+	start := r.now()
 	reserved, err := records.RecordSleep(ctx, current.UID, current.Revision, rescuing)
 	if err != nil {
 		return fmt.Errorf("record the rescue pod %s of actor %s: %w", pod, current.Name, err)
 	}
 	copied := &countingWriter{w: w}
-	copyErr := r.rescue.Copy(ctx, issued, pod, placement, copied)
-	removing, cancel := context.WithTimeout(context.WithoutCancel(ctx), rescueRemoveBound)
+	copyErr := r.rescue.Copy(ctx, issued, pod, placement, start.Add(r.rescueCreateTimeout()), copied)
+	settled := time.Time{}
+	if errors.Is(copyErr, actorrequests.ErrRescuePodMayRemain) {
+		settled = r.rescueCreateSettled(start)
+	}
+	r.rescueCreates.Store(rescuing.Transition, settled)
+	removing, cancel := context.WithDeadline(context.WithoutCancel(ctx), later(r.now(), settled).Add(rescueRemoveBound))
 	defer cancel()
 	if _, _, err := r.endRescue(removing, records, reserved, rescuing); err != nil {
 		copyErr = errors.Join(copyErr, err)
@@ -216,6 +229,14 @@ func (r *Runtime) rescueActor(ctx context.Context, owner Owner, w io.Writer) err
 	r.log.Info("actor runtime: copied an actor's work out at an operator's rescue", "key", current.Key, "actor", current.Name, "uid", current.UID,
 		"worker_class", class, "bytes", copied.n)
 	return nil
+}
+
+// later is the later of a and b.
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 type countingWriter struct {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -155,7 +158,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return err
 	}
 	var out bytes.Buffer
-	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, &out); err != nil {
+	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, time.Now().Add(time.Minute), &out); err != nil {
 		t.Fatalf("CopyClaim = %v", err)
 	}
 	if out.String() != "tar bytes" || !deleted {
@@ -192,10 +195,63 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		"a toleration with no effect": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual,
 			Value: "microvm"}), "no taint effect"},
 	} {
-		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", c.image, c.placement, io.Discard); err == nil ||
+		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", c.image, c.placement, time.Now().Add(time.Minute), io.Discard); err == nil ||
 			!strings.Contains(err.Error(), c.want) {
 			t.Errorf("CopyClaim with %s = %v, want a refusal naming %q before any pod", name, err, c.want)
 		}
+	}
+}
+
+// The review's round-2 defect 4: a rescue pod's create carries a server-side timeout, so that its
+// record can learn when no create of the pod can still commit. Each request of the rescue pods
+// carries the timeout parameter RescueCreateTimeout. A create that the API server's own timeout ends
+// (504 Timeout, which does not undo a write the server sent on) is ErrRescuePodMayRemain. A create
+// due before a time that passed is not sent. The control is RescuePods with no timeout of its own:
+// its create carries no timeout parameter.
+func TestARescuePodsCreateCarriesItsServerSideTimeoutAndIsSentOnlyBeforeItsSendBy(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var creates []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/namespaces/"+RescueNamespace+"/pods" {
+			http.Error(w, "this fake API serves only the create of a rescue pod", http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		creates = append(creates, r.URL.Query().Get("timeout"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure,
+			Reason: metav1.StatusReasonTimeout, Code: http.StatusGatewayTimeout, Message: "Timeout: request did not complete within the allotted timeout"})
+	}))
+	t.Cleanup(api.Close)
+	pods, err := RescuePods(&rest.Config{Host: api.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(context.Context, string, string, []string, io.Writer) error {
+		t.Error("the copy ran although the pod's create got no answer")
+		return nil
+	}
+	err = CopyClaim(context.Background(), pods, exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, time.Now().Add(time.Minute), io.Discard)
+	if !errors.Is(err, ErrRescuePodMayRemain) {
+		t.Errorf("CopyClaim whose create the API server's timeout ended = %v, want ErrRescuePodMayRemain", err)
+	}
+	mu.Lock()
+	got := slices.Clone(creates)
+	mu.Unlock()
+	if want := RescueCreateTimeout.String(); len(got) != 1 || got[0] != want {
+		t.Fatalf("the creates carried the timeout parameters %q, want one create with %q", got, want)
+	}
+	err = CopyClaim(context.Background(), pods, exec, issuedFor(issueActor), "rescue-x2", rescueImage, productionPlacement, time.Now().Add(-time.Second), io.Discard)
+	if err == nil || errors.Is(err, ErrRescuePodMayRemain) || !strings.Contains(err.Error(), "nothing is sent") {
+		t.Errorf("CopyClaim whose create was due before a time that passed = %v, want a refusal that sent nothing", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(creates) != 1 {
+		t.Errorf("the API took %d creates, want only the first: the second was due before a time that passed", len(creates))
 	}
 }
 

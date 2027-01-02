@@ -626,8 +626,11 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	for _, sleep := range sleeps {
 		got[sleep.Owner.UID] = sleep.Sleep
 	}
-	if len(got) != 2 || got["uid-1"] != suspending || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
-		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
+	issueSleep := got["uid-1"]
+	since := issueSleep.Since
+	issueSleep.Since = time.Time{}
+	if len(got) != 2 || issueSleep != suspending || since.IsZero() || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase, with the time it took the suspend, and the controller suspended until %s", got, deadline)
 	}
 	if _, ok := got["uid-2"]; ok {
 		t.Fatalf("control: Sleeps holds the record of the actor that runs with no transition: %+v", got["uid-2"])

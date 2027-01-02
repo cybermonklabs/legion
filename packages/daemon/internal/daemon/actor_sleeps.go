@@ -72,6 +72,9 @@ func (a actorOwners) Sleeps(ctx context.Context) ([]actors.OwnerSleep, error) {
 		if owner.EarliestTimerAt != nil {
 			sleep.Deadline = *owner.EarliestTimerAt
 		}
+		if owner.TransitionStartedAt != nil {
+			sleep.Since = *owner.TransitionStartedAt
+		}
 		out = append(out, actors.OwnerSleep{Owner: ownerOf(owner), Sleep: sleep})
 	}
 	return out, nil
