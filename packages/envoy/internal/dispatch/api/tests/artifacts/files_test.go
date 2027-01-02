@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +30,7 @@ import (
 
 func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps core.Deps) {
 	t.Helper()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 }
 

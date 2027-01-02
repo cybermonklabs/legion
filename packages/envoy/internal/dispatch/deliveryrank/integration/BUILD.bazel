@@ -11,6 +11,7 @@ go_test(
     deps = [
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",

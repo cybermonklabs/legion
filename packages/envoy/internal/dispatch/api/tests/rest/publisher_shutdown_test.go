@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -58,7 +59,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{AgentPublisher: publisher})
+			served := app.MountForTest(http.NewServeMux(), lifetime, core.Deps{AgentPublisher: publisher})
 
 			pending := *conversations.NewPendingMessageDeliveryForTest(conversations.PendingMessageDeliveryFieldsForTest{Resolved: *conversations.NewResolvedMentionForTest(conversations.ResolvedMentionFieldsForTest{AttemptSessionID: "ses_stalled", Delivery: "send"})})
 			queue := func(key string) (conversations.SendOutcomeForTest, error) {
