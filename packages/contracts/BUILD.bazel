@@ -1136,3 +1136,9 @@ exports_files(
     ["fixtures/shell-command-reports.json"],
     visibility = ["//packages/envoy/legionacp:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["src/transcript-sources.ts"],
+    visibility = ["//packages/envoy/agenthost/hooks:__pkg__"],
+)

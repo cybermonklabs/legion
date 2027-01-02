@@ -226,6 +226,7 @@ use_repo(
     "cc_mvdan_sh_v3",
     "com_authelia_provider_oauth2",
     "com_github_1password_onepassword_sdk_go",
+    "com_github_andybalholm_brotli",
     "com_github_anthropics_anthropic_sdk_go",
     "com_github_aws_aws_sdk_go_v2",
     "com_github_aws_aws_sdk_go_v2_config",
@@ -344,6 +345,7 @@ use_repo(
     "org_golang_x_text",
     "org_golang_x_time",
     "org_golang_x_tools",
+    "org_modernc_sqlite",
     "org_uber_go_goleak",
 )
 
