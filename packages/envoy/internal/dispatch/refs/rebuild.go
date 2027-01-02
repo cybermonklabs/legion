@@ -595,7 +595,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 		return
 	}
 	if p.indexed {
-		p.indexing.Queue(b)
+		p.indexing.OutsideItsWrite().Queue(b)
 	}
 	p.replacement.Queue(b)
 }

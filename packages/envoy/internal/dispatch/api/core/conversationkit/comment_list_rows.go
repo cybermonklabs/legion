@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
@@ -26,7 +27,7 @@ import (
 
 const commentListPieceBytes = 256 << 10
 
-const commentListRowBytes = 128
+const commentListRowBytes = 160
 
 var commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint, ` + commentListStorageSQL
@@ -59,14 +60,34 @@ var commentListStorageSQL = store.StorageIdentity{
 }.SQL()
 
 func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner core.Owner, filter, name string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
-	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight, Schema: pmdoc.ServedSchema()}
+	return s.keptCommentList(ctx, nil, who, owner, basis, commentListKey(owner, filter, name, trees, basis))
+}
+
+func commentListKey(owner core.Owner, filter, name string, trees bool, basis CommentListBasis) core.CommentListKey {
+	return core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight, Schema: pmdoc.ServedSchema()}
+}
+
+// CommentItems are the comments of owner as items of GET /api/v2/comments, each as snapshot holds it, in which basis was read and the
+// caller's sight of owner judged. They are nil where the server keeps a later list than snapshot knows: the caller then reads the
+// comments that it asks for alone.
+func (s *Server) CommentItems(ctx context.Context, snapshot pgx.Tx, who model.Actor, owner core.Owner, filter string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
+	key := commentListKey(owner, filter, core.Deref(owner.IssueKey)+core.Deref(owner.ArtifactID), trees, basis)
+	key.Items = true
+	if kept := s.CommentLists.Get(key); kept != nil && kept.Epoch == basis.Epoch && kept.Storage == basis.Storage && kept.Watermark > basis.Watermark {
+		return nil, nil
+	}
+	return s.keptCommentList(ctx, snapshot, who, owner, basis, key)
+}
+
+// keptCommentList reads in snapshot, and where that is nil in one of its own.
+func (s *Server) keptCommentList(ctx context.Context, snapshot pgx.Tx, who model.Actor, owner core.Owner, basis CommentListBasis, key core.CommentListKey) (*core.CommentList, error) {
 	var answer *core.CommentList
 	var err error
 	if kept := s.CommentLists.Get(key); kept != nil && kept.CreatedAt.Equal(basis.CreatedAt) &&
 		kept.Storage == basis.Storage && kept.Epoch == basis.Epoch {
-		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		answer, err = s.updateCommentList(ctx, snapshot, who, kept, owner, key)
 	} else {
-		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
+		answer, err = s.buildCommentList(ctx, snapshot, who, owner, key, basis)
 	}
 	if err != nil {
 		return nil, err
@@ -77,26 +98,38 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner c
 	return answer, nil
 }
 
-func (s *Server) buildCommentList(ctx context.Context, who model.Actor, owner core.Owner, filter string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
-	comments, err := readOwnerComments(ctx, s.Deps.Store.Pool, owner, filter)
-	if err != nil {
-		return nil, err
+func resolveTrees(snapshot pgx.Tx, reader *texttrees.Reader) {
+	if snapshot == nil {
+		reader.Resolve()
+		return
 	}
-	comments, scopes, err := s.HydrateComments(ctx, s.Deps.Store.Pool, core.EveryReader, &who, comments)
-	if err != nil {
-		return nil, err
-	}
-	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := texttrees.ShapedComments(comments, reader)
-	reader.Resolve()
-	rows, err := newCommentListRows(comments, reads, scopes, core.ReaderCredential(who))
-	if err != nil {
-		return nil, err
-	}
-	return newCommentList(basis.CommentListStamp, basis.CreatedAt, rows, nil), nil
+	reader.ResolveInSnapshot(snapshot)
 }
 
-func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *core.CommentList, owner core.Owner, filter string, trees bool) (*core.CommentList, error) {
+func (s *Server) buildCommentList(ctx context.Context, snapshot pgx.Tx, who model.Actor, owner core.Owner, key core.CommentListKey, basis CommentListBasis) (*core.CommentList, error) {
+	q := core.Queryer(s.Deps.Store.Pool)
+	if snapshot != nil {
+		q = snapshot
+	}
+	listed, err := readListedComments(ctx, q, owner, key, nil)
+	if err != nil {
+		return nil, err
+	}
+	_, scopes, err := s.HydrateComments(ctx, q, core.EveryReader, &who, listed.comments)
+	if err != nil {
+		return nil, err
+	}
+	reader := s.ReadDisplayTrees(ctx, key.Trees)
+	reads := texttrees.ShapedComments(listed.comments, reader)
+	resolveTrees(snapshot, reader)
+	rows, err := newCommentListRows(listed, reads, scopes, core.ReaderCredential(who))
+	if err != nil {
+		return nil, err
+	}
+	return newKeptCommentList(key, basis.CommentListStamp, basis.CreatedAt, rows, nil), nil
+}
+
+func (s *Server) updateCommentList(ctx context.Context, snapshot pgx.Tx, who model.Actor, kept *core.CommentList, owner core.Owner, key core.CommentListKey) (*core.CommentList, error) {
 	_, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
@@ -105,11 +138,13 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if owner.ArtifactID != nil {
 		query = artifactCommentListUpdateQuery
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-	if err != nil {
-		return nil, err
+	tx := snapshot
+	if snapshot == nil {
+		if tx, err = s.Deps.Store.Pool.Snapshot(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var now core.CommentListStamp
 	var marked commentListMarkColumns
 	if err := tx.QueryRow(ctx, query, value, kept.Watermark).Scan(
@@ -119,8 +154,10 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	now.Settle()
 	markedMarks := marked.marks()
 	if !kept.ContinuedBy(now, markedMarks) {
-		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, who, owner, filter, trees, CommentListBasis{CommentListStamp: now, CreatedAt: kept.CreatedAt})
+		if snapshot == nil {
+			_ = tx.Rollback(ctx)
+		}
+		return s.buildCommentList(ctx, snapshot, who, owner, key, CommentListBasis{CommentListStamp: now, CreatedAt: kept.CreatedAt})
 	}
 	credential := core.ReaderCredential(who)
 	ids := make([]string, len(markedMarks))
@@ -129,18 +166,23 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		ids[index] = uuid.UUID(mark.Comment).String()
 		changed[ids[index]] = true
 	}
+	counted, err := countedSince(ctx, tx, kept.Rows)
+	if err != nil {
+		return nil, err
+	}
 	for _, row := range kept.Rows {
-		if !changed[row.Id] && row.ReaderBound != nil && *row.ReaderBound != credential {
+		if !changed[row.Id] && (counted[row.Id] || row.ReaderBound != nil && *row.ReaderBound != credential) {
 			ids = append(ids, row.Id)
 			changed[row.Id] = true
 		}
 	}
-	var fresh []model.Comment
+	var listed listedComments
 	if len(ids) > 0 {
-		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, ids); err != nil {
+		if listed, err = readListedComments(ctx, tx, owner, key, ids); err != nil {
 			return nil, fmt.Errorf("read the comments the kept list reads again: %w", err)
 		}
 	}
+	fresh := listed.comments
 	var again []*core.CommentListRow
 	for _, row := range kept.Rows {
 		if row.RepliesToBlock != "" && !changed[row.Id] {
@@ -165,8 +207,10 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 			return nil, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+	if snapshot == nil {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
 	}
 	for index, row := range again {
 		if asked[index].ReplyBlock != nil {
@@ -174,14 +218,14 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		}
 	}
 	projectStatusComments(ctx, fresh)
-	reader := s.ReadDisplayTrees(ctx, trees)
+	reader := s.ReadDisplayTrees(ctx, key.Trees)
 	reads := texttrees.ShapedComments(fresh, reader)
 	blocks := make([]*displaymodel.ReplyBlockRead, len(asked))
 	for index := range asked {
 		blocks[index] = texttrees.NewReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
-	reader.Resolve()
-	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
+	resolveTrees(snapshot, reader)
+	freshRows, err := newCommentListRows(listed, reads, scopes, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +255,31 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	return newCommentList(now, kept.CreatedAt, rows, kept.Pieces), nil
+	return newKeptCommentList(key, now, kept.CreatedAt, rows, kept.Pieces), nil
+}
+
+// countedSince are the comments of rows that an index has counted since their rows were made. The watermark does not tell of them: a
+// first index marks no comment.
+func countedSince(ctx context.Context, q core.Queryer, rows []*core.CommentListRow) (map[string]bool, error) {
+	var uncounted []string
+	for _, row := range rows {
+		if row.Uncounted {
+			uncounted = append(uncounted, row.Id)
+		}
+	}
+	if len(uncounted) == 0 {
+		return nil, nil
+	}
+	found, err := q.Query(ctx, `select comment_id::text from comment_block_state where comment_id = any($1::uuid[]) and revision > 0`, uncounted)
+	if err != nil {
+		return nil, fmt.Errorf("read which comments were indexed since the list was kept: %w", err)
+	}
+	counted := map[string]bool{}
+	var id string
+	if _, err := pgx.ForEachRow(found, []any{&id}, func() error { counted[id] = true; return nil }); err != nil {
+		return nil, fmt.Errorf("read which comments were indexed since the list was kept: %w", err)
+	}
+	return counted, nil
 }
 
 func commentListMarksSQL(column, where string) string {
@@ -250,22 +318,30 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string) ([]*core.CommentListRow, error) {
+func newCommentListRows(listed listedComments, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string) ([]*core.CommentListRow, error) {
+	comments := listed.comments
 	rows := make([]*core.CommentListRow, len(reads))
 	for index := range reads {
-		encoded, err := json.Marshal(&reads[index])
+		read := scopes[comments[index].ID]
+		row := &core.CommentListRow{Id: comments[index].ID, CreatedAt: comments[index].CreatedAt, BlockScope: read.block}
+		end, ok, err := 0, false, error(nil)
+		if listed.revisions != nil {
+			end, ok, err = encodeCommentItem(row, reads[index], listed.revisions[index])
+		} else if row.Encoded, err = json.Marshal(&reads[index]); err == nil {
+			end, ok = replyBlockEnd(row.Encoded, reads[index].QuestionDocument)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
-		read := scopes[comments[index].ID]
-		row := &core.CommentListRow{Id: comments[index].ID, CreatedAt: comments[index].CreatedAt, Encoded: encoded, BlockScope: read.block}
 		if read.readerBound {
 			row.ReaderBound = &credential
 		}
 		if node := comments[index].RepliesToBlock; node != nil {
-			at := bytes.LastIndex(encoded, replyBlockMember)
-			end, ok := replyBlockEnd(encoded, reads[index].QuestionDocument)
-			if at < 0 || !ok || end < at+len(replyBlockMember) {
+			at := -1
+			if ok {
+				at = bytes.LastIndex(row.Encoded[:end], replyBlockMember)
+			}
+			if at < 0 {
 				return nil, fmt.Errorf("encode the list answer: the row of comment %s holds its block in no %s member", row.Id, replyBlockMember)
 			}
 			row.RepliesToBlock, row.BlockAt, row.BlockEnd = *node, at+len(replyBlockMember), end
@@ -273,6 +349,38 @@ func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedCom
 		rows[index] = row
 	}
 	return rows, nil
+}
+
+// encodeCommentItem encodes read, whose words are at revision, as row's item with its deliveries, and gives the end of its reply_block:
+// the members that follow it are its mentions, its deliveries and its question_document.
+func encodeCommentItem(row *core.CommentListRow, read displaymodel.ShapedComment, revision string) (blockEnd int, ok bool, err error) {
+	item := displaymodel.NewCommentItem(read, revision)
+	item.Deliveries = displaymodel.DeliveriesOf(read.ID, read.Deliveries)
+	if row.Encoded, err = json.Marshal(&item); err != nil {
+		return 0, false, err
+	}
+	row.Uncounted = revision == "0"
+	if row.DeliveriesEnd, ok = replyBlockEnd(row.Encoded, item.QuestionDocument); !ok {
+		return 0, false, fmt.Errorf("the item of comment %s does not end as its question_document tells", read.ID)
+	}
+	if row.DeliveriesAt, err = memberStart(row.Encoded[:row.DeliveriesEnd], `,"deliveries":`, item.Deliveries); err != nil {
+		return 0, false, err
+	}
+	blockEnd, err = memberStart(row.Encoded[:row.DeliveriesAt], `,"mentions":`, item.Mentions)
+	return blockEnd, err == nil, err
+}
+
+// memberStart is where the last member of encoded starts, which is name with value.
+func memberStart(encoded []byte, name string, value any) (int, error) {
+	held, err := json.Marshal(value)
+	if err != nil {
+		return 0, err
+	}
+	before, found := bytes.CutSuffix(encoded, append([]byte(name), held...))
+	if !found {
+		return 0, fmt.Errorf("an item does not hold its last member as %s", name)
+	}
+	return len(before), nil
 }
 
 func replyBlockEnd(encoded []byte, document model.TextScope) (int, bool) {
@@ -305,6 +413,23 @@ func commentListOrder(a, b *core.CommentListRow) int {
 		return 1
 	}
 	return 0
+}
+
+// newKeptCommentList is the list of rows under key. The pieces are parts of the answer that gives every row, which a list of items has
+// not: each of its answers takes the rows of one page.
+func newKeptCommentList(key core.CommentListKey, stamp core.CommentListStamp, createdAt time.Time, rows []*core.CommentListRow, kept []core.CommentListPiece) *core.CommentList {
+	if key.Items {
+		return &core.CommentList{CommentListStamp: stamp, CreatedAt: createdAt, Rows: rows, Charge: commentListRowsCharge(rows)}
+	}
+	return newCommentList(stamp, createdAt, rows, kept)
+}
+
+func commentListRowsCharge(rows []*core.CommentListRow) int64 {
+	charge := int64(cap(rows)) * int64(unsafe.Sizeof((*core.CommentListRow)(nil)))
+	for _, row := range rows {
+		charge += commentListRowBytes + int64(cap(row.Encoded)+len(row.Id)+len(row.RepliesToBlock)+len(row.BlockScope.Document))
+	}
+	return charge
 }
 
 func newCommentList(stamp core.CommentListStamp, createdAt time.Time, rows []*core.CommentListRow, kept []core.CommentListPiece) *core.CommentList {
@@ -344,15 +469,11 @@ func newCommentList(stamp core.CommentListStamp, createdAt time.Time, rows []*co
 		built.Pieces = append(built.Pieces, compressCommentListPiece(rows[start:end], start == 0, text))
 		start = end
 	}
-	built.Charge = int64(cap(rows))*int64(unsafe.Sizeof((*core.CommentListRow)(nil))) +
-		int64(cap(built.Pieces))*int64(unsafe.Sizeof(core.CommentListPiece{}))
+	built.Charge = commentListRowsCharge(rows) + int64(cap(built.Pieces))*int64(unsafe.Sizeof(core.CommentListPiece{}))
 	for _, piece := range built.Pieces {
 		built.Size += piece.TextLen
 		built.Deflated += len(piece.Deflated)
 		built.Charge += int64(cap(piece.Deflated))
-	}
-	for _, row := range rows {
-		built.Charge += commentListRowBytes + int64(cap(row.Encoded)+len(row.Id)+len(row.RepliesToBlock)+len(row.BlockScope.Document))
 	}
 	if len(rows) > 0 {
 		built.Size -= len("[")

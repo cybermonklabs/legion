@@ -61,6 +61,11 @@ var (
 )
 
 func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (CommentListBasis, error) {
+	return s.ReadCommentListBasisOn(ctx, s.Deps.Store.Pool, owner)
+}
+
+// ReadCommentListBasisOn reads the basis on q, for the viewer that ctx holds.
+func (s *Server) ReadCommentListBasisOn(ctx context.Context, q core.Queryer, owner core.Owner) (CommentListBasis, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
@@ -72,7 +77,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 	}
 	basis := CommentListBasis{Begun: s.Hooks.BeginListRead()}
 	var createdAt *time.Time
-	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
+	if err := q.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
 		&basis.LastSeq, &createdAt, &basis.OwnerHeld, &basis.Owed); err != nil {
 		return CommentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
@@ -113,21 +118,56 @@ func (s *Server) LoadOwnerComments(ctx context.Context, q core.Queryer, who, sco
 }
 
 func readOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter string) ([]model.Comment, error) {
-	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "", nil)
 }
 
 func readOwnerCommentsAmong(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter string, ids []string) ([]model.Comment, error) {
-	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+	return queryOwnerComments(ctx, q, owner, artifactFilter, commentsAmong, nil, ids)
 }
 
-func queryOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
+const commentsAmong = ` and id = any($3::uuid[])`
+
+// listedComments are the comments that a kept list reads. revisions are those of their words, for a list of items alone: an edit names
+// the revision of the words that its writer read, so one statement reads the two.
+type listedComments struct {
+	comments  []model.Comment
+	revisions []string
+}
+
+// readListedComments reads the comments of ids among those of owner, and every one of owner's where ids is nil.
+func readListedComments(ctx context.Context, q core.Queryer, owner core.Owner, key core.CommentListKey, ids []string) (listedComments, error) {
+	listed := listedComments{}
+	var err error
+	switch {
+	case key.Items && ids == nil:
+		listed.revisions = []string{}
+		listed.comments, err = queryOwnerComments(ctx, q, owner, key.Filter, "", &listed.revisions)
+	case key.Items:
+		listed.revisions = []string{}
+		listed.comments, err = queryOwnerComments(ctx, q, owner, key.Filter, commentsAmong, &listed.revisions, ids)
+	case ids == nil:
+		listed.comments, err = readOwnerComments(ctx, q, owner, key.Filter)
+	default:
+		listed.comments, err = readOwnerCommentsAmong(ctx, q, owner, key.Filter, ids)
+	}
+	return listed, err
+}
+
+func queryOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter, among string, revisions *[]string, extra ...any) ([]model.Comment, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
 	}
 	args := append([]any{value, artifactFilter}, extra...)
+	columns := inboxsql.CommentColumns
+	var revision string
+	var counted []any
+	if revisions != nil {
+		columns += `, ` + refs.WordsRevisionSQL(refs.ItemComment, "comments.id")
+		counted = []any{&revision}
+	}
 	rows, err := q.Query(ctx, `
-		select `+inboxsql.CommentColumns+`
+		select `+columns+`
 		from comments
 		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
 		order by created_at, id
@@ -138,11 +178,14 @@ func queryOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, a
 	defer rows.Close()
 	comments := []model.Comment{}
 	for rows.Next() {
-		comment, err := ScanComment(rows)
+		comment, err := ScanComment(rows, counted...)
 		if err != nil {
 			return nil, err
 		}
 		comments = append(comments, comment)
+		if revisions != nil {
+			*revisions = append(*revisions, revision)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

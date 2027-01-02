@@ -47,6 +47,8 @@ go_library(
         "plan_document_authority.go",
         "post_as_of.go",
         "post_history.go",
+        "posts.go",
+        "posts_of_comments.go",
         "project_scope.go",
         "read_bounds.go",
         "read_classes.go",

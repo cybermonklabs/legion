@@ -127,7 +127,7 @@ func (r ItemRepair) Queue(b *store.WriteBatch) {
 	if !r.owed {
 		return
 	}
-	r.indexing.Queue(b)
+	r.indexing.OutsideItsWrite().Queue(b)
 	if r.mentions {
 		r.refs.Queue(b)
 	}
