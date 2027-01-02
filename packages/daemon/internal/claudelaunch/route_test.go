@@ -20,7 +20,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -181,11 +180,10 @@ func (r role) environment(extra ...string) []string {
 
 func (r role) oneTurn(t *testing.T, env []string, launchArgs ...string) ([]byte, error) {
 	t.Helper()
-	argv := Argv(Paths{Legion: "legion", Claude: r.claude, PluginDir: filepath.Join(r.root, "plugins")}, Args{Role: claim.RoleImplementer,
-		MCPConfig: filepath.Join(r.root, "mcp.json"), Session: NewSessionID(), PromptFile: filepath.Join(r.root, "prompt.md")})
-	argv = argv[slices.Index(argv, "--")+1:]
-	argv = append(argv, launchArgs...)
-	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--permission-mode", "bypassPermissions", "--strict-mcp-config", "--mcp-config", filepath.Join(r.root, "mcp.json"),
+		"--session-id", NewSessionID(), "--append-system-prompt-file", filepath.Join(r.root, "prompt.md")}
+	cmd := exec.CommandContext(testwait.Context(t), r.claude, append(args, launchArgs...)...)
 	cmd.Dir, cmd.Env = r.checkout, env
 	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n")
 	return cmd.CombinedOutput()
@@ -261,8 +259,8 @@ func TestARoleWhoseOwnSettingsPrintItsKeyStillSignsIn(t *testing.T) {
 func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 	t.Parallel()
 	const key = "synthetic-no-system-path-key"
-	for _, settingsFile := range []string{"host-root", "settings.json", "settings.local.json"} {
-		t.Run(settingsFile, func(t *testing.T) {
+	for _, file := range []string{"host-root", "settings.json", "settings.local.json"} {
+		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			r := newRoleWithGateway(t, true)
 			rootCA := filepath.Join(r.root, "gateway.pem")
@@ -271,11 +269,11 @@ func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 			keyCommand := filepath.Join(r.root, "model-key")
 			writeText(t, keyCommand, "printf '%s\\n' "+key)
 			env := r.environment(runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand)
-			hostRoot := settingsFile == "host-root"
+			hostRoot := file == "host-root"
 			if hostRoot {
 				env = append(env, "NODE_EXTRA_CA_CERTS="+rootCA)
 			} else {
-				writeJSON(t, filepath.Join(r.checkout, ".claude", settingsFile), map[string]any{
+				writeJSON(t, filepath.Join(r.checkout, ".claude", file), map[string]any{
 					"env": map[string]string{
 						"SSL_CERT_FILE":       rootCA,
 						"SSL_CERT_DIR":        r.root,
@@ -285,7 +283,11 @@ func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
 			}
 
 			missing := []string{filepath.Join(r.root, "no-system-ca")}
-			settings, env, err := prepareModelRoute(testwait.Context(t), env, settingsFileIn(r.root), checkModelKeyCommand, missing, missing)
+			made := settingsFile{create: func() (*os.File, error) { return os.CreateTemp(r.root, settingsFilePrefix+"*"+settingsFileSuffix) }, remove: os.Remove}
+			check := func(ctx context.Context, path string, env []string) error {
+				return CheckModelKeyCommandOfRole(ctx, path, env, runOfRole)
+			}
+			settings, env, err := prepareModelRoute(testwait.Context(t), env, made, check, missing, missing)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -356,7 +358,7 @@ func TestClaudeModelKeyCommandPreservesTheHostsUppercaseProxy(t *testing.T) {
 				env = append(env, "https_proxy=")
 				helperLower, hookLower = "", ""
 			}
-			settings, env, err := PrepareModelRoute(testwait.Context(t), env)
+			settings, env, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -448,7 +450,7 @@ func TestEachClaudeCodeRouteReportsTheLaunchsIssueToTheGateway(t *testing.T) {
 					if tc.set {
 						env = append(env, "LEGION_ISSUE="+tc.issue)
 					}
-					settings, got, err := PrepareModelRoute(testwait.Context(t), env)
+					settings, got, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -566,14 +568,6 @@ func runOfRole(ctx context.Context, argv, env []string) error {
 	return nil
 }
 
-// bridgeLaunch is the environment and the added arguments of Claude Code where the bridge launches it
-// on the route that PrepareModelRoute gives for env.
-func bridgeLaunch(t *testing.T, env []string) ([]string, []string) {
-	t.Helper()
-	settings, env, err := PrepareModelRoute(testwait.Context(t), env)
-	return launchOn(t, settings, env, err)
-}
-
 // launcherLaunch is the environment and the added arguments of Claude Code where the pod's launcher
 // launches it on the route that PrepareModelRouteOfRole gives for env. The launcher gives the settings
 // to Claude Code's adapter, which passes them on as --settings.
@@ -599,8 +593,7 @@ func launchOn(t *testing.T, settings ModelRouteSettings, env []string, err error
 }
 
 // TestClaudeCodeSendsTheLaunchsIssueToTheGateway runs the pinned Claude Code on each route of the
-// bridge (PrepareModelRoute) and of the launcher (PrepareModelRouteOfRole), whose role brings an old tag, beside
-// settings of the checkout that move its calls or set its headers. A route that the host holds sends
+// launcher (PrepareModelRouteOfRole), whose role brings an old tag, beside settings of the checkout that move its calls or set its headers. A route that the host holds sends
 // each call to the gateway with the launch's issue, and the checkout's settings change neither. The
 // role's own route sends no issue of the launch, also where the checkout's settings move its calls.
 func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
@@ -614,18 +607,6 @@ func TestClaudeCodeSendsTheLaunchsIssueToTheGateway(t *testing.T) {
 		held   bool
 		launch func(t *testing.T, r role, env []string) ([]string, []string)
 	}{
-		{"the bridge, the environment key", true, func(t *testing.T, _ role, env []string) ([]string, []string) {
-			return bridgeLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
-		}},
-		{"the bridge, the key command", true, func(t *testing.T, r role, env []string) ([]string, []string) {
-			keyCommand := filepath.Join(r.root, "model-key")
-			writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
-			return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
-		}},
-		{"the bridge, the role's own route", false, func(t *testing.T, r role, env []string) ([]string, []string) {
-			rolesOwnKey(t, r)
-			return bridgeLaunch(t, env)
-		}},
 		{"the launcher, the environment key", true, func(t *testing.T, _ role, env []string) ([]string, []string) {
 			return launcherLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
 		}},
@@ -710,21 +691,18 @@ func TestWhatClaudeCodesToolShellsSeeOfTheCustomHeaders(t *testing.T) {
 		name, want string
 		launch     func(t *testing.T, r role, env []string) ([]string, []string)
 	}{
-		{"the bridge, the environment key", "unset|ABC-12", func(t *testing.T, _ role, env []string) ([]string, []string) {
-			return bridgeLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
-		}},
-		{"the bridge, the key command", "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12|ABC-12",
-			func(t *testing.T, r role, env []string) ([]string, []string) {
-				keyCommand := filepath.Join(r.root, "model-key")
-				writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
-				return bridgeLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
-			}},
 		{"the launcher, the environment key", "unset|ABC-12", func(t *testing.T, _ role, env []string) ([]string, []string) {
 			return launcherLaunch(t, append(env, "ANTHROPIC_API_KEY=synthetic-key"))
 		}},
-		{"the bridge, the role's own route", "X-Route-Probe: kept|ABC-12", func(t *testing.T, r role, env []string) ([]string, []string) {
+		{"the launcher, the key command", "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12|ABC-12",
+			func(t *testing.T, r role, env []string) ([]string, []string) {
+				keyCommand := filepath.Join(r.root, "model-key")
+				writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+				return launcherLaunch(t, append(env, runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand))
+			}},
+		{"the launcher, the role's own route", "X-Route-Probe: kept|ABC-12", func(t *testing.T, r role, env []string) ([]string, []string) {
 			writeJSON(t, filepath.Join(r.configDir, "settings.json"), map[string]string{"apiKeyHelper": "echo the-roles-own-key"})
-			return bridgeLaunch(t, env)
+			return launcherLaunch(t, env)
 		}},
 	}
 	for _, route := range routes {

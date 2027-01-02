@@ -645,7 +645,7 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 
 var retiredKubernetesKeys = map[string]string{
 	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
-	"plugins":      "each role runs the plugins of the worker image, and a start installs none; remove plugins from runtime.kubernetes",
+	"plugins":      "the daemon ignores the block, and no start installs a plugin; remove plugins from runtime.kubernetes",
 }
 
 func retiredKubernetesWarnings(value *yaml.Node) []string {
