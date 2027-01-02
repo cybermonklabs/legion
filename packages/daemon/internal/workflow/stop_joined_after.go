@@ -162,9 +162,6 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 		}
 		walked = append(walked, key)
 		at := status[key]
-		if logged, found := places.status[key]; found {
-			at = logged
-		}
 		if !record.OutOfWorkflow(at) {
 			targets = append(targets, key)
 		} else if at == record.DoneStatus {
