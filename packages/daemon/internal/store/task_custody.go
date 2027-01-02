@@ -147,7 +147,7 @@ func (s *Store) AdoptTaskTeamRun(ctx context.Context, project, issue, run string
 }
 
 func taskTeamRunHoldsWork(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
-	rows, err := tx.Query(ctx, `select attempt is not null or issue <> $2 and not refused from task_take_requests
+	rows, err := tx.Query(ctx, `select attempt is not null or false and issue <> $2 and not refused from task_take_requests
 		where team_run = $1::uuid for update`, run, issue)
 	if err != nil {
 		return false, err
