@@ -58,7 +58,7 @@ type taskNoticeState struct {
 func (s *taskNoticeState) due(now time.Time) bool { return !s.sent && !s.read && !now.Before(s.nextAt) }
 
 type taskwayNotices struct {
-	registry  *taskway.Registry
+	runs      func() map[claim.Token]taskway.Run
 	launches  taskwayLaunchReader
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
@@ -75,11 +75,11 @@ type taskwayNotices struct {
 	taken chan struct{}
 }
 
-func newTaskwayNotices(registry *taskway.Registry, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
+func newTaskwayNotices(runs func() map[claim.Token]taskway.Run, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
 	hold func(context.Context, string) (taskWorkHold, error), waits func(context.Context, []store.SavedTaskLaunch) (bool, error),
 	send func(context.Context, notify.Message) error, project string, now func() time.Time, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, launches: launches, authority: authority, hold: hold, waits: waits, send: send,
+	return &taskwayNotices{runs: runs, launches: launches, authority: authority, hold: hold, waits: waits, send: send,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
 		refusals: &taskCustodyRefusals{},
 		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
@@ -192,7 +192,7 @@ func (h noticeEvents) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (in
 }
 
 func (n *taskwayNotices) pass(ctx context.Context) {
-	for token, run := range n.registry.Runs() {
+	for token, run := range n.runs() {
 		if err := n.tell(ctx, token, run); err != nil && n.log != nil {
 			n.log.Warn("taskway: could not tell an agent that its task waits", "claim", token, "error", err)
 		}

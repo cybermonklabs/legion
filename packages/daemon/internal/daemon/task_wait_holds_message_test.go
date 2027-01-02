@@ -48,7 +48,7 @@ func newWaitingAgentRig(t *testing.T) *waitingAgentRig {
 
 func (r *waitingAgentRig) startsNotices() {
 	_, registry, _ := r.runs.held()
-	r.notices = newTaskwayNotices(registry, r.st, r, givesWork, r.w.declaredWaitStands,
+	r.notices = newTaskwayNotices(registry.Runs, r.st, r, givesWork, r.w.declaredWaitStands,
 		func(_ context.Context, m notify.Message) error {
 			r.told = append(r.told, m)
 			return nil
