@@ -24,7 +24,7 @@ func sessionLockBatchTracer(conn *pgx.Conn) pgx.BatchTracer {
 }
 
 func sendSessionLockWait(ctx context.Context, conn *pgx.Conn, sql string, args []any) (err error) {
-	queries := [2]pgx.QueuedQuery{{SQL: LiftDefaultStatementTimeout}, {SQL: sql, Arguments: args}}
+	queries := [2]pgx.QueuedQuery{{SQL: sql, Arguments: args}, {SQL: LiftDefaultStatementTimeout}}
 	tracer := sessionLockBatchTracer(conn)
 	if tracer != nil {
 		batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{&queries[0], &queries[1]}}
