@@ -26,10 +26,8 @@ const BARE = `${CONTROL_FACE} bg-transparent px-2 not-aria-disabled:hover:bg-sur
 export const CARD_HEAD_LOOK =
   "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium pointer-coarse:h-9";
 
-export const HELD =
-  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
-
-export const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
+export const BUTTON_WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
 
 export function hasSharedLook(variant: string): variant is SharedLook {
   return variant === "plain" || variant in VARIANT;
@@ -44,22 +42,15 @@ const OPEN_GROUND = "aria-expanded:bg-surface-hover";
 export function buttonControlLook(
   variant: SharedLook,
   square: boolean,
-  fill: boolean = false,
-  size?: "compact"
+  fill: boolean = false
 ): string {
-  const look = buttonLook(variant, square, fill, size);
+  const look = buttonLook(variant, square, fill);
   return variant === "ghost" ? `${look} ${OPEN_GROUND}` : look;
 }
 
-export function buttonLook(
-  variant: SharedLook,
-  square: boolean,
-  fill: boolean = false,
-  size?: "compact"
-): string {
-  if (variant === "plain") return `${BASE} whitespace-nowrap text-sm ${BARE} text-text`;
-  const [sides, letters] = size === "compact" ? ["px-2", "text-xs"] : ["px-3", "text-sm"];
-  const words = `${BASE} whitespace-nowrap ${letters}`;
-  const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} ${sides}`;
+export function buttonLook(variant: SharedLook, square: boolean, fill: boolean = false): string {
+  const words = `${BASE} whitespace-nowrap text-sm`;
+  if (variant === "plain") return `${words} ${BARE} text-text`;
+  const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} px-3`;
   return `${words} ${face} justify-center border ${VARIANT[variant]}`;
 }

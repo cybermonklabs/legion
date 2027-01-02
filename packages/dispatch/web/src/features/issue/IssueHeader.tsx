@@ -615,7 +615,9 @@ export function IssueHeader({
         </div>
       </div>
       <HeaderDetails onClose={discardUnsavedDetailsEdits}>
-        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div
+          className={`flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2 ${pressClearanceMore}`}
+        >
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
               disabled={isClosed && !removeLabelsOnly}

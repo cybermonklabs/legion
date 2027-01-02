@@ -88,7 +88,7 @@ This package has no `AGENTS.md`.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
   A ref or a function that gives `null` says that the button is missing.
   A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
-  A menu with `staysInWindow` does the same, but its change says no `anchorGone`, and a submenu does not look for its button.
+  A menu with `staysInWindow` does the same, but its change says no `anchorGone`.
   The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
@@ -118,7 +118,8 @@ This package has no `AGENTS.md`.
   The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
-- A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
+- A button has one size: 14 px words, 36 px high on a phone and 28 px from 768 px.
+  Two looks of `Button` have their own: `secondary-small` has 12 px words and a lower height, and `inline` takes the size of the text around it.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
