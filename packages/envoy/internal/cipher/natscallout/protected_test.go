@@ -352,6 +352,12 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	require.NoError(t, err)
 	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
+	stream, err := adminJS.Stream(t.Context(), bus.Stream)
+	require.NoError(t, err)
+	log := stream.CachedInfo().Config
+	log.Subjects = append(log.Subjects, native.SessionListPrefix+">")
+	_, err = adminJS.UpdateStream(t.Context(), log)
+	require.NoError(t, err)
 	configOf := func(name string) jetstream.ConsumerConfig {
 		return jetstream.ConsumerConfig{Durable: name, FilterSubjects: []string{bus.DispatchTopicPrefix + "protected.fixture", bus.DispatchTopicPrefix + "protected.second"}, AckPolicy: jetstream.AckExplicitPolicy}
 	}

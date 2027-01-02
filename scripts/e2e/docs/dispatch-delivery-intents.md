@@ -174,7 +174,7 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   the role's mailbox keeps one copy of each; after the claim, one copy of each for `dintents-a`, the two events in their order
 
-- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; then `dintents-a` claims the role
+- `controller-feed` — the driver writes an event of the project's controller feed into the database itself, in place of the trigger `events_controller_feed`, while nobody holds `legion-din-controller`; then `dintents-a` claims the role
 
   nothing stored before the claim; after it, one copy for `dintents-a` from the outbox's ordinary tries: no claim wakes the event, and the first try to end after the claim can have asked for the holder before it, so the case waits for the second
 
