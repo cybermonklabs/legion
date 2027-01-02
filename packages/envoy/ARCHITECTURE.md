@@ -3957,10 +3957,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
   That question reads the caller's projects after each wait.
   An answer from the server's memory is no wait: a read of agents decides again only where the pod reader read the bindings or the series, or joined such a read.
-  Where that read fails, the page and the stop stand on the first one while the caller saw every row and its access epoch still stands, so a failed read of access withholds no answer while nothing is restricted, and the server logs the route.
+  Where the read of the caller's projects fails, the page and the stop stand on the first one while the caller saw every row and its access epoch still stands, so a failed read of access withholds no answer while nothing is restricted, and the server logs the route.
   A read that goes on to the database after its wait, as the lists of agents and the broadcast do, ends with the error.
   After a wait, a read repeats each check that stood before its handler, and a route for full members then answers `RESTRICTED_MEMBER`, for a page of history and a stop too.
-  A handler whose path names an issue or a document asks for that row again itself.
+  The check of the row that the path names, and that of a credential which is tied to one project, stay in the context of the request (`HoldToRow`), and `CallerAfterWait` repeats them, so a request with two waits asks for its row after each.
+  The read of the subscribers of an issue or a document and the end of a subscription always wait for the listener, so they always ask at least twice.
+  The end of a subscription then asks again for the issue that its caller's gate asked for, and for the sessions that the request names, in the order of a new request.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.

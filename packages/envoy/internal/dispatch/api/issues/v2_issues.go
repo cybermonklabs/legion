@@ -814,11 +814,10 @@ func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
-	if !ok {
+	if !conversationkit.Of(s.Server).AdmitsSubscriptionRemover(w, r) {
 		return
 	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
+	conversationkit.Of(s.Server).UnsubscribeSession(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 func (s *Server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
