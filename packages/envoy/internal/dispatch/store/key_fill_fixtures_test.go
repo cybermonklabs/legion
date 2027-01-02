@@ -521,7 +521,7 @@ func cloneKeyFillRowsWithColumns(ctx context.Context, tx pgx.Tx, clone keyFillCl
 	}
 	tag, err := tx.Exec(ctx, seed+`insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
 		select `+strings.Join(copied, ", ")+` from `+original+`,
-		generate_series($1::int, $2::int) n,
+		generate_series($1::int, $2::int - case when $1::int < $2::int then 1 else 0 end) n,
 		lateral jsonb_populate_record(null::`+table+`, `+patch+`) copy`, first, last)
 	if err != nil {
 		return fmt.Errorf("copy a stored row of %s: %w", clone.relation, err)
