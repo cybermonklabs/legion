@@ -351,6 +351,7 @@ CONTAINER_PARTS = {
         "TestTheTimelineOfALegionRunIssue",
     ],
     "telemetry_containers_timeline_reopen_test": [
+        "TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon",
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
     ],
     "telemetry_containers_8_test": [

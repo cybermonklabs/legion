@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -291,6 +294,58 @@ func TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost(t *testing.T) {
 	world.recordPhase(t, "reviewing")
 	requireIssueDelta(t, "alice's delta", world.alice, "reviewing", []string{"VAULT-1"})
 	requireIssueDelta(t, "bob's delta", world.bob, "reviewing", []string{})
+}
+
+// TestAHiddenRunSendsAnOutsiderOfItsProjectNothing: alice and bob hold live views of LIVE-1, and VAULT is private and
+// hidden from bob. VAULT's daemon records a run on LIVE-1: both views are read again, alice is sent the new number of the
+// runs, and bob is sent nothing. LIVE's own daemon then records a run, and each is sent a number that equals the one that
+// the issue's route answers them.
+func TestAHiddenRunSendsAnOutsiderOfItsProjectNothing(t *testing.T) {
+	t.Parallel()
+	world := newIssueViewWorld(t)
+	world.openBoth(t)
+	world.hub.Settle(t)
+	world.hide(t, "VAULT")
+	world.hub.Settle(t)
+	requireIssueBlockers(t, "alice's snapshot after VAULT became private", world.alice, "issue", []string{"VAULT-1"})
+	requireIssueBlockers(t, "bob's snapshot after VAULT became private", world.bob, "issue", []string{})
+	run := func(project string) {
+		t.Helper()
+		mark := world.hub.Mark()
+		apitest.AccessWrite(t, world.rig.Database, "write a run of "+project+" on LIVE-1", func(tx pgx.Tx) error {
+			if err := store.LockOwnersShared(t.Context(), tx, store.IssueOwner("LIVE-1")); err != nil {
+				return err
+			}
+			_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+				ID: uuid.NewString(), Issue: "LIVE-1", Project: new("LIVE"), Task: new("default"), Place: new(3),
+				Kind: new(workflowstore.StepKindStep), Role: new("tester"), Type: new("testing"),
+				Agent: new("legion-live-live-1-tester"), Generation: new(int64(1)), StartedAt: new(apitest.StepStart),
+			}, model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefixForTest + project}, world.hub.Clock.Now())
+			return err
+		})
+		world.hub.WaitFor(t, mark, "the hub to route the notification of "+project+"'s run", func(note core.DeliveryHubNoteForTest) bool {
+			return core.DeliveryHubNoteWhatForTest(&note) == "notified" && core.DeliveryHubNoteChannelForTest(&note) == workflowstore.RunsChannel
+		})
+		world.hub.SettlePastQuiet(t)
+		if read := world.hub.Count(mark, testserver.NoteIs("recompute end")); read != 2 {
+			t.Fatalf("after %s's run the hub read %d views again, want alice's and bob's", project, read)
+		}
+	}
+	requireRuns := func(login string, client *testserver.SocketClient) {
+		t.Helper()
+		delta := client.Delta(t, "issue")
+		routed := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, "/api/v2/issues/LIVE-1?include=legion", nil, login)
+		want := apitest.DecodeLegionIssue(t, apitest.LegionOfIssue(t, login+"'s read", routed.Body.Bytes())).RunsRevision
+		if got := string(delta.Set["runs_revision"]); len(delta.Set) != 1 || got != strconv.FormatInt(want, 10) {
+			t.Errorf("%s's delta sets %s, want runs_revision alone, at the %d that the route answers", login, delta.Set, want)
+		}
+	}
+	run("VAULT")
+	requireRuns(issueViewAlice, world.alice)
+	world.bob.SentNothingUnread(t, "VAULT's daemon recorded a run that bob does not see")
+	run("LIVE")
+	requireRuns(issueViewAlice, world.alice)
+	requireRuns(issueViewBob, world.bob)
 }
 
 // TestABrowserAndATokenOfOnePersonAreEachReadTheirOwnLegionView: VAULT-1 blocks the public LIVE-1, and

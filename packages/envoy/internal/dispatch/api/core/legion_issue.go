@@ -62,8 +62,8 @@ type legionIssueRead struct {
 	Error *string   `json:"error"`
 }
 
-// ReadLegionIssue reads the Legion state of an issue from content, as ReadLegionBoard does. Its runs_revision counts as the tables' owner
-// on every pool, because a route and a live view have to give one reader the same number.
+// ReadLegionIssue reads the Legion state of an issue from content, as ReadLegionBoard does. Its runs_revision counts the runs that the
+// viewer of ctx sees, as the tables' owner on every pool, because a route and a live view have to give one reader the same number.
 func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key string, detail *model.Issue) (LegionIssueResponse, error) {
 	tx, err := content.Snapshot(ctx)
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		}
 	}
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerCountsIssueRuns, func(owner store.Queryer) (err error) {
-		answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, owner, key)
+		answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, owner, key, SeenProjects(ctx, nil))
 		return err
 	}); err != nil {
 		return LegionIssueResponse{}, err

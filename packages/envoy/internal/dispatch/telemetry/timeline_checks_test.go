@@ -545,7 +545,8 @@ func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 func privateChecksResultFixture(t *testing.T, store *telemetrytest.Store, keys ...string) (f *timelineFixture, result func(issue, checkIssue, when, check, commit string)) {
 	t.Helper()
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
-		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
+		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PUC", EventID: 1, Visibility: model.ProjectPublic},
+		{Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
 		t.Fatal(err)
 	}
 	f = newTimelineFixture(t)
@@ -565,13 +566,18 @@ func privateChecksResultFixture(t *testing.T, store *telemetrytest.Store, keys .
 }
 
 func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.Store) {
-	f, result := privateChecksResultFixture(t, store, "PUB-1", "PUB-3", "PRIV-1")
+	f, result := privateChecksResultFixture(t, store, "PUB-1", "PUB-3", "PUB-5", "PUC-1", "PRIV-1")
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
-	f.dispatchIn("PUB", "PUB-3", "comment.created", d("10:00"), session("ses_PUB-3"), map[string]any{"id": uuid.NewString(), "body": "Testing notes."})
-	result("PUB-3", "PRIV-1", d("10:30"), "private-check-id", "bbbbbbbb")
-	f.dispatchIn("PUB", "PUB-3", "handoff.recorded", d("11:00"), session("ses_PUB-3"), map[string]any{"handoff_id": uuid.NewString(), "phase": "test", "version": 1})
+	for _, issue := range []string{"PUB-3", "PUB-5"} {
+		worker := session("ses_" + issue)
+		f.dispatchIn("PUB", issue, "comment.created", d("10:00"), worker, map[string]any{"id": uuid.NewString(), "body": "Testing notes."})
+		result(issue, "PRIV-1", d("10:30"), "private-check-id", "bbbbbbbb")
+		f.dispatchIn("PUB", issue, "handoff.recorded", d("11:00"), worker, map[string]any{"handoff_id": uuid.NewString(), "phase": "test", "version": 1})
+	}
+	result("PUB-5", "PRIV-1", d("12:00"), "private-check-id", "cccccccc")
+	result("PUB-5", "PUC-1", d("12:10"), "another-public-check", "dddddddd")
 	result("PUB-3", "PRIV-1", d("12:00"), "private-check-id", "bbbbbbbb")
-	result("PUB-3", "PUB-1", d("12:10"), "open-check", "cccccccc")
+	result("PUB-3", "PUB-1", d("12:10"), "open-check", "bbbbbbbb")
 	f.send(store)
 	refreshTimeline(t, store)
 
@@ -582,12 +588,12 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 	wantTrusted := strings.Join([]string{
 		"PUB\tPUB-3\ttester\t1\t0\t[('PRIV-1','private-check-id','bbbbbbbb','pass')]",
 		"PUB\tPUB-3\ttester\t1\t1\t[('PRIV-1','private-check-id','bbbbbbbb','pass')]",
-		"PUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','cccccccc','pass')]",
+		"PUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','bbbbbbbb','pass')]",
 	}, "\n")
 	if got := timelineRows(t, store, trusted); got != wantTrusted {
 		t.Errorf("PUB-3's visits as Dispatch's login reads them:\n got %s\nwant %s", got, wantTrusted)
 	}
-	const wantPublic = "PUB\tPUB-3\ttester\t1\t0\t[]\nPUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','cccccccc','pass')]"
+	const wantPublic = "PUB\tPUB-3\ttester\t1\t0\t[]\nPUB\tPUB-3\ttester\t1\t1\t[('PUB-1','open-check','bbbbbbbb','pass')]"
 	if got := store.Query(t, telemetrytest.Reader, public); got != wantPublic {
 		t.Errorf("PUB-3's visits as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
 	}
@@ -596,6 +602,17 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 		"\nWHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1])", "")
 	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
 		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
+	}
+	restore()
+
+	const figures = "SELECT stage, visits, repeat_visits, minutes FROM events.issue_stage_figures WHERE project = 'PUB' AND issue_key = 'PUB-5' ORDER BY stage"
+	const ownVisit = "tester\t1\t0\t60"
+	if got := timelineRows(t, store, figures); got != ownVisit {
+		t.Errorf("PUB-5's stage figures, with results for checks of PRIV-1 and PUC-1: got %q, want %q", got, ownVisit)
+	}
+	restore = changedView(t, store, "issue_stage_figures", "WHERE NOT startsWith(v.vid, 'check/') OR splitByChar('-', v.checks[1].check_issue)[1] = project\n", "")
+	if got := timelineRows(t, store, figures); got == ownVisit {
+		t.Errorf("control: events.issue_stage_figures of every check run still gives PUB-5's figures %q", got)
 	}
 	restore()
 }

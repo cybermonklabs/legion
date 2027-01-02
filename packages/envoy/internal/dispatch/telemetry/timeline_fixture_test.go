@@ -137,6 +137,11 @@ func (f *timelineFixture) ask(issue, kind, when string, actor model.Actor, id, s
 // record adds a step.recorded of issue as Dispatch publishes a record (dispatchRecordBy's route).
 func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	f.t.Helper()
+	f.recordBy(daemon, issue, when, payload)
+}
+
+func (f *timelineFixture) recordBy(actor model.Actor, issue, when string, payload map[string]any) {
+	f.t.Helper()
 	f.event++
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -147,7 +152,7 @@ func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 		f.t.Fatal(err)
 	}
 	item, _, err := telemetrytest.OutboxEnvelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: model.StepRecordedEventType,
-		Actor: daemon, CreatedAt: f.at(when), Payload: stored}, "")
+		Actor: actor, CreatedAt: f.at(when), Payload: stored}, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}

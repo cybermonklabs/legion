@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A project's Legion board no longer counts a step that the daemon of another project started on one of its issues. This holds for each issue's stages and waiting times and for the project's figures. `runs_revision` of an issue, on the route and in the live view, now counts only the runs that its reader may see.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-7344

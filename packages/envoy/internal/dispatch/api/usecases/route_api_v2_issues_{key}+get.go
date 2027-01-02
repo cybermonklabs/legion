@@ -66,6 +66,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{at, ok, error}, for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new; a write sent again leaves it. " +
+			"For a caller who does not see every project it counts only the runs that the list of its steps gives them. " +
 			"In state, phase_since is when Dispatch stored the phase, and phase_start_seen is false where that phase is " +
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
 			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +

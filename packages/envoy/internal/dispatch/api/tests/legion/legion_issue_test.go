@@ -662,6 +662,67 @@ func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	}
 }
 
+// TestAnIssuesRunsRevisionLeavesOutTheRunsItsReaderDoesNotSee: the daemons of two projects record runs on one issue, and one
+// of the projects becomes private. Until then both readers are answered one number. From then on a write of the private
+// project's daemon moves the number of the reader who sees that project, and leaves the other reader's as it was. A write
+// of the issue's own daemon moves both by the same count.
+func TestAnIssuesRunsRevisionLeavesOutTheRunsItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with the runs of two projects", nil)
+	write := func(project, run string, body func(map[string]any) map[string]any) {
+		t.Helper()
+		token, path := "run-daemon-"+project, "/api/v2/issues/"+issue+"/steps/"+run
+		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
+		apitest.RequireTaken(t, project+" writes the run "+run, rig.Send(t, token, http.MethodPut, path, body(apitest.DaemonSessionOf(project))), http.StatusOK)
+	}
+	type revisions struct{ insider, outsider int64 }
+	read := func() revisions {
+		t.Helper()
+		of := func(token string) int64 {
+			t.Helper()
+			response := rig.Send(t, token, http.MethodGet, "/api/v2/issues/"+issue+"?include=legion", nil)
+			apitest.RequireTaken(t, token+" reads the issue", response, http.StatusOK)
+			return apitest.DecodeLegionIssue(t, apitest.LegionOfIssue(t, token+"'s read", response.Body.Bytes())).RunsRevision
+		}
+		return revisions{insider: of(apitest.NamingToken), outsider: of(apitest.ScopedToken)}
+	}
+	hidden, seen := uuid.NewString(), uuid.NewString()
+	write(apitest.PrivateTestProject, hidden, apitest.ImplementerStart)
+	write(apitest.BrokerTestProject, seen, apitest.ImplementerStart)
+	public := read()
+	if public.insider == 0 || public.insider != public.outsider {
+		t.Errorf("while both projects are public the readers are answered %+v, want one number above 0", public)
+	}
+	rig.MakePrivate(t)
+	private := read()
+	if private.insider != public.insider {
+		t.Errorf("once a project is private the reader who sees it is answered %d, want %d as before", private.insider, public.insider)
+	}
+	if private.outsider <= 0 || private.outsider >= public.outsider {
+		t.Errorf("once a project is private the reader who does not see it is answered %d, want the visible run's share of %d", private.outsider, public.outsider)
+	}
+	end := func(actor map[string]any) map[string]any {
+		return apitest.ImplementerEnd(actor, "passed", apitest.StepEnd)
+	}
+	for _, hiddenWrite := range []struct {
+		what string
+		run  string
+		body func(map[string]any) map[string]any
+	}{{"ends its run", hidden, end}, {"starts another run", uuid.NewString(), apitest.ImplementerStart}} {
+		before := read()
+		write(apitest.PrivateTestProject, hiddenWrite.run, hiddenWrite.body)
+		if after := read(); after.insider <= before.insider || after.outsider != before.outsider {
+			t.Errorf("the private project's daemon %s: the readers' numbers went from %+v to %+v, want the insider's alone to rise", hiddenWrite.what, before, after)
+		}
+	}
+	before := read()
+	write(apitest.BrokerTestProject, seen, end)
+	if after := read(); after.outsider <= before.outsider || after.outsider-before.outsider != after.insider-before.insider {
+		t.Errorf("the issue's own daemon ends its run: the readers' numbers went from %+v to %+v, want both to rise by the same count", before, after)
+	}
+}
+
 type issueMemberRow struct {
 	what   string
 	member json.RawMessage

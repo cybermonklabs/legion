@@ -273,6 +273,86 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	}
 }
 
+// TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon: the board's readers need not see every project whose daemon
+// recorded a step on an issue. So each of the four figures leaves out a step that another project's daemon recorded first,
+// for every reader alike, and keeps the steps of the issue's own daemon and of a person. TL-81 has both kinds: HID's tester
+// from 10:50 to 11:20 and HID's planner from 12:10 to 12:40 count nowhere, and a later write by the other daemon changes
+// neither side. TL-82 has HID's tester alone, so it has the phase that its own daemon ran, as an issue without steps has.
+func TestTheFiguresLeaveOutTheStepsOfAnotherProjectsDaemon(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-12T" + hm + ":00Z" }
+	step := func(actor model.Actor, issue, written, id, kind, role, started, ended string) {
+		t.Helper()
+		payload := map[string]any{"id": id, "kind": kind, "role": role, "session": "ses_" + id, "started_at": d(started)}
+		if ended != "" {
+			payload["ended_at"], payload["result"] = d(ended), "passed"
+		}
+		f.recordBy(actor, issue, d(written), payload)
+	}
+	other := session("legion-daemon:HID")
+	proof := []string{"type:proof"}
+	f.issue("TL-81", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
+	step(daemon, "TL-81", "10:40", "own-tester", "step", "tester", "10:10", "10:40")
+	step(other, "TL-81", "11:20", "other-tester", "step", "tester", "10:50", "11:20")
+	step(daemon, "TL-81", "11:30", "own-implementer", "step", "implementer", "11:30", "")
+	step(other, "TL-81", "12:00", "own-implementer", "step", "implementer", "11:30", "12:00")
+	step(other, "TL-81", "12:10", "other-planner", "step", "planner", "12:10", "")
+	step(daemon, "TL-81", "12:40", "other-planner", "step", "planner", "12:10", "12:40")
+	step(person, "TL-81", "12:55", "person-merger", "merge", "merger", "12:45", "12:55")
+	f.issue("TL-81", "issue.closed", d("13:00"), d("10:00"), "done", proof, []string{}, "")
+	f.issue("TL-82", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
+	f.state("TL-82", d("10:05"), change("phase", nil, "reviewing"), change("slot", nil, 0))
+	step(other, "TL-82", "10:40", "other-alone", "step", "tester", "10:10", "10:40")
+	f.state("TL-82", d("10:45"), change("phase", "reviewing", "done"), change("slot", 0, nil))
+	f.issue("TL-82", "issue.closed", d("11:00"), d("10:00"), "done", proof, []string{}, "")
+	f.send(store)
+	refreshTimeline(t, store)
+
+	const window = "issues = 'TL-8%', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
+	figures := []struct{ view, query, want string }{
+		{"issue_stage_figures", "SELECT issue_key, stage, visits, repeat_visits, minutes FROM events.issue_stage_figures WHERE project = 'TL' ORDER BY issue_key, stage",
+			strings.Join([]string{
+				"TL-81\timplementer\t1\t0\t30",
+				"TL-81\tmerger\t1\t0\t10",
+				"TL-81\ttester\t1\t0\t30",
+				"TL-82\treviewer\t1\t0\t40",
+			}, "\n")},
+		{"issue_segment_figures", "SELECT issue_key, kind, segment, segments, minutes FROM events.issue_segment_figures WHERE project = 'TL' ORDER BY issue_key, kind, segment",
+			strings.Join([]string{
+				"TL-81\tstage\timplementer\t1\t30",
+				"TL-81\tstage\tmerger\t1\t10",
+				"TL-81\tstage\ttester\t1\t30",
+				"TL-81\twait\tbefore first stage\t1\t10",
+				"TL-81\twait\thandover\t2\t95",
+				"TL-81\twait\tto done\t1\t5",
+				"TL-82\tstage\treviewer\t1\t40",
+				"TL-82\twait\tbefore first stage\t1\t5",
+				"TL-82\twait\tto done\t1\t15",
+			}, "\n")},
+		{"stage_stats", "SELECT segment, ended, round(hours * 60) FROM events.stage_stats(" + window + ") WHERE kind = 'stage' ORDER BY segment",
+			"implementer\t1\t30\nmerger\t1\t10\nreviewer\t1\t40\ntester\t1\t30"},
+		{"issue_type_summaries", "SELECT issue_type, finished, largest_segment FROM events.issue_type_summaries(" + window + ") ORDER BY issue_type",
+			"proof\t2\twait handover"},
+	}
+	for _, figure := range figures {
+		if got := timelineRows(t, store, figure.query); got != figure.want {
+			t.Errorf("events.%s:\n got %s\nwant %s", figure.view, got, figure.want)
+		}
+	}
+	restore := changedView(t, store, "stage_visit_lists",
+		"HAVING argMin(actor_kind, event_id) != 'session' OR argMin(actor_id, event_id) = concat('legion-daemon:', project)\n", "")
+	defer restore()
+	refreshIssue(t, store, "TL", "TL-81")
+	refreshIssue(t, store, "TL", "TL-82")
+	for _, figure := range figures {
+		if got := timelineRows(t, store, figure.query); got == figure.want {
+			t.Errorf("control: with the steps of every daemon in events.stage_visit_lists, events.%s still gives\n%s", figure.view, got)
+		}
+	}
+}
+
 func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)

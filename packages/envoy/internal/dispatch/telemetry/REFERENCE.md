@@ -3015,6 +3015,11 @@ Every check run has its stage record (INFRA-979 plan row 73, migration `20261222
 
 Each issue's visits, in their order, and each visit's number among them: the steps of `events.stage_visits` below its claimed minutes, returns and next checks, as a view of their own since migration `20261230200058_stage_visit_lists`. `events.stage_visits` reads its visits from it, and `events.issue_intervals` its visits' stages, numbers, starts and ends. `legion_dispatch_reader` reads it; `legion_reader` does not, and reads the visits through `events.stage_visits_public`.
 
+A Legion step (`step.recorded`) makes a visit only if its first event, the lowest `event_id` of its records, was written by the daemon of the issue's own project (`legion-daemon:<project>`) or by no session, such as a person (migration `20270102090000_own_daemon_steps`).
+A reader of an issue may not see every project whose daemon recorded a step on it, and these visits are one list for all readers.
+So a step that another project's daemon started counts nowhere: not in `events.stage_visits`, `events.issue_intervals` and the stored timelines, and not in the figures that read those.
+A later write by another daemon does not change whose step it is.
+
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
@@ -4277,7 +4282,7 @@ Migration `20261222150030_dispatch_reads` makes the views whose numbers Dispatch
 Dispatch computes no flow number of its own: each number its Legion board shows is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
 Each of Dispatch's reads names one project, keeps the rows of the projects the viewer sees (`project = '<project>' AND has(<the viewer's projects>, project)`), and reads its view by the sort key of the table under it.
 
-- The board of a public project reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. While a project is private, its board reads none of these views and shows none of their numbers, and a public project's board reads none of them for a private project's issue. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
+- The board of a public project reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. While a project is private, its board reads none of these views and shows none of their numbers, and a public project's board reads none of them for a private project's issue. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. All four leave out each step that another project's daemon started (`events.stage_visit_lists`), so every reader of the board gets the same numbers. They are as far behind each issue's newest change as "Each issue's timeline" says.
 - The project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`, are parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included). No Dispatch page reads them since the project Delivery and Pipeline pages were removed; they stay for other readers.
 - The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
 - The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
@@ -4304,7 +4309,7 @@ Each issue's segments of one kind and name, from its stored timeline (`events.is
 
 ### events.issue_stage_figures
 
-Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row. A visit made of results for another project's checks counts in none of them (migration `20270102090000_own_daemon_steps`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |

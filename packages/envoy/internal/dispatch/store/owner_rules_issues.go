@@ -39,6 +39,6 @@ const OwnerPublishesRankOrders ownerrule.Rule = "publish the delivery-rank order
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance ownerrule.Rule = "read inherited values of a visible issue"
 
-// OwnerCountsIssueRuns counts the stored facts of an issue's runs, those of a hidden item too, and answers the number alone. A page compares
-// the number that a route gave it with the one of its live view, so both count the same rows.
+// OwnerCountsIssueRuns counts the stored facts of the runs of an issue that its reader may see, and answers the number alone. A page compares
+// the number that a route gave it with the one of its live view, so both count the same rows on every pool.
 const OwnerCountsIssueRuns ownerrule.Rule = "count the stored facts of a visible issue's runs"

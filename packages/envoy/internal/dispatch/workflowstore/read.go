@@ -387,7 +387,7 @@ func compareRuns(left, right Step) int {
 // IssueRunsRevision answers the revision of one issue's runs: the count of the workflow_tuples rows
 // of every run a `part_of` tuple ties to the issue, 0 for an issue Legion never ran. Nothing updates
 // a tuple and nothing deletes one, and every write that moves a run appends one or more (putNode),
-// so the count rises with each commit of such a write and never falls. The live view of the issue's
+// so the count rises with each commit of such a write and never falls for one access. The live view of the issue's
 // Legion state carries it, and moves on RunsChannel, which the same writes signal.
 //
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
@@ -400,7 +400,18 @@ func compareRuns(left, right Step) int {
 // tuples through workflow_tuples_values and its relations through workflow_tuples_current. Each is
 // a partial index whose predicate a literal to_kind implies, so the count costs the issue's own
 // runs' tuples and nothing else; a read that named no to_kind would read the whole table.
-func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
+//
+// visibleProjects are the projects that the reader sees, or nil for a reader who sees every project. With a
+// list it counts only the runs that the reader's list of the issue's steps holds, so a write of a hidden run
+// leaves the number as it was. A reader whose access changes can be given a smaller number than before.
+func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string, visibleProjects []string) (int64, error) {
+	seen, args := "", []any{issue}
+	if visibleProjects != nil {
+		seen = ` and exists (
+				select from workflow_step_order o join issues i on i.key = part.to_id
+				where o.edge = part.seq and ` + listedStepWriterVisible("$2") + `)`
+		args = append(args, visibleProjects)
+	}
 	rows, err := q.Query(ctx, `
 		select count(*)
 		from workflow_tuples part, lateral (
@@ -410,8 +421,8 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 			select 1 from workflow_tuples r
 			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> '`+KindValue+`') tuples
 		where part.to_kind = '`+KindIssue+`' and part.to_id = $1 and part.kind = '`+RelationPartOf+`'
-			and part.from_kind = '`+KindStep+`' and part.asserted
-	`, issue)
+			and part.from_kind = '`+KindStep+`' and part.asserted`+seen+`
+	`, args...)
 	if err != nil {
 		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
 	}

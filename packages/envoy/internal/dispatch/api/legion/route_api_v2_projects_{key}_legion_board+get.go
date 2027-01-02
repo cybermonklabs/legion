@@ -50,6 +50,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"segments and stages are the rows of events.issue_segment_figures and events.issue_stage_figures for each card's issue, " +
 			"read one project at a time and only for the projects the caller sees. stage_stats and type_summaries are the rows of " +
 			"events.stage_stats and events.issue_type_summaries for the project over window, the seven days up to the read. " +
+			"All four leave out each step that the daemon of another project started, so they give every caller the same numbers. " +
 			"telemetry.state is configured when the store answered, not_configured when the deployment sets no telemetry reader, " +
 			"with the note \"telemetry not configured\", or while the project is private, when Dispatch sends the store no query and the note gives that reason, " +
 			"and failed when a read failed, with the error in the note, " +
