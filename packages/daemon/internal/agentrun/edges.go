@@ -256,8 +256,9 @@ type Dispatch interface {
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
 // is there. Size says how many blocks of such a row a message is. Joins says that the program makes one text of all
-// the texts of a request, with an empty line between two, and that it sends a message again under another ID, with the
-// one under which the runner sent it in the _meta of the update (legionacp.KeyMessageID).
+// the texts of a request, with an empty line between two and no white space at its ends, and puts the pictures behind
+// it. It also says that the program sends a message again under another ID, with the one under which the runner sent it
+// in the _meta of the update (legionacp.KeyMessageID).
 //
 // Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
 // cannot. Shows and Place can come at any time, also several at once.

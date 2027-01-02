@@ -1,10 +1,13 @@
 package agentrun
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +28,7 @@ type part struct {
 type written struct {
 	part
 	Blocks   int       `json:"blocks,omitempty"`
+	Text     string    `json:"text,omitempty"`
 	Ahead    int       `json:"ahead,omitempty"`
 	Delivery string    `json:"delivery"`
 	Actor    string    `json:"actor,omitempty"`
@@ -46,9 +50,11 @@ func (r *runner) readWriters() {
 }
 
 func (r *runner) remember(line written) {
-	if line.Delivery != "" {
-		r.saved[line.Delivery] = true
+	if line.Text != "" {
+		r.texts[line.Message] = line
+		return
 	}
+	r.saved[line.Delivery] = true
 	if line.Message != "" {
 		r.writers[line.part] = line
 	}
@@ -70,15 +76,35 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
-func (r *runner) joinsNote(t *turn, note string) {
+func (r *runner) sends(id string, note, blocks []acp.ContentBlock) {
 	if !r.program.Joins() {
 		return
 	}
-	line := written{part: part{Message: t.id}, Blocks: 1, Ahead: len(note)}
-	if err := r.claim(line); err != nil {
-		r.remember(line)
-		r.log.Error("after a new start the clients do not see who wrote the message behind a note of the launcher", "turn", t.id, "error", err)
+	line := written{part: part{Message: id}, Text: digest(joined(append(slices.Clone(note), blocks...)))}
+	if len(note) > 0 {
+		line.Ahead = len(joined(note))
 	}
+	if err := r.claim(line); err != nil {
+		r.log.Error("after a new start the clients do not see who wrote a message", "sent", id, "error", err)
+	}
+}
+
+func joined(blocks []acp.ContentBlock) string {
+	var texts []string
+	for _, block := range blocks {
+		switch {
+		case block.Text != nil:
+			texts = append(texts, block.Text.Text)
+		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(texts, "\n\n"))
+}
+
+func digest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *runner) findWriters(conversation string) {
@@ -109,32 +135,24 @@ func (r *runner) again(update acpclient.Update) bool {
 	if r.session != nil {
 		return false
 	}
-	ahead := r.writers[part{Message: r.played.Message}].Ahead
-	if ahead == 0 || r.played.Block > 0 {
+	if !r.program.Joins() || r.played.Block > 0 {
 		return r.play(update.Raw)
 	}
-	note, message, joined := parted(update.Typed.Update.UserMessageChunk.Content, ahead)
-	if !joined {
+	text := joined([]acp.ContentBlock{update.Typed.Update.UserMessageChunk.Content})
+	sent := r.texts[r.played.Message]
+	if digest(text) != sent.Text {
+		r.played = part{}
 		return false
 	}
-	r.playText(*update.Typed, note)
-	if message != "" {
+	if sent.Ahead == 0 {
+		return r.play(update.Raw)
+	}
+	r.playText(*update.Typed, text[:sent.Ahead])
+	if message := strings.TrimPrefix(text[sent.Ahead:], "\n\n"); message != "" {
 		r.played.Block++
 		r.playText(*update.Typed, message)
 	}
 	return true
-}
-
-func parted(content acp.ContentBlock, ahead int) (note, message string, joined bool) {
-	if content.Text == nil || len(content.Text.Text) < ahead {
-		return "", "", false
-	}
-	note, message = content.Text.Text[:ahead], content.Text.Text[ahead:]
-	if message == "" {
-		return note, "", true
-	}
-	message, joined = strings.CutPrefix(message, "\n\n")
-	return note, message, joined
 }
 
 func sentAs(again acp.SessionNotification) string {
