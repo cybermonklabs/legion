@@ -714,10 +714,11 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
+	_, controller := l.kind.(controllerPod)
 	spec := corev1.PodSpec{
 		RestartPolicy:                 corev1.RestartPolicyAlways,
 		TerminationGracePeriodSeconds: new(int64(math.Ceil(r.terminationGrace.Seconds()))),
-		AutomountServiceAccountToken:  new(false),
+		AutomountServiceAccountToken:  new(controller),
 		ServiceAccountName:            l.kind.serviceAccount(r),
 		EnableServiceLinks:            new(false),
 		SecurityContext: &corev1.PodSecurityContext{

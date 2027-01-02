@@ -36,25 +36,34 @@ fi
 k() { kind_k -n legion "$@"; }
 controller_user=system:serviceaccount:legion:controller
 k create serviceaccount controller
-k create role controller-exec --verb=get,create --resource=pods/exec --resource-name=issue
-k create rolebinding controller-exec --role=controller-exec --serviceaccount=legion:controller
+awk '
+  /^  ```yaml$/ { collecting = 1; policy = ""; found = 0; next }
+  /^  ```$/ { if (collecting && found) printf "%s", policy; collecting = 0; next }
+  collecting {
+    if ($0 ~ /name: legion-controller-<PROJECT>-exec/) found = 1
+    sub(/^  /, "")
+    policy = policy $0 "\n"
+  }
+' "$root/docs/site/src/content/docs/legion/running-legion.md" |
+  sed -e 's/<PROJECT>/example/g' -e 's/<NAMESPACE>/legion/g' -e 's/<CONTROLLER_ACCOUNT>/controller/g' |
+  k apply -f -
 for pod in issue foreign; do
-  k run "$pod" --image="$kind_busybox" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' --command -- sleep 600
+  project=example
+  if [ "$pod" = foreign ]; then project=other; fi
+  k run "$pod" --labels="legion.dev/project=$project" --image="$kind_busybox" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' --command -- sleep 600
 done
-k run controller --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller"}}' --command -- sleep 600
+k run controller --env=LEGION_PROJECT=example --image="$kind_busybox" --restart=Never --overrides='{"spec":{"serviceAccountName":"controller","automountServiceAccountToken":true}}' --command -- sleep 600
 k wait --for=condition=Ready pod/controller pod/issue pod/foreign --timeout=180s
 k cp "$work/legion" controller:/tmp/legion
 
-for verb in get list; do
-  if k --as="$controller_user" auth can-i "$verb" pods --quiet; then
-    fail "controller can $verb pods"
-  fi
-done
-if refusal=$(k --as="$controller_user" exec issue -c issue -- true 2>&1); then
-  fail 'kubectl exec succeeded with the restricted identity'
+if k --as="$controller_user" auth can-i list pods --quiet; then
+  fail 'controller can list pods'
 fi
-[[ $refusal == *'cannot get resource "pods"'* ]] || fail "$refusal"
-note "kubectl control: $refusal"
+if refusal=$(k --as="$controller_user" exec foreign -c foreign -- true 2>&1); then
+  fail 'Kubernetes admission allowed exec into a pod of another project'
+fi
+[[ $refusal == *'Forbidden'* && $refusal == *'may exec only into pods labelled legion.dev/project=example'* ]] || fail "$refusal"
+note "Kubernetes admission control: $refusal"
 
 client() { k exec -i controller -- /tmp/legion controller exec --namespace legion --pod "$@"; }
 status=0
@@ -67,7 +76,7 @@ note 'stdin reached stdout, stderr remained separate, and exit status was 42'
 if refusal=$(client foreign --container foreign -- true 2>&1); then
   fail 'Legion exec reached a forbidden pod'
 fi
-[[ $refusal == *'cannot get resource "pods/exec"'* || $refusal == *'cannot create resource "pods/exec"'* ]] || fail "$refusal"
+[[ $refusal == *'is forbidden'* && $refusal == *'may exec only into pods labelled legion.dev/project=example'* ]] || fail "$refusal"
 note "foreign pod control: $refusal"
 
 k exec controller -- timeout 15 sh -ec '
