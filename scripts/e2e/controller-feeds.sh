@@ -9,14 +9,18 @@ say() { printf '%s\n' "$*"; }
 . "$root/scripts/e2e/lib/controller-rig.sh"
 
 control=''
+fixture=''
 case $# in
   0) ;;
   2) if [ "$1" = --control ]; then control=$2; fi ;;
+  # --fixture: the checkout is a fixture commit that already carries the control's one change
+  # (mutate.py's, on the commit's parent); the proof runs on it as it is, with the same checks.
+  3) if [ "$1" = --control ] && [ "$3" = --fixture ]; then control=$2 fixture=1; fi ;;
 esac
 if [ "$#" -ne 0 ]; then
   case "$control" in
-    creation|close|own-level|inherited-level|title|rank|joining|leaving|deletion|unclaimed-role|unresponsive-holder|deletion-audience-after|copy-twice|no-name|no-change|ordinary-route) ;;
-    *) say 'Usage: controller-feeds.sh [--control NAME]. See scripts/e2e/docs/controller-feeds.md for control names.' >&2; exit 2 ;;
+    creation|close|own-level|inherited-level|title|rank|joining|leaving|deletion|unclaimed-role|unresponsive-holder|deletion-audience-after|copy-twice|no-name|no-change|ordinary-route|names-priority) ;;
+    *) say 'Usage: controller-feeds.sh [--control NAME [--fixture]]. See scripts/e2e/docs/controller-feeds.md for control names.' >&2; exit 2 ;;
   esac
 fi
 
@@ -57,26 +61,45 @@ if [ -e "$evidence_dir/proof.log" ] || [ -e "$evidence_dir/mutation.diff" ]; the
   say 'Use a new evidence directory for each negative control.' >&2
   exit 2
 fi
-kit=$(mktemp -d "${TMPDIR:-/tmp}/controller-feeds-control.XXXXXXXX")
-trap 'rm -rf -- "$kit"' EXIT
-say "scratch sources: $kit/source"
-controller_rig_scratch_copy "$kit/source"
-python3 "$root/scripts/e2e/controller-feeds/mutate.py" "$kit/source" "$control" >"$evidence_dir/mutation.diff"
-(cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
-
 status=0
-env -u GOWORK -u LEGION_E2E_PREBUILT_ENVOY \
-  GIT_CEILING_DIRECTORIES="$kit" \
-  LIVE_RIG_CHECKOUT_GIT="$root" CONTROLLER_FEEDS_EVIDENCE_DIR="$evidence_dir" \
-  bash "$kit/source/scripts/e2e/controller-feeds.sh" 2>&1 |
-  tee "$evidence_dir/control.log" || status=${PIPESTATUS[0]}
+if [ -n "$fixture" ]; then
+  # The fixture must carry exactly the control's one edit: a commit that changes any other file, or
+  # none, measures something else, so it gives no result (exit 2), not a control failure.
+  want_path=$(python3 "$root/scripts/e2e/controller-feeds/mutate.py" --path "$control")
+  changed=$(git -C "$root" diff --name-only HEAD^ HEAD)
+  if [ "$changed" != "$want_path" ]; then
+    say "could not apply control $control: fixture $(git -C "$root" rev-parse HEAD) changes [${changed//$'\n'/, }], want only $want_path" >&2
+    exit 2
+  fi
+  git -C "$root" show --format='fixture %H %T parent %P' HEAD >"$evidence_dir/mutation.diff"
+  env -u GOWORK -u LEGION_E2E_PREBUILT_ENVOY CONTROLLER_FEEDS_EVIDENCE_DIR="$evidence_dir" \
+    bash "$root/scripts/e2e/controller-feeds.sh" 2>&1 |
+    tee "$evidence_dir/control.log" || status=${PIPESTATUS[0]}
+else
+  kit=$(mktemp -d "${TMPDIR:-/tmp}/controller-feeds-control.XXXXXXXX")
+  trap 'rm -rf -- "$kit"' EXIT
+  say "scratch sources: $kit/source"
+  controller_rig_scratch_copy "$kit/source"
+  if ! python3 "$root/scripts/e2e/controller-feeds/mutate.py" "$kit/source" "$control" >"$evidence_dir/mutation.diff"; then
+    say "could not apply control $control (evidence: $evidence_dir)" >&2
+    exit 2
+  fi
+  (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
+  env -u GOWORK -u LEGION_E2E_PREBUILT_ENVOY \
+    GIT_CEILING_DIRECTORIES="$kit" \
+    LIVE_RIG_CHECKOUT_GIT="$root" CONTROLLER_FEEDS_EVIDENCE_DIR="$evidence_dir" \
+    bash "$kit/source/scripts/e2e/controller-feeds.sh" 2>&1 |
+    tee "$evidence_dir/control.log" || status=${PIPESTATUS[0]}
+fi
 case $control in
-  creation) marker='feed delivery: FEEDA creation copy dispatch-[0-9]+ reached no controller input' ;;
   deletion|deletion-audience-after) marker='feed deletion: FEEDA has 0 copies for priority retired-priority, want one' ;;
-  copy-twice) marker='feed publication: FEEDA controller inbox contains 2 copies of dispatch-[0-9]+, want one: .*Publish the integration report.*was created.*' ;;
-  no-name) marker='feed content: FEEDA copy 1 is missing "FEEDA-[0-9]+": .*' ;;
-  no-change) marker='feed content: FEEDA copy 1 is missing "created": .*' ;;
+  inherited-level) marker='feed audience: FEEDA copy 4 \(inherited-level\) is feed [0-9]+ with changes .*' ;;
+  unclaimed-role|unresponsive-holder) marker="feed delivery: FEEDA $control copy dispatch-[0-9]+ was not held for retry after an attempt" ;;
+  copy-twice) marker='feed publication: FEEDA controller inbox contains 2 copies of dispatch-[0-9]+, want one: "Created FEEDA-[0-9]+: Publish the integration report"' ;;
+  no-name) marker='feed content: FEEDA copy 1 is missing "FEEDA-[0-9]+:": "Created an issue"' ;;
+  no-change) marker='feed content: FEEDA copy 1 is missing "Created": "FEEDA-[0-9]+: Publish the integration report"' ;;
   ordinary-route) marker='ordinary issue route: FEEDA also carried feed [0-9]+' ;;
+  names-priority) marker='feed form: FEEDA copy 5 names priority "shared-priority": "A strategic priority shared-priority of FEEDA-[0-9]+ changed"' ;;
   *) marker="feed audience: FEEDA $control copy missing after [0-9]+: no rows in result set" ;;
 esac
 failure_line='^[[:space:]]+controller_inbound_live_feeds_test\.go:[0-9]+: '
