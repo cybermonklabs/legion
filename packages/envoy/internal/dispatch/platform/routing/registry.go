@@ -3,6 +3,7 @@ package routing
 import (
 	"cmp"
 	"encoding"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -151,6 +152,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     option v1, and takes no null where the field is required.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
+//   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
 	components := r.Map()
@@ -242,6 +246,12 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 		if member == nil {
 			continue
 		}
+		member = statedInPlace(member, field.Type)
+		if text := field.Tag.Get("description"); text != "" && field.Tag.Get("doc") == "" {
+			described := *member
+			described.Description = text
+			member = &described
+		}
 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
 			plain := *member
 			plain.Format = ""
@@ -286,6 +296,53 @@ func listClosedSets(r huma.Registry) {
 		}
 		schema.PrecomputeMessages()
 	}
+}
+
+// NullStaysLast is the extension of a schema whose Go type states null after its other type. The document writes the two in that
+// order and leaves the extension out.
+const NullStaysLast = "x-null-stays-last"
+
+type statesInPlace interface {
+	JSONSchemaBytes() ([]byte, error)
+	InlineJSONSchema()
+}
+
+// StatesInPlace reports whether t states its schema itself, where a field holds it. The document holds no component of it, as Huma's
+// own reading of its Go fields is not what it writes.
+func StatesInPlace(t reflect.Type) bool {
+	return t != nil && t.Implements(reflect.TypeFor[statesInPlace]())
+}
+
+func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if !StatesInPlace(t) {
+		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
+		case t.Kind() == reflect.Map && mapped:
+			member.AdditionalProperties = statedInPlace(values, t.Elem())
+		case (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && member.Items != nil:
+			member.Items = statedInPlace(member.Items, t.Elem())
+		}
+		return member
+	}
+	schema := &huma.Schema{}
+	encoded, err := reflect.Zero(t).Interface().(statesInPlace).JSONSchemaBytes()
+	if err == nil {
+		err = json.Unmarshal(encoded, schema)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
+	if schema.Nullable {
+		var stated struct {
+			Types []string `json:"type"`
+		}
+		if json.Unmarshal(encoded, &stated) == nil && slices.Index(stated.Types, huma.TypeNull) > 0 {
+			schema.Extensions = map[string]any{NullStaysLast: true}
+		}
+	}
+	return schema
 }
 
 func listedSet(field reflect.StructField, version int) (values []string, listed bool) {

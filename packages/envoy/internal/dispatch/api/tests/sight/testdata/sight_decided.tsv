@@ -158,6 +158,14 @@ agent	GET /api/v2/asks/{id}	thread.edits[].edited_by.id
 agent	GET /api/v2/asks/{id}	thread.followers[].session_id
 agent	GET /api/v2/asks/{id}	thread.replies[].author.id
 agent	GET /api/v2/block-links	to.changed_by[].id
+agent	GET /api/v2/comments	items[].author.act.session
+agent	GET /api/v2/comments	items[].author.id
+agent	GET /api/v2/comments	items[].deleted_by.id
+agent	GET /api/v2/comments	items[].deliveries[].id
+agent	GET /api/v2/comments	items[].deliveries[].target
+agent	GET /api/v2/comments	items[].mentions[].agent
+agent	GET /api/v2/comments	items[].mentions[].target
+agent	GET /api/v2/comments	items[].resolved_by.id
 agent	GET /api/v2/comments/{id}	author.id
 agent	GET /api/v2/comments/{id}	blocks.item.changed_by[].id
 agent	GET /api/v2/comments/{id}	blocks.item.deleted_by.id

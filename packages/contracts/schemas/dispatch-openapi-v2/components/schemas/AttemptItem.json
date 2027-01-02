@@ -1,0 +1,82 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted_as": {
+      "type": "string"
+    },
+    "accepted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "agent": {
+      "description": "The agent that the try went to. Null where the target reached none.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "envelope_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "first_tried_at": {
+      "description": "When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "reply_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "requested_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "resolve_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "stopped_at": {
+      "description": "When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "attempt",
+    "duplicate",
+    "error"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/comments?issue=` lists the comments of one issue, oldest first, in pages: `limit` (at most 5000), and `next` for the address of the next page, with the `total` of all pages. Each comment says in one member whether its thread is open (`state`), gives the `words_revision` that an edit names, and names who deleted it where it is deleted. With `include=deliveries` each comment also lists its `deliveries` with the tries to each receiver. With `as_of` the list is as it was at that time. The messages on an issue are not in this list yet; read them at `GET /api/v2/issues/{key}/messages`.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10465
