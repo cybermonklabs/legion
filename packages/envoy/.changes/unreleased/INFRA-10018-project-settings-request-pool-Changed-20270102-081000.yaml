@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The settings of a project are changed on the server's request pool, and what a new issue is filed with is read there: `PUT /api/v1/projects/{key}/default-assignee` and `/default-repository`, `PUT` and `DELETE /api/v1/projects/{key}/proven-sessions`, `PATCH /api/v2/projects/{key}`, and `GET /api/v2/settings/new-issue`. The database stores who made each change beside its event. No answer changes.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-10018
