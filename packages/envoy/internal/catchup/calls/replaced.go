@@ -53,7 +53,7 @@ type replaced struct {
 	Passed   bool
 	turning  bool
 	reader   string
-	handover mailrules.ListEntry
+	handover lists.Link
 }
 
 func (c *Calls) readReplaced(ctx context.Context, store *stores.Store, own lists.State, session string) (replaced, error) {
@@ -164,7 +164,7 @@ func (r *replaced) leads(own lists.State, links map[string]lists.Link) error {
 		lost, r.turning = lost || at.Lost, r.turning || at.Turning && next != own.Session
 		if at.To != "" {
 			logs[at.Entry.LogID] = true
-			r.handover = at.Entry
+			r.handover = at
 		}
 	}
 	r.End = mailrules.FollowHandovers(r.Session, nodes)
@@ -243,6 +243,8 @@ func (c *Calls) mayLeave(ctx context.Context, store *stores.Store, session strin
 	return leaves
 }
 
+var errNotInTheLog = errors.New("calls: the log does not hold the entry")
+
 type takenEntry struct {
 	log   string
 	seq   uint64
@@ -295,7 +297,7 @@ func storedAt(ctx context.Context, store *stores.Store, log stores.Identity, ent
 			}
 		}
 	}
-	return 0, false, errors.New("calls: the log does not hold the entry")
+	return 0, false, errNotInTheLog
 }
 
 func gather[K, T any](ctx context.Context, keys []K, read func(context.Context, K) (T, error)) ([]T, error) {

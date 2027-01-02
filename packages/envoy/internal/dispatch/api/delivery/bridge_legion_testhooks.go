@@ -55,6 +55,8 @@ var GateReaderSettleMergedJoinedInputsForTest = (*GateReader).settleMergedJoined
 
 var GateReaderTaskMergeEvidenceForTest = (*GateReader).taskMergeEvidence
 
+var GateReaderReadJoinedBaseTipForTest = (*GateReader).readJoinedBaseTip
+
 func HeadStatesPullChecksForTest(v *headStates) *[]workflowstore.PullCheckScope { return &v.pullChecks }
 
 func NewCheckStateKeyForTest(f CheckStateKeyFieldsForTest) *checkStateKey {

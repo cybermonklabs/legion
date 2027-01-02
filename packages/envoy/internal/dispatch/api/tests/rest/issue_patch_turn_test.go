@@ -278,8 +278,8 @@ func TestAStatusWriteFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 				if place := process.awaitPlaces(t, "the status write to answer or to wait", write); place.InMemory != 1 {
 					t.Fatalf("the status write is not in memory before the child's move under %s: %s", parent, place)
 				}
-				moveUnder(parent)
 				next := storetest.HoldInTurn(t, process.store, store.IssueOwner(parent))
+				moveUnder(parent)
 				process.observer.forgetWait(write)
 				release()
 				release = next
