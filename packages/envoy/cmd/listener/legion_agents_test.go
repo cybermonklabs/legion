@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,6 +37,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
 	), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	finishPrivateProjects(t, uri)
 	listener := startListenerProcess(t, promptListenerBinary(t), uri, "no-registry-grant")
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)
@@ -56,10 +59,16 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 	}
 	sendToAgent := func(status int, says string) {
 		t.Helper()
-		got, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPost, "/v1/messages/send", `{"target_session":"ses-tester","message":"wake up"}`)
-		if got != status || !strings.Contains(answer, says) {
-			t.Fatalf("a send to a Legion agent that has no list = %d %s, want %d with %s\n%s", got, answer, status, says, listener.Output.String())
-		}
+		testwait.Until(t, fmt.Sprintf("a send to a Legion agent that has no list to answer %d with %s", status, says), func() (string, bool) {
+			got, answer, gaveUp := doInWait(t, listenerRequest(t, ctx, listener.port, http.MethodPost, "/v1/messages/send", `{"target_session":"ses-tester","message":"wake up"}`))
+			if gaveUp != nil {
+				return gaveUp.Error(), false
+			}
+			if !strings.Contains(answer, "private_projects_unknown") && (got != status || !strings.Contains(answer, says)) {
+				t.Fatalf("a send to a Legion agent that has no list = %d %s, want %d with %s\n%s", got, answer, status, says, listener.Output.String())
+			}
+			return fmt.Sprintf("%d %s", got, answer), got == status && strings.Contains(answer, says)
+		})
 	}
 	sendToAgent(http.StatusServiceUnavailable, `"not_sent"`)
 	if count := countRecords(listener, "legion agent registry unavailable: could not open the legion_agents bucket (a missing grant is the usual cause), so the /v1/legion/agents routes answer 503 while every other route serves; the listener retries the open in the background", func(record map[string]any) bool {
@@ -79,6 +88,19 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		return last, status == http.StatusOK
 	})
 	sendToAgent(http.StatusOK, `"stopped"`)
+}
+
+func finishPrivateProjects(t *testing.T, uri string) {
+	t.Helper()
+	listenertest.Provision(t, uri, nil)
+	conn := testnats.Connect(t, uri)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.MarkPrivateProjectsSynced(js); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func doInWait(t *testing.T, request *http.Request) (int, string, error) {
