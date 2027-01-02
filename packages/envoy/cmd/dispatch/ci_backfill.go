@@ -198,10 +198,10 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	// owes Dispatch, which the process's watch of the sweep's hold carries (githubapp.WithAppHolds),
 	// as they obeyed the sweep's App limit on main, where Dispatch's sweep wrote it to the shared
 	// limits before its refusal returned.
-	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
+	rateLimits := ratelimit.New(database.Pool)
+	github, err := githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(rateLimits), githubapp.WithRateCounter(counter),
 		githubapp.WithUserAgent(ciBackfillUserAgent), githubapp.WithHTTPClient(&http.Client{Transport: wire}),
-		githubapp.WithAppHolds(newListenerAppHolds(ctx, natsClient, limits, redeliveryHookSetting, nil)))
+		githubapp.WithAppHolds(newListenerAppHolds(ctx, natsClient, rateLimits, redeliveryHookSetting, nil)))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 1
