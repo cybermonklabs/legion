@@ -244,18 +244,21 @@ func (f *lostFixture) requireOwing(t *testing.T, outcomes []command.IncarnationO
 	}
 }
 
-// requireOwingOnOpenRight says the stop cannot complete yet, and why: call one's right, consumed
-// under the earlier incarnation, is still open, and an open right keeps its incarnation owing
-// whatever evidence was read. A stop completion is refused for that.
+// requireOwingOnOpenRight says the stop cannot complete yet, and why: it is owing because call
+// one's right is consumed and nothing in this change closes it. A consumed right keeps its
+// incarnation owing whatever evidence was read (agentsession_settle_reaper counts every right
+// that is not closed), so the stop completion is refused. The right must read exactly
+// "consumed": a later change that closes it (PR #21936 discharges it) makes this check fail, and
+// that change then asserts the completed stop here instead.
 func (f *lostFixture) requireOwingOnOpenRight(t *testing.T) {
 	t.Helper()
 	rights := f.r.log.LaunchTicketsForTest(t, testwait.Context(t), f.r.sid, "one")
-	if len(rights) != 1 || strings.HasPrefix(rights[0], "closed") {
-		t.Fatalf("call one's rights are %v; this case needs its one consumed right still open", rights)
+	if len(rights) != 1 || rights[0] != "consumed" {
+		t.Fatalf("call one's rights are %v; want exactly one, consumed: the stop is owing because the call's right is consumed and nothing in this change closes it", rights)
 	}
 	err := f.r.completeStop(t, f.request)
 	if err == nil || !strings.Contains(err.Error(), "stop completion still needs evidence") {
-		t.Fatalf("the stop completion answered %v; want it refused while call one's right is open", err)
+		t.Fatalf("the stop completion answered %v; want it refused, owing because the call's right is consumed and nothing in this change closes it", err)
 	}
 }
 
