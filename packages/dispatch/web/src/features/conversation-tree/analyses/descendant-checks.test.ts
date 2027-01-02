@@ -13,6 +13,7 @@ import { rowIdOf } from "../row-id";
 import { servedRowsOf } from "../steady-rows";
 import { AGENT, IDS, KEY, nodeId, sampleNodes, treeNode } from "../tree-fixtures";
 import { kindsUnder, placeAmong } from "../tree-lines";
+import { documentReference } from "../tree-reference";
 import { verificationEntries } from "../views/tree-views";
 import { CHILD_CHECK, CHILD_KEY, lensRead, servingCheck } from "./analysis-fixtures";
 import { analysisRowId, withAnalyses } from "./analysis-nodes";
@@ -253,6 +254,36 @@ test("a child's Verification-document check stands under each statement it serve
     expect(entry.checks.filter((id) => rows.includes(id))).toHaveLength(1);
   }
   expect(placed(drawn(both({ state: "live" })))).toEqual([]);
+});
+
+test("a spec requirement block of a document-mode issue takes its child checks, and never names itself as another parent", () => {
+  const blockId = `${KEY}/spec#rq-9`;
+  const here = documentReference(blockId) ?? "";
+  const block = treeNode({
+    id: blockId,
+    kind: "block",
+    supertag: "requirement",
+    text: "A spec requirement block.",
+  });
+  const tree = drawn([
+    ...sampleNodes(),
+    { ...block, served_by_descendants: [servingCheck([here, R1])] },
+  ]);
+  const under = placed(tree).filter((id) => rowOf(tree, id).parent === rowIdOf("block", blockId));
+  expect(under).toHaveLength(1);
+  const row = rowOf(tree, under[0]);
+  expect(here).toStartWith(`dispatch://${KEY}/spec#b-`);
+  expect(row.node.serves).toEqual([here]);
+  expect(descendantOf(row.node)?.others).toEqual([R1]);
+  const other = treeNode({
+    id: `${KEY}/spec#ct-1`,
+    kind: "block",
+    supertag: "constraint",
+    text: "A constraint.",
+  });
+  expect(
+    withDescendantChecks([{ ...other, served_by_descendants: [servingCheck([here])] }])
+  ).toHaveLength(1);
 });
 
 test("rejecting a statement takes no child issue's check with it", () => {

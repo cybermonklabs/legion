@@ -5,6 +5,7 @@ import {
   nodeAddress,
 } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
+import { documentReference } from "../tree-reference";
 
 export interface Descendant {
   readonly address: string;
@@ -38,9 +39,17 @@ function isString(value: unknown): value is string {
   return typeof value === "string";
 }
 
+function statementAddress(node: ConversationNode): string | undefined {
+  if (node.kind === "requirement") return nodeAddress(node);
+  return node.kind === "block" && node.supertag === "requirement"
+    ? documentReference(node.id)
+    : undefined;
+}
+
 function placed(
   given: unknown,
   statement: ConversationNode,
+  here: string,
   first: boolean
 ): DescendantNode | undefined {
   if (typeof given !== "object" || given === null) return undefined;
@@ -59,7 +68,6 @@ function placed(
   if (state !== "proposed" && state !== "settled" && !(document && state === "live")) {
     return undefined;
   }
-  const here = nodeAddress(statement);
   const listed = Array.isArray(serves) ? serves.filter(isString) : [];
   return {
     attributes: attributes as ConversationNode["attributes"],
@@ -107,14 +115,15 @@ export function withDescendantChecks(
   const lensed = new Set<string>();
   for (const node of nodes) {
     const listed: unknown = node.served_by_descendants;
-    if (node.kind !== "requirement" || !Array.isArray(listed)) continue;
+    const here = statementAddress(node);
+    if (here === undefined || !Array.isArray(listed)) continue;
     for (const given of listed) {
-      const check = placed(given, node, false);
+      const check = placed(given, node, here, false);
       if (check === undefined || rows.has(check.descendant.row)) continue;
       rows.add(check.descendant.row);
       const first = !lensed.has(check.id);
       lensed.add(check.id);
-      made.push(first ? (placed(given, node, true) ?? check) : check);
+      made.push(first ? (placed(given, node, here, true) ?? check) : check);
     }
   }
   return made.length === 0 ? nodes : [...nodes, ...made];

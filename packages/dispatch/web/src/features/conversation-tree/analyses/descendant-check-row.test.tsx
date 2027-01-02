@@ -1,12 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { render, waitFor, within } from "@testing-library/react";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { NO_NEAR_CARDS } from "../../../lib/near-cards";
 import { NoTooltips } from "../../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildIssuePath } from "../../refs/page-routes";
+import { TreeRowWordsHeld } from "../../refs/tree-row-words";
 import { type AssembledTree, assembleTree, firstLineIn } from "../assemble";
 import { fieldLabel } from "../check-fields";
 import { conversationTreeKey } from "../conversation-tree-key";
@@ -52,42 +53,48 @@ function servedBelow(partial: Partial<IssueTreeServingCheck> = {}): Conversation
   );
 }
 
-function drawn(tree: AssembledTree, id: string): HTMLElement {
+function drawn(
+  tree: AssembledTree,
+  id: string,
+  words: ReadonlyMap<string, string> = new Map()
+): HTMLElement {
   const row = tree.rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
   const view = render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
-      <NoTooltips>
-        <DecidedProvider value={{ hrefOf: (each) => `#row-${each}`, tree }}>
-          <TreeRowItem
-            answering={false}
-            asked={false}
-            depth={row.depth}
-            draft=""
-            editing={false}
-            folded={false}
-            hands={HANDS}
-            here={undefined}
-            issueKey={KEY}
-            maySettle
-            mayWrite
-            menuItems={[]}
-            menuOpen={false}
-            near={NO_NEAR_CARDS}
-            note={undefined}
-            parentNode={row.parent}
-            pending={false}
-            position={1}
-            row={row}
-            selected={false}
-            serves={servedRowsOf(tree).get(id) ?? []}
-            siblings={1}
-            tabStop
-          />
-        </DecidedProvider>
-      </NoTooltips>
+      <TreeRowWordsHeld words={words}>
+        <NoTooltips>
+          <DecidedProvider value={{ hrefOf: (each) => `#row-${each}`, tree }}>
+            <TreeRowItem
+              answering={false}
+              asked={false}
+              depth={row.depth}
+              draft=""
+              editing={false}
+              folded={false}
+              hands={HANDS}
+              here={undefined}
+              issueKey={KEY}
+              maySettle
+              mayWrite
+              menuItems={[]}
+              menuOpen={false}
+              near={NO_NEAR_CARDS}
+              note={undefined}
+              parentNode={row.parent}
+              pending={false}
+              position={1}
+              row={row}
+              selected={false}
+              serves={servedRowsOf(tree).get(id) ?? []}
+              siblings={1}
+              tabStop
+            />
+          </DecidedProvider>
+        </NoTooltips>
+      </TreeRowWordsHeld>
     </QueryClientProvider>
   );
   return view.container.querySelector<HTMLElement>("[role=treeitem]") ?? view.container;
@@ -108,9 +115,18 @@ test("the row draws the check's words whole, its issue's key linked to that issu
   expect(drawnHere?.textContent).toBe(r3 === undefined ? "" : firstLineIn(tree, r3, 60));
   expect(
     serves?.querySelector(`[data-tree-serves-elsewhere="${ABOVE}"]`)?.textContent,
-    "drawn through the page's reference names"
+    "an unread statement draws as its reference"
   ).not.toBe("");
   expect(serves?.querySelector(`a[data-tree-select="${R1_ROW}"]`), "its own parent").toBeNull();
+});
+
+test("a statement the check serves that is not drawn here shows its words once the page reads them", async () => {
+  const tree = assembleTree(withAnalyses(servedBelow()));
+  const words = "The child issue keeps its own statement above this one.";
+  const row = drawn(tree, UNDER_R1, new Map([[ABOVE, words]]));
+  await waitFor(() =>
+    expect(row.querySelector(`[data-tree-serves-elsewhere="${ABOVE}"]`)?.textContent).toBe(words)
+  );
 });
 
 test("a proposed check of a child issue draws no Accept and no Reject, and a check of this issue draws no issue key", () => {
