@@ -20,12 +20,18 @@ func theGoingTableHoldsOnlyRowsItCanCall(t *testing.T, routes []core.ApiRouteFor
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
 
-	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
+	t.Run("a tool with one address that is not served at /api/v2 stays out", func(t *testing.T) {
 		table := maps.Clone(v2)
-		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		_, err := going.BuildGoingCatalogueWithForTest(routes, table)
-		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
-			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
+		table["dispatch_whoami"] = []goingtools.Route{
+			{Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}},
+			{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}},
+		}
+		catalogue, err := going.BuildGoingCatalogueWithForTest(routes, table)
+		if err != nil {
+			t.Fatalf("build the catalogue of a table with an address that is not served: %v", err)
+		}
+		if _, held := catalogue.Lookup("dispatch_whoami"); held || len(catalogue.Actions()) != len(v2) {
+			t.Errorf("the catalogue holds dispatch_whoami: %t, and %d tools, want the other %d alone", held, len(catalogue.Actions()), len(v2))
 		}
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {

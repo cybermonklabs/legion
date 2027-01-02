@@ -43,9 +43,6 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 		row        goingtools.Route
 		refusal    string
 	}{
-		{"a tool naming a route the table does not serve", "dispatch_whoami",
-			goingtools.Route{Method: http.MethodPost, Pattern: "/api/v2/widgets", Path: map[string]string{}},
-			"dispatch_whoami: POST /api/v2/widgets is no row of the route table"},
 		{"a tool naming a read row", "dispatch_whoami",
 			goingtools.Route{Method: http.MethodGet, Pattern: "/api/v2/projects", Path: map[string]string{}},
 			"dispatch_whoami: GET /api/v2/projects is no write of the route table"},
