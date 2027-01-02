@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
-import { decodeHostRecord } from "@legion/envoy-client/host/records";
+import {
+  type HandledIdentity,
+  HandledIdentitySchema,
+  isSameAttempt,
+} from "@legion/envoy-client/host/identity";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
-import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
@@ -12,6 +14,7 @@ import {
   stringField,
 } from "@legion/pi-shared/read-once";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import { savedPosts } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
@@ -136,6 +139,10 @@ export function unreadCards(
 }
 
 const PROGRAM_STOPPED = "Previous OMP process exited before completing the turn.";
+const PERSON_INTERRUPTED = "Interrupted by user";
+
+const isPromptRun = (context: Pick<CardWakeContext, "mode"> | undefined): boolean =>
+  context?.mode === "print" || context?.mode === "json";
 
 const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
@@ -151,13 +158,15 @@ function isProgramStopping(before: readonly unknown[]): boolean {
 
 function sinceModelOutput(branch: readonly unknown[]): readonly unknown[] {
   const last = branch.findLastIndex((entry, index) => {
+    if (stringField(entry, "type") === "reset_boundary") return true;
     const message = field(entry, "message");
     if (stringField(message, "role") !== "assistant") return false;
     const end = stringField(message, "stopReason");
     if (end !== "aborted") return end !== "error";
+    const error = stringField(message, "errorMessage");
     return (
-      stringField(message, "errorMessage") !== PROGRAM_STOPPED &&
-      !isProgramStopping(branch.slice(0, index))
+      error === PERSON_INTERRUPTED ||
+      (error !== PROGRAM_STOPPED && !isProgramStopping(branch.slice(0, index)))
     );
   });
   return branch.slice(last + 1);
@@ -166,33 +175,7 @@ function sinceModelOutput(branch: readonly unknown[]): readonly unknown[] {
 const isSamePost = (one: HandledIdentity, other: HandledIdentity): boolean =>
   one.person === undefined
     ? one.eventId !== undefined && one.eventId === other.eventId
-    : one.person.id === other.person?.id && one.person.attempt === other.person.attempt;
-
-interface SavedPosts {
-  readonly typed: readonly HandledIdentity[];
-  readonly stopped: readonly HandledIdentity[];
-}
-
-const STOP_ENDS: readonly unknown[] = ["withdrawn", "stop-not-known"];
-
-function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
-  const typed: HandledIdentity[] = [];
-  const stopped: HandledIdentity[] = [];
-  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
-    const isAttempt = field(stored, "kind") === "acceptance-attempt";
-    const outcome = field(field(stored, "payload"), "outcome");
-    if (!isAttempt && !STOP_ENDS.includes(field(outcome, "kind"))) continue;
-    const decoded = decodeHostRecord(stored);
-    const record = decoded.kind === "found" ? decoded.value.record : undefined;
-    if (record?.sessionId !== sessionId) continue;
-    if (record.kind === "completion") stopped.push(record.payload.identity);
-    else if (record.kind === "acceptance-attempt") {
-      const { identity, stoppedAt } = record.payload;
-      (stoppedAt === undefined ? typed : stopped).push(identity);
-    }
-  }
-  return { typed, stopped };
-}
+    : isSameAttempt(one, other);
 
 function leftUnread(branch: readonly unknown[], sessionId: string): ReadonlySet<unknown> {
   const lines = sinceModelOutput(branch).filter(
@@ -255,6 +238,10 @@ export class CardWake {
   deliveryFor(targetedAside: boolean, context: CardWakeContext | undefined): CardDelivery {
     const idle = context?.isIdle?.();
     if (idle === true) this.#runActive = false;
+    if (idle === true && this.#run === 0 && isPromptRun(context)) {
+      const details: EnvoyCardMarker = { envoyCard: randomUUID(), handOver: "startup" };
+      return { deliverAs: "followUp", triggerTurn: false, details };
+    }
     const held =
       this.#startupPhase &&
       idle === true &&
@@ -319,6 +306,7 @@ export class CardWake {
   }
 
   resumed(context: CardWakeContext, sessionId: string): void {
+    if (isPromptRun(context)) return;
     const branch = readableBranch(context);
     this.#unreadable = branch === undefined ? sessionId : undefined;
     if (branch !== undefined) this.#left = leftUnread(branch, sessionId);
@@ -414,9 +402,12 @@ export class CardWake {
       this.#arm(context, BUSY_CHECK_POLL_MS);
       return;
     }
+    const isLeft = (line: unknown): boolean =>
+      left.has(field(line, "id")) &&
+      !pending.has(envoyCardMarker(field(line, "details"))?.envoyCard ?? "");
     const unread =
       (pending.size === 0 ? 0 : unreadCards(branch, pending, this.#owed)) +
-      sinceModelOutput(branch).filter((line) => left.has(field(line, "id"))).length;
+      sinceModelOutput(branch).filter(isLeft).length;
     this.#seen = [];
     this.#left = new Set();
     this.#owed.clear();

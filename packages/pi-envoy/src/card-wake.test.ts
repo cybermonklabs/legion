@@ -317,7 +317,7 @@ describe("in the startup phase", () => {
     });
   }
 
-  for (const mode of ["print", "json", "tui", null] as const) {
+  for (const mode of ["tui", null] as const) {
     test(`sends a card that finds the host idle as an aside in ${mode ?? "a context with no"} mode`, () => {
       const host = cardWakeHarness({ mode });
       host.setIdle(true);
@@ -987,6 +987,7 @@ describe("a start on a conversation with messages from before", () => {
   const exit = entry("custom", { customType: "session_exit", data: { kind: "signal" } });
   const activation = entry("custom", { customType: "session_activation" });
   const quit = reply({ stopReason: "aborted", errorMessage: "Request was aborted" });
+  const cleared = entry("reset_boundary", {});
   const wokeBefore = entry("custom_message", wakeMessage(oneCard).message);
   const mail = (details: object, sessionId = OWN) => {
     const envoyIdentity = { sessionId, source: "agent", eventId: "event-a" };
@@ -1046,6 +1047,9 @@ describe("a start on a conversation with messages from before", () => {
       undefined,
     ],
     ["one whose turn a person ended", [card(), reply(interrupted), exit], undefined],
+    ["one whose turn a person ended as the program stopped", [card(), exit, reply(interrupted)], undefined],
+    ["one that a /clear took out of the agent's view", [answer, card(), cleared, exit], undefined],
+    ["one that came after a /clear", [answer, card(), cleared, card()], oneCard],
     ["one of a turn that a Stop ended", [exit, activation, card(), quit, exit], undefined],
     ["a card that starts no turn", [answer, mail({ handOver: "inert" }), exit], undefined],
     ["a card that a fork has from its parent", [answer, card(PARENT)], undefined],
@@ -1062,6 +1066,41 @@ describe("a start on a conversation with messages from before", () => {
     await host.fire();
     await host.fire();
     expect(host.sent).toEqual(words === undefined ? [] : [wakeMessage(words)]);
+  });
+
+  test.each(["print", "json"] as const)(
+    "starts no turn before the prompt of a run in %s mode, which then reads every message",
+    async (mode) => {
+      const host = cardWakeHarness({ mode });
+      host.branch.push(answer, card());
+      host.setIdle(true);
+      host.wake.resumed(host.context, OWN);
+      const arrived = host.card("card-a");
+      expect(arrived.delivery).toEqual({
+        ...followUp,
+        details: { envoyCard: expect.any(String), handOver: "startup" },
+      });
+      host.message(arrived.message);
+      host.advance(3_000);
+      await host.fire();
+      host.startTurn();
+      await host.fire();
+      expect(host.sent).toEqual([]);
+      expect(host.card("card-b").delivery).toMatchObject(aside);
+    }
+  );
+
+  test("a card that comes during the start counts once", async () => {
+    const host = cardWakeHarness();
+    host.setIdle(true);
+    const { message } = host.card("card-a");
+    const envoyIdentity = { sessionId: OWN, source: "agent", eventId: "event-a" };
+    host.branch.push(answer);
+    host.message({ ...message, details: Object.assign({ envoyIdentity }, message["details"]) });
+    host.wake.resumed(host.context, OWN);
+    await host.fire();
+    await host.fire();
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
   });
 
   test("a start that cannot read the conversation looks again until it can", async () => {
