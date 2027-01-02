@@ -38,7 +38,7 @@ func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
 }
 
 func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
-	earlier := beforeClosedRows(withLeftTables(classes, droppedTables))
+	earlier := beforeClosedRows(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving

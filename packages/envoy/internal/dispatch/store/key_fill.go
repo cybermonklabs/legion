@@ -439,6 +439,8 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+var droppedKeyFillTables = []string{"comment_thread_follows"}
+
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
@@ -447,7 +449,7 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "comment_thread_follows"))
+		slices.Concat(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), droppedKeyFillTables))
 	if err != nil {
 		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
