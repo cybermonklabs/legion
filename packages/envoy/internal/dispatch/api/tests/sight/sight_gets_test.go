@@ -449,11 +449,11 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		return
 	}
 	if routedrives.SightSearch(route) && taken(response) {
-		if sightSentQuery(call).Get("kind") == "" {
-			return
-		}
+		byKind := sightSentQuery(call).Get("kind") != ""
 		for _, page := range []struct{ of, body string }{{sightMember, member.Body.String()}, {reader.who, response.Body.String()}} {
-			if cut := sightCut(page.body); cut != "" {
+			if cut := sightCut(page.body); cut != "" && !byKind {
+				return
+			} else if cut != "" {
 				key := fmt.Sprintf("%s as %s: no row is compared at %s, since the page of %s %s", name, reader.who, call.Target, page.of, cut)
 				g.lacks[key] = &sightLack{calls: 1, call: call.Target}
 				return
@@ -608,9 +608,10 @@ func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 	}
 }
 
-// TestASearchIsComparedKindByKindOnWholePages judges made-up answers to the calls that the walk makes of each search. A page over
-// every kind shows no row missing, since a row that one reader alone may see moves another to a later page. On the page of one kind
-// a row or a key less fails, and so does a page, the full member's or the reader's, that holds less than it counts or is degraded.
+// TestASearchIsComparedKindByKindOnWholePages judges made-up answers to the calls that the walk makes of each search. A cut page over
+// every kind shows no row missing, since a row that one reader alone may see moves another to a later page; a whole one does. On the
+// page of one kind a row or a key less fails, and so does a page, the full member's or the reader's, that holds less than it counts or
+// is degraded.
 func TestASearchIsComparedKindByKindOnWholePages(t *testing.T) {
 	t.Parallel()
 	const found, keyed = `{"id":"message-1","snippet":""}`, `{"id":"message-1","snippet":"See HIDDEN-50"}`
@@ -664,7 +665,7 @@ func TestASearchIsComparedKindByKindOnWholePages(t *testing.T) {
 				member, got := page(0), page(0)
 				switch sightSentQuery(call).Get("kind") {
 				case "":
-					member = page(1, found)
+					member = page(51, found)
 				case "message":
 					member, got = judged.member, judged.got
 				}
@@ -685,6 +686,14 @@ func TestASearchIsComparedKindByKindOnWholePages(t *testing.T) {
 			}
 			if failed != want {
 				t.Errorf("%s, %s: %d calls fail, want %d: %v", search.pattern, judged.name, failed, want, slices.Sorted(maps.Keys(gets.lacks)))
+			}
+		}
+		broad := apitest.SightCall{Target: search.pattern + search.broad, Sent: []string{"Hidden"}}
+		for got, fails := range map[string]bool{page(1, found): false, page(0): true} {
+			gets := newSightGets([]string{"message-1", "HIDDEN-50"}, nil, nil)
+			gets.gives(route, reader, broad, sightAnswerOf(http.StatusOK, page(1, found)), sightAnswerOf(http.StatusOK, got))
+			if failed := len(gets.lacks) != 0; failed != fails {
+				t.Errorf("%s: a whole page over every kind against %s fails %t, want %t: %v", search.pattern, got, failed, fails, slices.Sorted(maps.Keys(gets.lacks)))
 			}
 		}
 	}
