@@ -264,7 +264,7 @@ func main() {
 	defer login.Close()
 	holdPool := login.Database.Pool
 	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
-		holdPool, err = login.Database.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Database.Schema}.PrepareRead)
+		holdPool, err = login.Database.OpenPool("the hold read", 2, natshold.Store{Schema: login.Database.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
 	}
