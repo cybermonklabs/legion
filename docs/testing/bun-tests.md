@@ -100,7 +100,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - A suite that means git or jj itself runs the binary that `git` or `jj` on `PATH` runs, `gitBinary(dir)` or `jjBinary(dir)` (`@legion/test-fixtures/version-control-tools`), by its path, and hands that path to the code under test as well (an argument, or a directory of its own first on the child's `PATH`), never the bare name.
   Both read the running binary from `/proc`; on a machine with none (macOS) they answer the first `git` or `jj` on `PATH`, so there a wrapper still answers in the tool's place.
-  A developer's machine and a Legion pod put their own wrappers of these tools first on `PATH`, and a wrapper's hooks and checks then decide the row.
+  A developer's machine and a Legion actor put their own wrappers of these tools first on `PATH`, and a wrapper's hooks and checks then decide the row.
   The dotfiles git shim gives every commit hooks that refuse it where the shim cannot read its term list.
   A suite that needs other behaviour of a tool puts a stand-in of its own first on the `PATH` it hands the child, as `daemon-pane.test.ts` in `packages/pi-legion/scripts/skill-scenarios` does for gh.
 
@@ -110,7 +110,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   a port variable left unset is port 0, one that is set is used as given, and two variables naming one port are refused where the ports resolve rather than by whichever listener loses the race (`harnessPort` and `harnessPorts` in `packages/dispatch/e2e/harness-ports.ts`).
 
 - A unix socket a suite binds, or hands a program to bind (a tmux server's `-S` path, an inbox, a server's own socket under a directory the suite names), goes in a directory made where its path fits, never under a bare `tmpdir()`.
-  A socket path holds 107 bytes on Linux and 103 on macOS (see [Unix sockets in Go tests](unix-sockets-in-go-tests.md#unix-sockets-in-go-tests)), and a long `TMPDIR` passes that: a dev box's on a data disk, a Legion pod's, a macOS `/var/folders` one.
+  A socket path holds 107 bytes on Linux and 103 on macOS (see [Unix sockets in Go tests](unix-sockets-in-go-tests.md#unix-sockets-in-go-tests)), and a long `TMPDIR` passes that: a dev box's on a data disk, a macOS `/var/folders` one.
   Bun 1.4.4's own `node:net` binds and dials a longer path on Linux (a 146-byte one, measured), and Node 22 cuts it short, but tmux refuses it ("File name too long"), Go and Postgres refuse it too, and Claude Code's mod host takes "near 100 B at most" (`packages/claude-envoy/hooks/mod-protocol.ts`).
   A suite's socket stands in for one such a program serves or dials, so the rule holds for every socket.
   Take the root from `socketRoot(what, refusal)` (`@legion/test-fixtures/socket-root`): it answers `tmpdir()` when the suite's longest socket path fits under a directory made there, and `/tmp` otherwise, which it says once on stderr; `refusal` measures that path, `mkdtemp`'s six random characters included, and `socketPathRefusal(path)` is the refusal for a socket with no bound of its own.
@@ -157,7 +157,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   A skip there would leave `go test` green with nothing proved.
 
 - A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
-  gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
+  gVisor, the kernel of the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
   A wait that tries a lock at each tick (`workspace.CloneLocker.LockContext`, and the wait for the lock of a task's working copy, `workspace.lockTaskCopy`) never waits in the kernel, so `/proc/locks` never lists it.
   The line a waiter logs before such a wait shows only that it found the lock held, not that it waited.
   A test of such a wait proves the wait by what the waiter does not do while the lock is held: in `TestTwoProvisionsOfOneCloneTakeTurns` (`packages/daemon/internal/workspace`), the waiter runs no git and no jj while another process holds the clone's lock, and wrappers of git and jj log each run.
@@ -193,11 +193,8 @@ The one Bun package that does not is the fixture package itself, which holds no 
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
   The Go build and module caches used by `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) also stay at their tool's cache paths.
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
-  A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
-  Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).
-  So under an earlier release the permission holds only while `XDG_CACHE_HOME` is honoured and the pod points it at its own volume.
-  Legion's runtime does that for every role (`/legion/scratch/cache`).
-  With `XDG_CACHE_HOME` unset in a pod of such a release, that cache is no longer a tool's cache but the pod's death.
+  In an actor, each role's home overlay is mounted with `userxattr`, so a directory rename under `$HOME` there is safe (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).
+  The actor also points `XDG_CACHE_HOME` at its own volume (`/legion/scratch/cache`), so the cache root is not in the overlay.
 
 - `//packages/pi-legion:bun_test_plugin` prepares Oh My Pi's natives and both real plugins' parse cache in its existing before hook, using the same ordinary cache root as its workers.
   Service startup, cold preparation, each isolated module's native-cache acquisition, unchanged test rows and normal cleanup share the existing 300-second wrapper and its effective deadline, `floor(start epoch) + 295 seconds`.

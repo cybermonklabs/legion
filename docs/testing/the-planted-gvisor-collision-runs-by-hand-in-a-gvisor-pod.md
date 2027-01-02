@@ -46,5 +46,3 @@ The steps below then start a fresh process, at most three attempts in all, and w
   It gives up on a statement that fails after connecting.
 
 - When `mktemp` cannot make the file that holds the standard error of `psql` or `pg_ctl start`, that step runs once, with no retry.
-
-A role's own connections can still meet the refusal until the gVisor fix reaches Google Kubernetes Engine (GKE).

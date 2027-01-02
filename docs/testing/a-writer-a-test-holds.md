@@ -3,7 +3,7 @@
 A test that needs a live socket's writer held, so that frames queue behind it while the test sends the socket more frames, holds the writer itself:
 it builds its rig on a `HeldWrites` listener (`packages/envoy/internal/dispatch/api/apitest/testserver/live_socket.go`), calls `Hold`, and waits with `WaitHeld` until a write waits at the gate.
 Small TCP buffers and a page that reads nothing stall the writer only until the transport lets its write through, and the transport decides when that is.
-Under gVisor, the runtime of Legion's worker pods, a write blocked for a third of a second completed the moment the page sent its next frame.
+Under gVisor, a write blocked for a third of a second completed the moment the page sent its next frame.
 `TestARepeatedSubReplacesAnotherKind` then waited for a queued frame the writer had already written, and failed 8 of 300 runs.
 Every slow-page row of the API's tests, the queue-overflow and slow-stream rows among them, holds the writer with `HeldWrites`.
 
