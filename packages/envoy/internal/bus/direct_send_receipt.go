@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Keep this lane outside notifications.>, which legacy Host credentials can publish to.
@@ -113,7 +114,10 @@ func (c *Client) PublishEnrolledDirectSendFenced(ctx context.Context, subject st
 	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}
-	ack, err := c.publishAckOnAs(ctx, subject, item, true, header, msgID)
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	ack, err := c.publishStoredEnvelope(ctx, subject, item, msgID, nil, header, nil, native.OriginHeaderRoomBytes)
 	return ack, holderMoved(err)
 }
 
