@@ -322,9 +322,12 @@ func TestARefusalTellsTheSender(t *testing.T) {
 		second := h.run(runsAs{old: h.box})
 		require.Equal(t, native.SessionRefuseStatusRefused, s.refuses(s.id, own[2].Seq))
 		held.Release()
-		got := late()
-		require.Nil(t, got.Refusal, "%+v", got.Refusal)
-		require.Equal(t, native.SessionRefuseStatusRefused, got.Result.Status)
+		if got := late(); got.Refusal == nil {
+			require.Equal(t, native.SessionRefuseStatusRefused, got.Result.Status)
+		} else {
+			requireTryAgain(h, got)
+			require.Equal(t, native.SessionRefuseStatusRefused, s.refuses(s.id, own[1].Seq), "the library sends it again")
+		}
 		require.Equal(t, seqsOf(own[:1]), numbersOf(s.mail(nil)), "a refused copy does not come again, and every other does")
 		h.requireHeardOnce(own[1].Seq, native.DeadLetterFormSession, hostRefused)
 		h.requireHeardOnce(own[2].Seq, native.DeadLetterFormSession, hostRefused)
@@ -332,6 +335,33 @@ func TestARefusalTellsTheSender(t *testing.T) {
 		require.NoError(t, first.stop(t))
 		require.NoError(t, second.stop(t))
 	})
+
+	for _, receipt := range []struct {
+		name, answer string
+		place, next  int
+	}{
+		{"a receipt below the refused copy crosses the refusal", native.SessionRefuseStatusRefused, 0, 2},
+		{"a receipt past the refused copy crosses the refusal", native.SessionRefuseStatusNotHere, 2, 3},
+	} {
+		t.Run(receipt.name, func(t *testing.T) {
+			signed, places := h.signsIn(l, 4, "ses_receipt_"+fmt.Sprint(receipt.place))
+			s, own := signed[0], places[0]
+			var late func() rejected
+			first, held := h.standsStillBefore(letters(s.id), func() { late = s.asksToRefuse(s.id, own[1].Seq, native.SessionRefuseReason{}) })
+			second := h.run(runsAs{old: h.box})
+			require.Equal(t, own[receipt.place], s.confirms(s.upTo(own[receipt.place]))[s.id])
+			held.Release()
+			if got := late(); got.Refusal == nil {
+				require.Equal(t, receipt.answer, got.Result.Status)
+			} else {
+				requireTryAgain(h, got)
+				require.Equal(t, receipt.answer, s.refuses(s.id, own[1].Seq), "the library sends it again")
+			}
+			require.Equal(t, seqsOf(own[receipt.next:]), numbersOf(s.mail(nil)), "neither a confirmed nor a refused copy comes again, and every other does")
+			require.NoError(t, first.stop(t))
+			require.NoError(t, second.stop(t))
+		})
+	}
 
 	t.Run("the service stops between the record and the notice", func(t *testing.T) {
 		signed, places := h.signsIn(l, 2, "ses_stops")
