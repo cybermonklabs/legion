@@ -1,0 +1,3 @@
+drop trigger verification_owe_repository_default_branches_insert on repository_default_branches;
+drop trigger verification_owe_repository_default_branches_update on repository_default_branches;
+drop trigger verification_owe_repository_default_branches_delete on repository_default_branches;

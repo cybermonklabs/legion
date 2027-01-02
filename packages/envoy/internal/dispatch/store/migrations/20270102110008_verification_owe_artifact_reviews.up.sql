@@ -17,9 +17,9 @@ set local lock_timeout = '3s';
 create trigger verification_owe_artifact_reviews_insert after insert on artifact_reviews
   for each row execute function verification_owe_on_verification_document();
 create trigger verification_owe_artifact_reviews_update after update on artifact_reviews
-  for each row when ((old.artifact_id, old.version, old.state, old.actor, old.created_at, old.event_seq, old.kind,
+  for each row when ((old.id, old.artifact_id, old.version, old.state, old.actor, old.created_at, old.event_seq, old.kind,
       old.carries_version, old.parent_issue_key, old.recorded_at)
-    is distinct from (new.artifact_id, new.version, new.state, new.actor, new.created_at, new.event_seq, new.kind,
+    is distinct from (new.id, new.artifact_id, new.version, new.state, new.actor, new.created_at, new.event_seq, new.kind,
       new.carries_version, new.parent_issue_key, new.recorded_at))
   execute function verification_owe_on_verification_document();
 create trigger verification_owe_artifact_reviews_delete after delete on artifact_reviews

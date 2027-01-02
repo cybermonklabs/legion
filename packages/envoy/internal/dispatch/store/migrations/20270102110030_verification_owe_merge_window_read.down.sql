@@ -1,0 +1,1 @@
+drop trigger verification_owe_merge_window_read_update on merge_window_repositories;

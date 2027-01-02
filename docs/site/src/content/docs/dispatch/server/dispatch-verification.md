@@ -97,13 +97,18 @@ Where `DISPATCH_SERVER_URL` is unset, the line names the command alone, since Gi
 For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
 An input that can change a decision marks its issue owed in `verification_owed`, in the input's own transaction; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
 A check result, its retraction or its supersession marks the issue whose check it records.
-A new version, check block, review or retirement of an issue's Verification document marks that issue.
-A change of an issue's repository, parent or project marks the issue and each issue below it that takes its repository from it.
-A change of a project's default repository, gated steps or visibility marks each issue of the project that owns an open pull request.
+A new version, check block, review or retirement of an issue's Verification document marks that issue, and so does a change that moves one of them to another document, renumbers a version, rewrites a version's stored text, or moves a check block to another id.
+A browser edit that changes the Verification document's text, a kept check text and a version recorded as indexed mark its issue too: the writer reads the live text of a document that holds no approved version, and the checks of earlier versions.
+A change of an issue's repository, parent or project marks the issue, each issue below it that takes its repository from it, and the issue that owns each pull request that one of those issues links, since the repository decides which linking issue holds the pull request.
+A change of a project's default repository, gated steps or visibility marks each issue of the project that owns an open pull request or links a pull request, and the issue that owns each pull request that such an issue links.
+A change of a pull request's head row that the task workflow reads (its head, base, state, issue, head branch, how it was read, its head repository fact, its merge, its GitHub ids, its base commit, or its opening and closing times) marks the issue whose task binds the pull request and each issue that links it, as a pull request or by its issue number; a move of the row's fact time past the creation of an issue whose opening reference names the pull request marks that issue.
+An advance of the CI evidence at a head marks the issue of each pull request whose current or former head it is, and a pull request's former head that comes, goes or moves marks the issue that owns it and the open pull requests at that head.
+A change of a repository's CI checks map, or of the default branch that a task reads for it (the cached branch or the merge window's, whichever was read last), marks each issue with an open pull request of the repository.
+A verified opening reference recorded on an issue marks that issue, and the marking of every open head after a bind marks the issue that owns each open pull request.
 An issue's check-state serials and check-scope marks mark the issue only while it holds a set of check states, because a decision reads them only through its sets.
 A task attempt, failure round, merge inclusion or blocker link marks the issue of its task workflow, and so does each report, launch or slot column that a decision reads.
 A change of a handoff's body or version marks the issue of each report that names it.
-A change of an issue's role holders, steps or plan also marks each issue whose check holds a CI result that the issue recorded.
+A change of an issue's role holders, steps or plan, or of the id or time of one of its steps or plan nodes, also marks each issue whose check holds a CI result that the issue recorded.
 `verification_owed` holds one row for each owed issue, however often its inputs change and whether or not a writer runs.
 A mark of an issue that is already owed moves its row to the next generation (`gen`), due at once, with no failure counted.
 The writer reads the id and the generation of each due row, holds no lock on the row while it decides and posts, and then changes the row only where both are still the ones it read.

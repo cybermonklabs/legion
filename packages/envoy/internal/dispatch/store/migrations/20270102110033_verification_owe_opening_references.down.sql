@@ -1,0 +1,1 @@
+drop trigger verification_owe_opening_references on events;

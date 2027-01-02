@@ -1,0 +1,2 @@
+drop trigger verification_owe_ci_head_evidence_insert on ci_head_evidence;
+drop trigger verification_owe_ci_head_evidence_update on ci_head_evidence;

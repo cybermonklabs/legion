@@ -1,2 +1,3 @@
 drop trigger verification_owe_artifact_retirements_insert on artifact_retirements;
+drop trigger verification_owe_artifact_retirements_update on artifact_retirements;
 drop trigger verification_owe_artifact_retirements_delete on artifact_retirements;

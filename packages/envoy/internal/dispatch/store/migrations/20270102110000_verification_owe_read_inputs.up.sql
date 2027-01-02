@@ -101,14 +101,39 @@ end
 $$;
 revoke all on function verification_owe_on_verification_document() from public;
 
+-- verification_owe_linked_pull_requests marks, for each pull request that one of p_issues links
+-- (/pull/<n>), the issue that owns it and the issue of each open pull request at its head: a change
+-- of a linking issue's repository moves which linked issues hold the pull request
+-- (check_states_link_holders), and so which one owns it (verification_pr_issue).
+create function verification_owe_linked_pull_requests(p_issues text[]) returns void language plpgsql as $$
+declare
+  linked record;
+begin
+  for linked in
+    select distinct parts[1] as repo, parts[2]::integer as number
+    from (select regexp_match(lower(l.url),
+            '^https://github\.com/([a-z0-9][a-z0-9_-]{0,38}/[a-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') as parts
+          from issue_external_links l where l.issue_key = any(p_issues)) named
+    where parts is not null
+    order by 1, 2
+  loop
+    perform verification_owe(verification_pr_issue(linked.repo, linked.number));
+    perform verification_owe_pull_request(linked.repo, linked.number);
+  end loop;
+end $$;
+
 -- An issue's repository, parent or project marks the issue and each issue below it that takes its
 -- repository from it (refs.IssueRepoTerms): the writer reads the issue's repository, and the
--- parent decides whether the Verification document needs an approval.
+-- parent decides whether the Verification document needs an approval. The repository of those
+-- issues also decides which of them hold the pull requests they link (check_states_link_holders),
+-- so it marks the owner of each such pull request after the write too
+-- (verification_owe_linked_pull_requests): the issue that takes it over may be anywhere.
 create function verification_owe_on_issues() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  below text[];
 begin
-  perform verification_owe(below.key)
-  from (
+  below := array(
     with recursive tree as (
       select new.key as key, p.project_key, 0 as depth
       from (select old.project_key union select new.project_key) p (project_key)
@@ -117,25 +142,39 @@ begin
       from tree t join issues c on c.parent_key = t.key and c.project_key = t.project_key
       where c.repo is null and t.depth < 32
     )
-    select distinct tree.key from tree
-  ) below;
+    select distinct tree.key from tree order by 1);
+  perform verification_owe(marked.key) from unnest(below) marked (key) order by marked.key;
+  perform verification_owe_linked_pull_requests(below);
   return null;
 end
 $$;
 revoke all on function verification_owe_on_issues() from public;
 
--- A project's default repository, gated steps or visibility marks each issue of the project that
--- owns an open pull request: the writer reads the repository an issue takes from its project,
--- whether the Verification document needs an approval, and leaves out of the check text what a
--- private project holds.
+-- A project's default repository, gated steps or visibility marks each of its issues that owns an
+-- open pull request or links a pull request: the writer reads the repository an issue takes from
+-- its project, whether the Verification document needs an approval, and leaves out of the check
+-- text what a private project holds. The default repository also decides which of the project's
+-- issues hold the pull requests they link, so it marks the owner of each such pull request after
+-- the write too (verification_owe_linked_pull_requests). It reads the project's issues through
+-- their keys, not every open pull request.
 create function verification_owe_on_projects() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  linking text[];
 begin
-  perform verification_owe(owner.issue_key)
-  from (select distinct verification_pr_issue(h.repo, h.number) as issue_key
-        from pull_request_heads h where h.state = 'open') owner
-  join issues i on i.key = owner.issue_key
-  where i.project_key = new.key;
+  linking := array(
+    select i.key from issues i
+    where i.project_key = new.key and exists (select from issue_external_links l where l.issue_key = i.key)
+    order by 1);
+  perform verification_owe(marked.issue_key)
+  from (
+    select h.issue_key from issues i join pull_request_heads h on h.issue_key = i.key
+    where i.project_key = new.key and h.state = 'open'
+    union
+    select key from unnest(linking) key
+  ) marked
+  order by marked.issue_key;
+  perform verification_owe_linked_pull_requests(linking);
   return null;
 end
 $$;

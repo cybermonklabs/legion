@@ -1,0 +1,3 @@
+drop trigger verification_owe_ci_check_map_heads_insert on ci_check_map_heads;
+drop trigger verification_owe_ci_check_map_heads_update on ci_check_map_heads;
+drop trigger verification_owe_ci_check_map_heads_delete on ci_check_map_heads;

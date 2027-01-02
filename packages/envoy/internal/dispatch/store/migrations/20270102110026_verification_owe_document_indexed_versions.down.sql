@@ -1,0 +1,1 @@
+drop trigger verification_owe_document_indexed_versions_insert on document_indexed_versions;

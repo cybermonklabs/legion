@@ -3,10 +3,11 @@ body: |-
   Dispatch posts its own finished check run, `Dispatch verification`, on the open pull request
   heads of each repository in `DISPATCH_VERIFICATION_REPOS`. An input that can change a decision
   (check states, check results and their retractions and supersessions, the Verification document,
-  its versions, check blocks, reviews and retirement, issue and project settings, step records, task
-  runs, attempts, failure rounds, merge inclusions, reports, their handoffs and launches, blocker
-  links, CI attesters, the design gate, head rows, issue
-  links, fork facts and stacked bases) marks its issue owed in `verification_owed`; a change of
+  its live text, versions, check blocks, kept check texts, indexed versions, reviews and
+  retirement, issue and project settings, step records, task runs, attempts, failure rounds, merge
+  inclusions, reports, their handoffs and launches, blocker links, CI attesters, CI evidence and
+  checks maps, the design gate, head rows, former heads, default branches, opening references,
+  issue links, fork facts and stacked bases) marks its issue owed in `verification_owed`; a change of
   which pull requests decide at a head marks every open pull request there. `verification_owed`
   holds one row for each owed issue, whether or not a writer runs: a new mark moves the row to its
   next generation, due at once. The writer deletes or backs off a row only where its id and

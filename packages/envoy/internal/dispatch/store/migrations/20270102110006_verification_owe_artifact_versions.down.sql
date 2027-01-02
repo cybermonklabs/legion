@@ -1,2 +1,3 @@
 drop trigger verification_owe_artifact_versions_insert on artifact_versions;
+drop trigger verification_owe_artifact_versions_update on artifact_versions;
 drop trigger verification_owe_artifact_versions_delete on artifact_versions;

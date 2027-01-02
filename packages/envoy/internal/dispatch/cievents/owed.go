@@ -74,7 +74,8 @@ type execer interface {
 // the record's answer at every head may change with no fact of a head. A bind is such a place: the
 // holder before may have acknowledged a settlement with no mark, as a build before these marks
 // does. Its cost is one settle of each such issue; a settle that finds a state unchanged publishes
-// nothing.
+// nothing. It marks the issue that owns each open pull request owed to the verification writer as
+// well (verification_owe_open_heads), since the writer reads the same record.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
 		with named as materialized (
@@ -93,6 +94,9 @@ func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 		) owed
 		order by owed.issue_key`); err != nil {
 		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+	}
+	if _, err := q.Exec(ctx, `select verification_owe_open_heads()`); err != nil {
+		return fmt.Errorf("mark the verification writer owed for every issue that owns an open pull request: %w", err)
 	}
 	return nil
 }

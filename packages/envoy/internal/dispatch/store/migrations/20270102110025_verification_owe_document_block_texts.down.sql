@@ -1,0 +1,2 @@
+drop trigger verification_owe_document_block_texts_insert on document_block_texts;
+drop trigger verification_owe_document_block_texts_update on document_block_texts;

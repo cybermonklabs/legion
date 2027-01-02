@@ -1,0 +1,1 @@
+drop trigger verification_owe_doc_updates_insert on doc_updates;
