@@ -71,8 +71,6 @@ import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { DocumentRuntime } from "../doc/runtime";
-import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import {
   artifact,
   entryOf,
@@ -87,6 +85,8 @@ import {
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
+import { resetPagePlan, setPagePlan } from "../search/page/page-plan";
+import { changePlan, planRow } from "../search/plan-card/plan-fixture";
 import { FootNotice } from "../shell/FootNotice";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";

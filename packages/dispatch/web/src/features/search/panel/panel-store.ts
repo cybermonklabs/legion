@@ -1,11 +1,11 @@
 import { newSendKey } from "../../../lib/send-key";
+import type { RunLevel } from "../../going/run-states";
 import { pageStorage, readEntry, removeEntry, shape } from "../../writes/tab-storage";
 import { resumesOnItsOwn } from "../../writes/write-storage";
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
 import type { BarAsk, RunLine } from "../plan-card/usePlanBar";
 import type { ApprovalMode } from "../RunControls";
-import type { RunLevel } from "../run-states";
 
 export type PanelWidth = "side" | "wide";
 

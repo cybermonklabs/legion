@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
 import { ApiError, NetworkError } from "../../api/client";
-import { resetFiling } from "../going/page/filing-store";
 import { type NewIssueWrite, useFiling } from "./new-issue";
+import { resetFiling } from "./page/filing-store";
 
 const CONTEXT = {
   block: "",

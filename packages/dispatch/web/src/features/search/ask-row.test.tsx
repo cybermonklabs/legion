@@ -2,9 +2,9 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { screen } from "@testing-library/react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { astrolabe, box, flush, openBar, runsStarted } from "../going/plan-card/plan-bar-fixture";
-import { resetKeptRun } from "../going/plan-card/run-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { astrolabe, box, flush, openBar, runsStarted } from "./plan-card/plan-bar-fixture";
+import { resetKeptRun } from "./plan-card/run-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

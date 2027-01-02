@@ -1,10 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useEffect } from "react";
-
-import type { RunContext, RunPlace } from "../going/plan-card/run-api";
-import { useRun } from "../going/plan-card/useRun";
-import type { ApprovalMode } from "../going/RunControls";
 import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
 import {
@@ -28,6 +24,9 @@ import {
   unconfirmedPress,
   useWordsState,
 } from "./offer";
+import type { RunContext, RunPlace } from "./plan-card/run-api";
+import { useRun } from "./plan-card/useRun";
+import type { ApprovalMode } from "./RunControls";
 
 export const NEW_ISSUE_GROUP_ID = "search-group-new-issue";
 export const NEW_ISSUE_OPTION_ID = "search-option-new-issue";

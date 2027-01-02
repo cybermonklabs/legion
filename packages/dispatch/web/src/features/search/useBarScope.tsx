@@ -3,7 +3,6 @@ import { type KeyboardEvent, useState } from "react";
 import { usePageAddress } from "../../lib/page-address";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { documentRouteOf, parseAgentLivePath } from "../refs/page-routes";
 import {
   type BarScopeLevel,
@@ -18,6 +17,7 @@ import {
   selectionContext,
 } from "./bar-scope";
 import type { Opening } from "./opening";
+import type { RunContext, RunPlace } from "./plan-card/run-api";
 
 export interface BarScopeChip {
   readonly scope: BarScopeName;

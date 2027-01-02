@@ -6,8 +6,6 @@ import { goingCapabilityQuery, inboxKey, myInboxKey } from "../../../api/queries
 import { askSignInAgain } from "../../../api/query-client";
 import { RUN_READS } from "../../../api/run-refresh";
 import type { GoingBlockData } from "../../../api/types";
-import { endedWithoutVerdict } from "../../writes/keyed-write";
-import { useWrites } from "../../writes/useWrites";
 import {
   type EndWords,
   endWords,
@@ -15,7 +13,9 @@ import {
   failureWords,
   reasonCode,
   signInEnded,
-} from "../run-states";
+} from "../../going/run-states";
+import { endedWithoutVerdict } from "../../writes/keyed-write";
+import { useWrites } from "../../writes/useWrites";
 import type { ValueEdits } from "./call-values";
 import {
   approveHeld,

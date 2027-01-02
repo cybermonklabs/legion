@@ -45,8 +45,6 @@ import { issueQuery, userStateQuery } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import * as waitingItems from "../dashboard/useWaitingItems";
-import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -54,6 +52,8 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
+import { resetPagePlan, setPagePlan } from "../search/page/page-plan";
+import { changePlan, planRow } from "../search/plan-card/plan-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";

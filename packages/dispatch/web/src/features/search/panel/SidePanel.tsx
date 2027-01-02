@@ -15,9 +15,8 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { BarBox, BoxFoot } from "../../search/BarBox";
-import { usePanelScope, useWatchPageSelection } from "../../search/usePanelScope";
 import { keepPanelBox, keptPanelBox } from "../../writes/going-drafts";
+import { BarBox, BoxFoot } from "../BarBox";
 import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
@@ -25,6 +24,7 @@ import { QueuedWords } from "../plan-card/QueuedWords";
 import { keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
 import { type BarHint, usePlanBar } from "../plan-card/usePlanBar";
+import { usePanelScope, useWatchPageSelection } from "../usePanelScope";
 import { PANEL_AT_SIDE, usePanelCovers } from "./panel-covers";
 import {
   askInPanel,
