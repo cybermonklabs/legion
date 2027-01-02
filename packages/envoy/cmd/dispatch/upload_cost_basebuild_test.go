@@ -539,7 +539,7 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(tree, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("find occurrence %d of %q in %s: %v", occurrence, anchor["quote"], artifactID, err)
 		}
 	}
@@ -684,7 +684,7 @@ func uncertainAnchors(t *testing.T, shape costShape, anchors []map[string]any, i
 	ranges := make([]pmdoc.Range, len(anchors))
 	for index, anchor := range anchors {
 		occurrence := anchor["occurrence"].(int)
-		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence, nil); err != nil {
+		if ranges[index], err = pmdoc.FindQuote(live, anchor["quote"].(string), &occurrence); err != nil {
 			t.Fatalf("%s: find occurrence %d of %q: %v", shape.name, anchor["occurrence"], anchor["quote"], err)
 		}
 	}

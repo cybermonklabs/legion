@@ -37,6 +37,8 @@ func (empty) Shows(string, []string) (Shown, error) { return Shown{}, nil }
 
 func (empty) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 
+func (empty) Asks() bool { return false }
+
 func TestATurnStoppedBeforeItsPromptLeavesTheMessage(t *testing.T) {
 	t.Parallel()
 	kept, err := journal.Open(t.TempDir(), time.Now)

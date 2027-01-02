@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -61,6 +63,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 		{name: "the /api/v2 document with its text", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=text"},
 		{name: "the /api/v2 document with its blocks", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=blocks", blocks: "/blocks"},
 		{name: "the /api/v2 document with its text and blocks", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?include=text,blocks", blocks: "/blocks"},
+		{name: "the /api/v2 document's first version", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + notes.ID + "?version=1&include=text,blocks"},
 		{name: "the issue's /api/v2 documents with their blocks", route: "GET /api/v2/issues/{key}/artifacts", target: "/api/v2/issues/" + issue.Key + "/artifacts?include=blocks", blocks: "/items/*/blocks"},
 		{name: "the project's /api/v2 documents with their blocks", route: "GET /api/v2/projects/{key}/artifacts", target: "/api/v2/projects/ASDV/artifacts?include=blocks", blocks: "/items/*/blocks"},
 	}
@@ -94,7 +97,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	for index, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
-			comparison := testserver.AsOfComparison{Route: read.route, Cut: cut, World: &testserver.AsOfWorld{}}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, read.route), Cut: cut, World: &testserver.AsOfWorld{}}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Errorf("%s: %s", read.target, problem)
 			}
@@ -638,7 +641,7 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	}
 	for index, list := range lists {
 		asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, list.target, cut))
-		comparison := testserver.AsOfComparison{Route: list.route, Cut: cut, World: &testserver.AsOfWorld{Removed: scratch.ID}}
+		comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, list.route), Cut: cut, World: &testserver.AsOfWorld{Removed: scratch.ID}}
 		for _, problem := range comparison.Problems(then[index], asOf) {
 			t.Errorf("GET %s as of the cut: %s", list.target, problem)
 		}
@@ -663,17 +666,29 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	data := uploadFile("The data as first sent.")
 	route := "GET /api/v1/artifacts/{id}/versions/{number}"
 	versions, files := "/api/v1/artifacts/"+notes.ID+"/versions/", "/api/v1/artifacts/"+data.ID+"/versions/"
-	reads := []struct {
+	type versionRead struct {
 		name    string
+		route   string
 		target  string
 		missing bool
-	}{
+	}
+	reads := []versionRead{
 		{name: "the document's newest version", target: versions + "2"},
 		{name: "the document's newest version downloaded", target: versions + "2?download=true"},
 		{name: "the file's version", target: files + "1"},
 		{name: "a document version made after the cut", target: versions + "3", missing: true},
 		{name: "a document version made after the cut, downloaded", target: versions + "3?download=true", missing: true},
 		{name: "a file version made after the cut", target: files + "2", missing: true},
+	}
+	for _, read := range []versionRead{
+		{name: "the document's newest version", target: notes.ID + "?version=2&include=text,blocks"},
+		{name: "the record of the file's version", target: data.ID + "?version=1"},
+		{name: "a document version made after the cut", target: notes.ID + "?version=3&include=text", missing: true},
+		{name: "a file version made after the cut", target: data.ID + "?version=2", missing: true},
+	} {
+		reads = append(reads, versionRead{
+			name: read.name + " by version=", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/" + read.target, missing: read.missing,
+		})
 	}
 	testserver.SettleServed(t, served)
 	then := make([]apitest.AsOfAnswer, len(reads))
@@ -699,7 +714,7 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 				t.Fatalf("GET %s now: status=%d body=%s", read.target, now.Status, now.Body)
 			}
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, read.target, cut))
-			comparison := testserver.AsOfComparison{Route: route, Cut: cut, World: &testserver.AsOfWorld{}}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, cmp.Or(read.route, route)), Cut: cut, World: &testserver.AsOfWorld{}}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Errorf("%s: %s", read.target, problem)
 			}

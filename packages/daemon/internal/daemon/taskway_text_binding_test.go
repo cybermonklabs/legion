@@ -214,7 +214,7 @@ func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 	rig.authority.err = refused
 	rig.notices.log = slog.New(slog.NewJSONHandler(logged, nil))
 	run := func() {
-		rig.at = rig.at.Add(taskNoticeLongest)
+		rig.at = rig.at.Add(taskNoticeRetry)
 		rig.pass()
 	}
 	run()

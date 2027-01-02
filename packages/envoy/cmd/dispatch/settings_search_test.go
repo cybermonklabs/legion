@@ -104,6 +104,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				`DISPATCH_SEARCH_PAGES_WARM_BYTES="`+value+`" (expected a positive whole number of bytes, such as 107374182400)`)
 		}
 	},
+	"DISPATCH_SEARCH_INDEX_JOINS": func(t *testing.T) {
+		for value, steps := range map[string]bool{"": false, "writes": false, "steps": true} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}); boot.SearchIndexJoinsInSteps != steps {
+				t.Errorf("DISPATCH_SEARCH_INDEX_JOINS=%q: SearchIndexJoinsInSteps = %v, want %v", value, boot.SearchIndexJoinsInSteps, steps)
+			}
+		}
+		for _, value := range []string{"Steps", " steps", "on", "manual", "1"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}, `DISPATCH_SEARCH_INDEX_JOINS="`+value+`" (expected writes or steps)`)
+		}
+	},
 	"DISPATCH_SEARCH_KEYWORD_MEAN": func(t *testing.T) {
 		for value, live := range map[string]bool{"": false, "index": false, "live": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value})

@@ -3,6 +3,7 @@ package routing
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"net/url"
 	"reflect"
@@ -39,13 +40,6 @@ const (
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
 type Freshness int
 
-// RefusalForm is the type of a row's word about the form of its refusals. Nothing reads the word:
-// the route's version and the rules that bind it decide the form (ApiRoute.RefusalFormForAPI).
-type RefusalForm int
-
-// RefusalProblem is the one word a row states.
-const RefusalProblem RefusalForm = 1
-
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
@@ -71,6 +65,7 @@ type Policy struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
 	Read                    Read
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
@@ -113,8 +108,9 @@ type Policy struct {
 	OwnProjectOnly          bool
 	CacheControl            string
 	List                    ListBounds
+	Orders                  []keyset.Order
+	OwnPage                 OwnPage
 	Refusals                []apicode.Refusal
-	RefusalForm             RefusalForm
 	CLI                     []CLIBinding
 	NoCommand               string
 	DataChecks              []DataCheck

@@ -165,6 +165,7 @@ import {
   WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
+  ASK_COMPARISON_LIMIT_MS,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -553,7 +554,7 @@ var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
+// DispatchRecordTopicPrefix begins each issue's record subjects.
 const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
 
 // PrivatePrefix begins a private project's physical subject wrapper.
@@ -929,6 +930,11 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // packages/contracts, so a Go program that runs the command reads the command's own bound from the
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
+
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take: the
+// server answers then that it is not made. Generated from ASK_COMPARISON_LIMIT_MS in
+// packages/contracts, since \`dispatch ask\` waits a little longer, to hear that answer.
+const AskComparisonLimit = ${ASK_COMPARISON_LIMIT_MS} * time.Millisecond
 
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in
 // session_writes_since_human: the read stops at it and answers it for any count at or above it,
@@ -1660,7 +1666,7 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
-// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// DispatchRecordSubject names a record of an issue (step.recorded, plan.recorded, milestone.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
 // no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,7 +49,7 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 			t.Fatalf("carry naming %s sends %v, want the supplied field, which its route refuses", input.name, sent.Body)
 		}
 		response := apitest.DispatchRequest(t, rig.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != "RESULT_INPUT" ||
 			!strings.Contains(refusal.Error, input.name) {
 			t.Fatalf("carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",
@@ -124,7 +123,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
-	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	served := servedRoutes()
 	catalogue := goingCatalogue(t)
 	routes := map[string]*core.ApiRouteForTest{}
 	for index := range served {

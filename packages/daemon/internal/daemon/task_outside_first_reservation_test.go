@@ -874,7 +874,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	reopened := make(chan struct{})
 	applied := make(chan error, 1)
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
-		err := work.applyOutsideTasks(ctx, current, client)
+		err := work.applyOutsideTasks(ctx, current, client, nil)
 		applied <- err
 		return err
 	})
@@ -902,7 +902,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	if sources, err := st.UnreleasedOutsideTaskSources(ctx, custodyTestIssue, take.TeamRun); err != nil || len(sources) != 0 {
 		t.Fatalf("the team still owes a release to %v (%v) after its end was proved", sources, err)
 	}
-	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil || opens.Load() != 0 {
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil || opens.Load() != 0 {
 		t.Fatalf("a read of the closed source = %v with %d opens, want none", err, opens.Load())
 	}
 	sourceOpen.Store(true)
@@ -918,7 +918,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	if opens.Load() != 1 {
 		t.Fatalf("the queued read made %d opens of the released task, want 1", opens.Load())
 	}
-	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil {
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil {
 		t.Fatalf("a second read of the open source: %v", err)
 	}
 	if opens.Load() != 1 {

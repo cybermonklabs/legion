@@ -663,6 +663,50 @@ func TestACopyThatLandsWhileAHandoverIsLostComes(t *testing.T) {
 	leave()
 }
 
+func TestAHandoverThatTheLogLacksHoldsUpNoMail(t *testing.T) {
+	s := startReports(t)
+	const session, replaced = "ses_a", "ses_b"
+	s.works(replaced)
+	s.works(session)
+	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{replaced} })
+	own, others := s.holds(session, nil).Seq, s.holds(replaced, nil).Seq
+	s.isRead(replaced)
+	s.isRead(session)
+	gone := s.handsOver(replaced, session)
+	since := s.lastEntry(replaced).Handover.Since
+	s.fill(1)
+	require.NoError(t, s.js.DeleteMsg(bus.Stream, gone))
+	s.changeCopy(replaced, func(copied *stores.ListCopy) { copied.Newest.Seq, copied.Newest.FirstSeq = gone+1, gone+1 })
+
+	require.Equal(t, []ReportReason{{Code: "own_mail_waits", Session: replaced, Since: &since}}, s.report(session, "").Reasons)
+	require.Equal(t, map[string][]uint64{replaced: {others}}, seqsOf(s.mail(session, nil)))
+	s.advance(time.Minute)
+	both := map[string][]uint64{replaced: {others}, session: {own}}
+	require.Equal(t, both, seqsOf(s.mail(session, nil)))
+	require.Nil(t, s.lastEntry(replaced).Handover, "fan-out has not come as far as the handover")
+
+	s.fanoutPasses(s.lastNumber())
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	slow := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(native.SessionListPrefix+replaced, "")
+	answered := make(chan map[string][]uint64, 1)
+	go func() {
+		page, err := s.mailOf(s.context(), slow, session, nil)
+		if err != nil {
+			t.Errorf("the page waits for the handover: %v", err)
+		}
+		answered <- seqsOf(page)
+	}()
+	testwait.Receive(t, "the handover to go back", held.Held())
+	s.advance(standsWithin)
+	require.Equal(t, both, testwait.Receive(t, "the page of a call that cannot write the handover back", answered))
+	held.Drop()
+
+	s.advance(lists.WriterHas)
+	require.Equal(t, both, seqsOf(s.mail(session, nil)))
+	require.Equal(t, session, s.lastEntry(replaced).Handover.To)
+}
+
 func TestASessionThatWakesHearsWhatItsReaderCanHaveHandled(t *testing.T) {
 	s := startHandovers(t)
 	const session, waking, other = "ses_e", "ses_s", "ses_a"

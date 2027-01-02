@@ -11,7 +11,7 @@ import (
 
 const priorityLevels = 4
 
-func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
+func (s *Server) PrioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
 	return s.Hooks.AroundPrioritySide(s.statisticsDropSide)(ctx, levels, none)
 }
 
