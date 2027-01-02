@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-infra fanout recover --closed` gives every store of a set of NATS servers that carries an
+  identity a new one, after two servers of the set lost their disks and while the set runs the
+  recovery file. It signs in as the administrator of that file, and refuses a server that does not
+  admit it. Where the log's servers are closed and the mailboxes stand on others, the mailboxes get
+  their new identity before the log.
+time: 2027-01-01T23:45:00Z
+custom:
+  Issue: INFRA-7052

@@ -3970,8 +3970,66 @@ ask() { kubectl -n "${namespace:?}" exec "${1:?}" -c reloader -- wget -qO- "http
 
    For each store, each line must have the numbers of `stores-full.txt`.
 
-If the full server dies while the other two still copy from it, messages can be lost.
-This comparison shows it, and the snapshot of the full server's disk from step 2 still has them.
+   If the full server dies while the other two still copy from it, messages can be lost.
+   This comparison shows it, and the snapshot of the full server's disk from step 2 still has them.
+
+6. Give the stores [new identities](#new-identities-after-two-lost-disks) before the hub opens, also where the comparison is equal.
+
+<a id="new-identities-after-two-lost-disks"></a>
+
+###### New identities after two lost disks
+
+A message is confirmed once two of the three servers have it.
+So the last confirmed ones can have stood on the two lost disks alone, and the full server lacks them.
+No comparison shows that, and fan-out writes no note of it.
+`envoy-infra fanout recover --closed` gives each store of the set that carries an identity a new one.
+Fan-out, the read service and every agent of the native path then learn of the loss before another message takes one of the lost numbers.
+
+Do it while the three servers still run the recovery file, and after step 4 where that copies a store back.
+Each leader must have led for a minute.
+
+Forward the recovery port of each server, and write the secret to a file:
+
+```sh
+(umask 077 && printf %s "${secret:?}" >recovery-secret)
+for n in 0 1 2; do kubectl -n "${namespace:?}" port-forward "pod/${hub:?}-$n" "1432$n:4322" & done
+closed=nats://127.0.0.1:14320,nats://127.0.0.1:14321,nats://127.0.0.1:14322
+```
+
+Run the command first without `--write`, which prints what it would write and changes nothing, and then with it:
+
+- Where the closed servers hold the mailboxes:
+
+  ```sh
+  NATIVE_NATS_URLS="${closed:?}" envoy-infra fanout recover --closed --administrator-secret-file recovery-secret
+  ```
+
+- Where they hold the log, and the mailboxes stand on other servers, which stay open.
+  The mailboxes get their new identity before the log, with [the two tokens](../README.md#no-server-holds-the-messages) of that page:
+
+  ```sh
+  NATS_URLS="${closed:?}" NATIVE_NATS_URLS=<the servers of the mailboxes> envoy-infra fanout recover --closed \
+    --administrator-secret-file recovery-secret \
+    --token-file <an operator's token> --topology-token-file <topology token file>
+  ```
+
+The command refuses where a server does not admit the administrator, since that server is not closed, and where a store stands on a server that you did not name.
+A store that the closed servers lack gets a line, and no identity.
+Where it says that a note counts for a store, run [`fanout recover` without `--closed`](../README.md#no-server-holds-the-messages) once the hub is open.
+
+After an interruption, run it again.
+Open the hub only when a run with `--write` ends with `nothing is left to do`.
+Then end the three forwards, and delete the file:
+
+```sh
+kill $(jobs -p)
+rm recovery-secret
+```
+
+After the hub has opened, go through the steps that [that page](../README.md#no-server-holds-the-messages) gives for the time after the command.
+Each session of the native path hears "try again" for up to two minutes, until the read service writes `catch-up has compared the lists`.
+Each of these agents hears once that mail may be missing.
+Where the log got a new identity, every agent hears it, and an agent on today's path that is stopped at that moment can get up to 72 hours of mail again, or miss mail.
 
 #### Step 4: copy the stores back
 

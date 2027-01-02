@@ -69,7 +69,7 @@ func (n note) stays(needs int, servers, lacking []string) string {
 	case len(servers) != needs:
 		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", needs, len(servers))
 	case len(wrong) == len(servers):
-		return "no server has the noted messages, so the way on is a recovery without a restore, under new identities"
+		return "no server has the noted messages, so the way on is envoy-infra fanout recover"
 	case len(wrong) != 0:
 		reason := "the noted messages are not at " + strings.Join(wrong, ", ")
 		if len(unknown) != 0 {

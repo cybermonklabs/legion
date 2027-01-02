@@ -12,6 +12,7 @@ go_library(
         "layout.go",
         "native.go",
         "prepare_conf.go",
+        "recovery_user.go",
         "step.go",
     ],
     importpath = "github.com/sjawhar/envoy/natslayout",

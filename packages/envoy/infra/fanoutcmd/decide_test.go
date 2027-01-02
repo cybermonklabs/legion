@@ -27,7 +27,7 @@ func TestWhatThreeServersProveOfANote(t *testing.T) {
 	hubTime := at(t, "2026-12-30T10:00:00Z")
 	stored, old := hubTime.Add(-time.Hour), hubTime.Add(-80*time.Hour)
 	present := signkey.Identities{LogStream: "log", LogID: "log.one", MailboxID: "mail.one", CopiedAt: hubTime}
-	const noServer = "no server has the noted messages, so the way on is a recovery without a restore, under new identities"
+	const noServer = "no server has the noted messages, so the way on is envoy-infra fanout recover"
 
 	message := native.FanoutSign{Store: "log.one", Seq: 9, StoredAt: uint64(stored.UnixMilli())}
 	right := signkey.Shown{First: 1, Standing: &signkey.Message{StoredAt: stored}}
@@ -97,7 +97,7 @@ func TestWhatOneServerProvesOfANote(t *testing.T) {
 	for answer, stays := range map[signkey.Answer]string{
 		signkey.Right:      "",
 		signkey.EndedByAge: "",
-		signkey.Wrong:      "no server has the noted messages, so the way on is a recovery without a restore, under new identities",
+		signkey.Wrong:      "no server has the noted messages, so the way on is envoy-infra fanout recover",
 		signkey.Unknown:    "nothing is known of n1",
 	} {
 		alone := note{answers: map[string]signkey.Answer{"n1": answer}}

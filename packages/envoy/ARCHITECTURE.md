@@ -455,6 +455,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The storing connections of both sets of servers stand and end together, so no slice reads through one login and writes through another that is over.
   A slice outlives its connections: it keeps its owner key, and moves to the next ones once that key is read through them.
   A note of a lost message stops every slice, and only the operator's `envoy-infra fanout sign` removes it, by the judgement in `signkey`.
+  Where no server holds the message any more, the operator's `envoy-infra fanout recover` gives the stores new identities (`newidentity`), and the note then counts for nothing.
   `cmd/fanout` is the program, which runs the shell with the slices of `slice`.
   Its `README.md` holds its settings, logins, health, metrics and stop.
   Copies of one session stay ordered while unrelated sessions proceed independently.
@@ -3867,7 +3868,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A random one costs a reader at worst one more full read.
   Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
   Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
-  No command writes an `envoy_recovery.` key yet.
+  `envoy-infra fanout recover` writes a new identity with the keys `envoy_recovery.before`, `.through` and `.at`, in `ENVOY_MAILBOXES` and in the log `ENVOY_NOTIFICATIONS`, where no server holds what fan-out found lost (`internal/fanout/newidentity`).
+  After two lost disks of one set, its form `--closed` does so for every store of that set that carries an identity, before the set opens.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.

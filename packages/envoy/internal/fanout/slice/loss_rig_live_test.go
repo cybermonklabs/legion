@@ -291,17 +291,17 @@ func (l *toldLog) begin(start Start) *running {
 	return l.run
 }
 
-func (r *rig) loseSince(snap testnats.StreamSnapshot) {
+func (r *rig) loseSince(stream string, snap testnats.StreamSnapshot) {
 	r.t.Helper()
 	members := make([]*nats.Conn, len(r.cluster.Servers))
 	for i, server := range r.cluster.Servers {
 		members[i] = testnats.Connect(r.t, server.URL())
 		defer members[i].Close()
 	}
-	if err := r.raw.DeleteStream(bus.Stream, nats.Context(r.ctx)); err != nil {
+	if err := r.raw.DeleteStream(stream, nats.Context(r.ctx)); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := testnats.RestoreStream(r.ctx, r.conn, bus.Stream, snap, members...); err != nil {
+	if err := testnats.RestoreStream(r.ctx, r.conn, stream, snap, members...); err != nil {
 		r.t.Fatal(err)
 	}
 }

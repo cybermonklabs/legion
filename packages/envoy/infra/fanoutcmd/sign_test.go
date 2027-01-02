@@ -20,10 +20,11 @@ func TestCommandNamesWhatItTakes(t *testing.T) {
 		code    int
 		problem string
 	}{
-		{"no-word", nil, 2, "envoy-infra fanout: the command is sign\nusage: "},
-		{"another-word", []string{"signs"}, 2, "envoy-infra fanout: the command is sign\nusage: "},
+		{"no-word", nil, 2, "envoy-infra fanout: the commands are sign and recover\nusage: "},
+		{"another-word", []string{"signs"}, 2, "envoy-infra fanout: the commands are sign and recover\nusage: "},
 		{"help", []string{"--help"}, 0, "usage: NATS_URLS=<urls> "},
 		{"help-of-sign", []string{"sign", "--help"}, 0, "usage: NATS_URLS=<urls> "},
+		{"help-of-recover", []string{"recover", "--help"}, 0, "usage: NATS_URLS=<urls> [NATIVE_NATS_URLS=<urls>] envoy-infra fanout recover "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

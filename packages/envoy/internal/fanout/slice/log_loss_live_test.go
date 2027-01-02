@@ -191,7 +191,7 @@ func TestALogThatLosesItsEndStopsTheRunningSliceAndEachNewOwner(t *testing.T) {
 	lost := rig.mail(session, "the lost one")
 	rig.passed(lost)
 	at := millis(rig.storedAt(bus.Stream, lost).UnixNano())
-	rig.loseSince(snap)
+	rig.loseSince(bus.Stream, snap)
 	for taken := uint64(0); taken < lost+1; {
 		taken = rig.mail(rig.foreign(), "takes a lost number")
 	}
@@ -239,7 +239,7 @@ func TestNewMailboxesDoNotHideWhatTheLogLost(t *testing.T) {
 					t.Fatalf("the loss value that proves message %d: %+v %v", lost, answer, err)
 				}
 			}
-			rig.loseSince(snap)
+			rig.loseSince(bus.Stream, snap)
 			rig.recovered(native.MailboxStream, rig.lastOf(native.MailboxStream))
 			taken := rig.taking("new")
 			note, _ := rig.notedBefore(func() bool { return len(taken) > 0 })
