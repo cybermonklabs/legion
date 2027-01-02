@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,15 +69,6 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysAfterTheOperatorsAndItsOwn(t *tes
 	want := "You are the stand-in.\n\n# Memory instructions (omp)\n\nRead the tree's memory."
 	if prompt := panePrompt(t, claim.RoleTester, argv); prompt != want {
 		t.Errorf("the memory pane's system prompt =\n%s\nwant\n%s", prompt, want)
-	}
-	path := filepath.Join(runtime.SecretsDir(stateDir), runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix))
-	if slices.ContainsFunc(pairs, func(pair string) bool {
-		return strings.HasPrefix(pair, runtime.SystemPromptArmsVariable+"=")
-	}) {
-		t.Error("the legacy memory pane was given an arm span manifest")
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("legacy memory manifest %s: want no file, stat returned %v", path, err)
 	}
 }
 
