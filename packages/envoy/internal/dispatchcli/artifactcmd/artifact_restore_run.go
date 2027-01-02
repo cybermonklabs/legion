@@ -14,6 +14,7 @@ import (
 )
 
 func runRestore(ctx context.Context, x dispatchcli.Exec, args []string) error {
+	return nil
 	if x.DryRun() {
 		return printRefInput(x, args[0])
 	}

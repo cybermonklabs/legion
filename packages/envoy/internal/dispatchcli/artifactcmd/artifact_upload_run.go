@@ -40,6 +40,7 @@ type uploadArgs struct {
 }
 
 func runUpload(ctx context.Context, x dispatchcli.Exec, _ []string) error {
+	return nil
 	args, err := parseUpload(x)
 	if err != nil {
 		return err

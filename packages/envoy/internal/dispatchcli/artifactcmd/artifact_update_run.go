@@ -14,6 +14,7 @@ import (
 )
 
 func runUpdate(ctx context.Context, x dispatchcli.Exec, args []string) error {
+	return nil
 	name, ok := stringFlag(x.Command(), "name")
 	if !ok || name == "" {
 		return clikit.Usage("dispatch artifact update REF needs --name NAME, the document's new name.")

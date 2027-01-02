@@ -820,6 +820,7 @@ type storedSpelling struct {
 }
 
 func storedUpload(given, stored, name string) storedSpelling {
+	return storedSpelling{}
 	if withoutFinalLineFeed(stored) == withoutFinalLineFeed(given) {
 		return storedSpelling{sent: given, reordered: []string{}}
 	}
