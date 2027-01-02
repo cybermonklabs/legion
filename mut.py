@@ -15,7 +15,7 @@ muts=[
 ('own message first',M,'		r.messages[t.message] == nil && r.journal','		r.journal','TestOfTwoLostMessagesOnlyTheOneThatEndsTheProgramIsRefused'),
 ('once in a turn',M,' && r.journal.Message(id).Turn != t.id && !r.alone',' && !r.alone','TestALostMessageThatTheRunningTurnDoesNotTakeGetsATurnOfItsOwn'),
 ('halted',M,'	case m.lost && r.journal.Halted():\n','	case m.lost && r.journal.Halted() && r.turn == nil:\n','TestALostMessageThatAStop'),
-('still lost',M,'going: true, steered: true}\n','going: true, steered: true, lost: before != nil}\n','TestAStopKeepsALostMessageInTheProgramAsItKeepsANewOne'),
+('still lost',M,'going: true, steered: true}\n','going: true, steered: true, lost: r.messages[m.ID] != nil}\n','TestAStopKeepsALostMessageInTheProgramAsItKeepsANewOne'),
 ('stopped turn',M,'!r.rewinding && !t.stopped && t.ending','!r.rewinding && t.ending','TestAStopKeepsALostMessageInTheProgramAsItKeepsANewOne|TestALostMessage|TestNoMessageGoesIntoATurnThatIsStopped'),
 ('no new try',M,'again == missedLooks ||','again == 0 ||','TestAMessageThatComesBeforeTheProgramBeganTheTurnGoesIntoIt'),
 ('tries without end',M,'again == missedLooks || ','','TestALostMessageThatTheRunningTurnDoesNotTakeGetsATurnOfItsOwn'),
