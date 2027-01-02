@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Under tmux, the launcher of an Oh My Pi or Codex role in `acp_roles` runs Envoy's own program (`envoy-agent`) beside the agent, as in a pod, where the pane has its agent's own login at the secrets broker, the panes' environment sets `NATS_AUTH: broker` and no `ENVOY_NATIVE_NATS_URL`, and `envoy-agent` stands beside `legion`.
+  The program then delivers the agent's messages, also those sent while the daemon is down, and serves its live view in Dispatch; the agent's Envoy plugin gets `ENVOY_INBOUND=off`.
+  The launcher lets join the agent only the processes that it started beside it, by the process that the kernel names for each connection. A process of the pane's user can still trace or replace `envoy-agent`.
+time: 2027-01-02T08:51:16Z
+custom:
+  Issue: INFRA-8609

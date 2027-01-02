@@ -17,22 +17,25 @@ type paneOrder struct {
 	envoyAgent []string
 }
 
-func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, broker, pairs []string) []string {
+func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, pairs []string) []string {
 	if spec.AgentProgram != shimwire.AgentProgramOhMyPi && spec.AgentProgram != shimwire.AgentProgramCodex {
 		return nil
 	}
-	login := environValue(broker)
-	if login(cipherclient.BrokerURLVar) == "" || login(cipherclient.IdentityVar) != paneIdentityKind || login(paneRegistrarVar) == "" {
-		return nil
+	env := maps.Clone(r.paneEnvironment())
+	if env == nil {
+		env = map[string]string{}
 	}
-	env := map[string]string{}
-	maps.Copy(env, r.paneEnvironment())
 	for i := 1; i < len(pairs); i += 2 {
 		if name, value, ok := strings.Cut(pairs[i], "="); ok {
 			env[name] = value
 		}
 	}
-	if env["ENVOY_URL"] == "" || env["ENVOY_NATS_URL"] == "" || env["ENVOY_NATIVE_NATS_URL"] != "" || env["NATS_AUTH"] != "broker" {
+	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", cipherclient.BrokerURLVar, paneRegistrarVar} {
+		if env[name] == "" {
+			return nil
+		}
+	}
+	if env[cipherclient.IdentityVar] != paneIdentityKind || env["NATS_AUTH"] != "broker" || env["ENVOY_NATIVE_NATS_URL"] != "" {
 		return nil
 	}
 	return launcher.EnvoyAgentCommand(filepath.Join(filepath.Dir(r.legion), launcher.EnvoyProgramFile), spec.Claim, spec.Issue, spec.Role)

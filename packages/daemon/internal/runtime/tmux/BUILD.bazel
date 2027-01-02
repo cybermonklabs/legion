@@ -74,6 +74,7 @@ go_test(
         "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
+        "envoyagent_test.go",
         "experiments_test.go",
         "foreign_test.go",
         "ghcredential_role_app_test.go",

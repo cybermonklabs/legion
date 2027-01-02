@@ -629,7 +629,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, order 
 		DispatchBroker:  broker,
 		OMPSettingsFile: settingsFile,
 	}, files)
-	order.envoyAgent = r.envoyAgent(spec, broker, pairs)
+	order.envoyAgent = r.envoyAgent(spec, pairs)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
