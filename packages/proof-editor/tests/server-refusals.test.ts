@@ -156,10 +156,14 @@ test("the first refusal of a text is the one given", () => {
   expect(refusalOf("<div>\n\n::leaf\n").kind).toBe("html");
 });
 
-test("a typed block is given as it is written", () => {
-  expect(refusalOf(`a\n\n:::callout{#c nope="1"}\nx\n:::\n`)).toMatchObject({
+test.each([
+  ["a\n\n", 3],
+  ["a\r\n\r\n", 3],
+  ["a\rb\r\r", 4],
+])("a typed block behind %j is given as it is written", (before, line) => {
+  expect(refusalOf(`${before}:::callout{#c nope="1"}\nx\n:::\n`)).toMatchObject({
     kind: "typed",
-    typed: { name: "callout", attributes: { id: "c", nope: "1" }, line: 3 },
+    typed: { name: "callout", attributes: { id: "c", nope: "1" }, line },
     block: { index: 1 },
   });
 });
@@ -212,9 +216,9 @@ describe("a limit", () => {
 
   test("of elements, in a sent text alone", () => {
     const words = (count: number) => "a\n\n".repeat(count);
-    expect(read(words(16_000)).kind).toBe("answered");
-    expect(refusalOf(words(17_000)).kind).toBe("elements");
-    expect(read(words(17_000), "stored").kind).toBe("answered");
+    expect(read(words(16_384)).kind).toBe("answered");
+    expect(refusalOf(words(16_385)).kind).toBe("elements");
+    expect(read(words(16_385), "stored").kind).toBe("answered");
   });
 });
 
@@ -224,7 +228,7 @@ describe("a link definition", () => {
     const reading = read(markdown.replace(" *d*", ""));
     expect(reading).toMatchObject({ kind: "answered", links: true, starts: [0, 29] });
     expect(text.writeRuns([{ blocks: reading.blocks, place: "whole" }])[0]).toMatchObject({
-      markdown: '[a](/u "t") and ![b](/u "t")\n\n\\[c]: <https://x.test/a_b>\n',
+      markdown: '[a](/u "t") and ![b](/u "t")\n\n\\[c]: https://x.test/a_b\n',
     });
   });
 

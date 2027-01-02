@@ -4,6 +4,9 @@ package editorengine
 
 import "context"
 
+// Linked says whether this build holds the editor's code.
+const Linked = false
+
 // Engine is the engine of a build without the editor's code.
 type Engine struct{}
 

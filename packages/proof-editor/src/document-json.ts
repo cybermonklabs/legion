@@ -1,17 +1,7 @@
+import type { DocumentJSON } from "@legion/contracts/dispatch-editor-text";
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 
-export type DocumentMarkJSON = {
-  readonly type: string;
-  readonly attrs?: Record<string, unknown>;
-};
-
-export type DocumentJSON = {
-  readonly type: string;
-  readonly attrs?: Record<string, unknown>;
-  readonly content?: readonly DocumentJSON[];
-  readonly marks?: readonly DocumentMarkJSON[];
-  readonly text?: string;
-};
+export type { DocumentJSON, DocumentMarkJSON } from "@legion/contracts/dispatch-editor-text";
 
 export function documentFromJSON(schema: Schema, json: DocumentJSON): ProseMirrorNode {
   const marks = json.marks?.map((mark) => {

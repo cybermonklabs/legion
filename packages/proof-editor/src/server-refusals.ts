@@ -1,3 +1,9 @@
+import type {
+  RefusedTypedBlock,
+  TextCounts,
+  TextRefusalKind,
+  WideRow,
+} from "@legion/contracts/dispatch-editor-text";
 import { htmlBlockNames } from "micromark-util-html-tag-name";
 import { maxBlockNesting } from "./block-nesting.js";
 import { type BlockSchema, typedBlockRefusal } from "./block-schema.js";
@@ -12,24 +18,9 @@ import {
   type Seat,
   startOf,
 } from "./block-seats.js";
-import type { Counts } from "./markdown-counts.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import { typedDefinitionRefusal, unclosedTypedBlock } from "./strict-typed-refusals.js";
 import { type MdastNode, openingLineOf } from "./typed-block-drawing.js";
-
-export type RefusalKind = "html" | "schema" | "elements" | "cells" | "row" | "typed";
-
-export interface WideRow {
-  readonly cells: number;
-  readonly width: number;
-  readonly opening: string;
-}
-
-export interface RefusedTypedBlock {
-  readonly name: string;
-  readonly attributes: Readonly<Record<string, string>>;
-  readonly line: number;
-}
 
 interface RefusedForm {
   readonly row?: WideRow;
@@ -37,10 +28,10 @@ interface RefusedForm {
 }
 
 export class ServerRefusal extends Error {
-  readonly kind: RefusalKind;
+  readonly kind: TextRefusalKind;
   readonly form: RefusedForm;
 
-  constructor(kind: RefusalKind, reason: string, form: RefusedForm = {}) {
+  constructor(kind: TextRefusalKind, reason: string, form: RefusedForm = {}) {
     super(reason);
     this.kind = kind;
     this.form = form;
@@ -531,7 +522,7 @@ export function refusedNesting(
   });
 }
 
-export function refusedSize({ elements, cells }: Counts): ServerRefusal | undefined {
+export function refusedSize({ elements, cells }: TextCounts): ServerRefusal | undefined {
   if (elements > MAX_ELEMENTS) {
     return new ServerRefusal(
       "elements",

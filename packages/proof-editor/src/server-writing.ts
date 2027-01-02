@@ -1,7 +1,10 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import { everyEscapeHandlers } from "./markdown-writer.js";
+import { barestWords, bareWords } from "./bare-words.js";
+import { forgetWrittenHtml } from "./hard-break-before-html.js";
+import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
 import { tableHandler } from "./table-writer.js";
+import { utf8Length } from "./utf8-offsets.js";
 import { BlockTrace } from "./written-blocks.js";
 
 const DELIMITERS: Readonly<Record<string, string>> = {
@@ -54,9 +57,16 @@ const blankLineUnderTable: Join = (left, right) => {
   if (opensEmpty(first) && !opensWithItsSecondBlock(first)) return 1;
 };
 
+type Sibling = NonNullable<Parameters<Handle>[1]>["children"][number];
+
+function blockBefore(node: Sibling, parent: Parameters<Handle>[1]): Sibling | undefined {
+  const siblings: readonly Sibling[] = parent?.children ?? [];
+  return siblings[siblings.indexOf(node) - 1];
+}
+
 function listUnderTable(write: Handle): Handle {
   return (node: List, parent, state, info) => {
-    const before = parent?.children[parent.children.indexOf(node) - 1];
+    const before = blockBefore(node, parent);
     const [first] = node.children;
     const isTight = parent?.type === "listItem" && !parent.spread;
     if (!isTight || before?.type !== "table" || !opensWithItsSecondBlock(first)) {
@@ -72,35 +82,76 @@ function listUnderTable(write: Handle): Handle {
   };
 }
 
+const writeRule: Handle = (node, parent) => {
+  const before = blockBefore(node, parent);
+  const opensItem = parent?.type === "listItem" && before === undefined;
+  const isTight = parent !== undefined && "spread" in parent && parent.spread === false;
+  return opensItem || (isTight && before?.type === "paragraph") ? "***" : "---";
+};
+
+export const EVERY_ESCAPE_BYTES = 4096;
+
+const SIGN = /[!-/:-@[-`{-~]/g;
+const SIGN_OF_A_MARK = /[*_~]/g;
+const CODED_LETTER_BYTES = 8;
+
+interface WordsNode {
+  readonly value?: unknown;
+  readonly children?: readonly WordsNode[];
+}
+
+function bytesOfWords({ value, children = [] }: WordsNode): number {
+  const own = typeof value === "string" ? utf8Length(value) : 0;
+  return children.reduce((bytes, child) => bytes + bytesOfWords(child), own);
+}
+
+function mostBytesWithEveryEscape(text: string): number {
+  const countOf = (pattern: RegExp) => text.match(pattern)?.length ?? 0;
+  return utf8Length(text) + countOf(SIGN) + CODED_LETTER_BYTES * countOf(SIGN_OF_A_MARK);
+}
+
+export type Escapes = "every" | "fewest" | "each tried";
+
 export class ServerWriting {
   readonly trace = new BlockTrace();
-  #everyEscape = false;
+  #escapes: Escapes = "each tried";
 
-  withEveryEscape<Result>(write: () => Result): Result {
-    this.#everyEscape = true;
+  withEscapes<Result>(escapes: Escapes, write: () => Result): Result {
+    this.#escapes = escapes;
     try {
       return write();
     } finally {
-      this.#everyEscape = false;
+      this.#escapes = "each tried";
     }
   }
 
-  settings(editor: RemarkStringifyOptions): RemarkStringifyOptions {
-    const { root, paragraph, heading, list } = { ...defaultHandlers, ...editor.handlers };
-    const escaped = (every: Handle, own: Handle): Handle => {
-      return (...args) => (this.#everyEscape ? every : own)(...args);
+  settings(editor: typeof markdownWriterSettings): RemarkStringifyOptions {
+    const { root, paragraph, heading } = editor.handlers;
+    const words = (everyEscape: Handle, editors: Handle): Handle => {
+      const fewest = barestWords(everyEscape);
+      const tried = bareWords(editors);
+      return (node, parent, state, info) => {
+        const every = () => everyEscape(node, parent, state, info);
+        if (this.#escapes === "every" || bytesOfWords(node) >= EVERY_ESCAPE_BYTES) return every();
+        const own = (this.#escapes === "fewest" ? fewest : tried)(node, parent, state, info);
+        if (mostBytesWithEveryEscape(own) < EVERY_ESCAPE_BYTES) return own;
+        forgetWrittenHtml(state);
+        const text = every();
+        return utf8Length(text) < EVERY_ESCAPE_BYTES ? own : text;
+      };
     };
     return {
       ...editor,
       bullet: "-",
-      join: [...(editor.join ?? []), blankLineUnderTable],
+      join: [...editor.join, blankLineUnderTable],
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
-        paragraph: escaped(everyEscapeHandlers.paragraph, paragraph),
-        heading: escaped(everyEscapeHandlers.heading, heading),
-        list: listUnderTable(list),
+        paragraph: words(everyEscapeHandlers.paragraph, paragraph),
+        heading: words(everyEscapeHandlers.heading, heading),
+        list: listUnderTable(defaultHandlers.list),
         table: tableHandler(writeTable),
+        thematicBreak: writeRule,
       },
     };
   }

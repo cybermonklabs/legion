@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 )
 
 func TestTheServerGivesItsCodecToDocumentsAndTheAPI(t *testing.T) {
@@ -36,7 +38,7 @@ func TestTheServerGivesItsCodecToDocumentsAndTheAPI(t *testing.T) {
 
 func TestOffIsTheGoCode(t *testing.T) {
 	t.Parallel()
-	codec, err := documentCodec(resolveWith(t, nil).EditorCode)
+	codec, err := startDocumentCodec(t.Context(), resolveWith(t, nil).EditorCode, 24<<30, 18<<30)
 	if err != nil || codec.Writer() != doctext.Go().Writer() {
 		t.Errorf("a process without the setting reads with %v, %v; want the Go code", codec, err)
 	}
@@ -45,8 +47,8 @@ func TestOffIsTheGoCode(t *testing.T) {
 func TestOnWithoutTheEditorsCodeRefusesToStart(t *testing.T) {
 	t.Parallel()
 	on := map[string]string{"DISPATCH_EDITOR_CODE": "on"}
-	if codec, err := documentCodec(true); err == nil {
-		t.Errorf("the server starts with %v, want a refusal", codec)
+	if codec, err := startDocumentCodec(t.Context(), true, 24<<30, 18<<30); !errors.Is(err, editorengine.ErrUnavailable) {
+		t.Errorf("the server starts with %v, %v; want the refusal %v", codec, err, editorengine.ErrUnavailable)
 	}
 	boot := resolveWith(t, nil)
 	boot.EditorCode = true

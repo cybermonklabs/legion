@@ -15,6 +15,11 @@ import (
 // EditorWriter is the Writer of the document editor's own code.
 const EditorWriter = 1001
 
+// EveryEscapeBytes is the size from which the editor's own code writes a paragraph, a heading or a
+// table cell with every backslash. It counts the UTF-8 bytes of the text with them, without what the
+// blocks around it add to its lines.
+const EveryEscapeBytes = 4096
+
 // The errors of a Codec's method. The method then answers for no piece and no run, so a caller stores
 // nothing and passes the error on. ErrNoAnswer holds for both others. ErrLimit says that the call
 // passed its limit of time or memory: the same call can pass it again, and a busy machine can also be
@@ -97,7 +102,8 @@ type Piece struct {
 // takes a Sent text refuses it, and no Stored text is refused for it.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
-// has no id: its Markdown holds the id, so the caller gives the ids and calls Write. Its Offsets hold
+// has no id: its Markdown holds the id, so the caller gives the ids and calls Write. A copy can leave
+// it nil where Open is set too. Its Offsets hold
 // the blocks without an id too, each under its path in Blocks with a slash before it, such as /2.0.1
 // (pmdoc.SourceBlock.Path). The caller puts the ids there that it gives these blocks.
 //

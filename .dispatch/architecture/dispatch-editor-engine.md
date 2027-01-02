@@ -2,6 +2,7 @@
 title: Dispatch editor engine
 parent: dispatch-server
 depends_on:
+  dispatch-doctext: build
   dispatch-pmdoc: build
   proof-editor: build
 paths:

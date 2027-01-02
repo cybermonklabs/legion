@@ -4,27 +4,25 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode"
 	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func startEditorCode(ctx context.Context, on bool, memory, goLimit int64) (*editorengine.Engine, error) {
-	if !on {
-		return nil, nil
-	}
-	began := time.Now()
-	instances, err := editorInstances(memory, goLimit, runtime.GOMAXPROCS(0))
-	if err != nil {
+func startEditorCode(ctx context.Context, instances int) (doctext.Codec, error) {
+	if err := editorCodeRefusal(true); err != nil {
 		return nil, err
 	}
+	began := time.Now()
 	engine, err := editorengine.New(editorengine.Config{Instances: instances})
 	if err != nil {
 		return nil, err
 	}
-	if err = engine.Install(pmdoc.SchemaJSON()); err == nil {
+	codec := editorcode.New(engine, pmdoc.ServedSchema)
+	if _, err = codec.Read(ctx, nil); err == nil {
 		err = engine.Warm(ctx)
 	}
 	if err != nil {
@@ -34,7 +32,7 @@ func startEditorCode(ctx context.Context, on bool, memory, goLimit int64) (*edit
 	slog.Info("dispatch: the editor's code reads, edits and writes the fixed text as Bun does",
 		"instances", engine.Instances(), "memory_limit_bytes", editorengine.DefaultHeapLimit,
 		"together_bytes", engine.Instances()*editorInstanceBytes, "took", time.Since(began))
-	return engine, nil
+	return codec, nil
 }
 
 const editorInstanceBytes = editorengine.HeapGrowth * editorengine.DefaultHeapLimit

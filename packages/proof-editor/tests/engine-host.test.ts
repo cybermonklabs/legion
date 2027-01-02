@@ -82,6 +82,11 @@ describe("write", () => {
     expect(written.markdown).toBe(document);
   });
 
+  test("keeps the backslash of a bracket that names a footnote", () => {
+    const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note";
+    expect(write(read(markdown)).markdown).toBe(markdown);
+  });
+
   test("gives the line on which each block starts", () => {
     const { markdown, lines } = write(read(document));
     const blocks = read(document).content ?? [];
@@ -161,7 +166,7 @@ describe("upload", () => {
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
-    expect(unnamed).toMatchObject({ same: true, markdown: "See this\\[^a]." });
+    expect(unnamed).toMatchObject({ same: true, markdown: "See this[^a]." });
   });
 });
 

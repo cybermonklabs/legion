@@ -60,6 +60,12 @@ The side that defines a shape holds its source; the other side is generated from
 - The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
   They trim and fold a sender's session name the same way before deciding whether it names a publisher.
 
+- The requests `read-pieces` and `write-runs`, with which Dispatch's server has the document editor's code read and write Markdown, and their answers are written in TypeScript (`src/dispatch-editor-text.ts`).
+  `packages/envoy/internal/dispatch/doctext/editorcode/wire.go` copies them by hand.
+  They cross no network: the server holds both sides in one process, from one commit, so a change to them needs no form for an older reader.
+  The Go side refuses an answer with a field that it does not know, and its tests read answers that the editor's code gives under Bun, so a change on one side alone fails.
+  A block in them is ProseMirror's JSON, and a position counts the bytes of the Markdown in UTF-8.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and into `schemas/dispatch-openapi-internal/`, the calls that only Dispatch's own programs make, and `go run -tags testhooks ./cmd/dispatch openapi` into those three and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
