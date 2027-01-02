@@ -63,9 +63,11 @@ type ExchangeConfig struct {
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
-	Hold               *hold.Gate
-	Clock              clock.Clock
-	Introspectors      map[identity.Account][]identity.Account
+	// Logins tells Dispatch which projects an agent holds a login for. Nil tells it nothing.
+	Logins        *projectaccess.Logins
+	Hold          *hold.Gate
+	Clock         clock.Clock
+	Introspectors map[identity.Account][]identity.Account
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
 	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
 	// whose tokens of a person have no word.
@@ -447,6 +449,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if err := p.holdAccess(txCtx, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -555,6 +561,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
+		if resultTrade(decided) {
+			p.tellLogin(ctx, decided)
+		}
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
@@ -577,7 +586,21 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	p.tellLogin(ctx, decided)
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// tellLogin tells Dispatch of the login that decided gives, once the broker has committed it and right before
+// it hands it out: a trade that is refused is told to nobody, and no other holder can use the session's name.
+// A trade for the approve placeholder is not told either, since its grant names no project (grantApprove).
+func (p *Provider) tellLogin(ctx context.Context, decided oauthwire.Claims) {
+	login, names := oauthwire.IssuedLoginOf(decided)
+	if p.exchange.Logins == nil || !names {
+		return
+	}
+	telling, cancel := projectaccess.ReadContext(ctx, 0, exchangeReadReserve)
+	defer cancel()
+	p.exchange.Logins.Tell(telling, login)
 }
 
 func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
@@ -615,7 +638,8 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
-// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+// holdAccess is the first statement of a trade's transaction after the lock of the ends
+// (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
 	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {
@@ -773,6 +797,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -792,6 +817,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
 				err = p.audience(actorType, actor)
 			}
+		}
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
 		}
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{
@@ -1419,7 +1447,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
 			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
-		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", MachineCredential{}, refusedByEnd(err)
 	}
 	decided.CredentialID = id
 	return id, cred, nil

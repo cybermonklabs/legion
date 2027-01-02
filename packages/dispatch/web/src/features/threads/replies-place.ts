@@ -1,13 +1,18 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 import { AnchoringHold } from "../../lib/native-anchoring";
-import { movesTheReader } from "../doc/readers-scroll";
+import { movesTheReader } from "../../lib/readers-scroll";
 import type { ThreadOrder } from "./thread-order";
 
 const REPLY = "[data-inbox-thread-turn], [data-reply]";
 const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
 const REPLIES_TOP_ROOM = 12;
 const READERS_PRESSES = ["click", "pointerdown", "touchmove", "wheel"] as const;
+
+export function typingIn(foot: Element): boolean {
+  const focused = document.activeElement;
+  return focused instanceof HTMLTextAreaElement && foot.contains(focused);
+}
 
 interface HeldPlace {
   readonly keep: () => void;
@@ -50,6 +55,12 @@ function holdPlace(replies: HTMLElement, content: Element, place: () => void): H
   sizes.observe(content);
   keep();
   return { keep, letGo };
+}
+
+function holdHeight(replies: HTMLElement, height: number, foot: Element): void {
+  if (replies.style.height !== "") return;
+  replies.style.height = `${height}px`;
+  foot.addEventListener("focusout", () => replies.style.removeProperty("height"), { once: true });
 }
 
 function showFrom(replies: HTMLElement, reply: Element | undefined): void {
@@ -123,8 +134,10 @@ export function useRepliesPlace(
   }>({ count, open: false, order });
   const held = useRef<HeldPlace | null>(null);
   const stood = useRef<ReadersPlace | null>(null);
-  if (open && order === "newest" && count > placed.current.count && area.current !== null) {
-    stood.current = readersPlace(area.current);
+  const grownFrom = useRef(0);
+  if (open && count > placed.current.count && area.current !== null) {
+    grownFrom.current = area.current.offsetHeight;
+    if (order === "newest") stood.current = readersPlace(area.current);
   }
   useLayoutEffect(() => {
     const was = placed.current;
@@ -160,9 +173,19 @@ export function useRepliesPlace(
       }
     } else if (landed > 0) {
       const drawn = [...replies.querySelectorAll(REPLY)];
-      if (mine || showsTheEndOf(replies, drawn.at(-landed - 1))) {
-        const first = drawn.at(mine ? -1 : -landed);
-        hold(() => showFrom(replies, first));
+      const foot = replies.closest("[data-held-foot]");
+      const typing = foot !== null && typingIn(foot);
+      if (mine && (sent || !typing)) {
+        hold(() => showFrom(replies, drawn.at(-1)));
+        return;
+      }
+      if (typing) {
+        held.current?.letGo();
+        holdHeight(replies, grownFrom.current, foot);
+        return;
+      }
+      if (showsTheEndOf(replies, drawn.at(-landed - 1))) {
+        hold(() => showFrom(replies, drawn.at(-landed)));
         return;
       }
     }
@@ -171,5 +194,8 @@ export function useRepliesPlace(
   useLayoutEffect(() => {
     if (unread) held.current?.keep();
   }, [unread]);
+  useLayoutEffect(() => {
+    if (sent) area.current?.style.removeProperty("height");
+  }, [area, sent]);
   useEffect(() => () => held.current?.letGo(), []);
 }

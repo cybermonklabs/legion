@@ -15,11 +15,13 @@ async function openDialog(page: Page) {
   return dialog;
 }
 
-test("with a list in the dialog, the notice that Tab leads to stays drawn above the dialog", async ({
+test("with a list open in the dialog, the notice that Tab leads to stays drawn above the dialog", async ({
   page,
 }) => {
   const dialog = await openDialog(page);
-  await expect(dialog.getByRole("listbox", { name: "Owners" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Owner" }).click();
+  const owners = page.getByRole("listbox", { name: "Owners" });
+  await expect(owners).toBeVisible();
   const covered = await page.getByTestId("notice").evaluate((notice) => {
     const box = notice.getBoundingClientRect();
     const missed: string[] = [];
@@ -31,6 +33,8 @@ test("with a list in the dialog, the notice that Tab leads to stays drawn above 
     return missed;
   });
   expect(covered, "the points of the notice that another part covers").toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(owners).toHaveCount(0);
   await dialog.getByRole("button", { name: "Close" }).focus();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");

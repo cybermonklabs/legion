@@ -28,7 +28,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -68,7 +68,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -108,7 +108,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -148,7 +148,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -194,7 +194,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -234,7 +234,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -276,7 +276,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -316,7 +316,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 
@@ -356,7 +356,7 @@ Input report input-report (attempt input, launch 1).
 ### Failure round findings
 
 Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
-[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+Report receipt input-report (attempt input, launch 1).
 
 Prepared the exact input.
 

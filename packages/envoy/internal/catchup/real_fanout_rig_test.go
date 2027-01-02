@@ -9,6 +9,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -362,12 +363,16 @@ func (h *fullHub) follows(sessions ...string) {
 
 func (h *fullHub) startsAnew(session string) (none, stored native.SessionListResult) {
 	h.t.Helper()
-	program := h.session(session)
+	return h.startsAs(h.session(session))
+}
+
+func (h *fullHub) startsAs(program *mailSession) (none, stored native.SessionListResult) {
+	h.t.Helper()
 	none = program.insists(native.SessionListStatusNoList, startsNew(), h.service)
-	request := wholeAfter(none, nil, h.topicOf(session))
+	request := wholeAfter(none, nil, h.topicOf(program.id))
 	request.NewSession = true
 	stored = program.insists(native.SessionListStatusStored, request, h.service)
-	h.bases[session] = baseOf(stored.List)
+	h.bases[program.id] = baseOf(stored.List)
 	return none, stored
 }
 
@@ -437,6 +442,13 @@ type heard struct {
 	gaps   []native.SessionMailPageGap
 	copies map[string][]native.SessionMailCopy
 	untold []native.SessionMailCopy
+}
+
+func (told heard) requireLoss(t *testing.T, session string, lost time.Time) {
+	t.Helper()
+	require.True(t, slices.ContainsFunc(told.gaps, func(gap native.SessionMailPageGap) bool {
+		return gap.Kind == native.SessionMailGapKindLost && gap.Session == session && gap.Since <= uint64(lost.UnixMilli())
+	}), "%+v", told.gaps)
 }
 
 func (h *fullHub) hears(session string) heard {
@@ -528,6 +540,14 @@ func (h *fullHub) writes(session string) (text string) {
 	p.payload = "text " + newRequestID()
 	h.logs(p)
 	return p.payload
+}
+
+func (h *fullHub) tells(issue string) (text string) {
+	h.t.Helper()
+	text = "text " + newRequestID()
+	project, _, _ := strings.Cut(issue, "-")
+	h.logs(eventOf(project, issue, `{"title":"`+text+`"}`))
+	return text
 }
 
 var textOfMail = regexp.MustCompile("text [0-9a-f]{32}")

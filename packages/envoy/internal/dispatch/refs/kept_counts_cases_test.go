@@ -21,15 +21,15 @@ import (
 func (w *keptWorld) pointer() {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('attribute', 'kept-owner', 'attribute', 'project', 'live', '{"name": "owner", "targets": ["ask-tag"]}', now(), '{}', 0),
-			('block', 'KEPT/doc#b3', 'pointer-tag', 'project', 'live', '{}', now(), '{}', 0);
+			('attribute', 'kept-owner', 'attribute', 'project', 'live', '{"name": "invented_owner", "targets": ["ask-tag"]}', now(), '{}', 0),
+			('block', 'KEPT/doc#b3', 'invented_pointer-tag', 'project', 'live', '{}', now(), '{}', 0);
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
-			('attribute', 'kept-owner', 'attribute_of', 'supertag', 'pointer-tag', now(), '{}', 0, true),
-			('block', 'KEPT/doc#b3', 'owner', 'ask', $2, now(), '{}', 0, true);
+			('attribute', 'kept-owner', 'attribute_of', 'supertag', 'invented_pointer-tag', now(), '{}', 0, true),
+			('block', 'KEPT/doc#b3', 'invented_owner', 'ask', $2, now(), '{}', 0, true);
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($1::uuid, 'b3', 'KEPT/doc#b3', 'ask', $2, 'owner', 1, 'block', 'KEPT/doc#b3');
+			values ($1::uuid, 'b3', 'KEPT/doc#b3', 'ask', $2, 'invented_owner', 1, 'block', 'KEPT/doc#b3');
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values
-			($1::uuid, 'b3', 'KEPT/doc#b3', 'pointer-tag', 's', 'e', 1, now()),
+			($1::uuid, 'b3', 'KEPT/doc#b3', 'invented_pointer-tag', 's', 'e', 1, now()),
 			($1::uuid, 'b4', $2, 'ask-tag', 's', 'e', 1, now())`, w.ids.artifact, w.ids.ask)
 	w.settle()
 	w.requireAsLive("after the pointer's rows")
@@ -38,7 +38,7 @@ func (w *keptWorld) pointer() {
 func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ('block', 'KEPT/doc#' || $2, $3, 'project', 'live', '{}', now(), '{}', 0);
+			values ('block', 'KEPT/doc#' || $2, case $3 when 'paragraph' then 'block' else $3 end, 'project', 'live', '{}', now(), '{}', 0);
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			values ($1::uuid, $2, 'KEPT/doc#' || $2, $3, 's', 'e', 1, now());
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
@@ -67,7 +67,7 @@ func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'guarded', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'guarded', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.write(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)
 	w.refused(
 		`delete from backlink_marks`,
@@ -109,7 +109,7 @@ func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testi
 	if _, err := tx.Exec(w.ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-truncate', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-truncate', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.asWorker(`truncate backlink_marks`)
 	if err := w.workers[0].count(w.ctx, tx, []string{w.ids.ask}); !errors.Is(err, errUnstored) {
 		t.Fatalf("a count whose snapshot is older than a TRUNCATE of the marks answered %v, want %v", err, errUnstored)
@@ -122,7 +122,7 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 	t.Parallel()
 	w := newKeptWorld(t)
 	path := w.dump("--data-only", "--table=public.backlink_counts")
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.settle()
 	w.asWorker(`delete from backlink_counts`)
 	w.restore(path, "--data-only", "--disable-triggers")
@@ -186,15 +186,15 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.exec(lenient)
 			w.write(misnamed, w.ids.other, w.ids.ask)
 			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
 		}, false},
 		{"refs made unlogged", func(w *keptWorld) {
 			w.exec(`alter table refs set unlogged`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
 		}, true},
 		{"backlink_marks made unlogged", func(w *keptWorld) {
 			w.exec(`alter table backlink_marks set unlogged`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
 		}, true},
 	}
 	for _, c := range cases {
@@ -240,9 +240,9 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		}
 		return tx
 	}
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'first-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'first-writer', 'ask', $1, 'mentions')`, ask)
 	tx := older()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'second-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'second-writer', 'ask', $1, 'mentions')`, ask)
 	if worked, err := w.workers[1].Pass(w.ctx); err != nil || !worked {
 		t.Fatalf("the second worker's unit: worked %v, %v", worked, err)
 	}
@@ -254,7 +254,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 	w.requireStored(ask, "after the older snapshot's count was refused")
 
 	tx = older()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'third-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'third-writer', 'ask', $1, 'mentions')`, ask)
 	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
 	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	w := newKeptWorld(t)
 	ask := w.ids.ask
 	w.settle()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-rewrite', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-rewrite', 'ask', $1, 'mentions')`, ask)
 	tx, err := w.workers[0].begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +479,7 @@ func TestAKeptCountListMixesStoredMarkedUnfilledAndOtherDefinitionAsks(t *testin
 		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'unfilled-citer', 'ask', $1, 'mentions')`, unfilled)
 	w.asWorker(`delete from backlink_marks where target_id = $1;
 		update backlink_counts set definition = 'another build', count = count + 3 where target_id = $2`, unfilled, w.ids.other)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'marks-the-ask', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'marks-the-ask', 'ask', $1, 'mentions')`, w.ids.ask)
 	list := []string{w.ids.ask, w.ids.other, unfilled, w.ids.source}
 	for _, pool := range w.pools {
 		for _, who := range w.readers {
@@ -567,7 +567,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range keptCountedRelations {
+	for _, relation := range slices.Concat(keptCountedRelations, []string{"message_block_refs", "message_blocks"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
@@ -671,7 +671,7 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			}
 			w.change(pending, node("block", "KEPT/doc#b2", `state = 'gone'`))
 			w.change(pending, node("block", "KEPT/doc#b2", `state = 'live'`))
-			w.change(pending, node("attribute", "kept-owner", `attributes = '{"name": "owner", "targets": ["nothing"]}'`))
+			w.change(pending, node("attribute", "kept-owner", `attributes = '{"name": "invented_owner", "targets": ["nothing"]}'`))
 			w.change(pending, node("attribute", "kept-owner", `state = 'gone'`))
 			w.change(pending, node("attribute", "kept-owner", `state = 'live'`))
 		}},
@@ -685,31 +685,33 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			w.tupleWritten("t1", "mentions", "ask_block", part, "ask/"+w.ids.other+"#p1")
 		}},
 		{"a tuple of a kind no attribute names", func(w *keptWorld) {
-			w.carried("t1", "paragraph", "cites", "ask", w.ids.ask)
-			w.tupleWritten("t1", "cites", "ask", w.ids.ask, w.ids.other)
+			w.carried("t1", "paragraph", "invented_cites", "ask", w.ids.ask)
+			w.tupleWritten("t1", "invented_cites", "ask", w.ids.ask, w.ids.other)
 		}},
 		{"an attribute_of tuple to a supertag", func(w *keptWorld) {
 			w.pointer()
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('attribute', 'kept-narrow', 'attribute', 'project', 'live', '{"name": "owner", "targets": ["nothing"]}', now(), '{}', 0)`)
+				values ('attribute', 'kept-narrow', 'attribute', 'project', 'live', '{"name": "invented_owner", "targets": ["nothing"]}', now(), '{}', 0)`)
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-					values ('attribute', 'kept-narrow', 'attribute_of', 'supertag', 'pointer-tag', now(), '{}', 0, true)`)
+					values ('attribute', 'kept-narrow', 'attribute_of', 'supertag', 'invented_pointer-tag', now(), '{}', 0, true)`)
 			})
 			w.change(pending, func() { w.write(`update graph_tuples set to_id = 'other-tag' where from_id = 'kept-narrow'`) })
-			w.change(pending, func() { w.write(`update graph_tuples set to_id = 'pointer-tag' where from_id = 'kept-narrow'`) })
+			w.change(pending, func() {
+				w.write(`update graph_tuples set to_id = 'invented_pointer-tag' where from_id = 'kept-narrow'`)
+			})
 			w.change(pending, func() { w.write(`delete from graph_tuples where from_id = 'kept-narrow'`) })
 		}},
 		{"a column or a kind the count does not read", func(w *keptWorld) {
 			p := w.ids.private
 			for _, set := range []string{
-				`supertag = 'note'`, `made_at = made_at - interval '1 day'`, `source_event = source_event + 1`, `project_key = 'KEPT'`,
+				`supertag = 'invented_note'`, `made_at = made_at - interval '1 day'`, `source_event = source_event + 1`, `project_key = 'KEPT'`,
 				`parties = array['alice']`, `attributes = '{"title": "kept"}'`,
 			} {
 				w.unchanged("the citing comment's "+set, func() { w.write(`update graph_nodes set `+set+` where kind = 'comment' and id = $1`, p) })
 			}
-			for _, set := range []string{`supertag = 'heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
+			for _, set := range []string{`supertag = 'invented_heading'`, `attributes = '{"level": 2}'`, `made_by = '{"kind":"user","id":"bob"}'`, `state = 'proposed'`} {
 				w.unchanged("the pointing block's "+set, func() { w.write(`update graph_nodes set ` + set + ` where kind = 'block' and id = 'KEPT/doc#b2'`) })
 			}
 			w.unchanged("a person's node written", func() {
@@ -766,7 +768,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	t.Parallel()
 	marks := keptChecks{noMarkCheck: true}
 	pending := keptChecks{noPendingCheck: true}
-	counted := []string{"mentions", "cites"}
+	counted := []string{"mentions", "invented_cites"}
 	cases := []struct {
 		name string
 		run  func(w *keptWorld)
@@ -781,7 +783,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 			var rows []row
 			for _, kind := range slices.Concat(counted, AskBacklinkExclusions) {
 				rows = append(rows, row{"a refs row of kind " + kind,
-					keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'by-kind-' || $1, 'ask', $2, $1)`, kind, a),
+					keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'by-kind-' || $1, 'ask', $2, $1)`, kind, a),
 					keptSQL(`delete from refs where from_id = 'by-kind-' || $1`, kind), kind})
 			}
 			for _, kind := range tupleKinds {
@@ -810,16 +812,16 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		{"a row's kind updated into a kind the count leaves out and back", func(w *keptWorld) {
 			a, c := w.ids.ask, w.ids.comment
 			w.carried("k-moved", "paragraph", "mentions", "ask", a)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'kind-moved', 'ask', $1, 'cites');
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'kind-moved', 'ask', $1, 'invented_cites');
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 					values ('block', 'KEPT/doc#k-moved', 'mentions', 'ask', $1, now(), '{}', 0, true);
 				insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-					values ($2::uuid, 'b1', 'comment/' || $2 || '#b1', 'ask', $1, 'cites')`, a, c)
+					values ($2::uuid, 'b1', 'comment/' || $2 || '#b1', 'ask', $1, 'invented_cites')`, a, c)
 			w.settle()
 			for _, moved := range []struct{ table, where, kind, out string }{
-				{"refs", `from_id = 'kind-moved'`, "cites", "replies_to"},
+				{"refs", `from_id = 'kind-moved'`, "invented_cites", "replies_to"},
 				{"graph_tuples", `from_id = 'KEPT/doc#k-moved'`, "mentions", "part_of"},
-				{"comment_block_refs", `comment_id = ` + store.QuoteLiteral(c) + `::uuid and kind <> 'mentions'`, "cites", "replies_to"},
+				{"comment_block_refs", `comment_id = ` + store.QuoteLiteral(c) + `::uuid and kind <> 'mentions'`, "invented_cites", "replies_to"},
 			} {
 				for _, kind := range []string{moved.out, moved.kind} {
 					w.change(marks, func() {
@@ -832,7 +834,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		{"a citing node's kind or id changed under links that name its old key", func(w *keptWorld) {
 			p := w.ids.private
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`)
+				values ('block', 'KEPT/doc#b1', 'block', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`)
 			w.settle()
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{
@@ -852,9 +854,9 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		}},
 		{"a change found only through other rows, expanded in the snapshot after it", func(w *keptWorld) {
 			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'cites');
+			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'invented_cites');
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
+					values ('artifact', 'KEPT/private', 'document', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 				insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private, w.ids.ask)
 			w.settle()

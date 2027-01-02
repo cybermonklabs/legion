@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -138,7 +139,8 @@ func TestAFillMayReturnWhileItsStoreMakesAConnectionThatNoCallerWaitsFor(t *test
 			return err
 		}
 		defer held.Release()
-		if _, err := held.Exec(ctx, `create function slow_login() returns event_trigger language plpgsql as 'begin perform pg_sleep(1); end'`); err != nil {
+		login := fmt.Sprintf(`create function slow_login() returns event_trigger language plpgsql as 'begin perform pg_sleep(%g); end'`, (leftOpenGrace + 2*time.Second).Seconds())
+		if _, err := held.Exec(ctx, login); err != nil {
 			return err
 		}
 		if _, err := held.Exec(ctx, `create event trigger slow_login on login execute function slow_login()`); err != nil {

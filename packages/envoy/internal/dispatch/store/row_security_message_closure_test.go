@@ -109,11 +109,12 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	slices.Sort(installed)
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
+	messagesAlone(t, database)
 	seedMessageClosure(t, database, false)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
 	changeRow(t, database, `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('task', 'message-closure', 'task', 'project', 'live', now(), '{"kind":"user","id":"carol","project":"ALPHA"}', 0)`)
+		values ('invented_task', 'message-closure', 'invented_task', 'project', 'live', now(), '{"kind":"user","id":"carol","project":"ALPHA"}', 0)`)
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('attribute', 'message-closure', 'attribute', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 
@@ -193,7 +194,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				values ('attribute', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"workflow_tuples", kind + " workflow target", `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('task', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
+				values ('invented_task', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"write_suggestions", kind + " suggestion", `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 				values ('issue', 'ALPHA-2', 'user', 'carol', 'related', $1, $2, $3)`,

@@ -43,6 +43,7 @@ type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
 	knownBefore bool
+	tookStay    uint64
 	lastPass    *passPlace
 }
 
@@ -222,7 +223,7 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	case sessionpath.NotOld:
 		return bus.SessionConsumerStart{}, nil, false, errServedElsewhere
 	case sessionpath.Old:
-		if side.Back.Stay != stay || !tookReturn(d, sessionID, side.Back.Stay) {
+		if side.Back.Stay != stay || asked.tookStay != stay && !tookReturn(d, sessionID, stay) {
 			return bus.SessionConsumerStart{}, nil, false, &sideNotKnownError{lack: sessionpath.LacksRead}
 		}
 	case sessionpath.NotKnown:
@@ -305,6 +306,12 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 		}
 	}
 	return nil
+}
+
+func (m *sessionDelivery) countRefusedPath(sessionID string, refused *deliveryRefusal) {
+	if m != nil && m.paths != nil && refused != nil && (refused.Reason == refusal.PathElsewhere || refused.Reason == refusal.PathTooOld) {
+		m.paths.Refused(sessionID)
+	}
 }
 
 type sessionWork struct {
@@ -443,4 +450,5 @@ func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
 		}
 		return 0
 	})
+	met.NewGaugeFunc("envoy_session_moves_late_old_path_sessions", "Sessions of which a program asked this listener for the old path within the last 5 minutes, and more than 30 minutes after the session's move to the new path had ended", func() int64 { return int64(paths.Measure().AskLate) })
 }

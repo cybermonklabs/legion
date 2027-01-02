@@ -1,7 +1,8 @@
+import type { AskRead } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { api, type WriteBounds } from "../../api/client";
-import type { AskRead, AskRewriteAnswer } from "../../api/types";
 
-export type AskAnswered = (askId: string) => void;
+export type { AskAnswered } from "../../components/list-pane/list-types";
 
 export const rewriteAsk = (
   id: string,

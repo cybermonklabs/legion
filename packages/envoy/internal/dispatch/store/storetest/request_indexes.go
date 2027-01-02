@@ -224,16 +224,12 @@ var indexExceptions = append([]indexException{
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
-	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_items_terms", reason: "its proof takes the items that dispatch_search_items finds, which asks dispatch_search_sees_every_project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
-	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
+	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads the versions that still lack their search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "it reads at most 200 of them"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
@@ -262,8 +258,14 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
-	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
+	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
+
+	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
+	"internal/dispatch/api/issues/results.(*Server).ResolveCheckRows":              {"artifact_reviews"},
+	"internal/dispatch/api/issues/results.indexedCheckBlock":                       {"artifact_reviews"},
+	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {

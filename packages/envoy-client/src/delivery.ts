@@ -190,59 +190,6 @@ export async function postDeliveryReply(
   );
 }
 
-export interface Arrival<Message> {
-  readonly message: Message;
-  readonly receivedAt: number;
-}
-
-export async function* readArrivals<Message>(
-  subscription: AsyncIterable<Message>,
-  now: () => number = Date.now
-): AsyncGenerator<Arrival<Message>, void, undefined> {
-  const source = subscription[Symbol.asyncIterator]();
-  const arrived: Arrival<Message>[] = [];
-  let stopped: { readonly error?: unknown; readonly failed: boolean } | undefined;
-  let left = false;
-  let wake: (() => void) | undefined;
-  const signal = () => {
-    wake?.();
-    wake = undefined;
-  };
-  void (async () => {
-    try {
-      for (;;) {
-        const read = await source.next();
-        if (read.done === true || left) break;
-        arrived.push({ message: read.value, receivedAt: now() });
-        signal();
-      }
-      stopped = { failed: false };
-    } catch (error) {
-      stopped = { error, failed: true };
-    }
-    signal();
-  })();
-  try {
-    for (;;) {
-      const next = arrived.shift();
-      if (next !== undefined) {
-        yield next;
-        continue;
-      }
-      if (stopped?.failed === true) throw stopped.error;
-      if (stopped !== undefined) return;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      wake = resolve;
-      await promise;
-    }
-  } finally {
-    if (stopped === undefined) {
-      left = true;
-      void Promise.resolve(source.return?.()).catch(() => undefined);
-    }
-  }
-}
-
 export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
   z.object({
     event_id: z.string().min(1).optional(),
@@ -354,6 +301,7 @@ export type RenderInboundResult = {
   readonly content: string;
   readonly envelope?: InboundEnvelope;
   readonly dispatchActor?: DispatchEvent["actor"];
+  readonly dispatchNoticeActor?: DispatchEvent["actor"];
   readonly delivery?: DispatchDelivery;
   readonly rejectedDelivery?: DispatchDelivery;
   readonly malformedDelivery?: true;
@@ -1635,7 +1583,8 @@ export function dispatchEventCard(
 }
 
 export type DispatchRendering =
-  | DispatchNotice
+  | { readonly kind: "skip" }
+  | { readonly kind: "notice"; readonly content: string; readonly actor: DispatchEvent["actor"] }
   | {
       readonly kind: "unrecognised";
       readonly rejectedDelivery?: DispatchDelivery;
@@ -1654,7 +1603,8 @@ export function renderDispatchPayload(
   if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
-  if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
+  if (notice?.kind === "notice") return { ...notice, actor: frame.event.actor };
+  if (notice?.kind === "skip" && !skipNothing) return notice;
   return dispatchEventCard(frame, context, wholeBody?.mark);
 }
 
@@ -1881,7 +1831,14 @@ export function renderInbound(
       ? renderDispatchPayload(envelope.payload, context, wholeBody)
       : undefined;
   if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
-  if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
+  if (dispatch?.kind === "notice") {
+    return {
+      skip: false,
+      content: dispatch.content,
+      envelope,
+      dispatchNoticeActor: dispatch.actor,
+    };
+  }
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
   const { card, payloadShownAsText } = encodeInboundCard(

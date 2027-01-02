@@ -1,22 +1,22 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useNavigate } from "react-router-dom";
-
-import { comeBackFromAnotherPage } from "../../__tests__/came-back";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { ApiError, api } from "../../api/client";
-import { issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
   ArtifactBlock,
   GraphReferences,
   IssueSteps,
-} from "../../api/types";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { displayTree } from "../../__tests__/display-trees";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { ApiError, api } from "../../api/client";
+import { issueStepsQuery } from "../../api/queries";
+import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
@@ -302,6 +302,25 @@ test.each(["t8", "gone"])(
     expect(needs.getByRole("link").textContent).toBe("CORE-1 plan-md block");
   }
 );
+
+const SERVES_ALL = Array.from({ length: 40 }, (_, at) => `dispatch://CORE-1/spec#b-r${at}`);
+
+const WORDS = "Draw the panel in its words.";
+const SHORT = `:::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1"}\n${WORDS}`;
+
+test.each([
+  ["cut inside a long opener", `:::plan_task{#t1 serves="${SERVES_ALL.join(" ")}`, false, "t1"],
+  ["a short opener before its words", SHORT, false, WORDS],
+  ["a short opener before its words, with its body's tree", SHORT, true, WORDS],
+])("a task named %s reads as its words or its id", async (_, name, tree, title) => {
+  const { names } = renderTab(plan(), [{ ...blocks[1], attributes: [] } as ArtifactBlock]);
+  const ref = "dispatch://CORE-1/artifact/plan-md#b-t1";
+  const text_tree = tree ? displayTree(WORDS) : undefined;
+  names.mockResolvedValue({ targets: [{ gone: false, kind: "block", name, ref, text_tree }] });
+  const task = await screen.findByTestId("plan-task");
+  await waitFor(() => expect(within(task).getAllByRole("link")[0]?.textContent).toBe(title));
+  expect(task.textContent).not.toContain(":::");
+});
 
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";

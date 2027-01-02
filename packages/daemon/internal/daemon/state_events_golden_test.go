@@ -77,6 +77,7 @@ type stateGoldenRig struct {
 	cfg       config.Config
 	now       time.Time
 	windows   []stateGoldenWindow
+	moved     map[time.Time]time.Time
 	published int
 	seq       int64
 }
@@ -148,6 +149,24 @@ func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
 		}
 	}
 	fixed := r.stamped(t, *at)
+	return &fixed
+}
+
+// taskMoved gives the fixed time of a task's last move. A seeded run's start is the wall clock a
+// few minutes before its step (recordtest's SeedAt), not a time the database stamped in a window, so
+// each live time takes the fixed time of the step whose state first shows it, and keeps it after.
+func (r *stateGoldenRig) taskMoved(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	if r.moved == nil {
+		r.moved = make(map[time.Time]time.Time)
+	}
+	fixed, seen := r.moved[at.UTC()]
+	if !seen {
+		fixed = r.now
+		r.moved[at.UTC()] = fixed
+	}
 	return &fixed
 }
 
@@ -261,6 +280,9 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			moved := r.stamped(t, *issue.TreeMovedAt)
 			quiet := max(0, read.Sub(moved)).Hours()
 			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		}
+		for i := range issue.Tasks {
+			issue.Tasks[i].LastMovedAt = r.taskMoved(issue.Tasks[i].LastMovedAt)
 		}
 		state.Issues[key] = issue
 	}

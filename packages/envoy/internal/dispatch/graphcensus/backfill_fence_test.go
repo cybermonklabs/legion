@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -310,5 +311,38 @@ func TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited(t *testing.T) {
 	}
 	if !strings.HasPrefix(strings.ToLower(waited), lockstep.OwnerLockStatement) {
 		t.Errorf("the backfill waited behind the version write at %q, want the document's owner lock (%q)", waited, lockstep.OwnerLockStatement)
+	}
+}
+
+func TestABackfilledBatchWaitsForItsBusyIssueWithNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(ctx context.Context, database *store.Store) (KindBackfill, error)
+	}{
+		{"of blocks", func(ctx context.Context, database *store.Store) (KindBackfill, error) {
+			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
+		}},
+		{"of comments", backfillComments},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			facts.LetRowsDiffer(t, database.Pool)
+			seedPreStoreDocument(t, database, "kept")
+			if _, err := database.Pool.Exec(context.Background(), `
+				insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Written before the store existed.')
+			`); err != nil {
+				t.Fatalf("write the comment: %v", err)
+			}
+			var done KindBackfill
+			storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner("CORE-1"), "the backfill "+row.name, func(ctx context.Context) (err error) {
+				done, err = row.run(ctx, database)
+				return err
+			})
+			if done.Rows != 1 || !done.Complete {
+				t.Errorf("after the wait the backfill %s wrote %d rows and is complete: %t; want 1 and true", row.name, done.Rows, done.Complete)
+			}
+		})
 	}
 }

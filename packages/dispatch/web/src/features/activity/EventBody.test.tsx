@@ -1,11 +1,10 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { AskAnswer, DispatchEvent, DisplayTree } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskAnswer, DispatchEvent, DisplayTree } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EventBody, EventEditedMark } from "./EventBody";
 
