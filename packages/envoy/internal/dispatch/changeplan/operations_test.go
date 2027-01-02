@@ -422,3 +422,24 @@ func TestNearWritesThatShareTheLikelihoodAreWeighedTogetherAgainstNone(t *testin
 		}
 	}
 }
+
+func TestANearEvenQuestionNamesEachWriteOnce(t *testing.T) {
+	t.Parallel()
+	const (
+		setState = "PUT /api/v2/issues/{key}/state"
+		setPhase = "PUT /api/v2/issues/{key}/phase"
+	)
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: changeIssue, Method: "PATCH", Pattern: "/api/v2/issues/{key}", Group: "issues", Description: "Change an issue.", Kept: goingapi.KeptFields, Row: "Change"},
+		{Name: setState, Method: "PUT", Pattern: "/api/v2/issues/{key}/state", Group: "issues", Description: "Set the state of an issue.", Row: "Set the state of"},
+		{Name: setPhase, Method: "PUT", Pattern: "/api/v2/issues/{key}/phase", Group: "issues", Description: "Set the phase of an issue.", Row: "Set the state of"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := scripted{choices: map[string]string{"route": changeIssue}, odds: map[string]map[string]float64{"change:2": {none: 0.5, setState: 0.25, setPhase: 0.2}}}
+	_, _, further, err := chooseWrites(t.Context(), source, Request{Words: "move DEMO-1 on", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}, catalogue)
+	if want := "Should I also set the state of an issue, or is that all?"; err != nil || further != want {
+		t.Fatalf("asked %q, %v; want %q: two writes whose rows read the same are named once", further, err, want)
+	}
+}

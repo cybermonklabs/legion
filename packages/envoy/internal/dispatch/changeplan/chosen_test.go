@@ -273,6 +273,91 @@ func TestAWriteThatCannotBeFilledLeavesOnlyItsOwnRowOut(t *testing.T) {
 	}
 }
 
+func TestANearEvenFurtherChangeIsAskedBesideTheRowsThePlanHas(t *testing.T) {
+	t.Parallel()
+	page := going.Page{Issue: "DEMO-1", Project: "DEMO"}
+	for _, tc := range []struct {
+		name  string
+		first string
+		odds  map[string]float64
+		third map[string]float64
+		rows  []string
+		asked string
+	}{
+		{"near even", postComment, map[string]float64{none: 0.45, changeIssue: 0.30, reviewIssue: 0.10}, nil, []string{commentRow},
+			"Should I also change an issue or review an issue, or is that all?"},
+		{"near even after an issue change", changeIssue, map[string]float64{none: 0.5, postComment: 0.4}, nil, []string{`PATCH DEMO-1 {"status":"done"}`},
+			"Should I also comment on an issue, or is that all?"},
+		{"nothing more by more than the margin", postComment, map[string]float64{none: 0.6, changeIssue: 0.4}, nil, []string{commentRow}, ""},
+		{"a further change by the planner's margin", postComment, map[string]float64{none: 0.2, changeIssue: 0.8}, nil, []string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, ""},
+		{"near even before a change that the margin picks", postComment, map[string]float64{none: 0.5, reviewIssue: 0.4}, map[string]float64{none: 0.2, changeIssue: 0.8},
+			[]string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, "Should I also review an issue, or is that all?"},
+		{"a pick beside an earlier write's share", postComment, map[string]float64{none: 0.3, postComment: 0.3, changeIssue: 0.35}, nil,
+			[]string{commentRow, `PATCH DEMO-1 {"status":"done"}`}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(commenting("op:status"), `{"body":"`+commentSaid+`"}`)
+			source.choices["route"], source.choices["status:DEMO-1"] = tc.first, "done"
+			source.odds = map[string]map[string]float64{"change:2": tc.odds}
+			if tc.third != nil {
+				source.odds["change:3"] = tc.third
+			}
+			outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday", Page: page})
+			if !slices.Equal(got, tc.rows) {
+				t.Fatalf("plan = %s, want %s: the rows the plan has stay, whatever it asks beside them", got, tc.rows)
+			}
+			var noted []string
+			for _, note := range *source.notes {
+				if question, further := strings.CutPrefix(note, "Left out: a further change, as I still need to know: "); further {
+					noted = append(noted, question)
+				}
+			}
+			if want := slices.DeleteFunc([]string{tc.asked}, func(said string) bool { return said == "" }); !slices.Equal(noted, want) || outcome.Question != "" {
+				t.Errorf("asked %q beside the plan and %q as its question; want %q beside it: a further change and nothing more near even is asked, not guessed", noted, outcome.Question, want)
+			}
+		})
+	}
+}
+
+func TestEachChosenWriteEndsAsARowAQuestionOrALineThatNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		first    string
+		second   string
+		yes      []string
+		rows     []string
+		question string
+		left     []string
+	}{
+		{"a write whose fill the words do not settle", postComment, reviewIssue, nil, []string{commentRow}, "",
+			[]string{"Left out: review an issue, as I still need to know: Which verdict should it have: approve or reject?"}},
+		{"an issue change in which the words change nothing", postComment, changeIssue, nil, []string{commentRow}, "",
+			[]string{"Left out: the change of an issue, as I found nothing in the request to change"}},
+		{"an issue change with a clear field and an unclear label", postComment, changeIssue, []string{"op:priority", "op:label_add"},
+			[]string{commentRow, `PATCH DEMO-1 {"priority":2}`}, "", []string{"Left out: a label, as I still need to know: Which label should I add to DEMO-1?"}},
+		{"two writes left out and no row", changeIssue, reviewIssue, []string{"op:label_add"}, nil, "Which label should I add to DEMO-1?",
+			[]string{"Left out: review an issue, as I still need to know: Which verdict should it have: approve or reject?"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(commenting(tc.yes...), `{"body":"`+commentSaid+`"}`)
+			source.choices["route"], source.choices["change:2"], source.choices["priority:DEMO-1"] = tc.first, tc.second, "2"
+			source.unsure = map[string]bool{"value:verdict": true}
+			outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday and review it", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}})
+			if outcome.Proposal == nil {
+				got = nil
+			}
+			left := slices.DeleteFunc(slices.Clone(*source.notes), func(note string) bool { return !strings.HasPrefix(note, "Left out:") })
+			if !slices.Equal(got, tc.rows) || outcome.Question != tc.question || !slices.Equal(left, tc.left) {
+				t.Errorf("rows %s, question %q, lines %q; want %s, %q, %q: each write the chooser picks ends as a row, as the plan's question or as a line that names it",
+					got, outcome.Question, left, tc.rows, tc.question, tc.left)
+			}
+		})
+	}
+}
+
 func TestWordsThatChooseNoWriteOrOnlyIssueChangesArePlannedAsBefore(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

@@ -300,6 +300,7 @@ type planner struct {
 	selected  []string
 	unseen    []string
 	known     map[int]string
+	labelLeft bool
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -311,7 +312,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() && p.beside {
-		return nil, nil
+		return nil, p.source.Note(p.ctx, "Left out: the change of an issue, as I found nothing in the request to change")
 	}
 	if !asked.changes() {
 		return nil, askError{question: "I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?", none: true}
