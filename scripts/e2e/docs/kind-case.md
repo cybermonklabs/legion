@@ -16,6 +16,8 @@ It is for the cases that need real pods: a sandbox that is frozen as a whole, a 
 
 - The secrets broker of this checkout runs in the cluster, and each pod signs in at it with the token of its own service account.
 
+- Each agent's pod holds a Kubernetes token, and its account may run commands in the pods of the namespace, as the deployments give it: `legion controller exec` needs both.
+
 - Dispatch, the listener, NATS and PostgreSQL run beside the cluster on the same machine, started by [`agent-system.ts`](../agent-system.ts) with `--services-only`.
 
 - GitHub is [`lib/github-standin.ts`](./lib/github-standin.md): git, `gh` and the daemon reach it under GitHub's own names, since the cluster's DNS and the image's certificates say so.

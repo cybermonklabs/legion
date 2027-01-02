@@ -59,7 +59,14 @@ runtime:
           config_map:
             name: model-route
             items: [{key: models.yml, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
+        - name: kube-api
+          projected:
+            sources:
+              - service_account_token: {path: token, expiration_seconds: 3600}
+              - config_map: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+              - config_map: {name: legion-kube-namespace, items: [{key: namespace, path: namespace}]}
       volume_mounts:
         - {volume: legion-broker-ca, mount_path: /etc/legion-broker-ca}
         - {volume: model-route, mount_path: /home/legion/.omp/profiles/legion/agent/models.yml, sub_path: models.yml}
         - {volume: model-route, mount_path: /etc/legion-kind-case/overlay.yml, sub_path: overlay.yml}
+        - {volume: kube-api, mount_path: /var/run/secrets/kubernetes.io/serviceaccount}
