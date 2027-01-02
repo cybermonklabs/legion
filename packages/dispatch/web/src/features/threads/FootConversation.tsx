@@ -1,5 +1,5 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -12,7 +12,6 @@ import {
 } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import { onRemoveReaderReads } from "../../api/query-client";
 import type { Actor, DisplayTree } from "../../api/types";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
@@ -27,6 +26,7 @@ import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
 import { typingIn, useRepliesPlace } from "./replies-place";
+import { useRepliesChoice } from "./reply-choices";
 import type { ThreadOrder } from "./thread-order";
 
 export interface FootReply {
@@ -48,19 +48,6 @@ export function FootLineRoom(): ReactNode {
   return <div aria-hidden="true" className={LINE_HEIGHT} data-foot-line-room="" />;
 }
 
-const readersChoices = new WeakMap<QueryClient, Map<string, boolean>>();
-
-onRemoveReaderReads((client) => readersChoices.delete(client));
-
-function choicesOf(client: QueryClient): Map<string, boolean> {
-  let choices = readersChoices.get(client);
-  if (choices === undefined) {
-    choices = new Map();
-    readersChoices.set(client, choices);
-  }
-  return choices;
-}
-
 interface FootState {
   readonly cap: number;
   readonly decided: boolean;
@@ -79,11 +66,10 @@ function handFocusToTheLine({ area, line }: FootParts): void {
 function useFootOpen(
   root: HTMLElement | null,
   parts: FootParts,
-  { sent, threadId }: { sent: boolean; threadId: string }
+  threadId: string
 ): [FootState, (open: boolean) => void] {
   const { area } = parts;
-  const choices = choicesOf(useQueryClient());
-  const chosen = useCallback(() => choices.get(threadId), [choices, threadId]);
+  const { choice, choose: keep, chosen } = useRepliesChoice(threadId);
   const [state, setState] = useState<FootState>({ cap: 0, decided: false, open: false });
   useLayoutEffect(() => {
     if (root === null) return;
@@ -155,15 +141,11 @@ function useFootOpen(
   const choose = useCallback(
     (open: boolean) => {
       if (!open) handFocusToTheLine(parts);
-      choices.set(threadId, open);
-      setState((was) => ({ ...was, decided: true, open }));
+      keep(open);
     },
-    [choices, parts, threadId]
+    [keep, parts]
   );
-  useLayoutEffect(() => {
-    if (sent) choose(true);
-  }, [choose, sent]);
-  return [state, choose];
+  return [choice === undefined ? state : { ...state, decided: true, open: choice }, choose];
 }
 
 function UnreadDot(): ReactNode {
@@ -212,7 +194,7 @@ export function FootConversation({
   const line = useRef<HTMLButtonElement>(null);
   const [parts] = useState<FootParts>({ area, line });
   const sent = useFootReplySent();
-  const [{ cap, decided, open }, choose] = useFootOpen(root, parts, { sent, threadId });
+  const [{ cap, decided, open }, choose] = useFootOpen(root, parts, threadId);
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);

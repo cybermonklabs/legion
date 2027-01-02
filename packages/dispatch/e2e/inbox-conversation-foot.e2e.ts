@@ -13,6 +13,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { turnOnCheckIn } from "./check-ins";
+import { holdFirstRequest } from "./editor";
 import { openDisplayMenu, pickDisplay, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, readingView, selectRow } from "./inbox-pane";
@@ -26,7 +27,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { openInboxDrawer } from "./pick-writes";
+import { inboxRead, openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -1129,6 +1130,50 @@ test("replies at the foot at 1440 px: a reply sent while the replies are folded 
   );
   await expect(
     conversation(replies).getByText("Sent while the replies are folded.")
+  ).toBeInViewport();
+});
+
+// SLOW(>=2s): an answered question and a thread seeded, then a Reply held while the reader is on the thread.
+test("replies at the foot at 1440 px: a reply that lands while the reader is on another item opens that item's folded replies at it when the reader comes back", async ({
+  page,
+}) => {
+  const answered = await seedAnswered(2);
+  const other = await seedThread(2, false);
+  const card = await openItem(page, WINDOWS[0] as Config, answered);
+  if ((await conversation(card).getAttribute("data-foot-conversation")) === "open") {
+    await line(card).click();
+  }
+  await expect(conversation(card), "the replies folded").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  const sent = "Sent while the reader reads another item.";
+  const post = await holdFirstRequest(page, /\/comments$/, { method: "POST" });
+  await answerBox(card).fill(sent);
+  await foot(card).getByRole("button", { exact: true, name: "Reply" }).click();
+  const held = await post.held;
+  await selectRow(page, other.row);
+  await expect(inboxPane(page).locator(other.card).first(), "the other item").toBeVisible();
+  let landed = false;
+  const readBack = page.waitForRequest(
+    (request) => landed && request.method() === "GET" && inboxRead(new URL(request.url()))
+  );
+  const response = await held.fetch();
+  await held.fulfill({ response });
+  landed = true;
+  expect(response.status(), "the server took the reply").toBe(201);
+  await (await (await readBack).response())?.finished();
+  await twoFrames(page);
+  await selectRow(page, answered.row);
+  const back = inboxPane(page).locator(answered.card).first();
+  await expect(back, "the answered question again").toBeVisible();
+  await expect(conversation(back), "the reply opened its replies").toHaveAttribute(
+    "data-foot-conversation",
+    "open"
+  );
+  await expect(
+    conversation(back).getByText(sent),
+    "the reply in the open replies"
   ).toBeInViewport();
 });
 

@@ -7,12 +7,17 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { removeReaderReads } from "../../api/query-client";
 import type { Ask, AskRead, Comment } from "../../api/types";
 import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
-import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
+import { AskThread, type AskThreadQuery, replySubject } from "../inbox/AskThread";
+import { clarificationSubject } from "../inbox/clarification-write";
+import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { FootConversation, type FootReply, LONGEST_DRAWING_MS } from "./FootConversation";
 import type { ThreadOrder } from "./thread-order";
 
@@ -388,6 +393,111 @@ test("the reader's own fold or unfold ends when the reader signs out", async () 
   const next = render(pane);
   expect(form(next), "the next reader's item follows the rule").toBe("open");
   next.unmount();
+});
+
+interface ThreadReply {
+  readonly mutationKey: readonly unknown[];
+  readonly request: object;
+}
+
+const threadReplyWrite = defineWriteKind<ThreadReply>({
+  kept: (value): value is ThreadReply =>
+    typeof value === "object" && value !== null && "mutationKey" in value,
+  name: "foot-test-thread-reply",
+});
+
+type Landing = { readonly subject: string } | { readonly thread: string };
+
+async function replyLands(
+  queries: QueryClient,
+  landing: Landing,
+  answer: () => Promise<unknown> = () => Promise.resolve({})
+): Promise<void> {
+  const writes = writesOf(queries);
+  const shown = {
+    label: "Reply",
+    made: "sent",
+    method: "POST",
+    presentation: "indicator",
+  } as const;
+  await act(async () => {
+    await ("subject" in landing
+      ? writes.run({
+          ...shown,
+          detail: null,
+          kind: plainWrite,
+          subject: landing.subject,
+          write: answer,
+        })
+      : writes.run({
+          ...shown,
+          detail: { mutationKey: [INBOX_THREAD_SEND, landing.thread], request: {} },
+          kind: threadReplyWrite,
+          write: answer,
+        })
+    ).catch(() => undefined);
+  });
+}
+
+function folding(queries: QueryClient): ReactNode {
+  return (
+    <Pane queries={queries}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId="thread-1"
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+}
+
+for (const [what, landing] of [
+  ["a reply to a question", { subject: replySubject("thread-1") }],
+  ["a question back", { subject: clarificationSubject("thread-1") }],
+  ["a reply in a comment thread", { thread: "thread-1" }],
+] as const) {
+  test(`${what} that the reader sent and that lands while no part of its item is drawn opens the item's folded replies when the reader comes back`, async () => {
+    const page = client();
+    const folded = render(folding(page));
+    await userEvent.setup().click(screen.getByRole("button", { expanded: true }));
+    expect(form(folded)).toBe("line");
+    folded.unmount();
+    await replyLands(page, landing);
+    const back = render(folding(page));
+    try {
+      expect(form(back), "the item comes back open at the reply").toBe("open");
+    } finally {
+      back.unmount();
+      writesOf(page).clear();
+    }
+  });
+}
+
+test("a reply that Dispatch refuses leaves the reader's fold of its item as it was", async () => {
+  const page = client();
+  const folded = render(folding(page));
+  await userEvent.setup().click(screen.getByRole("button", { expanded: true }));
+  folded.unmount();
+  await replyLands(page, { subject: replySubject("thread-1") }, () =>
+    Promise.reject(new ApiError(422, { code: "COMMENT_INVALID", error: "no" }))
+  );
+  const back = render(folding(page));
+  try {
+    expect(
+      writesOf(page)
+        .rows()
+        .map((write) => write.status),
+      "the store holds the refused reply"
+    ).toEqual(["refused"]);
+    expect(form(back), "the item comes back folded").toBe("line");
+  } finally {
+    back.unmount();
+    writesOf(page).clear();
+  }
 });
 
 const REPLY_HEIGHT = 100;
@@ -807,6 +917,7 @@ for (const replies of ["a conversation the reader folded", "no reply yet"] as co
     const view = render(pane(0, before));
     try {
       if (before.length > 0) expect(shownForm()).toBe("line");
+      await replyLands(queries, { subject: replySubject("thread-1") });
       view.rerender(pane(10, before));
       view.rerender(pane(10, [...before, 6], mine));
       expect(shownForm()).toBe("open");
@@ -818,12 +929,13 @@ for (const replies of ["a conversation the reader folded", "no reply yet"] as co
       expect(shownForm()).toBe("line");
     } finally {
       view.unmount();
+      writesOf(queries).clear();
       restore();
     }
   });
 }
 
-test("the conversation a reply the reader sends opens comes back open until the page loads again", () => {
+test("the conversation a reply the reader sends opens comes back open until the page loads again", async () => {
   const restore = layReplies();
   sizes.item = 2000;
   const page = client();
@@ -841,6 +953,7 @@ test("the conversation a reply the reader sends opens comes back open until the 
   const sent = render(pane(0, [1, 2, 3, 4, 5]));
   try {
     expect(shownForm(), "the rule folds the conversation").toBe("line");
+    await replyLands(page, { subject: replySubject("thread-1") });
     sent.rerender(pane(10, [1, 2, 3, 4, 5]));
     sent.rerender(pane(10, [1, 2, 3, 4, 5, 6], page, mine));
     expect(shownForm()).toBe("open");
@@ -856,6 +969,7 @@ test("the conversation a reply the reader sends opens comes back open until the 
     expect(shownForm(), "a new load of the page follows the rule").toBe("line");
     fresh.unmount();
   } finally {
+    writesOf(page).clear();
     restore();
   }
 });
