@@ -2205,7 +2205,7 @@ test("an agent conversation that its session's list drops and whose own read is 
 
   await readAgain([EARLIER_READ]);
   const failure = await within(body).findByRole("alert");
-  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(failure.textContent).toBe("Could not load this conversation.");
   expect(shown()).toEqual({ box: false, turns: 1 });
   expect(body.textContent).not.toContain("Looked at it.");
 
