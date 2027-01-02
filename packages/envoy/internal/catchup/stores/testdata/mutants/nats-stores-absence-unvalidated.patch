@@ -1,0 +1,27 @@
+# nats-stores-absence-unvalidated: a key counts as absent by an index of another store or of an older leader.
+# package: ./internal/catchup/stores/
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/above_end
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/older_leader
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/other_store
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/record/older_leader_after_a_listing
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/above_end
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/older_leader
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/other_store
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/unnamed_store
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/bucket/older_leader_after_a_listing
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/list/above_end
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/list/older_leader
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/list/other_store
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/list/unnamed_store
+# must fail: TestAnAbsentKeyNeedsAnIndexOfTheSettledStore/list/older_leader_after_a_listing
+--- a/packages/envoy/internal/catchup/stores/reads.go
++++ b/packages/envoy/internal/catchup/stores/reads.go
+@@ -44,7 +44,7 @@
+ 			return zero, after, err
+ 		}
+ 	}
+-	for _, index := range consulted {
++	for _, index := range consulted[:0] {
+ 		if err := indexBetween(before, index, after); err != nil {
+ 			return zero, after, err
+ 		}

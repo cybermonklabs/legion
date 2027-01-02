@@ -27,6 +27,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/subjectforms",
     ],
 )
 
@@ -64,6 +65,7 @@ go_test(
         "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/rolestandin",
         "//packages/daemon/internal/omprpc",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/platform/pg",
@@ -78,6 +80,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

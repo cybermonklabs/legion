@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
@@ -81,6 +82,8 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 // ErrCompareNotFound is GitHub's answer that it cannot compare the pair CommitOnBranch asks about:
 // the compare's 404 that is no rate limit, always wrapped together with ErrRepositoryUnreadable,
 // and its 422 whose message begins `No commit found`, wrapped together with the error any 422 is.
+// The 404 whose message begins `No common ancestor between` is none: it is CommitOnBranch's answer
+// "does not hold".
 // GitHub answers the 404 for a commit or a comparison it does not have in a repository it can read
 // and for a repository the installation cannot see, so only a caller that knows the repository
 // readable may take it for an answer about the pair (delivery's attribution step). No other answer
@@ -88,7 +91,7 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 // answer "does not hold" (compareNotAvailable). GitHub documents 422 as "Validation failed, or the
 // endpoint has been spammed", so a throttled compare carries the status of a commit it does not
 // have, and only the body tells them apart.
-var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
+var ErrCompareNotFound = githubreads.OfKind(githubreads.NotFound, errors.New("GitHub cannot compare the pair"))
 
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
@@ -108,7 +111,11 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // and a caller stores that answer as it stores any other (delivery's commit_holds keeps it for
 // good).
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// GitHub's 404 whose message begins `No common ancestor between` (measured on 2026-12-28) names two
+// commits it holds with unrelated histories, so branch does not contain sha, and answers false with
+// no error too.
+//
+// A 403 or any other 404 that is not a rate limit returns ErrRepositoryUnreadable, and that 404 returns
 // ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
 // test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
 // the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
@@ -124,41 +131,58 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return c.commitOnBranch(ctx, token, owner, repo, branch, sha, false)
 }
 
+// BranchComparison is GitHub's status of the three-dot compare branch...sha in owner/repo, read as
+// CommitOnBranch reads it: "behind" or "identical" where branch contains sha, "ahead" where sha
+// descends from branch, and "diverged" where neither holds. The answers CommitOnBranch takes for false
+// with no error, `not_available` and unrelated histories, are "diverged" too. It fails as
+// CommitOnBranch fails.
+func (c *Client) BranchComparison(ctx context.Context, token, owner, repo, branch, sha string) (string, error) {
+	return c.branchComparison(ctx, token, owner, repo, branch, sha, false)
+}
+
 func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (bool, error) {
+	status, err := c.branchComparison(ctx, token, owner, repo, branch, sha, requireMergeBase)
+	return status == "behind" || status == "identical", err
+}
+
+func (c *Client) branchComparison(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (string, error) {
 	if c == nil {
-		return false, ErrNoAppKey
+		return "", ErrNoAppKey
 	}
 	path := RepoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
+		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
+			return "diverged", nil
+		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
 			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
-			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
+			return "", fmt.Errorf("%w: %w", ErrCompareNotFound, err)
 		}
 		if status == http.StatusUnprocessableEntity && compareNotAvailable(body) {
-			return false, nil
+			return "diverged", nil
 		}
-		return false, err
+		return "", err
 	}
 	var comparison struct {
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(body, &comparison); err != nil {
-		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	switch comparison.Status {
 	case "behind", "identical", "ahead", "diverged":
 	default:
-		return false, fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
+		return "", fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
 	if requireMergeBase {
 		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	if c.repositoryTokens != nil {
@@ -167,7 +191,7 @@ func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch,
 				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)
 		}
 	}
-	return holds, nil
+	return comparison.Status, nil
 }
 
 // MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
@@ -477,7 +501,7 @@ var errStatusListCapped = errors.New("githubapp: the status list reached its pag
 // last page; a read that stopped once it saw every wanted context, or at maxPages, did not. A page
 // GitHub refuses, or one that does not decode, ends the read with its error, beside the statuses
 // the pages before it held.
-func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func() error) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
 		return nil, false, ErrNoAppKey
 	}
@@ -486,7 +510,9 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
 	unseen := maps.Clone(want)
 	err = c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: errStatusListCapped}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
-			before()
+			if err := before(); err != nil {
+				return nil, false, err
+			}
 		}
 		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "statuses", decodeStatusList, missingStatusMember)
 		if err != nil {
@@ -530,15 +556,18 @@ type HeadWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	Event        string `json:"event"`
+	Name         string `json:"name"`
 	Path         string `json:"path"`
 	RunAttempt   int    `json:"run_attempt"`
 	RunStartedAt string `json:"run_started_at"`
+	Status       string `json:"status"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
 // PollResponseLimit, since each run carries its repository and its head repository whole, which
 // puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
-// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// event, its workflow file and its attempt with that attempt's start, status and last update. A check run and a check suite
 // name no workflow event; this listing is where GitHub pairs a suite with the event that started
 // its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
 // 403, which is ErrRepositoryUnreadable as every 403 here is.

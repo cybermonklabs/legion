@@ -671,6 +671,33 @@ func TestBridgeRejectsResumeResponseForAnotherThread(t *testing.T) {
 	}
 }
 
+// TestBridgeStartupRefusalNamesCodexReason keeps Codex's JSON-RPC error message in a refused
+// startup call, so a worker that cannot start says why instead of only -32603.
+func TestBridgeStartupRefusalNamesCodexReason(t *testing.T) {
+	const reason = "error creating thread: failed to load AGENTS.md instructions for environment `local`: " +
+		"fs sandbox helper failed with status exit status: 1: bwrap: Failed to make / slave: Permission denied"
+	for _, tc := range []struct {
+		name, refusal, want string
+	}{
+		{"with a message", `{"code":-32603,"message":"` + reason + `"}`, fmt.Sprintf("Codex thread/start refused with error code -32603: %q", reason)},
+		{"without a message", `{"code":-32603}`, "Codex thread/start refused with error code -32603"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := bridgeFixture(t, nil)
+			r.initialize()
+			req := r.read(r.nativeRead, "method", "thread/start")
+			id, err := json.Marshal(req["id"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.send(r.native, `{"id":`+string(id)+`,"error":`+tc.refusal+`}`)
+			if err := r.wait(); err == nil || err.Error() != tc.want {
+				t.Fatalf("bridge startup error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestBridgeRefusesUnsupportedWorkerRequests(t *testing.T) {
 	for _, tc := range []struct {
 		command string

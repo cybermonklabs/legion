@@ -1,0 +1,16 @@
+# nats-lists-old-list-counts-where-another-was-first: an old list counts although somebody else has just written it.
+# package: ./internal/catchup/lists/
+# must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/somebody_else_is_first
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -109,9 +109,7 @@
+ 	}
+ 	next := Next{List: state.NewestList, Kind: last.Kind, Why: Renewal, TopicsGone: due.topicsGone}
+ 	if _, err := k.write(ctx, c, state, next); err != nil {
+-		if !errors.Is(err, ErrChanged) {
+-			k.countOld(ctx, c, session, due, err)
+-		}
++		k.countOld(ctx, c, session, due, err)
+ 		return "", &TryAgain{Why: "the session's last entry was not renewed", Err: err}
+ 	}
+ 	k.settings.Done(renews)

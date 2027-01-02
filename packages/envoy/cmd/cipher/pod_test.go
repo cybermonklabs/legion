@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
@@ -64,7 +65,7 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	var mu sync.Mutex
 	var logins []login
 	base := http.DefaultTransport
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	http.DefaultTransport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPost || r.URL.String() != rig.URL+"/v1/launcher-credentials/token" {
 			return base.RoundTrip(r)
 		}

@@ -12,6 +12,7 @@ const code = await runDispatchCli(Bun.argv.slice(2), process.env, {
   stderr: (text) => {
     process.stderr.write(text);
   },
+  terminal: process.stdout.isTTY,
   readText: readFileText,
   cwd: process.cwd(),
   userAgent: dispatchCommandUserAgent(import.meta.url),

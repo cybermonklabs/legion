@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -439,8 +440,7 @@ func layoutRequireOlderSlots(pod corev1.PodSpec, broker bool, sandboxName string
 					layoutOlderSecret(source.Secret) && launcherSecret != nil && source.Secret.SecretName == launcherSecret.SecretName &&
 						!slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return !layoutOlderGHItem(item) }) &&
 						layoutOlderGHPaired(source.Secret.Items) &&
-						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.GitHubPairsKey }) &&
-						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.PrepushRepositoriesKey })
+						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.GitHubPairsKey })
 			case claim.SlotVolume(claim.SlotVolumeAgentSecretsKey, slot):
 				valid = memory && source.EmptyDir.SizeLimit != nil && source.EmptyDir.SizeLimit.CmpInt64(1<<20) == 0
 			default:
@@ -570,11 +570,8 @@ func layoutOlderSecret(secret *corev1.SecretVolumeSource) bool {
 }
 
 func layoutOlderGHItem(item corev1.KeyToPath) bool {
-	switch item.Key {
-	case sandbox.GitHubPairsKey:
+	if item.Key == sandbox.GitHubPairsKey {
 		return item.Path == ghconfig.PairsFile
-	case sandbox.PrepushRepositoriesKey:
-		return item.Path == ghconfig.PrepushRepositoriesFile
 	}
 	if dir, ok := strings.CutSuffix(item.Path, "/"+ghconfig.HostsFile); ok {
 		return item.Key == sandbox.GitHubHostsKey(dir)
@@ -631,7 +628,6 @@ func layoutHeadSlotsSpec() corev1.PodSpec {
 					{Key: sandbox.GitHubHostsKey("octocat"), Path: "implementer/gh/octocat/hosts.yml"},
 					{Key: sandbox.GitHubConfigKey("octocat"), Path: "implementer/gh/octocat/config.yml"},
 					{Key: sandbox.GitHubPairsKey, Path: "implementer/gh/renames.txt"},
-					{Key: sandbox.PrepushRepositoriesKey, Path: "implementer/gh/prepush-repositories.txt"},
 				}}},
 			}}}},
 			{Name: layoutRoleBrokerKeysVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
@@ -687,7 +683,6 @@ func layoutWantOlderSlotsSpec() corev1.PodSpec {
 					{Key: sandbox.GitHubHostsKey("octocat"), Path: "octocat/hosts.yml"},
 					{Key: sandbox.GitHubConfigKey("octocat"), Path: "octocat/config.yml"},
 					{Key: sandbox.GitHubPairsKey, Path: "renames.txt"},
-					{Key: sandbox.PrepushRepositoriesKey, Path: "prepush-repositories.txt"},
 				}}}},
 			{Name: "role-homes", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 			{Name: "agent-secrets-key-architect", VolumeSource: key()},
@@ -841,7 +836,7 @@ func TestLayoutOlderSlotsTransportRewritesOnlySandboxTemplates(t *testing.T) {
 	var lastBody []byte
 	status := http.StatusOK
 	written := &layoutOlderTemplates{}
-	transport := layoutOlderSlotsTransport{roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	transport := layoutOlderSlotsTransport{roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(req.Body)
 		if err = errors.Join(err, req.Body.Close()); err != nil {
 			return nil, err

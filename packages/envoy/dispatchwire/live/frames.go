@@ -5,45 +5,30 @@ import (
 	"time"
 )
 
-// DeliveryLiveWindow is a window by preset (7, 14, 28 or 84 days), whose end stays at the
-// present, or by the exact from/to of a custom range: exactly one of Preset and the From/To pair.
-type DeliveryLiveWindow struct {
-	Preset *int    `json:"preset,omitempty"`
-	From   *string `json:"from,omitempty"`
-	To     *string `json:"to,omitempty"`
-}
-
-// DeliveryLiveView is one view a page shows. A timeline or measures view names its Window and
-// Query, the query string the page would send to the GET route without from/to (search and every
-// facet); a pipeline view names at most an At; a legion view names its Project and nothing else,
-// since the board has no window; and a legion_issue view names its Issue and nothing else, which
-// is all GET /api/v1/issues/{key}/legion reads.
+// DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion view names
+// its Project and nothing else, since the board has no window; and a legion_issue view names its
+// Issue and nothing else, which is all GET /api/v2/issues/{key}?include=legion reads
+// for it.
 type DeliveryLiveView struct {
-	Kind    string              `json:"kind"`
-	Window  *DeliveryLiveWindow `json:"window,omitempty"`
-	Query   *string             `json:"query,omitempty"`
-	At      *string             `json:"at,omitempty"`
-	Project *string             `json:"project,omitempty"`
-	Issue   json.RawMessage     `json:"issue,omitempty"`
+	Kind    string          `json:"kind"`
+	Project *string         `json:"project,omitempty"`
+	Issue   json.RawMessage `json:"issue,omitempty"`
 }
 
 // DeliveryLiveRevs is what a page holds, as revisions (the server's deliveryLiveRevision, in
-// internal/dispatch/api) in the frame's own sections: by list and item id, by map and key, by
-// count map, facet and value, and by the name of each field sent whole.
+// internal/dispatch/api) by the name of each field sent whole. Items, Maps and Counts are always
+// empty: a page or a server of an older build reads them from each frame that holds revisions.
 type DeliveryLiveRevs struct {
-	Items  map[string]map[string]string            `json:"items"`
-	Maps   map[string]map[string]string            `json:"maps"`
-	Counts map[string]map[string]map[string]string `json:"counts"`
-	Fields map[string]string                       `json:"fields"`
+	Items  struct{}          `json:"items"`
+	Maps   struct{}          `json:"maps"`
+	Counts struct{}          `json:"counts"`
+	Fields map[string]string `json:"fields"`
 }
 
-// DeliveryLiveRevChanges is a delta's revision changes, in DeliveryLiveRevs' shape; nil (JSON
-// null) for a key that left. A field sent whole never leaves, so Fields holds no null.
+// DeliveryLiveRevChanges is a delta's revision changes. A field sent whole never leaves, so Fields
+// holds no null.
 type DeliveryLiveRevChanges struct {
-	Items  map[string]map[string]*string            `json:"items,omitempty"`
-	Maps   map[string]map[string]*string            `json:"maps,omitempty"`
-	Counts map[string]map[string]map[string]*string `json:"counts,omitempty"`
-	Fields map[string]string                        `json:"fields,omitempty"`
+	Fields map[string]string `json:"fields,omitempty"`
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
@@ -65,8 +50,8 @@ type LiveSubscribe struct {
 	Resume json.RawMessage `json:"resume,omitempty"`
 }
 
-// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery
-// view's resume, from which Dispatch answers the delta.
+// DeliveryLiveResume is the revisions that a reconnecting page holds: a delivery view's resume, from
+// which Dispatch answers the delta. Dispatch does not read Seq.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`
 	Revs DeliveryLiveRevs `json:"revs"`
@@ -83,9 +68,9 @@ type LiveUnsubscribe struct {
 	Sub  string `json:"sub"`
 }
 
-// DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body
-// for the resolved window, the change position it reflects, when that change was recorded (nil
-// while the log is empty), and the revision of every key the body holds.
+// DeliveryLiveSnapshot is a subscription's first answer: exactly the matching GET route's body, and
+// the revision of every field the body holds. Seq is always "0" and ChangedAt always nil, here and in
+// a delta.
 type DeliveryLiveSnapshot struct {
 	Type      string           `json:"type"`
 	Sub       string           `json:"sub"`
@@ -95,26 +80,18 @@ type DeliveryLiveSnapshot struct {
 	Revs      DeliveryLiveRevs `json:"revs"`
 }
 
-// DeliveryLiveItemChanges is one list's changes: each item new or changed, whole, in the body's
-// order, and the ids of the items that left, sorted.
-type DeliveryLiveItemChanges struct {
-	Upsert []json.RawMessage `json:"upsert"`
-	Remove []string          `json:"remove"`
-}
-
 // DeliveryLiveDelta is every later answer: only what differs from what the page holds. Set
-// replaces fields whole, window among them whenever it moved, and never window alone; Maps and
-// Counts carry a key's new value, or null when it left.
+// replaces fields whole. Items, Maps and Counts are always empty, as in DeliveryLiveRevs.
 type DeliveryLiveDelta struct {
-	Type      string                                `json:"type"`
-	Sub       string                                `json:"sub"`
-	Seq       string                                `json:"seq"`
-	ChangedAt *time.Time                            `json:"changed_at"`
-	Set       map[string]json.RawMessage            `json:"set"`
-	Items     map[string]DeliveryLiveItemChanges    `json:"items"`
-	Maps      map[string]map[string]json.RawMessage `json:"maps"`
-	Counts    map[string]map[string]map[string]*int `json:"counts"`
-	Revs      DeliveryLiveRevChanges                `json:"revs"`
+	Type      string                     `json:"type"`
+	Sub       string                     `json:"sub"`
+	Seq       string                     `json:"seq"`
+	ChangedAt *time.Time                 `json:"changed_at"`
+	Set       map[string]json.RawMessage `json:"set"`
+	Items     struct{}                   `json:"items"`
+	Maps      struct{}                   `json:"maps"`
+	Counts    struct{}                   `json:"counts"`
+	Revs      DeliveryLiveRevChanges     `json:"revs"`
 }
 
 // LiveEventsStart opens every events subscription, before any LiveEventFrame. Since is the decimal
@@ -147,19 +124,6 @@ type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
 	Reason string `json:"reason"`
-}
-
-// LiveError refuses a frame or a subscription, by the code the matching GET route would answer
-// (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
-// TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
-// STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
-// could not read a sub from.
-type LiveError struct {
-	Type    string `json:"type"`
-	Sub     string `json:"sub,omitempty"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 // LiveHeartbeat goes out beside the socket's control ping, which the browser does not expose to

@@ -9,11 +9,15 @@ import (
 func appendTextVersionsEvents(t *testing.T, database *Store, count int, createdAt string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
-		select 'CORE', (select coalesce(max(seq), 0) from events where project_key = 'CORE') + n,
-		       'project.created', '{"kind":"user","id":"alice"}', '{}', false, a.at, a.at
-		  from generate_series(1, $1::int) as n,
-		       lateral (select `+createdAt+` as at) a order by n`, count); err != nil {
+		with written as (
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			select 'CORE', (select coalesce(max(seq), 0) from events where project_key = 'CORE') + n,
+			       'project.created', '{"kind":"user","id":"alice"}', '{}', false, a.at
+			  from generate_series(1, $1::int) as n,
+			       lateral (select `+createdAt+` as at) a order by n
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`, count); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -35,23 +39,23 @@ func TestTextVersionsReachCountsWaitingRowsAcrossAnIDJump(t *testing.T) {
 	`, cursor, stored, TextVersionsRules); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.TextVersionsAt(ctx, cut); err != nil {
+	if _, err := database.TextVersionsAt(ctx, cut, RoleStatementTimeout); err != nil {
 		t.Fatalf("caught-up fill: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `select setval('public.events_id_seq', 8000000000000, true)`); err != nil {
 		t.Fatal(err)
 	}
 	appendTextVersionsEvents(t, database, 1, `timestamptz '2020-01-03 00:00:00+00'`)
-	if _, err := database.TextVersionsAt(ctx, cut); err != nil {
+	if _, err := database.TextVersionsAt(ctx, cut, RoleStatementTimeout); err != nil {
 		t.Fatalf("one waiting row after an id jump made the as-of reach unavailable: %v", err)
 	}
 	appendTextVersionsEvents(t, database, textVersionsFillWindow-1, `timestamptz '2020-01-03 00:00:00+00'`)
-	if _, err := database.TextVersionsAt(ctx, cut); err != nil {
+	if _, err := database.TextVersionsAt(ctx, cut, RoleStatementTimeout); err != nil {
 		t.Fatalf("exactly 5,000 waiting rows made the as-of reach unavailable: %v", err)
 	}
 	appendTextVersionsEvents(t, database, 1, `timestamptz '2020-01-03 00:00:00+00'`)
 	var refusal *TextVersionsNotReachedError
-	if _, err := database.TextVersionsAt(ctx, cut); !errors.As(err, &refusal) || !refusal.Reach.Equal(stored) {
+	if _, err := database.TextVersionsAt(ctx, cut, RoleStatementTimeout); !errors.As(err, &refusal) || !refusal.Reach.Equal(stored) {
 		t.Fatalf("5,001 waiting rows: %v, want the stored reach %s", err, stored)
 	}
 }

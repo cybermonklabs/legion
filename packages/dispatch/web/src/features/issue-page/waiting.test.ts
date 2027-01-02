@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
@@ -281,7 +281,11 @@ function waitingOf(
     replies: undefined,
     viewer,
   })
-    .map((item) => `${item.kind}:${item.id}`)
+    .map((item) =>
+      item.kind === "decision"
+        ? `decision:${item.decision.document?.block_id}`
+        : `${item.kind}:${item.id}`
+    )
     .sort();
 }
 

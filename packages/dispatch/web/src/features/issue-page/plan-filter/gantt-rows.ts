@@ -1,17 +1,18 @@
-import type { StepTask } from "@legion/contracts";
-import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
-
-import { roleDocument } from "../../../api/issue-cache";
 import type {
   ArtifactBlock,
   BlockAttributeValue,
   IssueDetails,
   IssueSteps,
-} from "../../../api/types";
+  StepTask,
+} from "@legion/contracts";
+import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
+
+import { roleDocument } from "../../../api/issue-cache";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
+import { neededIssues } from "../needed-issues";
 import { PLAN_WORDS } from "../page-words";
 import { type GanttRow, neededIds } from "./plan-order";
 
@@ -46,12 +47,11 @@ export function estimateWords(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h${rest}m`;
 }
 
-/** The issue fields this adapter reads: the key, the title, `closed_at` and `blocked_by`. Any
- *  other field of the issue read gives no dependency. */
 export interface GanttIssue {
-  readonly blocked_by: readonly string[] | null;
+  readonly blocked_by?: readonly string[] | null;
   readonly closed_at: string | null;
   readonly key: string;
+  readonly needs?: readonly string[] | null;
   readonly title: string;
 }
 
@@ -67,7 +67,7 @@ export function issueRows(
   return issues.map((issue) => {
     const held = times.get(issue.key);
     return {
-      dependsOn: issue.blocked_by ?? [],
+      dependsOn: neededIssues(issue),
       ...(issue.closed_at === null ? {} : { end: Date.parse(issue.closed_at) }),
       ...(held?.estimate === undefined ? {} : { estimate: held.estimate }),
       key: issue.key,

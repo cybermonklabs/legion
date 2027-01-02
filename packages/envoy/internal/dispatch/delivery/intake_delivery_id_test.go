@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -163,8 +164,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		}
 	}
 	var again time.Time
-	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&again); err != nil || !again.Equal(written) {
-		t.Errorf("the pull request's row was written at %s and again at %s, %v: want the second hand-over to write nothing", written, again, err)
+	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&again); err != nil || !again.After(written) {
+		t.Errorf("replay left the measured row at %s, %v, want it refreshed after %s by the live classification", again, err, written)
 	}
 	for _, effect := range []struct {
 		what      string
@@ -174,8 +175,8 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		{"pull request rows", `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42`, nil},
 		{"head rows", `select count(*) from pull_request_heads where repo = 'acme/widgets' and number = 42`, nil},
 		{"run rows", `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78`, nil},
-		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, AttributionEventType}},
-		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, DeployedEventType}},
+		{"attribution events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssuePullRequestAttributionChanged.Type()}},
+		{"issue.deployed events", `select count(*) from events where issue_key = $1 and type = $2`, []any{issue, model.IssueDeployed.Type()}},
 		{"deploys of run 77", `select count(*) from deploys where run_id = 77`, nil},
 		{"deploys of run 78", `select count(*) from deploys where run_id = 78`, nil},
 	} {
@@ -294,5 +295,36 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 	}
 	if gaps := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); gaps != 1 {
 		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
+	}
+}
+
+func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for i, row := range []struct {
+		id      string
+		applied string
+	}{{"applied", "1 minute"}, {"waits", ""}, {"applied-too-long-ago-to-outlive-its-receipt", "97 hours"}} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ($1, 1, $2, 'check_run', $3, '', 0, $4, 1, 1, now())`, repairRepo, repairSHA(98), 91+i, row.id); err != nil {
+			t.Fatal(err)
+		}
+		if row.applied == "" {
+			continue
+		}
+		if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+			values ($1, 'ci_check_run', now() - $2::text::interval)`, row.id, row.applied); err != nil {
+			t.Fatal(err)
+		}
+	}
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by object_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{"waits", "applied-too-long-ago-to-outlive-its-receipt"}; err != nil || !slices.Equal(left, want) {
+		t.Fatalf("the pass kept %v, %v; want %v", left, err, want)
 	}
 }

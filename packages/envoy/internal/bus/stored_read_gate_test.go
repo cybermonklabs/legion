@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -58,7 +57,7 @@ func readByNumber(ctx context.Context, client *Client, number uint64) error {
 		_, err := client.StoredMessageExists(ctx, number)
 		return err
 	}
-	_, err := client.StoredMessageAt(ctx, number)
+	_, err := client.StoredMessageAtInTurn(ctx, number)
 	return err
 }
 
@@ -132,6 +131,19 @@ func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	if err := readByNumber(ctx, client, 104); !errors.Is(err, ErrStoredReadsHeld) {
 		t.Errorf("a read after those without an answer ended with %v, want %v", err, ErrStoredReadsHeld)
 	}
+	copied := make(chan error, 1)
+	go func() {
+		_, err := client.StoredCopyAt(ctx, 106)
+		copied <- err
+	}()
+	copyRead := testwait.Receive(t, "the read of a stored copy while the reads by number are held", requests)
+	if number := askedNumber(t, copyRead); number != 106 {
+		t.Fatalf("the server got a read of %d, want the stored copy's 106 alone", number)
+	}
+	answerRead(t, copyRead)
+	if err := testwait.Receive(t, "the end of the stored copy's read", copied); err != nil {
+		t.Errorf("the read of a stored copy while the reads by number are held: %v", err)
+	}
 	client.ResumeStoredReads()
 	resumed := beginReads(ctx, client, 105, 105)
 	request := testwait.Receive(t, "the first read once they resume", requests)
@@ -142,6 +154,69 @@ func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	if err := testwait.Receive(t, "the end of the read after the reads resumed", resumed); err != nil {
 		t.Errorf("the read after the reads resumed: %v", err)
 	}
+}
+
+func TestAHeldGateHoldsNoReadThatTellsARemovedMessageFromAnUnreadableOne(t *testing.T) {
+	t.Parallel()
+	const (
+		subject  = "notifications.agent.ses_gate"
+		readable = `{"is":"readable"}`
+		removed  = `{"is":"removed"}`
+		damaged  = `{"is":"damaged"}`
+	)
+	server, url := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithName(t.Name()+"-owner"), WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect owning the stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	numbers := map[string]uint64{}
+	for _, body := range []string{readable, removed, damaged, `{"is":"last"}`} {
+		ack, err := owner.JS().Publish(subject, []byte(body))
+		if err != nil {
+			t.Fatalf("store %s: %v", body, err)
+		}
+		numbers[body] = ack.Sequence
+	}
+	server.FlipStored(t, Stream, []byte(damaged))
+	if err := owner.JS().DeleteMsg(Stream, numbers[removed]); err != nil {
+		t.Fatalf("remove the message at %d: %v", numbers[removed], err)
+	}
+
+	ctx := testwait.Context(t)
+	fake := clocktest.New(time.Now())
+	relay := testnats.StartUnansweredRelayOn(t, url, storedMessageAPI)
+	client := serverClient(t, relay.URL(), WithClock(fake), WithRequestWait(storedMessageWait))
+	relay.PassThenDrop(0, 1)
+	unanswered := beginReads(ctx, client, numbers[readable], numbers[readable])
+	testwait.Until(t, "the read in its turn to go out", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+	end := fake.Now().Add(storedMessageWait)
+	fake.AwaitArmedAt(t, "the end of the read's wait", end)
+	fake.Set(end)
+	if err := testwait.Receive(t, "the end of the read that got no answer", unanswered); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the read that got no answer ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	requireHeld := func(when string) {
+		t.Helper()
+		if _, err := client.StoredMessageAtInTurn(ctx, numbers[readable]); !errors.Is(err, ErrStoredReadsHeld) {
+			t.Fatalf("%s a read in its turn ended with %v, want %v", when, err, ErrStoredReadsHeld)
+		}
+	}
+
+	requireHeld("before the reads outside the gate")
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[readable]); err != nil || stored.Sequence != numbers[readable] || string(stored.Data) != readable {
+		t.Errorf("the read of the readable message = %+v, %v; want %s at %d", stored, err, readable, numbers[readable])
+	}
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[removed]); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of the removed message = %+v, %v; want %v", stored, err, nats.ErrMsgNotFound)
+	}
+	if stored, err := client.StoredMessageAt(ctx, subject, numbers[damaged]); !errors.Is(err, ErrUnreadableSubject) || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of the damaged message = %+v, %v; want %v alone", stored, err, ErrUnreadableSubject)
+	}
+	requireHeld("after them")
 }
 
 func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t *testing.T) {
@@ -204,6 +279,41 @@ func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t 
 	}
 }
 
+func TestAReadSentBeforeTheReadsResumeHoldsNoneAfterIt(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	client, requests := readsInHand(t, WithClock(fake), WithRequestWait(storedMessageWait))
+	ctx := testwait.Context(t)
+	began, turn := fake.Now(), fake.Now().Add(storedReadStep)
+	first := beginReads(ctx, client, 1, 1)
+	testwait.Receive(t, "the first read by number", requests)
+	second := beginReads(ctx, client, 2, 2)
+	fake.AwaitArmedAt(t, "the second read's turn", turn)
+	fake.Set(turn)
+	testwait.Receive(t, "the second read by number", requests)
+	fake.Set(began.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the first read", first); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the first read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	client.ResumeStoredReads()
+	fake.Set(turn.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the second read", second); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the second read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	resumed := beginReads(ctx, client, 3, 3)
+	select {
+	case request := <-requests:
+		answerRead(t, request)
+	case err := <-resumed:
+		t.Fatalf("a read after the reads resumed ended unsent with %v, since one sent before got no answer", err)
+	case <-ctx.Done():
+		t.Fatal("a read after the reads resumed was neither sent nor refused")
+	}
+	if err := testwait.Receive(t, "the end of the read after the reads resumed", resumed); err != nil {
+		t.Errorf("the read after the reads resumed: %v", err)
+	}
+}
+
 func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 	t.Parallel()
 	ended, end := context.WithCancel(context.Background())
@@ -216,6 +326,7 @@ func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 	}{
 		{"an answer", context.Background(), nil, false},
 		{"no answer in its time", ended, context.Canceled, true},
+		{"a flush that got no answer in the request's time", context.Background(), flushFailed{subject: storedMessageAPI, err: nats.ErrTimeout}, true},
 		{"a connection that was lost after the request went out", context.Background(), &connectionLost{}, true},
 		{"one that was lost before", context.Background(), &connectionLost{unsent: true}, false},
 		{"a client that connects again", context.Background(), ErrReconnecting, false},
@@ -253,76 +364,5 @@ func TestAReadWhoseCallerLeftKeepsItsPlaceUntilTheServerAnswers(t *testing.T) {
 	}
 	for _, request := range open[1:] {
 		answerRead(t, request)
-	}
-}
-
-func TestReadsByNumberStartInEvenStepsWhateverTheNumbersHold(t *testing.T) {
-	t.Parallel()
-	const reads, lateEvery, late = 1_200, 100, 5 * storedReadStep
-	fake := clocktest.New(time.Now())
-	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
-	if err != nil {
-		t.Fatalf("connect owning the stream: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	var numbers []uint64
-	for i := range 3 {
-		ack, err := owner.JS().Publish("notifications.agent.ses_gate", fmt.Appendf(nil, `{"n":%d}`, i))
-		if err != nil {
-			t.Fatalf("store message %d: %v", i, err)
-		}
-		numbers = append(numbers, ack.Sequence)
-	}
-	if err := owner.JS().DeleteMsg(Stream, numbers[1]); err != nil {
-		t.Fatalf("delete the message at %d: %v", numbers[1], err)
-	}
-	starts := make(chan time.Time, reads)
-	client := serverClient(t, testnats.URL(t), WithClock(fake), WithKeepClock(clocktest.New(fake.Now())), withBeforeRequestSend(func() { starts <- fake.Now() }))
-	for len(starts) > 0 {
-		<-starts
-	}
-	ctx := testwait.Context(t)
-	asked, ended := make(chan uint64, reads), make(chan error, 2*StoredReadsAtOnce)
-	for i := range reads {
-		asked <- numbers[i%len(numbers)]
-	}
-	close(asked)
-	for range 2 * StoredReadsAtOnce {
-		go func() {
-			var failed []error
-			for number := range asked {
-				if err := readByNumber(ctx, client, number); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-					failed = append(failed, err)
-				}
-			}
-			ended <- errors.Join(failed...)
-		}()
-	}
-	began := testwait.Receive(t, "the first read to start", starts)
-	before := began
-	for i := 1; i < reads; i++ {
-		turn := before.Add(storedReadStep)
-		fake.AwaitArmedWhere(t, "the next read to wait for its turn", func(armed []time.Time) bool {
-			return len(starts) > 0 || slices.ContainsFunc(armed, turn.Equal)
-		})
-		if len(starts) > 0 {
-			t.Fatalf("read %d started %s after the one before it, want %s", i, (<-starts).Sub(before), storedReadStep)
-		}
-		if i%lateEvery == 0 {
-			turn = turn.Add(late)
-		}
-		fake.Set(turn)
-		if at := testwait.Receive(t, "the next read to start", starts); !at.Equal(turn) {
-			t.Fatalf("read %d started at %s, want it at its turn %s", i, at, turn)
-		}
-		before = turn
-	}
-	for range 2 * StoredReadsAtOnce {
-		if err := testwait.Receive(t, "the reads to end", ended); err != nil {
-			t.Errorf("the reads of a stored and a deleted number: %v", err)
-		}
-	}
-	if took, want := before.Sub(began), (reads-1)*storedReadStep+(reads-1)/lateEvery*late; took != want {
-		t.Errorf("%d reads started over %s, want %s", reads, took, want)
 	}
 }

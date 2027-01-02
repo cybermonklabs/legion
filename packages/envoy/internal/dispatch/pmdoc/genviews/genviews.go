@@ -86,7 +86,7 @@ func %[1]sOfValues(values *BlockValues) %[1]sView { return %[1]sView{values: val
 				}
 				fmt.Fprintf(out, "%s %s = %q\n", constant, typ, choice)
 			}
-			fmt.Fprintln(out, ")")
+			fmt.Fprintf(out, ")\n\n// %[1]sChoices lists the values that the manifest declares for the %[2]q attribute, in its order.\nvar %[1]sChoices = %#[3]v\n", typ, key, attr.Choices)
 		}
 		value := fmt.Sprintf("(*v.values)[%q].(%s)", key, read)
 		if attr.Kind == "minutes" {

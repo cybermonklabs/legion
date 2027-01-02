@@ -22,8 +22,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/codesurvival"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 var gitBackfillSince = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -41,7 +42,6 @@ type gitFactsJob struct {
 	home        string
 	workDir     string
 	backfillPRs map[string][]uint64
-	leanAudit   leanAudit
 	now         func() time.Time
 }
 
@@ -59,9 +59,6 @@ type gitStore interface {
 	storedMerges(ctx context.Context, repository string) ([]storedMerge, error)
 	returnFixReviews(ctx context.Context, repository string) ([]storedReturnFix, error)
 	approvals(ctx context.Context, repository string) ([]storedApproval, error)
-	repositoryID(ctx context.Context, repository string) (uint64, error)
-	mergedCloses(ctx context.Context, repository string) ([]mergedClose, error)
-	storedJoins(ctx context.Context, repository string) ([]storedJoin, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -69,16 +66,16 @@ var (
 	gitReadOnlyColumns = map[string][]string{
 		"code_repository_list": {"project", "repository", "former_names", "start_at"},
 		"review_app_list":      {"repo", "login", "kind"},
-		"github_pull_items": {"repository", "repository_id", "number", "kind", "action", "state", "merged", "merged_at", "merge_commit_sha",
+		"github_pull_items": {"repository", "number", "kind", "action", "state", "merged",
 			"review_id", "review_state", "commit_id", "author", "submitted_at", "received_at"},
 	}
 	gitReadTables = []string{
-		"code_repository_list", "git_approvals", "git_conflicts", "git_merge_proofs", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
+		"code_repository_list", "git_approvals", "git_conflicts", "git_merges", "git_pr_runs", "git_return_fixes", "git_runs",
 		"github_pull_items", "review_app_list",
 	}
 	gitWrittenRows = map[string]any{
 		"git_approvals": gitApprovalRow{}, "git_base_commits": gitBaseCommitRow{}, "git_conflicts": gitConflictRow{},
-		"git_merge_proofs": gitMergeProofRow{}, "git_merges": gitMergeRow{}, "git_pr_runs": gitPRRunRow{},
+		"git_merges": gitMergeRow{}, "git_pr_runs": gitPRRunRow{},
 		"git_return_fixes": gitReturnFixRow{}, "git_runs": gitRunRow{},
 	}
 )
@@ -182,7 +179,7 @@ func runGitFacts(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(home)
-	store, err := newClickhouseGitStore(ctx, endpoint, telemetry.Login{User: user, Password: password})
+	store, err := newClickhouseGitStore(ctx, endpoint, eventstoreaccess.Login{User: user, Password: password})
 	if err != nil {
 		return err
 	}
@@ -195,7 +192,6 @@ func runGitFacts(ctx context.Context) error {
 		home:        home,
 		workDir:     workDir,
 		backfillPRs: backfill,
-		leanAudit:   linuxExperimentAudit(),
 		now:         time.Now,
 	}
 	return job.run(ctx)
@@ -306,9 +302,6 @@ type repoRead struct {
 	chain []codesurvival.Commit
 	index map[string]int
 	heads map[uint64]string
-
-	leanCommits map[string]*leanModules
-	leanSources map[string]*leanModule
 }
 
 func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRepository) error {
@@ -375,10 +368,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return err
 	}
-	proofRows, err := j.mergeProofs(ctx, r, read, baseRows)
-	if err != nil {
-		return err
-	}
 	stored, err := j.store.storedMerges(ctx, repo.name)
 	if err != nil {
 		return fmt.Errorf("read the stored merges: %w", err)
@@ -414,7 +403,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 		body  []byte
 	}{
 		{"git_base_commits", rowsBody(baseRows)},
-		{"git_merge_proofs", rowsBody(proofRows)},
 		{"git_merges", rowsBody(mergeRows)},
 		{"git_conflicts", rowsBody(conflictRows)},
 		{"git_return_fixes", rowsBody(fixRows)},
@@ -431,7 +419,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	}
 	slog.Info("git facts: repository read", "repository", repo.name, "tip", read.tip, "backfill", backfill,
 		"pull_requests", len(list), "base_commits", len(baseRows), "merges", len(mergeRows), "conflicts", len(conflictRows),
-		"return_fixes", len(fixRows), "approvals", len(approvalRows), "merge_proofs", len(proofRows))
+		"return_fixes", len(fixRows), "approvals", len(approvalRows))
 	return nil
 }
 
@@ -501,26 +489,87 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository, at 
 	return list, from, nil
 }
 
+func (j *gitFactsJob) originFormat(ctx context.Context, repo codeRepository, url string) (string, error) {
+	out, err := j.originOutput(ctx, j.workDir, "ls-remote", "--", url, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	id, _, _ := strings.Cut(string(out), "\t")
+	if id == "" {
+		return "", fmt.Errorf("the origin of %s names no ref at HEAD", repo.name)
+	}
+	format := commitid.FormatName(id)
+	if format == "" {
+		return "", fmt.Errorf("the origin of %s names %q at HEAD, which is not %s", repo.name, id, commitid.Words)
+	}
+	return format, nil
+}
+
+func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir, url string) error {
+	format, err := j.originFormat(ctx, repo, url)
+	if err != nil {
+		return err
+	}
+	return j.keepClone(ctx, repo.name, dir, format)
+}
+
+func (j *gitFactsJob) keepClone(ctx context.Context, repository, dir, format string) error {
+	replaced := dir + ".replaced"
+	if err := os.RemoveAll(replaced); err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err == nil {
+		kept := ""
+		if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
+			out, err := commandOutput(j.gitCommand(ctx, dir, "--git-dir=.", "rev-parse", "--show-object-format"), "rev-parse")
+			if err != nil {
+				var exit *exec.ExitError
+				if ctx.Err() != nil || !errors.As(err, &exit) || exit.ExitCode() != 128 ||
+					!strings.HasSuffix(err.Error(), "fatal: not a git repository: '.'") {
+					return err
+				}
+			} else {
+				kept = strings.TrimSpace(string(out))
+				if kept == format {
+					return nil
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slog.Warn("replacing an incomplete clone or one of another object format", "repository", repository, "kept", kept, "want", format)
+		if err := os.Rename(dir, replaced); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(replaced); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	_, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare", "--object-format="+format)
+	return err
+}
+
 func (j *gitFactsJob) fetch(ctx context.Context, repo codeRepository, list []pullState) (*repoRead, error) {
 	dir := filepath.Join(j.workDir, "git-facts", filepath.FromSlash(repo.name)+".git")
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		if _, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare"); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+	url := j.gitBase + "/" + repo.name + ".git"
+	if err := j.prepareClone(ctx, repo, dir, url); err != nil {
 		return nil, err
 	}
 	refspecs := []string{"+HEAD:refs/facts/base"}
 	for _, p := range list {
 		refspecs = append(refspecs, fmt.Sprintf("+refs/pull/%d/head:refs/facts/pull/%d", p.number, p.number))
 	}
-	url := j.gitBase + "/" + repo.name + ".git"
 	for batch := range slices.Chunk(refspecs, fetchBatch) {
-		args := append([]string{"--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
-		if _, err := j.fetchOutput(ctx, dir, args...); err != nil {
+		args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
+		if _, err := j.originOutput(ctx, dir, args...); err != nil {
 			return nil, err
 		}
 	}
@@ -563,16 +612,16 @@ func (j *gitFactsJob) gitOutput(ctx context.Context, dir string, args ...string)
 	return commandOutput(j.gitCommand(ctx, dir, args...), args[0])
 }
 
-func (j *gitFactsJob) fetchOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+func (j *gitFactsJob) originOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	token, err := j.github.token.get()
 	if err != nil {
 		return nil, err
 	}
-	cmd := j.gitCommand(ctx, dir, append([]string{"fetch"}, args...)...)
+	cmd := j.gitCommand(ctx, dir, args...)
 	if token != "" {
 		cmd.Env = gitEnvironment(j.home, token)
 	}
-	return commandOutput(cmd, "fetch")
+	return commandOutput(cmd, args[0])
 }
 
 func commandOutput(cmd *exec.Cmd, name string) ([]byte, error) {
@@ -1015,11 +1064,15 @@ type fixCount struct {
 }
 
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (fixCount, bool, error) {
+	format := commitid.FormatName(read.tip)
 	for _, sha := range []string{from, to} {
+		if stored := commitid.FormatName(sha); format != "" && stored != "" && stored != format {
+			return fixCount{}, false, nil
+		}
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
 			continue
 		}
-		if _, err := j.fetchOutput(ctx, read.dir, "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
+		if _, err := j.originOutput(ctx, read.dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
 			if remoteLacks(err) {
 				return fixCount{}, false, nil
 			}

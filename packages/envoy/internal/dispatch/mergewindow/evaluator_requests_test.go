@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -69,6 +70,8 @@ func githubEndpoint(path string) (template string, installation int64) {
 		return repo + "/check-runs/{id}", 0
 	case strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		return repo + "/commits/{ref}/check-runs", 0
+	case strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/rules/branches/"):
+		return repo + "/rules/branches/{branch}", 0
 	}
 	if rest, ok := strings.CutPrefix(path, "/app/installations/"); ok {
 		id, suffix, _ := strings.Cut(rest, "/")
@@ -161,6 +164,8 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 			counted := replica(h.Evaluator)
 			counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 			counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+			// The pass's rules read goes through the same client, so GitHub's count holds it too.
+			counted.Rules = delivery.NewBranchRulesReader(counted.GitHub, h.Clock)
 			counted.Pass(t.Context())
 
 			seen := recorder.requests()

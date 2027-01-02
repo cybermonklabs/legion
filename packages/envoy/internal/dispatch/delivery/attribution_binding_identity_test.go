@@ -55,7 +55,7 @@ func (r *bindingIdentityRig) bind(repo string, number int, issue string) {
 		values (lower($1), $2, $3, 'produce')`, repo, number, issue); err != nil {
 		r.t.Fatalf("bind %s#%d to %s: %v", repo, number, issue, err)
 	}
-	if err := RecordTaskPullAttribution(r.ctx, tx, nil, repo, number, issue); err != nil {
+	if _, err := RecordTaskPullAttribution(r.ctx, tx, nil, repo, number, issue, []string{issue}); err != nil {
 		r.t.Fatalf("credit %s#%d to %s by its binding: %v", repo, number, issue, err)
 	}
 	if err := tx.Commit(r.ctx); err != nil {

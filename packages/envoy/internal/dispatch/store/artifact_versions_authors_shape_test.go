@@ -3,20 +3,16 @@ package store_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const authorsShapeMigrationSuffix = "_artifact_versions_authors_shape.up.sql"
 
 const authorsGuardRefusal = "artifact_versions.authors does not decode into []model.Actor"
 
@@ -294,8 +290,8 @@ func (a *authorsArtifact) write(write authorsWrite, value string) error {
 }
 
 func isAuthorsGuardRefusal(err error) bool {
-	var refusal *pgconn.PgError
-	return errors.As(err, &refusal) && refusal.Code == pgerrcode.CheckViolation && strings.HasPrefix(refusal.Message, authorsGuardRefusal)
+	refusal := store.ReadSQLState(err)
+	return refusal.Is(pgerrcode.CheckViolation) && strings.HasPrefix(refusal.PgError().Message, authorsGuardRefusal)
 }
 
 // Deriving cases from model.Actor keeps new fields from silently bypassing the guard's coverage.
@@ -327,44 +323,4 @@ func TestABrokenCreditListCannotBeWritten(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a refused value stored before the guard fails the read of the stored versions", func(t *testing.T) {
-		migrations, err := store.EmbeddedMigrations()
-		if err != nil {
-			t.Fatalf("load the embedded migrations: %v", err)
-		}
-		shape, before := 0, 0
-		for _, migration := range migrations {
-			if strings.HasSuffix(migration.Name, authorsShapeMigrationSuffix) {
-				shape = migration.Version
-				break
-			}
-			before = migration.Version
-		}
-		if shape == 0 {
-			t.Fatalf("no embedded migration's name ends in %s", authorsShapeMigrationSuffix)
-		}
-		old := store.OpenMigratedTestStoreForTest(t, before)
-		stored := newAuthorsArtifact(t, old, "OLDC")
-		const refused = `"alice"`
-		if _, err := old.Pool.Exec(context.Background(), `update artifact_versions set authors = $2::jsonb where id = $1::uuid`, stored.version, refused); err != nil {
-			t.Fatalf("store %s as the authors of version %s before the guard: %v", refused, stored.version, err)
-		}
-		err = old.Migrate(context.Background())
-		if err == nil {
-			t.Fatalf("the migrations above %d applied over version %s, whose authors %s no reader decodes", before, stored.version, refused)
-		}
-		var failed string
-		for _, migration := range migrations {
-			if migration.Version > shape && strings.Contains(err.Error(), migration.Name) {
-				failed = migration.Name
-			}
-		}
-		if failed == "" {
-			t.Errorf("the migrations above %d failed on %v, which names no migration after the guard's (%d)", before, err, shape)
-		}
-		if !strings.Contains(err.Error(), stored.version) && !strings.Contains(err.Error(), stored.id) {
-			t.Errorf("the migrations above %d failed on %v, which names neither version %s nor its document %s", before, err, stored.version, stored.id)
-		}
-	})
 }

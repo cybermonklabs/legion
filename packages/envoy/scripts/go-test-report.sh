@@ -24,8 +24,13 @@ jq -nRr --argjson status "$status" '
   [inputs | fromjson? | objects | select(.Test != null)]
   | group_by([.Package, .Test])
   | map(
-      (map(select(.Action | IN("pass", "fail", "skip"))) | last) as $end
-      | {id: [.[0].Package, .[0].Test], result: $end.Action, elapsed: ($end.Elapsed // 0),
+      map(select(.Action | IN("pass", "fail", "skip"))) as $ends
+      | {id: [.[0].Package, .[0].Test],
+          result: (if any($ends[]; .Action == "fail") then "fail"
+            elif (map(select(.Action == "run")) | length) > ($ends | length) then null
+            elif any($ends[]; .Action == "skip") then "skip"
+            else $ends | last | .Action end),
+          elapsed: ($ends | map(.Elapsed // 0) | max // 0),
           output: (map(select(.Action == "output").Output) | add // "")})
   | if length == 0 or ($status != 0 and all(.[]; .result | IN("pass", "skip"))) then empty
     else

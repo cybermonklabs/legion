@@ -13,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -21,11 +20,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestAListThatARestoreTearsHidesNoForm holds a pass between two requests of one list while the stream
+// TestAListThatARestoreTearsHidesNoMail holds a pass between two requests of one list while the stream
 // is restored to an earlier state. A message then comes in on a form that the first request found
-// empty, below the end that this request answered. No pass goes past it, and no last pass ends its
-// record before it.
-func TestAListThatARestoreTearsHidesNoForm(t *testing.T) {
+// empty, below the end that this request answered. The pass fails and writes nothing, so no pass goes
+// past the message, and no last pass ends its record before it.
+func TestAListThatARestoreTearsHidesNoMail(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name                            string
@@ -42,7 +41,7 @@ func TestAListThatARestoreTearsHidesNoForm(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
 			proxy := testnats.StartProxy(t, url)
-			rig := newFormMailRig(t, url, proxy.URL(), "form-mail-torn-"+id.New()[:8])
+			rig := newMailRig(t, url, proxy.URL(), "form-mail-torn-"+id.New()[:8])
 			ctx, agent := testwait.Context(t), contracts.LegacyAgentSubject(rig.previous)
 			stored := rig.dueRecord(t)
 			switch {
@@ -73,23 +72,34 @@ func TestAListThatARestoreTearsHidesNoForm(t *testing.T) {
 				rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
 			}
 			later := native.BrokerWakePrefix + rig.previous
-			run := func() { _, _ = runTakeoverPass(ctx, cfg, stored) }
+			run := func() error {
+				_, err := runTakeoverPass(ctx, cfg, stored)
+				return err
+			}
 			if row.sweeps {
-				later = formLanes[1] + `\u003e`
-				run = func() { sweepOnce(ctx, cfg) }
+				later = native.GithubMergeStatePrefix + `\u003e`
+				run = func() error {
+					sweepOnce(ctx, cfg)
+					return nil
+				}
 			}
 			list := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+later+`","offset":0`)
 			t.Cleanup(list.Release)
-			ran := make(chan struct{})
-			go func() {
-				defer close(ran)
-				run()
-			}()
+			ran := make(chan error, 1)
+			go func() { ran <- run() }()
 			testwait.Receive(t, "a later request of the list, after the one for Dispatch's form", list.Held())
 			restoreNotificationStream(t, rig.owner, snap)
 			want = append(want, rig.store(t, formSubject(t, "INFRA", rig.previous)), rig.store(t, agent))
 			list.Release()
-			testwait.Receive(t, "the pass to end", ran)
+			err = testwait.Receive(t, "the pass to end", ran)
+			if !row.sweeps {
+				if !errors.Is(err, bus.ErrStreamWentBack) {
+					t.Errorf("the pass whose list the restore tore ended with %v, want %v", err, bus.ErrStreamWentBack)
+				}
+				if left := rig.recordOn(t, stored.Subject); left.Sequence != stored.Sequence {
+					t.Errorf("the pass whose list the restore tore wrote its record at %d after %d: %+v, want no write", left.Sequence, stored.Sequence, left.Record)
+				}
+			}
 			sweepOnce(ctx, cfg)
 			sweepOnce(ctx, cfg)
 			rig.requireKept(t, "after two more sweeps", want...)
@@ -105,14 +115,14 @@ func TestAPassStopsAtAMessagePastTheEndOfItsNewList(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
-	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-lost-"+id.New()[:8])
+	rig := newMailRig(t, url, proxy.URL(), "form-mail-lost-"+id.New()[:8])
 	ctx, cfg := testwait.Context(t), rig.harness.config
 	agent, form := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous)
 	record := rig.record(t)
 	copied := rig.store(t, form)
 	var err error
-	if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
-		t.Fatalf("list the forms: %v", err)
+	if cfg.mailList, err = listAllMail(ctx, cfg.client); err != nil {
+		t.Fatalf("list the mail: %v", err)
 	}
 	snap, err := testnats.SnapshotStream(ctx, rig.owner.Conn, bus.Stream)
 	if err != nil {
@@ -163,7 +173,7 @@ func newFormerLeader(t *testing.T, url string) *formerLeader {
 		}
 	}
 	answer(f.inbox+".info", f.infos.Subject(), `"subjects_filter"`, func() string {
-		return fmt.Sprintf(`{"total":0,"state":{"messages":1,"last_seq":%d,"subjects":{}},"cluster":{"leader":"former","replicas":[{"name":"other","current":true}]}}`, f.end.Load())
+		return fmt.Sprintf(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":%q},"total":0,"state":{"messages":1,"last_seq":%d,"subjects":{}},"cluster":{"leader":"former","replicas":[{"name":"other","current":true}]}}`, bus.Stream, f.end.Load())
 	})
 	answer(f.inbox+".read", f.reads.Subject(), `"next_by_subj"`, func() string { return `{"error":{"code":404,"err_code":10037,"description":"no message found"}}` })
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
@@ -184,12 +194,12 @@ func (f *formerLeader) retires() {
 	f.infos.Misdirect(0, 0, "")
 }
 
-func (rig *formMailRig) expiredHandover(t *testing.T) bus.StoredTakeoverRecord {
+func (rig *mailRig) expiredHandover(t *testing.T) bus.StoredTakeoverRecord {
 	t.Helper()
 	return rig.handover(t, handoverRecordLife+time.Minute, rig.previous)
 }
 
-func (rig *formMailRig) handover(t *testing.T, age time.Duration, registered ...string) bus.StoredTakeoverRecord {
+func (rig *mailRig) handover(t *testing.T, age time.Duration, registered ...string) bus.StoredTakeoverRecord {
 	t.Helper()
 	ctx, successor := testwait.Context(t), "ses_"+rig.role+"_new"
 	rig.harness.config.known = openKnownSessionsOn(t, rig.owner.Conn, time.Now)
@@ -202,7 +212,7 @@ func (rig *formMailRig) handover(t *testing.T, age time.Duration, registered ...
 	return rig.recordOn(t, subject)
 }
 
-func (rig *formMailRig) recordOn(t *testing.T, subject string) bus.StoredTakeoverRecord {
+func (rig *mailRig) recordOn(t *testing.T, subject string) bus.StoredTakeoverRecord {
 	t.Helper()
 	records, err := rig.owner.TakeoverRecords(testwait.Context(t), rig.role)
 	if err != nil {
@@ -234,7 +244,7 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
 			former := newFormerLeader(t, url)
-			rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-former-"+id.New()[:8])
+			rig := newMailRig(t, url, former.reads.URL(), "form-mail-former-"+id.New()[:8])
 			ctx := testwait.Context(t)
 			agent, form := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous)
 			stored := rig.dueRecord(t)
@@ -253,7 +263,7 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 					stored.Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
 				}
 				want = append(want, rig.store(t, form))
-				former.answers(len(takenSubjects(rig.previous)), false)
+				former.answers(len(bus.SessionOwnSubjects(rig.previous)), false)
 			} else {
 				want = append(want, rig.store(t, agent))
 				if row.later {
@@ -263,8 +273,8 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 					stored.Record.Next, stored.Record.FloorMissed = 0, true
 				}
 				rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
-				if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
-					t.Fatalf("list the forms: %v", err)
+				if cfg.mailList, err = listAllMail(ctx, cfg.client); err != nil {
+					t.Fatalf("list the mail: %v", err)
 				}
 				former.answers(0, true)
 			}
@@ -281,7 +291,7 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 	}
 }
 
-func (rig *formMailRig) growPast(t *testing.T, sequence uint64) {
+func (rig *mailRig) growPast(t *testing.T, sequence uint64) {
 	t.Helper()
 	for {
 		_, end, err := rig.owner.StreamIDAndLastSequence(testwait.Context(t))
@@ -295,7 +305,7 @@ func (rig *formMailRig) growPast(t *testing.T, sequence uint64) {
 	}
 }
 
-func (rig *formMailRig) requireKeptAll(t *testing.T, when string, want ...string) {
+func (rig *mailRig) requireKeptAll(t *testing.T, when string, want ...string) {
 	t.Helper()
 	kept := map[string]int{}
 	var got []string
@@ -333,7 +343,7 @@ func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
 			proxy := testnats.StartProxy(t, url)
-			rig := newFormMailRig(t, url, proxy.URL(), "form-mail-restored-"+id.New()[:8])
+			rig := newMailRig(t, url, proxy.URL(), "form-mail-restored-"+id.New()[:8])
 			ctx, cfg := testwait.Context(t), rig.harness.config
 			cfg.keptScanMax = row.scanMax
 			agent, form, other := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous), contracts.LegacyAgentSubject("ses_another_session")
@@ -357,8 +367,8 @@ func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 			for range 8 {
 				rig.store(t, other)
 			}
-			if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
-				t.Fatalf("list the forms: %v", err)
+			if cfg.mailList, err = listAllMail(ctx, cfg.client); err != nil {
+				t.Fatalf("list the mail: %v", err)
 			}
 			first, second := form, agent
 			if row.held {
@@ -373,7 +383,7 @@ func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 				if row.behind > 0 {
 					want = append(want, rig.store(t, second))
 				}
-				rig.growPast(t, cfg.formMail.last)
+				rig.growPast(t, cfg.mailList.last)
 			}
 			if row.held {
 				err = rig.passAround(t, cfg, stored, proxy, form, restore)
@@ -397,7 +407,7 @@ func TestAPassFailsOnAStreamThatWentBackBehindItsList(t *testing.T) {
 func TestAFailedPassWritesNothing(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	rig := newFormMailRig(t, url, url, "form-mail-failed-"+id.New()[:8])
+	rig := newMailRig(t, url, url, "form-mail-failed-"+id.New()[:8])
 	ctx, agent := testwait.Context(t), contracts.LegacyAgentSubject(rig.previous)
 	stored := rig.dueRecord(t)
 	snap, err := testnats.SnapshotStream(ctx, rig.owner.Conn, bus.Stream)
@@ -409,8 +419,8 @@ func TestAFailedPassWritesNothing(t *testing.T) {
 		rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
 	}
 	cfg := rig.harness.config
-	if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
-		t.Fatalf("list the forms: %v", err)
+	if cfg.mailList, err = listAllMail(ctx, cfg.client); err != nil {
+		t.Fatalf("list the mail: %v", err)
 	}
 	var late string
 	setTakeoverFaults(t, cfg, takeoverFaultSet{beforeCopy: func(_, _ string, _ uint64) error {
@@ -437,7 +447,7 @@ func TestARefusedHandoversLastPassEndsItsRecord(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	former := newFormerLeader(t, url)
-	rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-refused-"+id.New()[:8])
+	rig := newMailRig(t, url, former.reads.URL(), "form-mail-refused-"+id.New()[:8])
 	stored := rig.expiredHandover(t)
 	registerScoped(t, rig.harness.config.known, "person:bob@example.com", nil, rig.previous)
 	rig.store(t, contracts.LegacyAgentSubject(rig.previous))
@@ -450,56 +460,56 @@ func TestARefusedHandoversLastPassEndsItsRecord(t *testing.T) {
 }
 
 // TestAPendingHandoversMailCheckFailsOnAFormerLeadersShortStream holds a pending hand-over whose check
-// for unread mail a former leader answers from a stream that ends before the hand-over's record. The
-// pass does not take that for an empty mailbox: it fails, and the next one raises the alert.
+// for unread mail meets a former leader's stream that ends before the hand-over's record. Where the
+// former leader answers the check itself, the pass does not take that for an empty mailbox: it fails.
+// Where it answered the sweep's list, the check finds no mail. Neither pass raises the alert or counts
+// the hand-over, and the next sweep does both, once.
 func TestAPendingHandoversMailCheckFailsOnAFormerLeadersShortStream(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	former := newFormerLeader(t, url)
-	rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-pending-"+id.New()[:8])
-	countHandoversPending(&rig.harness.config, rig.harness.metrics)
-	ctx := testwait.Context(t)
-	stored := rig.handover(t, 0)
-	rig.store(t, contracts.LegacyAgentSubject(rig.previous))
-	former.end.Store(stored.Sequence - 1)
-	former.answers(0, true)
-	if _, err := runTakeoverPass(ctx, rig.harness.config, stored); !errors.Is(err, bus.ErrStreamWentBack) {
-		t.Errorf("the pending hand-over whose mail check a former leader answered ended with %v, want a failure", err)
-	}
-	former.retires()
-	if _, err := runTakeoverPass(ctx, rig.harness.config, rig.recordOn(t, stored.Subject)); err != nil {
-		t.Errorf("the next pass failed: %v", err)
-	}
-	if held := handoverPendingRecords(t, rig.harness.logs.String()); len(held) != 1 || held[0].MailCheck != mailFound {
-		t.Errorf("after both passes the pending hand-over logged %+v, want one line with mail_check %q", held, mailFound)
-	}
-}
+	for _, row := range []struct {
+		name  string
+		swept bool
+		fails error
+	}{{"the check's own requests", false, bus.ErrStreamWentBack}, {"the sweep's list", true, nil}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			former := newFormerLeader(t, url)
+			rig := newMailRig(t, url, former.reads.URL(), "form-mail-pending-"+id.New()[:8])
+			countHandoversPending(&rig.harness.config, rig.harness.metrics)
+			ctx := testwait.Context(t)
+			stored := rig.handover(t, 0)
+			rig.store(t, formSubject(t, "INFRA", rig.previous))
+			former.end.Store(stored.Sequence - 1)
+			former.answers(0, true)
+			cfg := rig.harness.config
+			if row.swept {
+				var err error
+				if cfg.mailList, err = listAllMail(ctx, cfg.client); err != nil {
+					t.Fatalf("list the mail: %v", err)
+				}
+				former.retires()
+			}
+			requireAlerts := func(when string, want int) {
+				t.Helper()
+				held := handoverPendingRecords(t, rig.harness.logs.String())
+				if len(held) != want || want == 1 && held[0].MailCheck != mailFound {
+					t.Errorf("%s the pending hand-over logged %+v, want %d lines with mail_check %q", when, held, want, mailFound)
+				}
+				if count := handoversPendingOn(t, rig.harness); count != int64(want) {
+					t.Errorf("%s the pending hand-over is counted %d times, want %d", when, count, want)
+				}
+			}
 
-// TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage holds the last pass of a hand-over
-// whose former holder's newest message the stream's leader lists and cannot read. The pass copies
-// the message before that one, stops there and leaves its record to a later pass.
-func TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	reads := bustest.StartUnreadableReads(t, url)
-	rig := newFormMailRig(t, url, reads.URL(), "form-mail-unreadable-"+id.New()[:8])
-	stored := rig.expiredHandover(t)
-	agent := contracts.LegacyAgentSubject(rig.previous)
-	want := rig.store(t, agent)
-	rig.store(t, agent)
-	reads.Fail(bustest.LastRead, agent, -1)
-	reads.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.NextRead && read.Subject == agent {
-			reads.Fail(bustest.NextRead, agent, -1)
-		}
-	})
-
-	_, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
-
-	if left := rig.recordOn(t, stored.Subject).Record; !errors.Is(err, bus.ErrUnreadableSubject) || left.Finished {
-		t.Errorf("the last pass before an unreadable message left %+v, %v; want its record unfinished and the unreadable message named", left, err)
+			if _, err := runTakeoverPass(ctx, cfg, stored); !errors.Is(err, row.fails) {
+				t.Errorf("the pass whose mail check met a former leader's answer ended with %v, want %v", err, row.fails)
+			}
+			requireAlerts("after that pass", 0)
+			former.retires()
+			sweepOnce(ctx, rig.harness.config)
+			requireAlerts("after the next sweep", 1)
+		})
 	}
-	rig.requireKept(t, "after the pass", want)
 }
 
 // TestAHandoversLastPassFailsWhereItsNewestMessageCannotBeRead holds the last pass of a hand-over
@@ -510,7 +520,7 @@ func TestAHandoversLastPassFailsWhereItsNewestMessageCannotBeRead(t *testing.T) 
 	t.Parallel()
 	url := testnats.URL(t)
 	former := newFormerLeader(t, url)
-	rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-newest-"+id.New()[:8])
+	rig := newMailRig(t, url, former.reads.URL(), "form-mail-newest-"+id.New()[:8])
 	stored := rig.expiredHandover(t)
 	want := rig.store(t, contracts.LegacyAgentSubject(rig.previous))
 	former.end.Store(stored.Sequence - 1)
@@ -536,7 +546,7 @@ func TestAPassTakesAMessageThatIsYoungerThanItsWholeStreamsEnd(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig := newFormMailRig(t, url, infos.URL(), "form-mail-clock-"+id.New()[:8])
+	rig := newMailRig(t, url, infos.URL(), "form-mail-clock-"+id.New()[:8])
 	ctx := testwait.Context(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
@@ -576,7 +586,7 @@ func TestTheListAfterAYoungerMessageReachesIt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	former := newFormerLeader(t, url)
-	rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-younger-"+id.New()[:8])
+	rig := newMailRig(t, url, former.reads.URL(), "form-mail-younger-"+id.New()[:8])
 	ctx, cfg := testwait.Context(t), rig.harness.config
 	stored := rig.dueRecord(t)
 	_, end, err := rig.owner.StreamIDAndLastSequence(ctx)
@@ -585,12 +595,12 @@ func TestTheListAfterAYoungerMessageReachesIt(t *testing.T) {
 	}
 	former.end.Store(end)
 	want := []string{rig.store(t, formSubject(t, "INFRA", rig.previous)), rig.store(t, contracts.LegacyAgentSubject(rig.previous))}
-	mail, err := listFormMail(ctx, cfg.client)
+	mail, err := listAllMail(ctx, cfg.client)
 	if err != nil {
-		t.Fatalf("list the forms: %v", err)
+		t.Fatalf("list the mail: %v", err)
 	}
-	mail.lastStored, mail.forms = mail.lastStored.Add(-time.Minute), nil
-	cfg.formMail = mail
+	mail.lastStored, mail.bySession = mail.lastStored.Add(-time.Minute), nil
+	cfg.mailList = mail
 	former.answers(0, false)
 	if _, err := runTakeoverPass(ctx, cfg, stored); !errors.Is(err, bus.ErrStreamWentBack) {
 		t.Errorf("the pass that a former leader gave its second list ended with %v", err)

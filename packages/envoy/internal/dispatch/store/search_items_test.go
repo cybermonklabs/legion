@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -68,6 +70,7 @@ func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number 
 	seedSearchItemsExec(t, store, fmt.Sprintf("version %d of %s", number, artifact), `
 		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')`,
 		artifact, number, markdown)
+	makeVersionWords(t, store)
 }
 
 func seedSearchItemsImage(t *testing.T, store *Store) string {
@@ -162,14 +165,14 @@ const (
 	searchItemText       = 9
 )
 
-func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
+func storedSearchItems(t *testing.T, store *Store) map[SearchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
 		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, search::text
 		  from search_items`, func(kind, first, second string) string { return second })
 }
 
-func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
+func expectedSearchItems(t *testing.T, store *Store) map[SearchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
 		select kind, id, project_key, issue_key, author, written_at, node_kind, node_id, first, second, text, search
@@ -184,14 +187,14 @@ func expectedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchIte
 	})
 }
 
-func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[searchItemKey]searchItemRow {
+func searchItemRows(t *testing.T, store *Store, query string, name func(kind, first, second string) string) map[SearchItemKey]searchItemRow {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), query)
 	if err != nil {
 		t.Fatalf("read the search items: %v", err)
 	}
 	defer rows.Close()
-	read := map[searchItemKey]searchItemRow{}
+	read := map[SearchItemKey]searchItemRow{}
 	for rows.Next() {
 		var kind, id, nodeKind, nodeID, first, second, text, search string
 		var projectKey, issueKey, author *string
@@ -206,7 +209,7 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 			}
 			return *value
 		}
-		key := searchItemKey{kind, id}
+		key := SearchItemKey{kind, id}
 		if _, twice := read[key]; twice {
 			t.Fatalf("%s %s is read twice", kind, id)
 		}
@@ -219,23 +222,23 @@ func searchItemRows(t *testing.T, store *Store, query string, name func(kind, fi
 	return read
 }
 
-func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow) {
+func requireSearchItems(t *testing.T, got, want map[SearchItemKey]searchItemRow) {
 	t.Helper()
 	for key, wanted := range want {
 		row, held := got[key]
 		if !held {
-			t.Errorf("search_items holds no row for %s %s", key.kind, key.id)
+			t.Errorf("search_items holds no row for %s %s", key.Kind, key.ID)
 			continue
 		}
 		for column := range searchItemColumns {
 			if row[column] != wanted[column] {
-				t.Errorf("%s %s: %s = %.200q, want %.200q", key.kind, key.id, searchItemColumns[column], row[column], wanted[column])
+				t.Errorf("%s %s: %s = %.200q, want %.200q", key.Kind, key.ID, searchItemColumns[column], row[column], wanted[column])
 			}
 		}
 	}
 	for key := range got {
 		if _, wanted := want[key]; !wanted {
-			t.Errorf("search_items holds a row for %s %s, where it should hold none", key.kind, key.id)
+			t.Errorf("search_items holds a row for %s %s, where it should hold none", key.Kind, key.ID)
 		}
 	}
 }
@@ -243,6 +246,7 @@ func requireSearchItems(t *testing.T, got, want map[searchItemKey]searchItemRow)
 func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	f := seedSearchItems(t, store)
 	drainSearchItems(t, store)
 
@@ -252,7 +256,7 @@ func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10: the expectation reads the wrong rows", len(want))
 	}
 	requireSearchItems(t, stored, want)
-	for key, name := range map[searchItemKey]string{
+	for key, name := range map[SearchItemKey]string{
 		{"issue", f.issue}:              "srch 1 search table",
 		{"document", f.spec}:            "spec",
 		{"document", f.projectDocument}: "infra controller",
@@ -270,14 +274,14 @@ func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 		row, held := stored[key]
 		switch {
 		case name == "<absent>" && held:
-			t.Errorf("%s %s has a row, and no arm searches it", key.kind, key.id)
+			t.Errorf("%s %s has a row, and no arm searches it", key.Kind, key.ID)
 		case name != "<absent>" && !held:
-			t.Errorf("%s %s has no row", key.kind, key.id)
+			t.Errorf("%s %s has no row", key.Kind, key.ID)
 		case held && row[searchItemName] != name:
-			t.Errorf("%s %s is named %q, want %q", key.kind, key.id, row[searchItemName], name)
+			t.Errorf("%s %s is named %q, want %q", key.Kind, key.ID, row[searchItemName], name)
 		}
 	}
-	if row := stored[searchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
+	if row := stored[SearchItemKey{"comment", f.sessionComment}]; row[searchItemProjectKey] != "<null>" {
 		t.Errorf("the session document's comment holds project %q, want none", row[searchItemProjectKey])
 	}
 }
@@ -425,8 +429,11 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 		columns = append(columns, column)
 	}
 	rows.Close()
-	if fmt.Sprint(columns) != fmt.Sprint(searchItemColumns[:]) {
-		t.Fatalf("search_items has the columns %v, want exactly %v", columns, searchItemColumns)
+	want := append(searchItemColumns[:],
+		"subject_project", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties",
+		"copied_project_keys", "copied_owner_required", "copied_parties")
+	if !slices.Equal(columns, want) {
+		t.Fatalf("search_items has the columns %v, want exactly %v", columns, want)
 	}
 
 	seedSearchItemsProject(t, store)
@@ -439,7 +446,7 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 			Scan(&tuple); err != nil {
 			t.Fatalf("read the issue's row: %v", err)
 		}
-		return storedSearchItems(t, store)[searchItemKey{"issue", issue}], tuple
+		return storedSearchItems(t, store)[SearchItemKey{"issue", issue}], tuple
 	}
 	was, wasTuple := row()
 	seedSearchItemsExec(t, store, "a status change", `update issues set status = 'in_progress' where key = $1`, issue)
@@ -501,7 +508,7 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 			t.Errorf("%s queued %d rows for the message, want %d", row.name, queued, row.queued)
 		}
 		drainSearchItems(t, store)
-		if _, held := storedSearchItems(t, store)[searchItemKey{"message", row.id}]; held != row.held {
+		if _, held := storedSearchItems(t, store)[SearchItemKey{"message", row.id}]; held != row.held {
 			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
 		}
 	}
@@ -511,6 +518,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
 	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
@@ -523,7 +531,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	rows, err := store.Pool.Query(ctx, `
 		select s.kind, s.id, s.search = x.search
 		  from search_items s
-		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
+		  join (select 'issue' as kind, key as id, issue_search_vector(key, title, issue_embedding_spec(key)) as search from issues
 		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
 		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
 		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
@@ -531,24 +539,24 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compare the vectors: %v", err)
 	}
-	compared := map[searchItemKey]bool{}
+	compared := map[SearchItemKey]bool{}
 	for rows.Next() {
-		var key searchItemKey
+		var key SearchItemKey
 		var equal bool
-		if err := rows.Scan(&key.kind, &key.id, &equal); err != nil {
+		if err := rows.Scan(&key.Kind, &key.ID, &equal); err != nil {
 			t.Fatalf("read a comparison: %v", err)
 		}
 		compared[key] = true
 		if !equal {
-			t.Errorf("%s %s: the row's vector is not the item's search column", key.kind, key.id)
+			t.Errorf("%s %s: the row's vector is not the item's", key.Kind, key.ID)
 		}
 	}
 	rows.Close()
-	for _, key := range []searchItemKey{
+	for _, key := range []SearchItemKey{
 		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"message", f.issueMessage},
 	} {
 		if !compared[key] {
-			t.Errorf("%s %s has no row to compare", key.kind, key.id)
+			t.Errorf("%s %s has no row to compare", key.Kind, key.ID)
 		}
 	}
 
@@ -575,19 +583,19 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	want := expectedSearchItems(t, store)
 	for key, wanted := range want {
 		if got := stored[key][searchItemText]; got != wanted[searchItemText] {
-			t.Errorf("%s %s: text = %.200q, want %.200q", key.kind, key.id, got, wanted[searchItemText])
+			t.Errorf("%s %s: text = %.200q, want %.200q", key.Kind, key.ID, got, wanted[searchItemText])
 		}
 	}
-	for _, key := range []searchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
+	for _, key := range []SearchItemKey{{"issue", f.issue}, {"document", f.spec}, {"document", f.projectDocument}} {
 		text := stored[key][searchItemText]
 		if strings.Contains(text, "hidden question") {
-			t.Errorf("%s %s's text holds the ask block's question: %q", key.kind, key.id, text)
+			t.Errorf("%s %s's text holds the ask block's question: %q", key.Kind, key.ID, text)
 		}
 		if !strings.Contains(text, strings.Repeat("seg_", 16)+" end") {
-			t.Errorf("%s %s's text does not hold search_text's space after the sixteenth segment: %q", key.kind, key.id, text)
+			t.Errorf("%s %s's text does not hold search_text's space after the sixteenth segment: %q", key.Kind, key.ID, text)
 		}
 	}
-	if ask := stored[searchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
+	if ask := stored[SearchItemKey{"ask", f.issueAsk}][searchItemText]; !strings.Contains(ask, "one index for every kind") || !strings.Contains(ask, "bm25 it is") {
 		t.Errorf("the ask's text %q holds neither its options nor its answer", ask)
 	}
 	var opening bool
@@ -595,6 +603,159 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 		`select search @@ to_tsquery('english', 'w000001') from search_items where kind = 'comment' and id = $1`, longComment).
 		Scan(&opening); err != nil || !opening {
 		t.Errorf("the long comment's vector holds w000001, the text's first word: %v, %v; want true", opening, err)
+	}
+}
+
+var searchColumnTriggers = []struct{ table, name string }{
+	{"issues", "issues_search"},
+	{"artifact_versions", "artifact_versions_issues_search"},
+	{"comments", "comments_search"},
+	{"asks", "asks_search"},
+	{"messages", "messages_search"},
+}
+
+func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey]string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	defer rows.Close()
+	vectors := map[SearchItemKey]string{}
+	for rows.Next() {
+		var key SearchItemKey
+		var vector string
+		if err := rows.Scan(&key.Kind, &key.ID, &vector); err != nil {
+			t.Fatalf("read a vector: %v", err)
+		}
+		vectors[key] = vector
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	return vectors
+}
+
+// With searchColumnTriggers off, each batch of the worker writes the vectors that it writes where
+// they keep their columns, after each write of each kind, as the worker makes each vector from its
+// item's text and a new version of an issue's primary document queues the issue. That database
+// also has its document_search vectors emptied, so a document's vector read from them would differ.
+func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
+	t.Parallel()
+	kept := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, kept.Pool)
+	off := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, off.Pool)
+	for _, trigger := range searchColumnTriggers {
+		seedSearchItemsExec(t, off, "turn "+trigger.name+" off", `alter table `+trigger.table+` disable trigger `+trigger.name)
+	}
+	spec, document := uuid.NewString(), uuid.NewString()
+	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	steps := []struct {
+		name    string
+		offOnly bool
+		write   func(t *testing.T, store *Store)
+	}{
+		{name: "the issue", write: func(t *testing.T, store *Store) {
+			seedSearchItemsProject(t, store)
+			seedSearchItemsIssue(t, store, 1, "Search table")
+		}},
+		{name: "the issue's spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the spec", `
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, 'SRCH-1', 'SRCH', 'spec', 'spec.md', 'doc', true, $2)`, spec, searchItemsAlice)
+			seedSearchItemsVersion(t, store, spec, 1, searchItemsMarkdown)
+		}},
+		{name: "a new version of the spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsVersion(t, store, spec, 2, "The spec now names the narwhal.\n\n"+searchItemsMarkdown)
+		}},
+		{name: "a document, comments, asks and a message", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the project document", `
+				insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ($1, 'SRCH', 'infra-controller-md', 'infra-controller.md', 'doc', $2)`, document, searchItemsBob)
+			seedSearchItemsVersion(t, store, document, 1, "The first version, which search no longer reads.")
+			seedSearchItemsVersion(t, store, document, 2, searchItemsMarkdown)
+			seedSearchItemsExec(t, store, "the issue's comment", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A comment on the issue.')`,
+				issueComment, searchItemsBob)
+			seedSearchItemsExec(t, store, "the document's comment", `
+				insert into comments (id, artifact_id, author, body) values ($1, $2, $3, 'A comment on the project document.')`,
+				documentComment, document, searchItemsAlice)
+			seedSearchItemsExec(t, store, "a comment past the vector limit", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
+				longComment, searchItemsAlice, searchtest.DistinctWords(120_000, "\n"))
+			seedSearchItemsExec(t, store, "the issue's ask", `
+				insert into asks (id, issue_key, author, question, options, state, answer)
+				values ($1, 'SRCH-1', $2, 'Which index first?',
+				        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
+				        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')`,
+				issueAsk, searchItemsSession)
+			seedSearchItemsExec(t, store, "the document's block ask", `
+				insert into asks (id, artifact_id, block_artifact_id, block_id, author, question)
+				values ($1, $2, $2, 'b-decide', $3, 'Ship the table before its indexes?')`, blockAsk, document, searchItemsBob)
+			seedSearchItemsExec(t, store, "the issue's message", `
+				insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+				message, searchItemsSession)
+		}},
+		{name: "an edit of each", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the issue's new title", `update issues set title = 'Search table of every kind' where key = 'SRCH-1'`)
+			seedSearchItemsVersion(t, store, document, 3, "The third version names the axolotl.")
+			seedSearchItemsExec(t, store, "the comment's edit",
+				`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, issueComment)
+			facts.ExecItems(t, store.Pool, `
+				update asks set state = 'answered',
+				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
+				 where id = $1`, blockAsk)
+			seedSearchItemsExec(t, store, "the message's edit",
+				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
+		}},
+		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
+		}},
+	}
+	const stored = `select kind, id, search::text from search_items`
+	const vectors = `
+		select 'issue', key, issue_search_vector(key, title, issue_embedding_spec(key))::text from issues
+		union all select 'document', artifact_id::text, search::text from document_search
+		union all select 'comment', id::text, coalesce(search, ''::tsvector)::text from comments
+		union all select 'ask', id::text, coalesce(search, ''::tsvector)::text from asks
+		union all select 'message', id::text, coalesce(search, ''::tsvector)::text from messages`
+	var want map[SearchItemKey]string
+	for _, step := range steps {
+		if !step.offOnly {
+			step.write(t, kept)
+			drainSearchItems(t, kept)
+		}
+		step.write(t, off)
+		drainSearchItems(t, off)
+		want = searchVectorsOf(t, kept, stored)
+		expected := searchVectorsOf(t, kept, vectors)
+		got := searchVectorsOf(t, off, stored)
+		for key, vector := range want {
+			if expected[key] != vector {
+				t.Errorf("after %s, with the triggers on: %s %s's vector is %.200q, want %.200q",
+					step.name, key.Kind, key.ID, vector, expected[key])
+			}
+			if got[key] != vector {
+				t.Errorf("after %s, with the triggers off: %s %s's vector is %.200q, want %.200q", step.name, key.Kind, key.ID, got[key], vector)
+			}
+		}
+		for key := range got {
+			if _, held := want[key]; !held {
+				t.Errorf("after %s, with the triggers off: %s %s has a row, and none with them on", step.name, key.Kind, key.ID)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	kinds := map[string]int{}
+	for key := range want {
+		kinds[key.Kind]++
+	}
+	if fmt.Sprint(kinds) != fmt.Sprint(map[string]int{"issue": 1, "document": 2, "comment": 3, "ask": 2, "message": 1}) {
+		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, three comments, two asks and one message", kinds)
 	}
 }
 
@@ -606,6 +767,9 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		"  Many \t spaces\nand\u00a0lines ": "many spaces and lines",
 		"__--..":                            "",
 		"ÉTÉ-Plan":                          "été plan",
+		"Dispatch/Legion/Envoy":             "dispatch legion envoy",
+		"/cmd//dispatch/ main.go /":         "cmd dispatch main go",
+		"//":                                "",
 	} {
 		if got := SearchNameWords(text); got != want {
 			t.Errorf("SearchNameWords(%q) = %q, want %q", text, got, want)
@@ -622,6 +786,9 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 		{"notes.abcdefghijk", "notes-abcdefghijk", "notes abcdefghijk"},
 		{"Design notes.md", "plan", "design notes plan"},
 		{"spec.md", "spec", "spec"},
+		{"plans/rollout.md", "plans-rollout-md", "plans rollout"},
+		{"plans/rollout.md", "plan", "plans rollout plan"},
+		{"/.md", "md", "md"},
 	} {
 		if got := SearchNameOfDocument(row.name, row.slug); got != row.want {
 			t.Errorf("SearchNameOfDocument(%q, %q) = %q, want %q", row.name, row.slug, got, row.want)
@@ -633,5 +800,8 @@ func TestSearchTableNormalizesNames(t *testing.T) {
 	}
 	if got := SearchNameOfIssue("ACME-7142", "Dispatch keeps a keyword search_table"); got != "acme 7142 dispatch keeps a keyword search table" {
 		t.Errorf("SearchNameOfIssue = %q, want its key's and its title's words", got)
+	}
+	if got := SearchNameOfIssue("INFRA-3577", `Write "The Spec" for Dispatch/Legion/Envoy`); got != `infra 3577 write "the spec" for dispatch legion envoy` {
+		t.Errorf("SearchNameOfIssue = %q, want each word of Dispatch/Legion/Envoy apart", got)
 	}
 }

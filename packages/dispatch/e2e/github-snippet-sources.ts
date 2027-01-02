@@ -116,7 +116,7 @@ export async function readThroughBoth(
   context: BrowserContext,
   repo: string,
   query: { readonly blob: string; readonly from: number; readonly to?: number },
-  version: 1 | 2 = 1
+  version: 1 | 2 = 2
 ): Promise<readonly [SnippetRead, SnippetRead]> {
   const [a, b] = await Promise.all(
     dispatchProcesses.map((target) =>
@@ -160,12 +160,17 @@ export async function previewCounter(
   };
 }
 
+export function snippetRepository(url: URL): string | null {
+  if (url.pathname === "/api/v2/snippets") return url.searchParams.get("repo");
+  return /^\/api\/v1\/repositories\/([^/]+\/[^/]+)\/snippet$/.exec(url.pathname)?.[1] ?? null;
+}
+
 export async function snippetUpstreams(): Promise<DispatchProcess[]> {
   const response = await fetch(`${dispatchOrigin()}/_proxy/requests`);
   expect(response.status, "GET /_proxy/requests").toBe(200);
   const forwarded = (await response.json()) as { path: string; upstream: DispatchProcess }[];
   return forwarded
-    .filter((request) => /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet\?/.test(request.path))
+    .filter((request) => snippetRepository(new URL(request.path, dispatchOrigin())) !== null)
     .map((request) => request.upstream);
 }
 
@@ -237,7 +242,7 @@ export function snippetRequests(page: Page, repo: string): string[] {
   const asked: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname.endsWith(`/repositories/${repo}/snippet`)) asked.push(url.search);
+    if (snippetRepository(url) === repo) asked.push(url.search);
   });
   return asked;
 }
@@ -255,9 +260,10 @@ export function queryKey(blob: string, from: string, to: string): string {
 export async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
   await page.route(
-    (url) =>
-      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
-      (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
+    (url) => {
+      const asked = snippetRepository(url);
+      return asked !== null && (repo === undefined || asked === repo);
+    },
     async (route) => {
       const request = route.request();
       if (
@@ -310,7 +316,6 @@ export async function watchSnippetAnswers(context: BrowserContext): Promise<void
   await context.addInitScript(() => {
     const answers = { handled: 0, received: 0, settled: 0, started: 0 };
     (window as unknown as { __snippetAnswers: typeof answers }).__snippetAnswers = answers;
-    const snippetRoute = /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/;
     const readHeader = "x-e2e-snippet-read";
     const fetch = window.fetch;
     const watched = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -318,7 +323,7 @@ export async function watchSnippetAnswers(context: BrowserContext): Promise<void
         input instanceof Request ? input.url : String(input),
         location.href
       );
-      if (!snippetRoute.test(pathname)) return fetch(input, init);
+      if (pathname !== "/api/v2/snippets") return fetch(input, init);
       answers.started += 1;
       let response: Response;
       try {

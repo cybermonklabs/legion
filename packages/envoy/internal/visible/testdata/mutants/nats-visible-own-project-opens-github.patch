@@ -1,0 +1,18 @@
+# nats-visible-own-project-opens-github: a limited member gets a GitHub event or a merge state that the caller names a project of theirs for.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-event-of-an-own-project
+# must fail: TestJudge/limited-github-event-of-an-own-project-handed-on
+# must fail: TestJudge/limited-github-source-of-an-own-project
+# must fail: TestJudge/limited-github-topic-on-own-subject-of-an-own-project
+# must fail: TestJudge/limited-merge-state-of-an-own-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -262,7 +262,7 @@
+ 	if name != nil {
+ 		worst = max(worst, reader.seesPrivate(name.Project, private))
+ 	}
+-	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
++	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) && !slices.ContainsFunc(copied.Projects, reader.names) || ofNone && copied.ProjectsKnown && !reader.IsAddressedBy(copied.frame.Subject())) {
+ 		worst = max(worst, reader.seesBeyondRights())
+ 	}
+ 	if !copied.ProjectsKnown {

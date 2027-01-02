@@ -31,7 +31,16 @@
       "minimum": 1,
       "type": "integer"
     },
+    "task_text": {
+      "$ref": "#/components/schemas/TaskText",
+      "description": "For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."
+    },
     "team_run": {
+      "type": "string"
+    },
+    "worker_key_thumbprint": {
+      "description": "The worker key thumbprint that the broker confirmed for this session. Omit it when reserving a launch or confirming a legacy worker.",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
       "type": "string"
     }
   },

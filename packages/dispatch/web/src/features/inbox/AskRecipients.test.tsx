@@ -1,9 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Agent, AskFollower, AskRead } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -17,15 +17,22 @@ import {
   askFollowerRequest,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type SubscriberList,
   unsubscribeIssueRequest,
   type WriteBounds,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
+import {
+  AskReaches,
+  AskRecipients,
+  type AskRecipientsProps,
+  reachLabel,
+  reachRows,
+} from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
+import { issueAsk } from "./inbox-fixture";
 
 function agent(sessionId: string, title: string): Agent {
   return {
@@ -45,7 +52,7 @@ function agent(sessionId: string, title: string): Agent {
 
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
@@ -346,9 +353,9 @@ test.each([
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   let removed = false;
-  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
-    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
-  );
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: action === "Unsubscribe" && removed ? await reread.promise : [subscriber("bob", "Bob")],
+  }));
   const remove = async () => {
     await write.promise;
     removed = true;
@@ -413,9 +420,9 @@ test.each([
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   let removed = false;
-  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
-    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
-  );
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: action === "Unsubscribe" && removed ? await reread.promise : [subscriber("bob", "Bob")],
+  }));
   const remove = async () => {
     try {
       await write.promise;
@@ -523,9 +530,9 @@ test.each(
       if (error !== undefined) throw error;
     };
     const mocks = [
-      spyOn(api, "getIssueSubscribers").mockImplementation(() => {
+      spyOn(api, "getIssueSubscribers").mockImplementation(async () => {
         const rows = [subscriber("bob", "Bob")];
-        return action === "Unsubscribe" ? listed(rows) : Promise.resolve(rows);
+        return { rows: action === "Unsubscribe" ? await listed(rows) : rows };
       }),
       spyOn(api, "listAgents").mockResolvedValue([]),
       spyOn(api, "unsubscribeIssueSession").mockImplementation(remove),
@@ -719,12 +726,12 @@ test("an Unsubscribe confirmed keeps the focus through its write and the read af
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(unsubscribed).toHaveLength(1);
 
-    const reread = Promise.withResolvers<Subscriber[]>();
+    const reread = Promise.withResolvers<SubscriberList>();
     page.getIssueSubscribers.mockImplementationOnce(() => reread.promise);
     await act(async () => out.resolve());
     await afterFrameAndTasks();
     expect(where()).toBe("the Unsubscribe pressed");
-    await act(async () => reread.resolve([]));
+    await act(async () => reread.resolve({ rows: [] }));
     await waitFor(() =>
       expect(
         within(section).queryByRole("list", { name: "Via issue subscription" })
@@ -786,11 +793,13 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
 
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const held = Promise.withResolvers<Subscriber[]>();
+  const held = Promise.withResolvers<SubscriberList>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
   );
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const draw = (owner: AskRecipientsProps["owner"]) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -821,7 +830,9 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
       ).not.toBeInTheDocument();
       expect(within(section).getByRole("heading", { name: "Recipients" })).toBeTruthy();
 
-      await act(async () => held.resolve([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]));
+      await act(async () =>
+        held.resolve({ rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")] })
+      );
       expect(await within(section).findByRole("heading", { name: "Reaches 3" })).toBeTruthy();
     } finally {
       view.unmount();
@@ -837,15 +848,130 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
       unowned.unmount();
     }
   } finally {
-    held.resolve([]);
+    held.resolve({ rows: [] });
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
   }
 });
 
+test("the card's closed Reaches names no number while the ask's own read is out or failed, though the subscribers are read, and counts once both are read", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const ask = issueAsk({ id: "ask-1" });
+  const read: AskRead = {
+    answers: [],
+    ask,
+    claimant: null,
+    edits: [],
+    followers,
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  };
+  const card = (thread: AskRead | undefined) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskReaches ask={ask} thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const sizes = (control: HTMLElement) =>
+    [...control.querySelectorAll("[data-strip-size]")].map((copy) =>
+      copy.getAttribute("data-strip-size")
+    );
+  const view = render(card(undefined));
+  try {
+    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
+    await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
+    const control = view.container.querySelector<HTMLElement>("[data-ask-reaches]");
+    if (control === null) throw new Error("the card drew no closed Reaches control");
+    expect(control.textContent, "the ask's read out, the subscribers read").toBe("Recipients");
+    expect(sizes(control), "the hidden copies that size the closed control").toEqual([
+      "Recipients",
+      "Recipients",
+      "",
+    ]);
+
+    view.rerender(card(read));
+    expect(
+      within(view.container).getByRole("button", { expanded: false, name: "Reaches 3" }),
+      "both reads in"
+    ).toBe(control);
+    expect(sizes(control)).toEqual(["Recipients", "Reaches 3", "3"]);
+
+    view.rerender(card(undefined));
+    expect(control.textContent, "the ask's read failed, the subscribers read").toBe("Recipients");
+  } finally {
+    view.unmount();
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
+test("on a phone the card's closed Reaches holds the room of its count while the subscribers are read, with the count known so far", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const held = Promise.withResolvers<SubscriberList>();
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    () => held.promise
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          disclosure
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const count = () => {
+    const shown = view.container.querySelector("[data-ask-reaches] [data-reach-count]");
+    if (shown === null) throw new Error("the closed control draws no count");
+    const copies = [...(shown.parentElement?.children ?? [])].filter(
+      (copy) => copy !== shown && copy.hasAttribute("data-strip-size")
+    );
+    return {
+      copies: copies.map((copy) => copy.getAttribute("data-strip-size")),
+      shown: shown.getAttribute("data-reach-count"),
+    };
+  };
+  try {
+    await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1"));
+    expect(count(), "the subscribers unread: no number, and its room held").toEqual({
+      copies: ["2"],
+      shown: "",
+    });
+
+    await act(async () => held.resolve({ rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")] }));
+    await waitFor(() => expect(count().shown, "the subscribers read").toBe("3"));
+    expect(count().copies).toEqual(["3"]);
+  } finally {
+    view.unmount();
+    held.resolve({ rows: [] });
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
 test("AskRecipients says when the subscribers fetch failed and retries it, instead of counting only followers", async () => {
-  const page = await renderRecipients({ subscribers: new Error("listener unreachable") });
+  const page = await renderRecipients({
+    subscribers: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "listener unreachable" }),
+  });
 
   try {
     const section = screen.getByRole("region", { name: "Recipients" });
@@ -853,7 +979,9 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
     expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
     expect(page.getIssueSubscribers).toHaveBeenCalledTimes(1);
 
-    page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    page.getIssueSubscribers.mockResolvedValue({
+      rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
     await page.user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
@@ -866,6 +994,288 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
     page.unmount();
   }
 });
+
+test("the card's closed Reaches keeps no count of an earlier read of the subscribers once the next read is refused with a 403, as for a reader who lost access", async () => {
+  const page = await renderRecipients({
+    props: { disclosure: true },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const control = section.querySelector<HTMLElement>("[data-ask-reaches]");
+    if (control === null) throw new Error("the card drew no closed Reaches control");
+    expect(within(section).getByRole("button", { expanded: false, name: "Reaches 3" })).toBe(
+      control
+    );
+
+    page.getIssueSubscribers.mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(2);
+    expect(
+      within(section).getByRole("button", { expanded: false, name: "Recipients" }),
+      "the closed control, named with no number"
+    ).toBe(control);
+    expect(control.textContent, "the closed control's text").toBe("Recipients");
+    expect(
+      [...control.querySelectorAll("[data-strip-size]")].map((copy) =>
+        copy.getAttribute("data-strip-size")
+      ),
+      "the hidden copies that size the closed control"
+    ).toEqual(["Recipients", "Recipients", ""]);
+    const alert = within(section).getByRole("alert");
+    expect(alert, "a refusal names no unreachable listener").toHaveTextContent(
+      "Could not load the recipients."
+    );
+    expect(alert).not.toHaveTextContent("Envoy");
+    expect(within(alert).queryByRole("button")).toBeNull();
+
+    page.reopen();
+    await afterFrameAndTasks();
+    await waitFor(() => expect(page.queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
+    const reopened = screen.getByRole("region", { name: "Recipients" });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Recipients" }).textContent,
+      "the item closed and opened again within 30 s: no number"
+    ).toBe("Recipients");
+    expect(
+      page.getIssueSubscribers,
+      "opening again reads the subscribers again: a refused read leaves no fresh answer"
+    ).toHaveBeenCalledTimes(3);
+
+    page.getIssueSubscribers.mockResolvedValue({
+      rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    await act(async () => {
+      await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
+    });
+    expect(
+      within(reopened).getByRole("button", { expanded: false, name: "Reaches 3" }).textContent,
+      "the next read that succeeds brings the number back"
+    ).toBe("Reaches 3");
+  } finally {
+    page.unmount();
+  }
+});
+
+test.each<{ answer: Error; name: string; offers: string[]; want: string }>([
+  {
+    answer: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" }),
+    name: "a 503 that says the listener is unavailable",
+    offers: ["Retry"],
+    want: "Subscribers unavailable — Envoy listener unreachable.",
+  },
+  {
+    answer: new ApiError(502, { code: "BAD_GATEWAY", error: "Bad gateway" }),
+    name: "a 502",
+    offers: ["Retry"],
+    want: "Subscribers unavailable — Envoy listener unreachable.",
+  },
+  {
+    answer: new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." }),
+    name: "a 403",
+    offers: [],
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new ApiError(404, { code: "NOT_FOUND", error: "No issue CORE-1." }),
+    name: "a 404",
+    offers: [],
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new ApiError(503, { code: "OVERLOADED", error: "unavailable" }),
+    name: "a 503 of another cause",
+    offers: ["Retry"],
+    want: "Could not load the recipients.",
+  },
+  {
+    answer: new NetworkError("/", new TypeError("Failed to fetch")),
+    name: "no answer",
+    offers: ["Retry"],
+    want: "Could not load the recipients.",
+  },
+])(
+  "a failed read of the subscribers names the listener only when the answer says it cannot be reached, and offers Retry only where it can help: $name",
+  async ({ answer, offers, want }) => {
+    const page = await renderRecipients({ props: { disclosure: true }, subscribers: answer });
+    try {
+      const alert = await within(screen.getByRole("region", { name: "Recipients" })).findByRole(
+        "alert"
+      );
+      expect(alert.querySelector("p")?.textContent).toBe(want);
+      expect(
+        within(alert)
+          .queryAllByRole("button")
+          .map((button) => button.textContent)
+      ).toEqual(offers);
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
+test("Escape on the open Reaches list closes it and puts the focus on Reaches before the page hears it, the next Escape is the page's, and an open Unfollow dialog keeps its own Escape", async () => {
+  const page = await renderRecipients({ props: { disclosure: true } });
+  const heard: boolean[] = [];
+  const hear = (event: KeyboardEvent) => {
+    if (event.key === "Escape") heard.push(event.defaultPrevented);
+  };
+  window.addEventListener("keydown", hear);
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const reaches = within(section).getByRole("button", { name: "Reaches 2" });
+    const unfollow = () => within(section).getAllByRole("button", { name: "Unfollow" })[0];
+    await page.user.click(reaches);
+    unfollow()?.focus();
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape from inside the list").toHaveAttribute("aria-expanded", "false");
+    expect(reaches).toHaveFocus();
+    expect(within(section).queryByRole("list", { name: "Followers" })).not.toBeInTheDocument();
+    expect(heard, "the Escapes the page heard").toEqual([]);
+
+    await page.user.keyboard("{Escape}");
+    expect(heard, "the list closed: the next Escape is the page's").toEqual([false]);
+
+    await page.user.click(reaches);
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape on Reaches itself").toHaveAttribute("aria-expanded", "false");
+    expect(reaches).toHaveFocus();
+    expect(heard).toEqual([false]);
+
+    await page.user.click(reaches);
+    const button = unfollow();
+    if (button === undefined) throw new Error("the open list drew no Unfollow");
+    await page.user.click(button);
+    expect(screen.getByRole("dialog", { name: "Unfollow" })).toBeTruthy();
+    await page.user.keyboard("{Escape}");
+    expect(reaches, "Escape in the dialog").toHaveAttribute("aria-expanded", "true");
+    expect(heard, "the dialog's Escape goes on to the page's keys").toEqual([false, false]);
+  } finally {
+    window.removeEventListener("keydown", hear);
+    page.unmount();
+  }
+});
+
+test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const card = (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          disclosure
+          followers={followers}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const passed = render(card);
+    const drawn = passed.container.querySelector("[data-ask-reaches]");
+    passed.unmount();
+    expect(drawn, "the closed Reaches of the card passed over").not.toBeNull();
+    await afterFrameAndTasks();
+    expect(
+      getIssueSubscribers,
+      "the subscribers reads of a card gone in the task that drew it"
+    ).not.toHaveBeenCalled();
+
+    const stayed = render(card);
+    try {
+      expect(
+        await within(stayed.container).findByRole("button", {
+          expanded: false,
+          name: "Reaches 3",
+        })
+      ).toBeTruthy();
+      await afterFrameAndTasks();
+      expect(
+        getIssueSubscribers,
+        "the subscribers reads of a card the reader stays on"
+      ).toHaveBeenCalledTimes(1);
+      expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+    } finally {
+      stayed.unmount();
+    }
+  } finally {
+    listAgentStates.mockRestore();
+    getIssueSubscribers.mockRestore();
+  }
+});
+
+test.each([
+  {
+    claimant: null,
+    list: "failed",
+    want: "Its answer and replies may still reach them: this page has not read who is subscribed.",
+  },
+  {
+    claimant: null,
+    list: "has no answer yet",
+    want: "Its answer and replies may still reach them: this page has not read who is subscribed.",
+  },
+  {
+    claimant: "a1a1a1a1a1a1a1a1",
+    list: "failed",
+    want: "A person's answer and replies still reach them through the claim.",
+  },
+  {
+    claimant: null,
+    list: "was read before it failed",
+    want: "Its answer and replies still reach them through a subscription that also covers other issues and documents.",
+  },
+  {
+    claimant: null,
+    list: "was read without that agent before it failed",
+    want: "Its answer and replies will no longer reach them.",
+  },
+])(
+  "the dialog that unfollows an agent, where the list of subscribers $list, claims no more than the page read",
+  async ({ claimant, list, want }) => {
+    const unread = new Error("listener unreachable");
+    const kept =
+      list === "was read without that agent before it failed"
+        ? []
+        : [subscriber("a1a1a1a1a1a1a1a1", "Wider", { via: "notifications.dispatch.>" })];
+    const page = await renderRecipients({
+      props: {
+        claimant,
+        followers: [{ session_id: "a1a1a1a1a1a1a1a1", since: "2026-12-29T06:00:00Z" }],
+      },
+      subscribers: list === "failed" ? unread : kept,
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      if (list === "has no answer yet") {
+        page.getIssueSubscribers.mockReturnValue(new Promise<never>(() => undefined));
+        await act(async () => void page.queryClient.resetQueries({ queryKey: ["subscribers"] }));
+      } else if (list !== "failed") {
+        page.getIssueSubscribers.mockRejectedValue(unread);
+        await act(() => page.queryClient.refetchQueries({ queryKey: ["subscribers"] }));
+      }
+      await page.user.click(within(section).getByRole("button", { name: "Unfollow" }));
+      expect(screen.getByRole("dialog", { name: "Unfollow" }).querySelector("p")?.textContent).toBe(
+        `Unfollow session:a1a1a1a1… from this ask? ${want} They will be told.`
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
 
 test("AskRecipients says the agent list is refilling and claims no count or offline follower", async () => {
   const refilling = new ApiError(503, { code: "ENVOY_REFILLING", error: AGENT_LIST_REFILLING });
@@ -952,6 +1362,50 @@ test.each([
   }
 );
 
+test.each([
+  ["issue", { artifact_id: null, issue_key: "CORE-1" }],
+  ["document", { artifact_id: "artifact-1", issue_key: null }],
+] as const)(
+  "AskRecipients says an unfollowed session still hears the ask on the %s through a wider subscription, whatever else reaches it",
+  async (_noun, owner) => {
+    const wider = { via: "notifications.dispatch.>" };
+    const agents = [
+      subscriber("a1a1a1a1a1a1a1a1", "Wider alone", { ...wider, removable: false }),
+      subscriber("b2b2b2b2b2b2b2b2", "Both", wider),
+      subscriber("c3c3c3c3c3c3c3c3", "Requested", { ...wider, unsubscribe_requested: true }),
+      subscriber("d4d4d4d4d4d4d4d4", "Claiming", { ...wider, unsubscribe_requested: true }),
+      subscriber("e5e5e5e5e5e5e5e5", "Routed", wider),
+    ];
+    const page = await renderRecipients({
+      props: {
+        claimant: "d4d4d4d4d4d4d4d4",
+        followers: agents.map(({ session_id }) => ({ session_id, since: "2026-12-29T04:00:00Z" })),
+        owner,
+        route: "session:e5e5e5e5e5e5e5e5",
+      },
+      subscribers: agents,
+    });
+    try {
+      const section = screen.getByRole("region", { name: "Recipients" });
+      const said: (string | null | undefined)[] = [];
+      for (const unfollow of within(section).getAllByRole("button", { name: "Unfollow" })) {
+        await page.user.click(unfollow);
+        const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+        said.push(dialog.querySelector("p")?.textContent);
+        await page.user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      }
+      expect(said).toEqual(
+        ["a1a1a1a1", "b2b2b2b2", "c3c3c3c3", "d4d4d4d4", "e5e5e5e5"].map(
+          (id) =>
+            `Unfollow session:${id}… from this ask? Its answer and replies still reach them through a subscription that also covers other issues and documents. They will be told.`
+        )
+      );
+    } finally {
+      page.unmount();
+    }
+  }
+);
+
 test("AskRecipients reads a project document's subscribers for a document-owned ask", async () => {
   const page = await renderRecipients({
     props: { owner: { artifact_id: "artifact-9", issue_key: null } },
@@ -973,7 +1427,7 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });

@@ -24,10 +24,10 @@
 You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the Go modules, among them `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra`, `dispatch/internal` and `tools/` (whose quality report publishes no release),
 so each resolves the same version of every module it shares with another. Its `replace` holds
-`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs. The
+`github.com/gorilla/websocket` for all of them at the version the pinned ygo fork needs. The
 TypeScript packages and the documentation site are Bun workspaces of the root `package.json`.
 
 For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
@@ -37,18 +37,18 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-bunx biome check .                                          # lint and format the workspaces
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
+bunx biome check . --skip=plugin                             # lint, format and assist diagnostics from all five Biome parts
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # warnings and errors for one package
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
-go -C packages/daemon test ./...                             # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
-go -C packages/envoy test -tags testhooks -timeout 20m ./...  # Envoy, Dispatch's server and the Secrets Broker; without the tag, it leaves out the tests constrained by it (packages/envoy/README.md)
-go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./...  # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./...  # Envoy, Dispatch's server and the Secrets Broker; without the tag, it leaves out the tests constrained by it (packages/envoy/README.md)
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-bazel test //packages/envoy/checks/subject-order:all          # check the order of Dispatch's subjects (depguard)
+bazel test //packages/envoy/checks/subject-order:all          # check the order of Dispatch's subjects (depguard), and that production code imports no test support (revive)
 (cd packages/daemon && go build ./cmd/legion && go build ./cmd/legiond)  # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -61,8 +61,8 @@ For heavy runs, use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$comm
 Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
 Run `"$LEGION_REMOTE_TEST" --help` for other modes.
 If the path is unset or is not executable, ask the deployment operator for the runner.
-Pull requests build affected targets and run their small tests.
-On a push to main, continuous integration runs the full suite on native x86-64 and Arm runners.
+On a pull request, `ci` runs the vets of the changed Go modules, the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+On a push to main, the `Main cache` workflow runs the small tests it selects for the merged changes, and every size for the runner-bound shards; the deployment runs [the full suite](docs/deployment.md#the-full-run-of-main) separately.
 Follow the project's deployment instructions if they specify a different place for heavy runs.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
@@ -84,7 +84,7 @@ that name it by the same URL take it one test at a time, under any `-p`; on darw
 `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+and otherwise after `GOWORK=off go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2`
 (the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.

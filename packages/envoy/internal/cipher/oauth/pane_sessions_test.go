@@ -6,14 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+const (
+	fixedAccount = "system:serviceaccount:example-ns:example-fixed"
+	fixedSession = "example-fixed-session"
 )
 
 func TestAPaneRegistrarWhoseEntryNamesNoPersonIsRefused(t *testing.T) {
@@ -49,23 +56,9 @@ func listsPaneRegistrars(c *oauth.Config, accounts ...string) {
 	}
 }
 
-// paneReplica is a broker restarted on f's database whose exchange entries changes change, as
-// replica is, and whose BROKER_PANE_REGISTRARS lists account and daemonAccount.
 func (f *exchangeFixture) paneReplica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
-	id := f.identities
-	for _, change := range changes {
-		change(&id)
-	}
-	config := f.config
-	config.Registry = id.registry(t)
-	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
-		c.Exchange = config
-		listsPaneRegistrars(c, account, daemonAccount)
-	})
-	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
-	r.warmKeys(t, r.publishedKeys())
-	return r
+	return f.replicaWith(t, func(c *oauth.Config) { listsPaneRegistrars(c, account, daemonAccount) }, changes...)
 }
 
 func (f *exchangeFixture) registersPane(t *testing.T, machine, session string, key *ecdsa.PrivateKey, generation int64) {
@@ -186,5 +179,97 @@ func TestAPaneHeldNameStaysItsPersonsOnceItsHolderActsForAnother(t *testing.T) {
 				t.Fatalf("the moved machine's registration of %s = %v, want *oauthstore.PaneSessionHeldError", session, err)
 			}
 		})
+	}
+}
+
+// fixedPaneFixture lists an ordinary daemon as the one pane registrar, beside an entry that is not a
+// registrar and fixes a session of its own.
+func fixedPaneFixture(t *testing.T) *exchangeFixture {
+	t.Helper()
+	return newExchangeFixture(t, func(c *oauth.Config) { listsPaneRegistrars(c, daemonAccount) }, listing([]kubernetes.AccountEntry{
+		{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+		{Account: fixedAccount, Project: project, Person: person, Session: fixedSession},
+	}, nil))
+}
+
+// TestAPaneRegistrarCannotRegisterASessionAnEntryFixes: the ordinary registrar cannot register a name
+// that another machine's entry fixes, and the refusal leaves no row.
+func TestAPaneRegistrarCannotRegisterASessionAnEntryFixes(t *testing.T) {
+	t.Parallel()
+	f := fixedPaneFixture(t)
+	jkt := thumbprint(t, newKey(t))
+	daemon := kubernetes.Principal(daemonAccount)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixedSession, jkt, 1)
+	if !errors.Is(err, exchange.ErrSessionInvalid) {
+		t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixedSession, stored, err)
+	}
+	if bound, _, err := f.store.PaneSessionRegistered(t.Context(), daemon, fixedSession); err != nil || bound != "" {
+		t.Errorf("the refused registration of %s left a live row bound to %q (%v); want none", fixedSession, bound, err)
+	}
+}
+
+// TestAPaneRowUnderAFixedSessionTradesNothing writes rows as an older broker could have left them.
+// The ordinary trade reserves each fixed name first. The name's hold then expires before the
+// fixed-name trade, so only the pane rule can refuse it, with the same answer as an unregistered name.
+func TestAPaneRowUnderAFixedSessionTradesNothing(t *testing.T) {
+	t.Parallel()
+	f := fixedPaneFixture(t)
+	daemon := kubernetes.Principal(daemonAccount)
+	var unregistered map[string]any
+	for _, row := range []struct {
+		name, session string
+		trades        bool
+	}{
+		{"ordinary registrar", "daemon-pane", true},
+		{"ordinary registrar under another machine's fixed session", fixedSession, false},
+	} {
+		key := newKey(t)
+		if _, err := f.store.RegisterPaneSession(t.Context(), oauthstore.PaneRegistrant{Machine: daemon, Person: person}, row.session, thumbprint(t, key), 1); err != nil {
+			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
+		}
+		if row.session == fixedSession {
+			lapsed, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, row.session)
+			if err != nil || lapsed.RowsAffected() != 1 {
+				t.Fatalf("%s: lapse the entry's hold: %d rows, %v; want 1", row.name, lapsed.RowsAffected(), err)
+			}
+		}
+		status, body := f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, row.session), key)
+		if row.trades {
+			accessTokenOf(t, status, body)
+			status, unregistered = f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, "never-registered-pane"), key)
+			if status != http.StatusBadRequest || unregistered["error"] != "invalid_grant" || unregistered["access_token"] != nil {
+				t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant and no access token", status, unregistered)
+			}
+			continue
+		}
+		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Fatalf("%s's pane trade = %d %v; want 400 invalid_grant and no access token", row.name, status, body)
+		}
+		if !reflect.DeepEqual(body, unregistered) {
+			t.Errorf("%s's pane trade answered %v; want the unregistered pane's answer %v", row.name, body, unregistered)
+		}
+	}
+}
+
+func TestFixedPaneRefusalPrecedesLookup(t *testing.T) {
+	t.Parallel()
+	f := fixedPaneFixture(t)
+	daemon := kubernetes.Principal(daemonAccount)
+	key := newKey(t)
+	trade := func(session string) (int, map[string]any) {
+		return f.exchange(t, exchangeForm(daemon, oauthwire.SubjectTokenTypePaneSession, session), key)
+	}
+	wantStatus, wantBody := trade("never-registered-pane")
+	if wantStatus != http.StatusBadRequest || wantBody["error"] != "invalid_grant" {
+		t.Fatalf("unregistered pane trade = %d %v; want 400 invalid_grant", wantStatus, wantBody)
+	}
+	if _, err := f.pool.Exec(t.Context(), `alter table oauth_pane_sessions rename to unavailable_pane_sessions`); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := trade("ordinary-pane"); status != http.StatusInternalServerError || body["error"] != "server_error" {
+		t.Fatalf("ordinary pane with its table unavailable = %d %v; want 500 server_error", status, body)
+	}
+	if status, body := trade(fixedSession); status != wantStatus || !reflect.DeepEqual(body, wantBody) {
+		t.Errorf("fixed pane %s with its table unavailable = %d %v; want %d %v", fixedSession, status, body, wantStatus, wantBody)
 	}
 }

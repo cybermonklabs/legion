@@ -374,20 +374,218 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	checkCorpusReads(t, database, corpus, projects)
 }
 
+// ProductionAt(n) holds Production's shape at n issues. Its scaling is checked on its layout at
+// 35,004 issues, twice production's 17,502, with no database: each of the 25 projects holds its
+// production size scaled from 17,502 to 35,004, within one, the sizes summing to 35,004 as the
+// corpus says; and the open issues, the four largest priorities' lists and the issues that
+// advance a priority are production's scaled the same way, within one. Its seed is checked at
+// 3,940 issues, the fewest whose priority-01 list holds the 869-issue subtree and its root
+// (3,940 × 3,865 / 17,502 = 870): the database holds each project's issues and open issues, the
+// open issues, each priority's list and the issues that advance one as the corpus says; the
+// 869-issue subtree and the tree 6 levels deep stand as they do at production's size; and every
+// issue's kept event columns are as the broker's append leaves them. That seed fills its derived
+// tables in batches, as Scale's does, because an issue at a time through their triggers it takes
+// most of the target's minute on a busy runner. Seed refuses
+// ProductionAt(0) and an n whose largest project would hold more issues than rank keeps in their
+// numbers' order.
+//
+// The scaling is checked on the layout because no seed smaller than 35,004 can show it. The
+// layout rounds each of the 12 lists down, so at every n from 3,940 to 35,003 but 17,502 and
+// 17,503, the issues that advance a priority fall 1 to 11 short of production's 11,106 scaled. At
+// 17,502 and 17,503 each scaled count is production's own, which an unscaled corpus holds too.
+// And the two projects of one issue scale to 2, which tells them from their production size and
+// from an empty project, only from 35,004.
+func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
+	t.Parallel()
+	const scaledTo, seedAt = 35004, 3940
+	scaled := func(size int) int { return size * scaledTo / productionIssues }
+	near := func(got, size int) bool { return got >= scaled(size) && got <= scaled(size)+1 }
+
+	laid := productionAtLayout(scaledTo)
+	laid.count()
+	if len(laid.corpus.Projects) != len(productionSizes) {
+		t.Fatalf("ProductionAt(35004)'s corpus names %d projects, want production's %d", len(laid.corpus.Projects), len(productionSizes))
+	}
+	held := make([]ProjectSize, len(laid.projects))
+	for index, p := range laid.projects {
+		held[index].Key = p.key
+	}
+	for _, node := range laid.issues {
+		held[node.project].Issues++
+		if node.open {
+			held[node.project].Open++
+		}
+	}
+	total, open := 0, 0
+	for index, size := range productionSizes {
+		got, want := held[index], laid.corpus.Projects[index]
+		if want.Key != fmt.Sprintf("P%02d", index+1) || got != want || !near(got.Issues, size) {
+			t.Errorf("ProductionAt(35004) lays out %d issues (%d open) in %s (the corpus says %+v), want production's %d scaled to %d issues, within one", got.Issues, got.Open, got.Key, want, size, scaled(size))
+		}
+		total += got.Issues
+		open += got.Open
+	}
+	if total != scaledTo || laid.corpus.Issues != scaledTo {
+		t.Errorf("ProductionAt(35004) lays out %d issues (the corpus says %d), want 35,004", total, laid.corpus.Issues)
+	}
+	if open != laid.corpus.Open || !near(open, productionOpen) {
+		t.Errorf("ProductionAt(35004) lays out %d open issues (the corpus says %d), want production's 5,012 scaled to %d, within one", open, laid.corpus.Open, scaled(productionOpen))
+	}
+	advancing := 0
+	for _, list := range laid.corpus.Priorities {
+		advancing += list.Issues
+	}
+	for k, production := range []PriorityList{{"priority-01", 3865, 1086}, {"priority-02", 2964, 1284}, {"priority-03", 1588, 677}, {"priority-04", 650, 426}} {
+		if got := laid.corpus.Priorities[k]; got.ID != production.ID || !near(got.Issues, production.Issues) || !near(got.Open, production.Open) {
+			t.Errorf("ProductionAt(35004)'s list %d is %+v, want %s: production's %d (%d open) scaled to %d (%d), within one",
+				k+1, got, production.ID, production.Issues, production.Open, scaled(production.Issues), scaled(production.Open))
+		}
+	}
+	if !near(advancing, 11106) {
+		t.Errorf("%d issues of ProductionAt(35004) advance a priority, want production's 11,106 scaled to %d, within one", advancing, scaled(11106))
+	}
+
+	ctx := context.Background()
+	database := storetest.Open(t)
+	inBatches := productionAtLayout(seedAt)
+	inBatches.derivedInBatches = true
+	started := time.Now()
+	corpus, err := seed(ctx, database.Pool, ProductionAt(seedAt), inBatches)
+	if err != nil {
+		t.Fatalf("seed %s: %v", ProductionAt(seedAt), err)
+	}
+	t.Logf("seeded %s in %s", ProductionAt(seedAt), time.Since(started).Round(time.Millisecond))
+	projects := corpus.ProjectKeys()
+	if corpus.Profile != "production-at(3940)" || corpus.LargestProject != "P01" {
+		t.Errorf("the corpus names its profile %q and its largest project %s, want production-at(3940) and P01", corpus.Profile, corpus.LargestProject)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
+		from projects p left join issues i on i.project_key = p.key
+		where p.key = any($1::text[]) group by p.key`, projects)
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	counted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectSize])
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	byKey := map[string]ProjectSize{}
+	for _, p := range counted {
+		byKey[p.Key] = p
+	}
+	if len(corpus.Projects) != len(productionSizes) {
+		t.Fatalf("the corpus names %d projects, want production's %d", len(corpus.Projects), len(productionSizes))
+	}
+	total, open = 0, 0
+	for index, want := range corpus.Projects {
+		got := byKey[want.Key]
+		if want.Key != fmt.Sprintf("P%02d", index+1) || got != want {
+			t.Errorf("project %s holds %d issues (%d open), want %+v, as the corpus says", want.Key, got.Issues, got.Open, want)
+		}
+		total += got.Issues
+		open += got.Open
+	}
+	if total != seedAt || corpus.Issues != seedAt {
+		t.Errorf("the projects hold %d issues (the corpus says %d), want %d", total, corpus.Issues, seedAt)
+	}
+	if open != corpus.Open {
+		t.Errorf("the projects hold %d open issues, the corpus says %d", open, corpus.Open)
+	}
+
+	read := lists(t, database)
+	advancing = 0
+	for _, want := range corpus.Priorities {
+		if got := read[want.ID]; got != want {
+			t.Errorf("priority %s holds %d issues (%d open), the corpus says %+v", want.ID, got.Issues, got.Open, want)
+		}
+		advancing += want.Issues
+	}
+	if got := read[""].Issues; got != advancing {
+		t.Errorf("%d issues advance a priority, the corpus's lists hold %d", got, advancing)
+	}
+	if got, _ := below(t, database, corpus.Subtree869); got != 869 {
+		t.Errorf("the 869-issue subtree below %s holds %d issues", corpus.Subtree869, got)
+	}
+	if _, depth := below(t, database, corpus.DeepTree); depth != 6 {
+		t.Errorf("the deep tree's deepest issue is %d levels below %s, want 6", depth, corpus.DeepTree)
+	}
+	if eventless := checkEvents(t, database, projects); eventless != 0 {
+		t.Errorf("%d issues have no event, want every issue to have one", eventless)
+	}
+	checkCorpusReads(t, database, corpus, projects)
+
+	if _, err := Seed(ctx, database.Pool, ProductionAt(0)); err == nil || !strings.Contains(err.Error(), "no profile") {
+		t.Errorf("Seed of ProductionAt(0), a corpus of no issue, ended with %v, want its refusal as no profile", err)
+	}
+	tooLarge := (maxRankedNumber+1)*productionIssues/productionSizes[0] + 2
+	if _, err := Seed(ctx, database.Pool, ProductionAt(tooLarge)); err == nil || !strings.Contains(err.Error(), "the most whose ranks keep their numbers' order") {
+		t.Errorf("Seed of ProductionAt(%d) ended with %v, want its refusal of a largest project whose ranks would not keep their numbers' order", tooLarge, err)
+	}
+}
+
+// WriteBoard's check-ins can show a check_in= that reads another session's or a removed one: on
+// AccessTree, the busiest session has active, paused and removed check-ins, those that are not
+// removed on open issues and on closed ones, and the removed ones on issues that have another
+// session's check-in and on issues that have none. The other sessions hold most of the check-ins,
+// and the corpus counts the busiest session's that are not removed.
+func TestTheBoardsCheckInsDifferInSessionAndState(t *testing.T) {
+	t.Parallel()
+	database, corpus := seeded(t, AccessTree)
+	corpus, err := WriteBoard(context.Background(), database.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const held = `select count(*) from check_ins c join issues i on i.key = c.issue_key where c.session_id = $1 and `
+	for what, rule := range map[string]string{
+		"active":                             "c.state = 'active'",
+		"paused":                             "c.state = 'paused'",
+		"active or paused on an open issue":  "c.state <> 'removed' and i.closed_at is null",
+		"active or paused on a closed issue": "c.state <> 'removed' and i.closed_at is not null",
+		"removed on an issue that has another session's":       "c.state = 'removed' and exists (select 1 from check_ins o where o.issue_key = c.issue_key and o.state <> 'removed')",
+		"removed on an issue that has no check-in but removed": "c.state = 'removed' and not exists (select 1 from check_ins o where o.issue_key = c.issue_key and o.state <> 'removed')",
+	} {
+		if number(t, database, what, held+rule, corpus.CheckInSession) == 0 {
+			t.Errorf("%s has no check-in %s", corpus.CheckInSession, what)
+		}
+	}
+	live := number(t, database, "the busiest session's check-ins", held+`c.state <> 'removed'`, corpus.CheckInSession)
+	if corpus.CheckIns != live {
+		t.Errorf("the corpus counts %d check-ins of %s, and %d are not removed", corpus.CheckIns, corpus.CheckInSession, live)
+	}
+	if others := number(t, database, "the other sessions' check-ins", `select count(*) from check_ins where session_id <> $1 and state <> 'removed'`, corpus.CheckInSession); others <= live {
+		t.Errorf("the other sessions hold %d check-ins and %s %d, want most of them elsewhere", others, corpus.CheckInSession, live)
+	}
+}
+
 // AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, the two chains through the private project with
 // the priorities its corpus names, the stating child under the hidden middle with its own priority
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
-// with no event, and its private project's access as the access package stores it.
+// with no event, and its private project's access as the access package stores it. SmallAccessTree
+// holds the same over 403 issues, and TinyAccessTree over 93 issues 4 levels deep.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	t.Parallel()
-	database, corpus := seeded(t, AccessTree)
-	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, accessTreeIssues+3)
+	for _, tree := range []struct {
+		profile                Profile
+		issues, depth, private int
+	}{{AccessTree, accessTreeIssues, 6, 100}, {SmallAccessTree, smallAccessTreeIssues, 6, 40}, {TinyAccessTree, tinyAccessTreeIssues, 4, 20}} {
+		t.Run(tree.profile.String(), func(t *testing.T) {
+			t.Parallel()
+			holdsItsAccessTree(t, tree.profile, tree.issues, tree.depth, tree.private)
+		})
 	}
-	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= accessTreeIssues {
+}
+
+func holdsItsAccessTree(t *testing.T, profile Profile, issues, levels, private int) {
+	t.Helper()
+	database, corpus := seeded(t, profile)
+	projects := corpus.ProjectKeys()
+	if got, depth := below(t, database, corpus.Root); got != issues+3 || depth != levels {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and %d", corpus.Root, got, depth, issues+3, levels)
+	}
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < private || inPrivate >= issues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
 	}
 	var visibility, owner string
@@ -517,6 +715,9 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	if eventless := checkEvents(t, database, projects); eventless != 1 {
 		t.Errorf("%d issues have no event, want one", eventless)
 	}
+	if public := number(t, database, "the eventless issue in the public project", `select count(*) from issues where key = $1 and project_key = $2`, corpus.Eventless, corpus.PublicProject); public != 1 {
+		t.Errorf("%s is not an issue of %s, so not every reader can see that it has no event", corpus.Eventless, corpus.PublicProject)
+	}
 	if events := number(t, database, "the eventless issue's events", `select count(*) from events where issue_key = $1`, corpus.Eventless); events != 0 {
 		t.Errorf("%s has %d events, want none", corpus.Eventless, events)
 	}
@@ -541,7 +742,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	if got := productionLayout().corpus.LargestProjectReader; got != "" {
 		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
 	}
-	l := accessTreeLayout()
+	l := accessTreeLayout(AccessTree, accessTreeIssues)
 	l.corpus.LargestProjectReader = LargestProjectReader
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -554,7 +755,7 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 	}
 	var sees []string
 	var restricted, private, listed bool
-	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil)).Scan(&sees, &restricted, &private, &listed); err != nil {
+	if err := database.Pool.QueryRow(ctx, dispatchaccess.VisibleProjectsSQL, LargestProjectReader, false, false, []string(nil), false, nil).Scan(&sees, &restricted, &private, &listed); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(sees, []string{corpus.LargestProject}) {
@@ -611,21 +812,48 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(issues), issues)
+}
+
+// AccessTree's seed fills the same three tables the same way, for trees that cross from a public
+// project into a private one, where Scale's hold one project.
+func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, 939)
+}
+
+// Production's seed fills the same three tables the same way. Sized is its shape at a size that
+// takes three batches, with 25 projects and parents in other projects.
+func TestASizedSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	const issues = 2*derivedBatch + derivedBatch/2
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Sized(issues), issues)
+}
+
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issues int) {
+	t.Helper()
 	type written struct {
 		resolved, members, titles, triggers, counts []string
 	}
-	write := func(inBatches bool) written {
-		l := scaleLayout(issues)
+	write := func(t *testing.T, inBatches bool) written {
+		t.Helper()
+		l, err := layoutOf(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !l.derivedInBatches {
-			t.Fatal("Scale's layout does not fill its derived tables in batches")
+			t.Fatalf("the layout of %s does not fill its derived tables in batches", profile)
 		}
 		l.derivedInBatches = inBatches
 		database := storetest.Open(t)
 		started := time.Now()
-		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+		if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		if l.derivedInBatches != inBatches {
+			t.Fatalf("the seed of %s filled its derived tables in batches %t, want %t", profile, l.derivedInBatches, inBatches)
+		}
+		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
 			rows, err := database.Pool.Query(t.Context(), query)
 			if err != nil {
@@ -647,10 +875,28 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
 		}
 	}
-	batched, triggered := write(true), write(false)
+	var batched, triggered written
+	t.Run("seeds", func(t *testing.T) {
+		t.Run("in batches", func(t *testing.T) {
+			t.Parallel()
+			batched = write(t, true)
+		})
+		t.Run("through the triggers", func(t *testing.T) {
+			t.Parallel()
+			triggered = write(t, false)
+		})
+	})
+	if t.Failed() {
+		return
+	}
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
+	}
+	for _, trigger := range derivedTriggers {
+		if want := trigger.table + " " + trigger.name + " O"; !slices.Contains(triggered.triggers, want) {
+			t.Errorf("the schema has no trigger %q, which a seed in batches turns off", want)
+		}
 	}
 	for _, kept := range []struct {
 		what      string
@@ -699,28 +945,21 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 	}
 }
 
-// The load harness seeds with the head's seed beside a server built at the base, whose schema can
-// predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
-// There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
-// schema has none of what reads the table either: task_progress_owe (20261222175306) and its
-// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
-// test drops with it, as those migrations' down files do, since an insert of an issue runs the
-// trigger at commit.
-func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
+// The load harness seeds with the head's seed beside a server whose schema can predate the triggers of a controller's
+// feeds (20261231044551). A seed in batches turns off the triggers that such a schema has.
+func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		drop trigger task_progress_owe_issues on issues;
-		drop trigger task_progress_owe_versions on artifact_versions;
-		drop function task_progress_owe();
-		drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop the stamp table and what reads it: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger events_controller_feed on events;
+		drop trigger events_controller_feed_lock on events`); err != nil {
+		t.Fatalf("drop the triggers of the feeds: %v", err)
 	}
-	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
+	corpus, err := Seed(t.Context(), database.Pool, AccessTree)
 	if err != nil {
-		t.Fatalf("seed AccessTree on a schema without issue_task_progress_rules: %v", err)
+		t.Fatalf("seed AccessTree on a schema without the triggers of the feeds: %v", err)
 	}
-	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
-		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
+		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
 	}
 }

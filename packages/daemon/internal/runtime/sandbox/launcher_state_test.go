@@ -9,72 +9,38 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	if state, connected := launchers.state(workerToken, "pod"); connected {
-		t.Fatalf("launcher with no initial state is connected: %+v", state)
-	}
-}
-
-func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	writer := shimwire.NewWriter(peer)
-	if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
-		t.Fatal(err)
-	}
-	started := make(chan error, 1)
-	go func() {
-		started <- launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-7", Generation: 7, Argv: []string{"true"}})
-	}()
-	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7, Code: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-7", OK: true, RunningGeneration: 7}); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the start", started); err != nil {
-		t.Fatal(err)
-	}
-	state, connected := launchers.state(workerToken, "pod")
-	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
-		t.Fatalf("start acknowledgement resurrected exited generation: connected=%t, state=%+v", connected, state)
-	}
-}
-
 func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
-	session := r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
-		t.Fatal(err)
+	connect := func() (*launcherconn.Session, *shimwire.Reader, *shimwire.Writer) {
+		session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+		server, peer := net.Pipe()
+		t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+		if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+			t.Fatal(err)
+		}
+		go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+		if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the launcher to report generation 7", func() bool {
+			state, ready := r.launchers.State(rootToken, "pod")
+			return ready && state.Child != nil && state.Child.Generation == 7
+		})
+		return session, reader, writer
 	}
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
-	if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
-		t.Fatal(err)
-	}
+	session, reader, writer := connect()
 	ctx := t.Context()
 	retry := r.retryIssuedStop(rootToken, "root", "pod", 7)
 	cached := map[string]shimwire.LauncherStopResult{}
@@ -110,11 +76,135 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 		if err := testwait.Receive(t, "the generation stop", stopped); (err == nil) != (attempt == 3) || seen {
 			t.Fatalf("attempt %d returned %v, reused a cached refusal %t", attempt, err, seen)
 		}
+		if attempt == 1 {
+			session.Close()
+			_, reader, writer = connect()
+		}
 	}
-	state, connected := r.launchers.state(rootToken, "pod")
+	state, connected := r.launchers.State(rootToken, "pod")
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("launcher state after the confirmed stop = %+v, connected %t", state, connected)
 	}
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 7, false) {
+		t.Fatal("the successful stop reply was mistaken for a native scope observation")
+	}
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 7 drained", func() bool {
+		return r.launchers.NativeScopeEnded(rootToken, "pod", 7, false)
+	})
+	if r.launchers.NativeScopeEnded(rootToken, "replacement", 7, false) || r.launchers.NativeScopeEnded(rootToken, "pod", 8, false) {
+		t.Fatal("the launcher reported a drain for another pod or generation")
+	}
+}
+
+func TestTheStopOfAnUnansweredStartWaitsForItsLauncherUntilLaunchersCanNoLongerConnect(t *testing.T) {
+	t.Parallel()
+	t.Run("a launcher that connects after the launch and the daemon's supervision ended gets the stop", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			supervising, halt := context.WithCancel(context.Background())
+			halt()
+			launchersClosed := make(chan struct{})
+			r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second,
+				lifetime: supervising, launchersClosed: launchersClosed}
+			stopped := stopUnansweredStart(r)
+			synctest.Wait()
+			stillStopping(t, stopped, "before any launcher connected, while launchers can still connect")
+
+			answer := make(chan struct{})
+			stops := heldStops(t, r, answer)
+			select {
+			case <-stops:
+			case err := <-stopped:
+				t.Fatalf("the stop returned %v without reaching the launcher that connected", err)
+			}
+			close(launchersClosed)
+			synctest.Wait()
+			stillStopping(t, stopped, "before its launcher answered the stop it was sent")
+			close(answer)
+			if err := <-stopped; err != nil {
+				t.Fatalf("stopIssuedChild = %v, want nil once its launcher answered the stop of generation 7", err)
+			}
+		})
+	})
+	t.Run("the wait for a launcher ends once launchers can no longer connect", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			launchersClosed := make(chan struct{})
+			r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second, launchersClosed: launchersClosed}
+			stopped := stopUnansweredStart(r)
+			synctest.Wait()
+			stillStopping(t, stopped, "while launchers can still connect")
+
+			close(launchersClosed)
+			synctest.Wait()
+			select {
+			case err := <-stopped:
+				if err == nil || !strings.Contains(err.Error(), "stop generation 7, which its unanswered Start may have begun") ||
+					!strings.Contains(err.Error(), "did not connect") || !errors.Is(err, context.Canceled) {
+					t.Fatalf("stopIssuedChild = %v, want the stop of generation 7 failed as no launcher connected", err)
+				}
+			default:
+				t.Errorf("the stop still waits for a launcher after launchers can no longer connect, up to its bound of %v", r.bootTimeout+r.terminationGrace)
+				<-stopped
+			}
+		})
+	})
+}
+
+func stopUnansweredStart(r *Runtime) <-chan error {
+	launch, endLaunch := context.WithCancel(context.Background())
+	endLaunch()
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.stopIssuedChild(launch, rootToken, "pod", 7, errors.New("lost Start reply")) }()
+	return stopped
+}
+
+func stillStopping(t *testing.T, stopped <-chan error, when string) {
+	t.Helper()
+	select {
+	case err := <-stopped:
+		t.Fatalf("the stop of the unanswered Start returned %v %s", err, when)
+	default:
+	}
+}
+
+func heldStops(t *testing.T, r *Runtime, answer <-chan struct{}) <-chan shimwire.LauncherStop {
+	t.Helper()
+	session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+	stops, ended := make(chan shimwire.LauncherStop, 1), t.Context().Done()
+	go func() {
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			stop, ok := frame.(shimwire.LauncherStop)
+			if err != nil || !ok || stop.Generation != 7 {
+				continue
+			}
+			stops <- stop
+			select {
+			case <-answer:
+			case <-ended:
+				return
+			}
+			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true}) != nil {
+				return
+			}
+		}
+	}()
+	if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
+		t.Fatal(err)
+	}
+	return stops
 }
 
 func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
@@ -132,7 +222,7 @@ func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 			launchers := testLaunchers()
 			launchers.leakCheckSetting, launchers.leakCheck = tc.setting, tc.source
 			prepared := false
-			session, err := launchers.serveLeakCheck(ctx, workerToken, "pod", func(_ *launcherSession, served leakguard.Served) (string, error) {
+			session, err := launchers.serveLeakCheck(ctx, workerToken, "pod", func(_ *launcherconn.Session, served leakguard.Served) (string, error) {
 				prepared = true
 				return served.ManifestSHA256, nil
 			})
@@ -149,111 +239,11 @@ func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	}
 }
 
-func TestStartPreparedForAReplacedLauncherSessionRefuses(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "old"})
-	replacement := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "replacement"})
-	if replacement == old {
-		t.Fatal("the replacement launcher reused the previous session")
-	}
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	go replacement.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
-		t.Fatal(err)
-	}
-	received := make(chan []byte, 1)
-	go func() {
-		line, err := shimwire.NewReader(peer).ReadLine()
-		if err == nil {
-			received <- line
-		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := launchers.start(ctx, workerToken, old,
-		shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}}); err == nil {
-		t.Fatal("a start prepared for a replaced launcher session succeeded")
-	}
-	select {
-	case line := <-received:
-		t.Fatalf("the replacement launcher received %q, a start prepared for its predecessor", line)
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
-func TestLauncherClosesAnOversizedUnterminatedFrame(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	}()
-	go func() { _, _ = peer.Write(bytes.Repeat([]byte{'x'}, shimwire.MaxFrameBytes+1)) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("launcher buffered an oversized frame waiting for a newline")
-	}
-}
-
-func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	old := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "old-pod", LauncherID: "old-launcher"})
-	old.state.Child = &shimwire.LauncherChild{Generation: 7}
-	close(old.ready)
-	if state, connected := launchers.state(workerToken, "new-pod"); connected {
-		t.Fatalf("replacement pod inherited old launcher state: %+v", state)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
-	if got, err := launchers.await(ctx, workerToken, "new-pod"); err == nil || got != nil {
-		t.Fatalf("replacement launch was routed to the old pod: session=%p, err=%v", got, err)
-	}
-	current := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "new-pod", LauncherID: "new-launcher"})
-	close(current.ready)
-	if got, err := launchers.await(context.Background(), workerToken, "new-pod"); err != nil || got != current {
-		t.Fatalf("replacement launcher not selected: session=%p, err=%v", got, err)
-	}
-}
-
-func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
-	t.Parallel()
-	launchers := testLaunchers()
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
-	server, peer := net.Pipe()
-	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- launchers.start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}})
-	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a launcher that reads no commands acknowledged a start")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a launcher that does not read its command held the daemon past the request deadline")
-	}
-}
-
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, nil, nil, nil, nil, slog.New(slog.NewTextHandler(logs, nil)))
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -270,10 +260,10 @@ func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testi
 		t.Fatalf("write the state frame after the reports: %v", err)
 	}
 	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool {
-		state, connected := launchers.state(workerToken, "pod")
+		state, connected := launchers.State(workerToken, "pod")
 		return connected && state.Child != nil && state.Child.Generation == 4
 	}) {
-		state, connected := launchers.state(workerToken, "pod")
+		state, connected := launchers.State(workerToken, "pod")
 		t.Fatalf("after an earlier launcher's restore reports the launcher is connected=%t state=%+v, want the connection still serving", connected, state)
 	}
 	const line = "an earlier launcher reported a restore of a released workspace's saved work"
@@ -282,5 +272,40 @@ func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testi
 	}
 	if warned := strings.Count(logs.String(), "level=WARN"); warned != 1 {
 		t.Errorf("the daemon logged %d warnings, want one, for the restore that failed: %s", warned, logs.String())
+	}
+}
+
+func TestALaterGenerationProvesTheEarlierOneDrained(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
+	session := r.launchers.Accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 3, PID: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 3 running", func() bool {
+		state, ok := r.launchers.State(rootToken, "pod")
+		return ok && state.Child != nil
+	})
+	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
+		t.Error("generation 3 runs, so generation 2 of the same agent drained before it began, and still counts as running")
+	}
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 3, false) {
+		t.Error("generation 3 runs, and counts as drained")
+	}
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher reports generation 3 drained", func() bool {
+		return r.launchers.NativeScopeEnded(rootToken, "pod", 3, false)
+	})
+	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, false) {
+		t.Error("task B's generation 3 has started and drained, and task A still waits for generation 2 of the same agent")
+	}
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 4, false) {
+		t.Error("generation 4 has not run, and counts as drained")
 	}
 }

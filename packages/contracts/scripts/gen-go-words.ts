@@ -12,6 +12,24 @@ export function goNamedValues(prefix: string, values: readonly string[], type?: 
     .join("\n");
 }
 
+export function goConstBlock(
+  comment: string,
+  entries: readonly (readonly [string, string | number])[]
+): string {
+  const lines = entries.map(
+    ([name, value]) => `\t${name} = ${typeof value === "string" ? JSON.stringify(value) : value}`
+  );
+  return `${comment}\nconst (\n${lines.join("\n")}\n)\n`;
+}
+
+export function checkListed(source: string, module: object, listed: readonly string[]): void {
+  for (const name of Object.keys(module)) {
+    if (/^[A-Z][A-Z0-9_]*$/.test(name) && !listed.includes(name)) {
+      throw new Error(`${source}'s ${name} has no Go name`);
+    }
+  }
+}
+
 export function goWordList(
   prefix: string,
   list: string,
@@ -37,6 +55,14 @@ function flaglessSource(pattern: RegExp): string {
 
 function goRawString(text: string): string {
   return text.includes("`") ? JSON.stringify(text) : `\`${text}\``;
+}
+
+/** The Go string of `text`, whose characters are of the basic plane, in printable ASCII alone. */
+export function goASCIIString(text: string): string {
+  return JSON.stringify(text).replace(
+    /[^ -~]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
 }
 
 export function goRegexp(pattern: RegExp): string {

@@ -27,7 +27,7 @@ type composedFailureRuntime struct {
 func (r composedFailureRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
-		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
+		return runtime.Locator{}, runtime.NoProcessStarted(errors.New("composed handover fixture refused the reviewer process launch"))
 	}
 	return r.composedWorkerRuntime.Spawn(ctx, spec)
 }
@@ -35,7 +35,7 @@ func (r composedFailureRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpe
 func (r composedFailureRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if task, ok := taskLaunchFrom(ctx); ok && spec.Role == claim.RoleReviewer && task.Definition.ID == "failed-launch" {
 		r.failure.failures.Add(1)
-		return runtime.Locator{}, errors.New("composed handover fixture refused the reviewer process launch")
+		return runtime.Locator{}, runtime.NoProcessStarted(errors.New("composed handover fixture refused the reviewer process launch"))
 	}
 	return r.composedWorkerRuntime.Resume(ctx, previous, spec)
 }
@@ -48,7 +48,7 @@ type composedFailedLaunch struct {
 func (f *composedOutside) failedLaunchBeforeHandover(source string) composedFailedLaunch {
 	f.t.Helper()
 	local := openOutboxStore(f.t, f.home.pool)
-	return testwait.Until(f.t, "the original reviewer launch and its recorded supervisor failure", func() (composedFailedLaunch, bool) {
+	return testwait.Until(f.t, "the original reviewer launch and its claim without launches left", func() (composedFailedLaunch, bool) {
 		if f.launchFailure.failures.Load() == 0 {
 			return composedFailedLaunch{}, false
 		}
@@ -73,7 +73,7 @@ func (f *composedOutside) failedLaunchBeforeHandover(source string) composedFail
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		if !recorded || failed.Issue != source || failed.Role != claim.RoleReviewer || failed.State != supervise.StateFailed ||
+		if !recorded || failed.Issue != source || failed.Role != claim.RoleReviewer || failed.State != supervise.StateExhausted ||
 			failed.FailureCause != supervise.CauseLaunchRefused ||
 			!strings.Contains(failed.Failure, "composed handover fixture refused the reviewer process launch") {
 			return composedFailedLaunch{}, false

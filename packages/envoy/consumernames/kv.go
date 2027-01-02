@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const SessionBucket = "envoy_session_consumers"
@@ -41,6 +43,7 @@ func createBucket(ctx context.Context, conn *nats.Conn, request Requester, confi
 		return nil, err
 	}
 	if _, err := js.CreateKeyValue(ctx, config); err != nil {
+		eventline.APIError("createBucket", "STREAM.CREATE", err)
 		return nil, fmt.Errorf("consumer names: create %s: %w", config.Bucket, err)
 	}
 	if _, ok := ctx.Deadline(); !ok {
@@ -205,14 +208,18 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 	}
 	var response struct {
 		Message *struct {
-			Seq    uint64 `json:"seq"`
-			Header []byte `json:"hdrs"`
-			Data   []byte `json:"data"`
+			Subject string `json:"subject"`
+			Seq     uint64 `json:"seq"`
+			Header  []byte `json:"hdrs"`
+			Data    []byte `json:"data"`
 		} `json:"message"`
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return nil, 0, fmt.Errorf("consumer names: read the answer for %s from %s: %w", key, s.stream(), err)
+	}
+	if response.Error != nil {
+		eventline.APIErrorCode("KVStore.last", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 	}
 	switch {
 	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
@@ -223,6 +230,8 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 		return nil, 0, fmt.Errorf("consumer names: read %s from %s: %w", key, s.stream(), response.Error)
 	case response.Message == nil:
 		return nil, 0, fmt.Errorf("consumer names: the answer for %s from %s holds no message", key, s.stream())
+	case response.Message.Subject != s.subject(key):
+		return nil, 0, fmt.Errorf("consumer names: the read of %s from %s was answered with the newest message of %s", key, s.stream(), response.Message.Subject)
 	}
 	if len(response.Message.Header) > 0 {
 		header, err := nats.DecodeHeadersMsg(response.Message.Header)

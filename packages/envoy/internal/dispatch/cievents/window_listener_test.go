@@ -10,28 +10,28 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type listenerRecord struct {
 	test     string
-	checks   map[string]cistore.Check
-	statuses map[string]cistore.Status
+	checks   map[string]cirecord.Check
+	statuses map[string]cirecord.Status
 }
 
-func listenerChecks(spec map[string][2]string) map[string]cistore.Check {
-	checks := make(map[string]cistore.Check, len(spec))
+func listenerChecks(spec map[string][2]string) map[string]cirecord.Check {
+	checks := make(map[string]cirecord.Check, len(spec))
 	for name, sc := range spec {
-		checks[name] = cistore.Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
+		checks[name] = cirecord.Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
 	}
 	return checks
 }
 
-func (r listenerRecord) state() cistore.State {
+func (r listenerRecord) state() cirecord.State {
 	statuses := maps.Clone(r.statuses)
-	maps.DeleteFunc(statuses, func(_ string, status cistore.Status) bool { return status.State == string(cievidence.StatePending) })
-	return cistore.State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: r.checks, Statuses: statuses}
+	maps.DeleteFunc(statuses, func(_ string, status cirecord.Status) bool { return status.State == string(cievidence.StatePending) })
+	return cirecord.State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: r.checks, Statuses: statuses}
 }
 
 func (r listenerRecord) head(verdictApp int64) Head {
@@ -54,7 +54,7 @@ func (r listenerRecord) head(verdictApp int64) Head {
 	return head
 }
 
-func listenerSets(sum cistore.Summary) (passed, failed, running []string) {
+func listenerSets(sum cirecord.Summary) (passed, failed, running []string) {
 	passed = slices.Concat(sum.Passed.Checks, sum.Skipped.Checks)
 	for _, status := range sum.Statuses {
 		if status.State == string(cievidence.StateSuccess) {
@@ -100,26 +100,26 @@ func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *tes
 		example["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
 		skipped["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
 	}
-	words := map[string]cistore.Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
+	words := map[string]cirecord.Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
 	for _, word := range []string{"neutral", "timed_out", "skipped", "success", "failure", "action_required", "startup_failure", "stale", "cancelled"} {
-		words["check-"+word] = cistore.Check{Status: "completed", Conclusion: word}
+		words["check-"+word] = cirecord.Check{Status: "completed", Conclusion: word}
 	}
-	classified := map[string]cistore.Check{}
+	classified := map[string]cirecord.Check{}
 	for _, row := range [][2]string{
 		{"completed", "failure"}, {"completed", "timed_out"}, {"completed", "cancelled"}, {"completed", "action_required"},
 		{"completed", "startup_failure"}, {"completed", "stale"}, {"completed", "success"}, {"completed", "neutral"},
 		{"completed", "skipped"}, {"completed", "some_future_conclusion"}, {"completed", ""}, {"completed", "pending"},
 		{"completed", "waiting"}, {"in_progress", ""}, {"queued", ""}, {"waiting", ""}, {"requested", ""}, {"weird_status", ""},
 	} {
-		classified[row[0]+"/"+row[1]] = cistore.Check{Status: row[0], Conclusion: row[1]}
+		classified[row[0]+"/"+row[1]] = cirecord.Check{Status: row[0], Conclusion: row[1]}
 	}
-	many := map[string]cistore.Check{}
+	many := map[string]cirecord.Check{}
 	for i := range 150 {
-		many[fmt.Sprintf("check-%03d", i)] = cistore.Check{Status: "completed", Conclusion: "success"}
+		many[fmt.Sprintf("check-%03d", i)] = cirecord.Check{Status: "completed", Conclusion: "success"}
 	}
-	many["check-149"] = cistore.Check{Status: "completed", Conclusion: "failure"}
-	many["check-148"] = cistore.Check{Status: "completed", Conclusion: "cancelled"}
-	many["check-147"] = cistore.Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
+	many["check-149"] = cirecord.Check{Status: "completed", Conclusion: "failure"}
+	many["check-148"] = cirecord.Check{Status: "completed", Conclusion: "cancelled"}
+	many["check-147"] = cirecord.Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
 
 	for _, record := range []listenerRecord{
 		{test: "TestRenderSummaryJSON", checks: listenerChecks(map[string][2]string{
@@ -132,20 +132,20 @@ func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *tes
 			"docs":        {"completed", "skipped"},
 			"lint":        {"completed", "skipped"},
 		})},
-		{test: "TestRenderSummaryCarriesTheAttemptSetSortedByName", checks: map[string]cistore.Check{
+		{test: "TestRenderSummaryCarriesTheAttemptSetSortedByName", checks: map[string]cirecord.Check{
 			"test":  {CheckRunID: 1024, Status: "completed", Conclusion: "success"},
 			"build": {CheckRunID: 900, Status: "completed", Conclusion: "success"},
 			"lint":  {CheckRunID: 901, Status: "in_progress"},
 		}},
 		{test: "TestRenderSummaryCarriesEachCheckConclusionWord", checks: words},
-		{test: "TestRenderSummaryCarriesEachRunsApp", checks: map[string]cistore.Check{
+		{test: "TestRenderSummaryCarriesEachRunsApp", checks: map[string]cirecord.Check{
 			"actions": {CheckRunID: 1, Status: "completed", Conclusion: "success", AppID: "15368"},
 			"none":    {CheckRunID: 2, Status: "completed", Conclusion: "success"},
 			"zero":    {CheckRunID: 3, Status: "completed", Conclusion: "success", AppID: "0"},
 			"padded":  {CheckRunID: 4, Status: "completed", Conclusion: "success", AppID: "015368"},
 			"word":    {CheckRunID: 5, Status: "completed", Conclusion: "success", AppID: "app"},
 		}},
-		{test: "TestRenderSummaryCarriesSnapshot", checks: map[string]cistore.Check{
+		{test: "TestRenderSummaryCarriesSnapshot", checks: map[string]cirecord.Check{
 			"build": {CheckRunID: 900, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:00:00Z"},
 			"lint":  {CheckRunID: 901, Status: "completed", Conclusion: "failure", ObservedAt: "2026-09-07T03:01:00Z"},
 			"test":  {CheckRunID: 902, Status: "in_progress", ObservedAt: "2026-09-07T03:02:00Z"},
@@ -159,12 +159,12 @@ func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *tes
 			"unit-tests": {"completed", "success"},
 		})},
 		{test: "TestClassify", checks: classified},
-		{test: "TestRenderSummaryCancelledAndFailingChecks", checks: map[string]cistore.Check{
+		{test: "TestRenderSummaryCancelledAndFailingChecks", checks: map[string]cirecord.Check{
 			"cancelled-check": {CheckRunID: 1, Status: "completed", Conclusion: "cancelled"},
 			"failed-check":    {CheckRunID: 2, Status: "completed", Conclusion: "failure", URL: "https://example.test/checks/failed"},
 		}},
 		{test: "TestRenderSummaryExample", checks: listenerChecks(example)},
-		{test: "TestFailedChecksMatchesTheSummary", checks: many, statuses: map[string]cistore.Status{
+		{test: "TestFailedChecksMatchesTheSummary", checks: many, statuses: map[string]cirecord.Status{
 			"legacy": {State: "failure"}, "ok": {State: "success"}, "error": {State: "error"}, "ci/pending": {State: "pending"},
 		}},
 	} {
@@ -177,7 +177,7 @@ func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *tes
 				}
 			}
 			view := WindowView(head, strconv.Itoa(verdictApp))
-			passed, failed, running := listenerSets(cistore.SummaryOf(record.state()))
+			passed, failed, running := listenerSets(cirecord.SummaryOf(record.state()))
 			pending := map[string]bool{}
 			for context, status := range record.statuses {
 				if status.State == string(cievidence.StatePending) {

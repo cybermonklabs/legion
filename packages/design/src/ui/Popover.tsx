@@ -1,11 +1,14 @@
 import { Popover as BasePopover } from "@base-ui/react/popover";
-import { createContext, useContext, useState } from "react";
+import { createContext, type FocusEvent, useContext, useRef, useState } from "react";
 import { buttonLook } from "./Button";
 import { CONTROL_TARGET } from "./control-size";
 import {
+  goOnPastStuckGuard,
   isInputMethodKey,
+  isOwnFocusGuard,
   PANEL_MARKER,
   type PortalContainer,
+  panelWithin,
   type RestoreFocus,
   stopPopupKey,
   usePopupFinalFocus,
@@ -13,12 +16,25 @@ import {
 } from "./layers";
 import { POPUP_SURFACE } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
-const PopoverFocus = createContext<BasePopover.Popup.Props["finalFocus"]>(undefined);
+const PopoverState = createContext<{
+  close: (why?: "anchor gone") => void;
+  finalFocus?: BasePopover.Popup.Props["finalFocus"];
+  open: boolean;
+  tabLeavesTo: "next" | "trigger";
+}>({ close: () => {}, open: false, tabLeavesTo: "next" });
 
-export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails;
-export type PopoverProps<Payload = unknown> = BasePopover.Root.Props<Payload> & {
+export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails & {
+  readonly anchorGone: boolean;
+};
+export type PopoverProps<Payload = unknown> = Omit<
+  BasePopover.Root.Props<Payload>,
+  "onOpenChange"
+> & {
+  onOpenChange?: (open: boolean, details: PopoverChangeEventDetails) => void;
   restoreFocusTo?: RestoreFocus;
+  tabLeavesTo?: "next" | "trigger";
 };
 
 export function Popover<Payload = unknown>({
@@ -26,15 +42,26 @@ export function Popover<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   restoreFocusTo,
+  tabLeavesTo = "next",
+  actionsRef,
   ...props
 }: PopoverProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
+  const ownActions = useRef<BasePopover.Root.Actions | null>(null);
+  const actions = actionsRef ?? ownActions;
+  const anchorGone = useRef(false);
+  const close = (why?: "anchor gone") => {
+    anchorGone.current = why !== undefined;
+    actions.current?.close();
+    anchorGone.current = false;
+  };
   return (
-    <PopoverFocus.Provider value={finalFocus}>
+    <PopoverState.Provider value={{ close, finalFocus, open, tabLeavesTo }}>
       <BasePopover.Root
         {...props}
+        actionsRef={actions}
         open={open}
         onOpenChange={(next, details) => {
           if (details.event instanceof KeyboardEvent && isInputMethodKey(details.event)) {
@@ -42,11 +69,11 @@ export function Popover<Payload = unknown>({
             details.allowPropagation();
             return;
           }
-          onOpenChange?.(next, details);
+          onOpenChange?.(next, Object.assign(details, { anchorGone: anchorGone.current }));
           if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
         }}
       />
-    </PopoverFocus.Provider>
+    </PopoverState.Provider>
   );
 }
 
@@ -87,14 +114,15 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     className?: string;
     container?: PortalContainer | null;
     keepFocus?: boolean;
-    keepMounted?: boolean;
+    lettersReachPage?: boolean;
+    staysInWindow?: boolean;
   };
 
 export function PopoverPopup({
   className,
   container,
   keepFocus = false,
-  keepMounted,
+  lettersReachPage = false,
   initialFocus,
   side,
   align,
@@ -102,13 +130,27 @@ export function PopoverPopup({
   alignOffset,
   anchor,
   collisionAvoidance,
+  staysInWindow = false,
   onKeyDown,
   ...props
 }: PopoverPopupProps) {
   const placement = usePopupLayer(container);
-  const finalFocus = useContext(PopoverFocus);
+  const { close, finalFocus, open, tabLeavesTo } = useContext(PopoverState);
+  const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
+  const button = useAnchorWatch(positioner, open, anchor, () => close("anchor gone"));
+  useFocusShown(positioner);
+  const leaveByTab = (event: FocusEvent<HTMLElement>) => {
+    const { currentTarget, relatedTarget } = event;
+    if (!isOwnFocusGuard(event)) return;
+    if (!(relatedTarget instanceof Node) || !currentTarget.contains(relatedTarget)) return;
+    event.stopPropagation();
+    panelWithin(currentTarget)?.focus({ preventScroll: true });
+    close();
+  };
+  const palette = usePaletteMark();
+  if (button.waits) return null;
   return (
-    <BasePopover.Portal container={placement.container} keepMounted={keepMounted}>
+    <BasePopover.Portal container={placement.container}>
       <BasePopover.Positioner
         side={side}
         align={align}
@@ -117,15 +159,20 @@ export function PopoverPopup({
         anchor={anchor}
         collisionPadding={8}
         collisionAvoidance={collisionAvoidance}
+        positionMethod={staysInWindow ? "fixed" : "absolute"}
+        ref={setPositioner}
+        sticky={staysInWindow && button.out}
         className={placement.layer}
+        onFocus={goOnPastStuckGuard}
+        onFocusCapture={tabLeavesTo === "trigger" ? leaveByTab : undefined}
       >
         <BasePopover.Popup
           {...props}
           {...PANEL_MARKER}
-          {...usePaletteMark()}
+          {...palette}
           onKeyDown={(event) => {
             onKeyDown?.(event);
-            stopPopupKey(event);
+            if (!lettersReachPage) stopPopupKey(event);
           }}
           initialFocus={keepFocus ? false : initialFocus}
           finalFocus={finalFocus}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -41,6 +42,9 @@ type controllerKeeper struct {
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
 	ticks                  <-chan time.Time
+	reads                  *appauth.LaunchReads
+	queued                 bool
+	byCommand              *controllerByCommand
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
@@ -80,15 +84,28 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
 		}
+		var opened <-chan struct{}
+		var again <-chan time.Time
+		if k.byCommand != nil {
+			opened = k.byCommand.opened
+			if k.byCommand.again > 0 {
+				again = time.After(k.byCommand.again)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+		case <-opened:
+		case <-again:
 		}
 	}
 }
 
 func (k *controllerKeeper) keep() error {
+	if k.byCommand != nil {
+		k.byCommand.again = 0
+	}
 	if k.release.held() {
 		return nil
 	}
@@ -104,15 +121,23 @@ func (k *controllerKeeper) keep() error {
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
 	}
+	if k.byCommand != nil {
+		k.byCommand.look(m.Claim())
+	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed {
+	wasQueued := k.queued
+	k.queued = state == supervise.StateQueued
+	if !supervise.IsGone(state) {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
+		if created || !wasQueued {
+			k.reads.Spawn()
+		}
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateFailed:
+	case supervise.StateFailed, supervise.StateExhausted:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -129,12 +154,16 @@ func (k *controllerKeeper) keep() error {
 		retrying := []any{"claim", token, "state", state, "nextRetryAt", k.retryAt}
 		if k.heldReason != "" {
 			retrying = append(retrying, "reason", k.heldReason)
+		} else if parked := k.reads.Parked(); parked != "" {
+			retrying = append(retrying, "reason", parked)
 		}
 		k.log.Warn("controller: retrying the daemon's controller", retrying...)
+		k.reads.Relaunch()
 		request = supervise.RequestRetry{Claim: token}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
-		return k.compareProfile(ctx, m)
+		k.reads.Running()
+		return errors.Join(k.openByCommand(ctx, m), k.compareProfile(ctx, m))
 	default:
 		return nil
 	}
@@ -181,7 +210,7 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 func (k *controllerKeeper) ready(c supervise.Claim) {
 	m, ok := k.supervisor.Machine(c.Token)
-	if !ok {
+	if !ok || m.TakesTasksByCommand() {
 		return
 	}
 	k.confirmLaunch(c)
@@ -270,16 +299,18 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 
 const controllerNotRegistered = "controller not registered; run legion controller start"
 
-func controllerProber(cfg config.Config, p plan, log *slog.Logger) *controller.Prober {
-	return controller.NewProber(controller.ProberOptions{
-		EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log,
-	})
+func controllerProber(cfg config.Config, p plan, pool *store.Pool, log *slog.Logger) *controller.Prober {
+	options := controller.ProberOptions{EnvoyURL: cfg.EnvoyURL, EnvoyToken: p.listener.bearer, Transport: p.listener.transport, Project: p.project, Log: log}
+	if p.roleService != nil {
+		options.RoleHolder = p.roleHolder(cfg.EnvoyURL, pool, log)
+	}
+	return controller.NewProber(options)
 }
 
 func watchController(ctx context.Context, st *store.Store, cfg config.Config, p plan, log *slog.Logger) {
 	launched := cfg.ControllerLaunch == config.ControllerLaunchDaemon
 	log = log.With("mode", string(cfg.ControllerLaunch))
-	prober := controllerProber(cfg, p, log)
+	prober := controllerProber(cfg, p, st.Pool(), log)
 	ticker := time.NewTicker(p.orphanSweep)
 	defer ticker.Stop()
 	var logged time.Time

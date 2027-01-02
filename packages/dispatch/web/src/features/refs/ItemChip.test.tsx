@@ -1,9 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
-
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { pageStatusProgressText } from "../../theme/classes";
 import { ItemChip } from "./ItemChip";
 

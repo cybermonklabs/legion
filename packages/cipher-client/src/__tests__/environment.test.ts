@@ -17,6 +17,8 @@ import {
   BROKER_VARIABLES,
   brokerTokenClient,
   IDENTITY_DEVICE_LOGIN,
+  IDENTITY_KUBERNETES,
+  IDENTITY_OIDC,
   IDENTITY_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
@@ -42,6 +44,8 @@ import {
   FORM_PROJECTS,
   FORM_SCOPE,
   SCOPE_READ,
+  SUBJECT_TOKEN_TYPE_JWT,
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
 } from "../wire";
 import { accepted, refusalOf, stubBroker } from "./stub";
 
@@ -97,7 +101,7 @@ test("an identity named with its variables missing is refused naming them", () =
   }
   expect(refused).toBeInstanceOf(SettingError);
   expect((refused as Error).message).toBe(
-    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, metadata, pool, github-actions, device-login or pane"
+    "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine can prove; it takes kubernetes, oidc, metadata, pool, github-actions, device-login or pane"
   );
   expect(Bun.inspect(refused)).not.toContain(pasted);
 });
@@ -182,12 +186,16 @@ test("a machine's client this factory builds asks the broker for no launcher cre
   }
 });
 
-async function podRole(brokerUrl: string, keyDir: string): Promise<Record<string, string>> {
+async function podRole(
+  brokerUrl: string,
+  keyDir: string,
+  kind: string = IDENTITY_KUBERNETES
+): Promise<Record<string, string>> {
   const token = join(makeDirectory(), "token");
   await writeFile(token, `${fixtureSecret("role")}\n`);
   return {
     [BROKER_URL_VAR]: brokerUrl,
-    [IDENTITY_VAR]: "kubernetes",
+    [IDENTITY_VAR]: kind,
     [MACHINE_TOKEN_FILE_VAR]: token,
     [KEY_DIR_VAR]: keyDir,
     AGENT_SECRETS_SESSION: "implementer-g1",
@@ -195,16 +203,20 @@ async function podRole(brokerUrl: string, keyDir: string): Promise<Record<string
   };
 }
 
-test("a pod role trades with its own agent-secrets key", async () => {
+test.each([
+  [IDENTITY_KUBERNETES, SUBJECT_TOKEN_TYPE_KUBERNETES],
+  [IDENTITY_OIDC, SUBJECT_TOKEN_TYPE_JWT],
+])("a %s role trades with its own agent-secrets key, sending %s", async (kind, tokenType) => {
   const keyDir = makeDirectory();
   const roleKey = await writeRoleKey(keyDir);
   const broker = stubBroker(() => ({ body: accepted("role-access-token", 600) }));
   try {
-    const made = await brokerTokenClient(await podRole(broker.url, keyDir));
+    const made = await brokerTokenClient(await podRole(broker.url, keyDir, kind));
     await made?.client.token();
     expect(broker.trades).toHaveLength(1);
     const proved = await calculateJwkThumbprint(broker.trades[0]?.proofHeader.jwk as JWK);
     expect(proved).toBe(roleKey);
+    expect(broker.trades[0]?.form.get("subject_token_type")).toBe(tokenType);
   } finally {
     broker.stop();
   }

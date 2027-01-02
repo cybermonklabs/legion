@@ -118,14 +118,6 @@ func TestAParkedRootHandsOverAChildWithAWorkingMergerBesideAnImplementer(t *test
 	}
 }
 
-func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
-	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
-	if err != nil {
-		return err
-	}
-	return e.openChecksIfMerged(ctx, tx, child, merges, false)
-}
-
 func mergingFinished(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var finished bool

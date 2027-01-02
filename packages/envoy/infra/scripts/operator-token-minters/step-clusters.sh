@@ -82,7 +82,7 @@ if [ -n "$POOL_PROJECT" ] && [ "$POOL_PROJECT" != "$PROJECT" ]; then
   fi
 fi
 
-kube_file() { local LC_ALL=C; KUBE="$WORK/kube/${1//[^A-Za-z0-9._-]/_}"; }
+kube_file() { local LC_ALL=C; KUBE="$KUBE_DIR/${1//[^A-Za-z0-9._-]/_}"; }
 kube_for() {
   kube_file "gke_${3}_${2}_${1}"
   KUBE_ERROR=""

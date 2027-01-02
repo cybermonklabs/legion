@@ -173,7 +173,7 @@ export function proofOptions(args: string[]): ProofOptions | undefined {
     check: required("check"),
     context: context as ProbeContext,
     receipt: path.resolve(required("receipt")),
-    ...(typeof values.audience === "string" ? { audience: values.audience } : {}),
+    ...(typeof values["audience"] === "string" ? { audience: values["audience"] } : {}),
     defaultBranch: typeof values["default-branch"] === "string" ? values["default-branch"] : "main",
     ...(typeof values["negative-ref"] === "string" ? { negativeRef: values["negative-ref"] } : {}),
     ...(typeof values["negative-commit"] === "string"
@@ -759,9 +759,9 @@ export async function runActionsProof(options: ProofOptions): Promise<Receipt> {
       await response.arrayBuffer();
     };
     receipt.stage = "fixture project seed";
-    await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Result proof fixture" });
-    await asPerson("PUT", `/api/v1/projects/${PROJECT}/default-repository`, {
-      repo: options.repository,
+    await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: "Result proof fixture" });
+    await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, {
+      default_repository: options.repository,
     });
     receipt.stage = "job identity";
     const identity = await (options.localForged

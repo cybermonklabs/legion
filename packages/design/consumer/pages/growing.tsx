@@ -1,5 +1,5 @@
 import { Button, GrowingTextarea, PaletteScope } from "@legion/design/ui";
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 
 export const title = "Growing text areas";
 
@@ -28,6 +28,22 @@ export function Page() {
         <PaletteScope name="sample">
           <GrowingTextarea id="sample" placeholder="What changed" />
         </PaletteScope>
+      </div>
+      <div style={{ "--growing-limit": "96px" } as CSSProperties}>
+        <GrowingTextarea label="Notes where there is little room" />
+      </div>
+      <div style={{ "--growing-start": "96px" } as CSSProperties}>
+        <GrowingTextarea label="Notes that start taller" />
+      </div>
+      <div style={{ "--growing-start-lines": 3 } as CSSProperties}>
+        <GrowingTextarea label="Notes that start at three lines" />
+      </div>
+      <GrowingTextarea defaultValue={lines(3)} label="Notes that open with a draft" />
+      <div className="flex rounded-md border border-border p-2 text-lg focus-within:border-focus">
+        <GrowingTextarea focusShownBy="container" label="Notes in a line of its own look" />
+      </div>
+      <div style={{ "--growing-pad": "0px", "--growing-focus-offset": "-1px" } as CSSProperties}>
+        <GrowingTextarea focusShownBy="container" label="Notes as high as their lines" />
       </div>
       <div className="h-screen rounded-md bg-surface-hover" />
       <div className="flex flex-col gap-2">

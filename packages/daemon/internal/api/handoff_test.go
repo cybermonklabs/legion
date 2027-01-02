@@ -166,17 +166,6 @@ func (c liveClaim) report(word string, attempt int) string {
 	return fmt.Sprintf(`{"phase":%q,"attempt":%d,"session":%q}`, word, attempt, c.session)
 }
 
-func (h *harness) writtenRecord(body string) dispatch.Handoff {
-	h.t.Helper()
-	for _, written := range h.handoffs.written {
-		if written.body == body {
-			return written.record
-		}
-	}
-	h.t.Fatalf("the daemon wrote no handoff record of %s; it wrote %+v", body, h.handoffs.written)
-	return dispatch.Handoff{}
-}
-
 func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, adjust ...func(*Options)) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -358,9 +347,6 @@ func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
 	}
 	assertIssuePhase(t, h, phase.Implementing)
 	assertNoStagedHandoff(t, h, key)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("handoff for an unimported claim wrote %+v, want no report", writes)
-	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("handoff for an unimported claim read GitHub endpoints %v", served)
 	}
@@ -386,9 +372,6 @@ func TestAPlanRatingDoesNotLetAnUnimportedClaimComplete(t *testing.T) {
 		t.Errorf("rated handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
 	}
 	assertIssuePhase(t, h, phase.Implementing)
-	if writes := h.handoffs.written; len(writes) != 0 {
-		t.Errorf("rated handoff for an unimported claim wrote %+v, want no report", writes)
-	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("rated handoff for an unimported claim read GitHub endpoints %v", served)
 	}
@@ -536,6 +519,77 @@ func seedPositionalHandoff(t *testing.T, h *harness, worker liveClaim, role clai
 	}
 }
 
+func TestAnImportedPlannerRequiresItsReportBeforeStaging(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	seedIssueAt(t, h, key, phase.Planning)
+	planner := newLiveClaim(t, h, key, claim.RolePlanner)
+	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned"}
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
+	assertNoStagedHandoff(t, h, key)
+
+	generation := seedImportedHandoffClaim(t, h, planner, claim.RolePlanner, attempt)
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports set payload = jsonb_build_object('attempts',
+		jsonb_build_array(jsonb_build_object('id', $2::text, 'current', true, 'launches',
+			jsonb_build_array(jsonb_build_object('number', $3::bigint, 'session', $4::text, 'agent_key', $5::text)))))
+		where issue = $1`, key, attempt, generation, planner.session, planner.token)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bind the planner's imported launch: %s, %v", tag, err)
+	}
+	refused(t, h.complete(request), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
+	assertNoStagedHandoff(t, h, key)
+	assertIssuePhase(t, h, phase.Planning)
+
+	request.Report = planner.report("plan", 1)
+	completion(t, h.complete(request))
+	staged := stagedHandoffs(t, h, key)
+	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != generation ||
+		staged[0].Session != planner.session || staged[0].Facts.Body != request.Report {
+		t.Fatalf("planner report staged %+v, want only launch %d of %s with the original report", staged, generation, attempt)
+	}
+	assertIssuePhase(t, h, phase.Planning)
+}
+
+func TestTheSameImportedReportAgainWhileItsRunIsOpenIsAcceptedAndStoresNothingNew(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	seedIssueAt(t, h, key, phase.Planning)
+	planner := newLiveClaim(t, h, key, claim.RolePlanner)
+	generation := seedImportedHandoffClaim(t, h, planner, claim.RolePlanner, attempt)
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports set payload = jsonb_build_object('attempts',
+		jsonb_build_array(jsonb_build_object('id', $2::text, 'current', true, 'launches',
+			jsonb_build_array(jsonb_build_object('number', $3::bigint, 'session', $4::text, 'agent_key', $5::text)))))
+		where issue = $1`, key, attempt, generation, planner.session, planner.token)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("bind the planner's imported launch: %s, %v", tag, err)
+	}
+	report := planner.report("plan", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: report}))
+	stored := func() string {
+		t.Helper()
+		var rows string
+		if err := h.store.Pool().QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)::text), '[]')::text
+			from task_workflow_import_reports r where r.issue = $1`, key).Scan(&rows); err != nil {
+			t.Fatalf("read the staged reports of %s: %v", key, err)
+		}
+		return rows
+	}
+	reports, outbox := stored(), outboxRowsOf(t, h, key)
+	if staged := stagedHandoffs(t, h, key); len(staged) != 1 || staged[0].Facts.Body != report {
+		t.Fatalf("the first completion staged %+v, want the one report", staged)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: report}))
+	if got := stored(); got != reports {
+		t.Fatalf("the same report again changed the staged reports of %s:\n%s\nwant\n%s", key, got, reports)
+	}
+	if got := outboxRowsOf(t, h, key); got != outbox {
+		t.Fatalf("the same report again left %d outbox rows for %s, want %d", got, key, outbox)
+	}
+}
+
 func TestTheImportedReportCannotStageAfterItsProcessGenerationMoves(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -630,8 +684,8 @@ func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
 			request := tc.request
 			request.GrantID, request.Summary = planner.grant(t), "planned"
 			refused(t, h.complete(request), http.StatusBadRequest, tc.code)
-			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 || len(h.handoffs.written) != 0 {
-				t.Fatalf("the refused completion left %d planner completions recorded and wrote %+v, want neither", got, h.handoffs.written)
+			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 {
+				t.Fatalf("the refused completion left %d planner completions recorded, want none", got)
 			}
 		})
 	}
@@ -641,14 +695,14 @@ var checkOpenedAt = time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
 
 const checkLookID = "SEEDEDLOOKIDOFLOOKTWOABCDE"
 
-func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, last bool) {
+func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed bool) {
 	t.Helper()
 	opened := checkOpenedAt
 	woke := opened.Add(time.Hour)
 	check := record.ProductionCheck{
 		Issue: key, Project: testProject, Tree: key, Repo: "acme/widgets", Number: 42, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
-		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: role, Looks: 2, LookOpen: true, LookWakeAt: &woke,
-		LastWakeKind: "check wake", LastWakeDetail: "the deploy of the merge commit", LastWakeAt: &woke, Last: last,
+		OpenedAt: opened, BoundAt: opened, Role: role, Looks: 2, LookOpen: true, LookWakeAt: &woke,
+		LastWakeKind: "check wake", LastWakeDetail: "the deploy of the merge commit", LastWakeAt: &woke,
 		LookID: checkLookID, LookIDLook: 2, LookIDOpenedAt: opened,
 	}
 	if closed {
@@ -694,7 +748,7 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 	token := implementer.token
 	h.handoffs.issues = map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "done", LastSeq: 29}}
@@ -702,9 +756,6 @@ func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testin
 	for _, verdict := range []string{"pending", "fail", "pass"} {
 		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
 		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, OpenedAt: checkOpenedAt, Verdict: verdict, Summary: "looked: " + verdict}
-		if verdict == "pending" {
-			report.WakeAt, want.WakeAt = &checkWakeAt, &checkWakeAt
-		}
 		if verdict == "fail" {
 			want.ResultFloor = 29
 		}
@@ -733,7 +784,7 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
 	for _, verdict := range []string{"", "maybe"} {
@@ -749,15 +800,17 @@ func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testi
 func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	grant := implementer.grant(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	implementer.worksLook(t, 2, checkOpenedAt)
 
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN"); !strings.Contains(message, "no open production check opened at") {
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN"); !strings.Contains(message, "no open production check opened at") {
 		t.Fatalf("refusal with no check = %q", message)
 	}
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, true, false)
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, true)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
 	}
@@ -786,7 +839,7 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	}
 	put(first)
 	implementer.worksLook(t, 1, opened)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &opened, LookID: first.LookID}))
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the merge yet", Verdict: "pending", CheckOpenedAt: &opened, LookID: first.LookID}))
 	if got := facts.recorded(); len(got) != 1 {
 		t.Fatalf("facts after the first check's report = %#v, want one", got)
 	}
@@ -804,11 +857,11 @@ func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
 	put(second)
 	implementer.worksLook(t, 1, reopened)
 
-	answer := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the rerun's merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &reopened, LookID: second.LookID})
+	answer := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the rerun's merge yet", Verdict: "pending", CheckOpenedAt: &reopened, LookID: second.LookID})
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the rerun's first look reported pending = %d: %s; want it taken as the second check's own report, not the first check's", answer.Code, answer.Body)
 	}
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 1, OpenedAt: reopened, Verdict: "pending", Summary: "no production carries the rerun's merge yet", WakeAt: &checkWakeAt}
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 1, OpenedAt: reopened, Verdict: "pending", Summary: "no production carries the rerun's merge yet"}
 	if got := facts.recorded(); len(got) != 2 || !sameCheckReport(lastCheckReport(t, facts), want) {
 		t.Fatalf("facts after the second check's report = %#v, want the first check's report and then %+v", got, want)
 	}
@@ -837,17 +890,20 @@ func checkEvents(t *testing.T, h *harness, key string) int {
 	return count
 }
 
-func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded(t *testing.T) {
+// SAMI-1: a pending report names no wake, since no look follows it. One that names a wake is refused
+// before anything is recorded, and the same report without one is recorded: it closes the check as
+// not run (the workflow's checkReported).
+func TestACheckReportOfAPendingWithAWakeIsRefusedAndTheSameReportWithoutOneIsRecorded(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
-		http.StatusBadRequest, "CHECK_WAKE_REQUIRED")
-	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "look 2 stays open") {
-		t.Fatalf("refusal = %q, want it to name wakeAt and say the look stays open", message)
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
+		http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
+	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "a pending report closes the check") {
+		t.Fatalf("refusal = %q, want it to name wakeAt and say the pending report closes the check", message)
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
@@ -855,12 +911,12 @@ func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRec
 	if got := checkEvents(t, h, "LEGION-208"); got != 0 {
 		t.Fatalf("processed check events = %d, want none: the refusal is written before the fact is applied", got)
 	}
-	if check := recordedCheck(t, h, "LEGION-208"); !check.Open() || !check.LookOpen || check.Looks != 2 {
-		t.Fatalf("the check after the refusal = %+v, want it open at look 2 with the look open", check)
+	if check := recordedCheck(t, h, "LEGION-208"); !check.Open() || !check.LookOpen || check.Looks != 2 || check.WakeAt != nil {
+		t.Fatalf("the check after the refusal = %+v, want it open at look 2 with no wake", check)
 	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pending", Summary: "no deploy carries the merge", WakeAt: &checkWakeAt}
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pending", Summary: "no deploy carries the merge"}
 	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
 		t.Fatalf("the report sent again = %+v, want %+v", got, want)
 	}
@@ -874,32 +930,21 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		verdict string
-		last    bool
-		parked  bool
 	}{
 		{name: "a pass", verdict: "pass"},
 		{name: "a fail", verdict: "fail"},
-		{name: "a pending on the last look", verdict: "pending", last: true},
-		{name: "a pending on the last look while its issue is parked", verdict: "pending", last: true, parked: true},
+		{name: "a pending", verdict: "pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			if tc.parked {
-				recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Tree: "LEGION-208", Project: testProject, Title: "LEGION-208", Generation: 1, Status: "backlog"}, phase.Verifying)
-			} else {
-				seedIssueAt(t, h, "LEGION-208", phase.Done)
-			}
-			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, tc.last)
+			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 			implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
 			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: tc.verdict, WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
 				http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
-			if !strings.Contains(message, "wakeAt") {
-				t.Fatalf("refusal of %s = %q, want it to name the field", tc.name, message)
-			}
-			if tc.parked && (!strings.Contains(message, "resume") || strings.Contains(message, "not run")) {
-				t.Fatalf("refusal of %s = %q, want it to say the issue's resume starts the last look again, not that the check closes as not run", tc.name, message)
+			if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "a "+tc.verdict+" report closes the check") {
+				t.Fatalf("refusal of %s = %q, want it to name the field and say the report closes the check", tc.name, message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none", got)
@@ -914,13 +959,15 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementerGrant := implementer.grant(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	before := recordedCheck(t, h, "LEGION-208")
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementerGrant, Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
 		http.StatusConflict, "CHECK_ROLE_MISMATCH")
 	if !strings.Contains(message, "tester") || !strings.Contains(message, "implementer") {
 		t.Fatalf("refusal = %q, want both roles named", message)

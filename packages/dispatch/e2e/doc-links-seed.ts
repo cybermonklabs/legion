@@ -1,8 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-
+import type { Actor } from "@legion/contracts";
 import { expect } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import {
   createAsk,
   createComment,
@@ -62,6 +60,7 @@ type PostKind = keyof ConversationPosts;
 
 interface SeededLink {
   readonly written: string;
+  readonly destination: string;
   readonly key: string;
   readonly family: LinkFamily;
   readonly readable: boolean;
@@ -315,21 +314,32 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
   token(prefix, "comment-short-prefix");
 
   const post = (kind: PostKind, id: string) => `dispatch://${target.key}/${kind}/${id}`;
-  const postLink = (family: PostKind, id: string, readable = true): SeededLink => ({
+  const postLink = (
+    family: PostKind,
+    id: string,
+    destination: string,
+    readable = true
+  ): SeededLink => ({
+    destination,
     family,
     key: readKeys[family](id),
     readable,
     written: post(family, id),
   });
   const issueLink = (key: string, readable = true): SeededLink => ({
+    destination: `/issues/${key}`,
     family: "summary",
     key: readKeys.summary(key),
     readable,
     written: `dispatch://${key}`,
   });
-  const commentLinks = comments.map((id) => postLink("comment", id));
-  const askLinks = asks.map((id) => postLink("ask", id));
-  const messageLinks = messages.map((id) => postLink("message", id));
+  const commentLinks = comments.map((id) =>
+    postLink("comment", id, `/issues/${target.key}/comments/${id}`)
+  );
+  const askLinks = asks.map((id) => postLink("ask", id, `/issues/${target.key}/asks/${id}`));
+  const messageLinks = messages.map((id) =>
+    postLink("message", id, `/issues/${target.key}/messages/${id}`)
+  );
   const summaryLinks = summaries.map((key) => issueLink(key));
   const firstLinks: SeededLink[] = [
     ...commentLinks,
@@ -338,6 +348,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     ...summaryLinks,
     ...documents.map(
       (slug): SeededLink => ({
+        destination: `/projects/${PROJECT}/documents/${slug}`,
         family: "document",
         key: readKeys.document(PROJECT, slug),
         readable: true,
@@ -346,12 +357,31 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     ),
     ...blocks.map((id): SeededLink => {
       const written = `dispatch://${PROJECT}/artifact/${blockSource.slug}#b-${id}`;
-      return { family: "block", key: readKeys.block(written), readable: true, written };
+      return {
+        destination: `/projects/${PROJECT}/documents/${blockSource.slug}#b-${id}`,
+        family: "block",
+        key: readKeys.block(written),
+        readable: true,
+        written,
+      };
     }),
-    { ...postLink("comment", short.id), written: post("comment", prefix) },
-    postLink("comment", deletedComment.id, false),
-    postLink("message", deletedMessage.id, false),
-    postLink("ask", missingAsk, false),
+    {
+      ...postLink("comment", short.id, `/issues/${target.key}/comments/${prefix}`),
+      written: post("comment", prefix),
+    },
+    postLink(
+      "comment",
+      deletedComment.id,
+      `/issues/${target.key}/comments/${deletedComment.id}`,
+      false
+    ),
+    postLink(
+      "message",
+      deletedMessage.id,
+      `/issues/${target.key}/messages/${deletedMessage.id}`,
+      false
+    ),
+    postLink("ask", missingAsk, `/issues/${target.key}/asks/${missingAsk}`, false),
     issueLink(MISSING_ISSUE, false),
   ];
   const secondLinks: SeededLink[] = [

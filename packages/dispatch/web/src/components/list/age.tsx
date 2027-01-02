@@ -78,7 +78,7 @@ export interface TimestampProps {
   elementTiming?: string | undefined;
   exact?: boolean;
   now?: number;
-  shortUnder?: keyof typeof SHORT_FORM_UNDER;
+  shortUnder?: keyof typeof SHORT_FORM_UNDER | undefined;
 }
 
 export function Timestamp({

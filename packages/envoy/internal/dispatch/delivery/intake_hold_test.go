@@ -77,25 +77,26 @@ func (l *cuttableLeases) afterNextRenewal(then func()) { l.afterRenewal.Store(&t
 
 const holdRenewal = "update duty_holds set expires_at = now() + "
 
-const holdTake = "insert into duty_holds "
+const holdTake = "with previous as (select held.holder, held.expires_at from duty_holds "
 
 const holdRowDay = 24 * time.Hour
 
 type dayLongHoldRows struct{ DurableLeases }
 
 func (l dayLongHoldRows) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	ttl := -1
-	switch {
-	case strings.HasPrefix(sql, holdTake):
-		ttl = 3
-	case strings.HasPrefix(sql, holdRenewal):
-		ttl = 2
-	}
-	if ttl >= 0 {
+	if strings.HasPrefix(sql, holdRenewal) {
 		arguments = append([]any(nil), arguments...)
-		arguments[ttl] = holdRowDay.Seconds()
+		arguments[2] = holdRowDay.Seconds()
 	}
 	return l.DurableLeases.Exec(ctx, sql, arguments...)
+}
+
+func (l dayLongHoldRows) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, holdTake) {
+		args = append([]any(nil), args...)
+		args[3] = holdRowDay.Seconds()
+	}
+	return l.DurableLeases.QueryRow(ctx, sql, args...)
 }
 
 type cutOffRow struct{}
@@ -106,6 +107,7 @@ type natsCut struct {
 	listener net.Listener
 	target   string
 	latency  time.Duration
+	ended    <-chan struct{}
 
 	mu    sync.Mutex
 	cut   bool
@@ -123,7 +125,7 @@ func startNATSCut(t *testing.T, natsURL string, latency time.Duration) (*natsCut
 	if err != nil {
 		t.Fatalf("listen for the NATS relay: %v", err)
 	}
-	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency}
+	relay := &natsCut{listener: listener, target: parsed.Host, latency: latency, ended: t.Context().Done()}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		relay.Cut()
@@ -170,7 +172,11 @@ func (r *natsCut) toServer(server, client net.Conn) {
 				<-gate
 			}
 			if r.latency > 0 {
-				testwait.Pause(r.latency)
+				select {
+				case <-time.After(r.latency):
+				case <-r.ended:
+					return
+				}
 			}
 			if _, err := server.Write(buffer[:n]); err != nil {
 				return
@@ -382,17 +388,13 @@ func (h *holdTries) on(intake *Intake) {
 		h.noteHold(intake.hold)
 		report(holdTryEvent{delivering: intakeDelivers(intake)})
 	})
-	own, before := &intake.heldDurable, intake.tuning.retrying.Load()
-	retrying := func(d *heldDurable, wait time.Duration) {
-		if before != nil {
-			(*before)(d, wait)
-		}
+	own := &intake.heldDurable
+	hearRetries(intake.tuning, func(d *heldDurable, wait time.Duration) {
 		if d == own {
 			h.noteHold(d.hold)
 			report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
 		}
-	}
-	intake.tuning.retrying.Store(&retrying)
+	})
 }
 
 func (h *holdTries) noteHold(hold *duty.Hold) {
@@ -431,16 +433,12 @@ func (h *holdTries) awaitRenewalParked(t *testing.T, what string) {
 }
 
 func onOwnTries(intake *Intake, tried func()) {
-	own, before := &intake.heldDurable, intake.tuning.attempted.Load()
-	hook := func(d *heldDurable) {
-		if before != nil {
-			(*before)(d)
-		}
+	own := &intake.heldDurable
+	hearAttempts(intake.tuning, func(d *heldDurable) {
 		if d == own {
 			tried()
 		}
-	}
-	intake.tuning.attempted.Store(&hook)
+	})
 }
 
 func firstTryEnded(intake *Intake) <-chan struct{} {
@@ -1191,7 +1189,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("take the newer build's hold: hold %v, error %v", hold, err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	held, err := newerBuild.Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
+	held, err := newerBuild.JS().Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() },
 		natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the newer build's process: %v", err)
@@ -1262,7 +1260,7 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, previousBuild) })
 	var received atomic.Int32
-	held, err := previousBuild.Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
+	held, err := previousBuild.JS().Subscribe(previousGitHubIntakeSubject, func(msg *natsgo.Msg) {
 		received.Add(1)
 		_ = msg.Ack()
 	}, natsgo.Bind(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable), natsgo.ManualAck())
@@ -1403,6 +1401,14 @@ func requireDeliveredFromTheFloor(t *testing.T, publisher *envoybustest.Client, 
 	}
 }
 
+func awaitFirstCheckAndRenewal(t *testing.T, holdClock *clocktest.Fake, start time.Time) {
+	t.Helper()
+	due := start.Add(intakeHoldRenew)
+	holdClock.AwaitArmedWhere(t, "the run loop's first check of the durable and the hold's first renewal alone to be due at "+due.Format(time.RFC3339Nano)+", the take's and the look-up's waits for that moment having ended", func(armed []time.Time) bool {
+		return len(slices.DeleteFunc(slices.Clone(armed), func(at time.Time) bool { return !at.Equal(due) })) == 2
+	})
+}
+
 func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time, failed *atomic.Int32, gaveUp func() bool) int32 {
 	t.Helper()
 	finish := start.Add(takeOverFinishWithin)
@@ -1429,6 +1435,9 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 		})
 		if !retry.Before(finish) {
 			return try
+		}
+		if try == 1 {
+			awaitFirstCheckAndRenewal(t, holdClock, start)
 		}
 		holdClock.Set(retry)
 		at, wait = retry, min(2*wait, takeOverLastRetry)

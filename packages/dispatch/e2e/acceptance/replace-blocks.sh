@@ -258,8 +258,8 @@ readonly base
 
 version_of() {
   local status
-  status="$(curl -sS -H "@$work/auth" -o "$work/body" -w '%{http_code}' \
-    "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl")" ||
+  status="$(curl -sS -H @- -o "$work/body" -w '%{http_code}' \
+    "$base/api/v1/issues/$issue_key/artifacts/spec/text" 2>"$work/curl" < <(bearer))" ||
     fail "$1" "$2" "curl failed: $(<"$work/curl")"
   [[ "$status" == 200 ]] || fail "$1" "$2" "HTTP $status: $(head -c 400 "$work/body")"
   version="$(jq -er '.version' "$work/body")" ||
@@ -310,14 +310,12 @@ at_depth() {
 
 written() {
   local got
-  got="$(sed -n '/^Applied /,/^Document token: /p' "$3" | sed '1d;$d')"
+  got="$(sed -n '/^Applied /,/^Delete count: /p' "$3" | sed '1d;$d')"
   [[ "$got" == "$4" ]] ||
     fail "$1" "$2" "the answer reads $(printf '%q' "$got"), want $(printf '%q' "$4")"
   pass "$1" "$2"
 }
 
-
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 project="${PROJECT:-}"
 if [[ -z "$project" ]]; then

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  After a merge of the base with no conflict, an agent type-checks the packages whose code or tests
+  its branch changes, and leaves the rest to pull-request CI. Until now the skill for fast feedback
+  told it to check nothing, so a name that the base had removed first failed in CI.
+time: 2027-01-01T20:38:15Z
+custom:
+  Issue: INFRA-7172

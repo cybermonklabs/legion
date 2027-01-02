@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -49,6 +51,19 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
+		if len(appended) > 0 {
+			recording := "stack_lending_changed-writer.json"
+			if lending == nil {
+				recording = "stack_lending_changed-writer-empty.json"
+			}
+			written, err := model.StackLendingChanged.Payload(appended[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/merge_window."+recording, map[string]any{
+				"repo": repo, "pass": written.Pass, "pass_at": at.Add(time.Duration(minutes) * time.Minute),
+			})
+		}
 		return len(appended)
 	}
 
@@ -66,7 +81,7 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	}
 
 	rows, err := pool.Query(ctx, `select project_key, payload::text, notify from events where type = $1 order by id`,
-		mergewindow.StackLendingChangedEventType)
+		model.StackLendingChangedEventType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +89,7 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	type event struct {
 		project string
 		at      string
-		lending []mergewindow.StackLendingEdge
+		lending []model.StackLendingEdge
 	}
 	var got []event
 	var passes []int64
@@ -87,7 +102,7 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		if notify || strings.Contains(raw, "ACME-") {
 			t.Errorf("the event on %s notifies (%t) or names an issue: %s", project, notify, raw)
 		}
-		var payload mergewindow.StackLendingChangedPayload
+		var payload model.StackLendingChangedPayload
 		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 			t.Fatal(err)
 		}
@@ -106,9 +121,9 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 			break
 		}
 	}
-	lent := []mergewindow.StackLendingEdge{{Lower: 30, Lender: 31, Stack: 4, Trunk: "main"}}
+	lent := []model.StackLendingEdge{{Lower: 30, Lender: 31, Stack: 4, Trunk: "main"}}
 	want := []event{{"ACME", "10:00", lent}, {"OTHR", "10:00", lent}, {"ACME", "10:06", lent}, {"OTHR", "10:06", lent},
-		{"ACME", "10:10", []mergewindow.StackLendingEdge{}}, {"OTHR", "10:10", []mergewindow.StackLendingEdge{}}}
+		{"ACME", "10:10", []model.StackLendingEdge{}}, {"OTHR", "10:10", []model.StackLendingEdge{}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the stack lending events are %+v, want %+v", got, want)
 	}

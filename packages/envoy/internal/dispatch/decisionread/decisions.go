@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/agreements"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +159,7 @@ type heldNode struct {
 	indexed                                []int32
 	latest                                 int
 	owed                                   bool
-	keptVersion                            *int
+	standing                               []agreements.Agreement
 }
 
 var nodesRead = `
@@ -174,11 +176,10 @@ var nodesRead = `
 	       coalesce((select max(v.number) from artifact_versions v where v.artifact_id = doc.id), 0),
 	       doc.id is not null and not exists (
 	         select 1 from document_block_versions b where b.artifact_id = doc.id and b.version is not null),
-	       (select k.changed_version from decision_keeps k
-	        where g.kind = '` + refs.BlockNodeKind + `' and k.artifact_id = doc.id and k.block_id = place.block_id)
+	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join asks q on g.kind = '` + graphstore.KindAsk + `'
+	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID) + ` q on g.kind = '` + graphstore.KindAsk + `'
 		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
@@ -214,17 +215,22 @@ func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 	for rows.Next() {
 		var n int64
 		var node heldNode
-		var texts []byte
+		var texts, standing []byte
 		if err := rows.Scan(&n, &node.kind, &node.id, &node.supertag, &node.state,
 			&node.document, &node.artifactID, &node.refKey, &node.slug, &node.artifactKind,
 			&node.issueKey, &node.project, &node.session, &node.primary,
 			&node.question, &node.askIssue, &node.blockID, &node.rowVersion, &texts,
-			&node.indexed, &node.latest, &node.owed, &node.keptVersion); err != nil {
+			&node.indexed, &node.latest, &node.owed, &standing); err != nil {
 			return nil, fmt.Errorf("read a decision node: %w", err)
 		}
 		if texts != nil {
 			if err := json.Unmarshal(texts, &node.texts); err != nil {
 				return nil, fmt.Errorf("read the recorded texts of %s %s: %w", node.kind, node.id, err)
+			}
+		}
+		if standing != nil {
+			if err := json.Unmarshal(standing, &node.standing); err != nil {
+				return nil, fmt.Errorf("read the agreements with %s %s: %w", node.kind, node.id, err)
 			}
 		}
 		held[int(n)-1] = node
@@ -234,19 +240,18 @@ func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 
 type fact struct {
 	kind, toKind, toID string
-	at                 time.Time
 	seq                int64
 }
 
-var factKinds = []string{graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.TupleKeptBy, refs.ValueKeptTextSum, refs.ValueReplaced, refs.ValueUncertainty}
+var factKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, refs.ValueReplaced, refs.ValueUncertainty}
 
 func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
 	rows, err := q.Query(ctx, `
-		select w.n, f.kind, f.to_kind, f.to_id, f.at, f.seq
+		select w.n, f.kind, f.to_kind, f.to_id, f.seq
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 		cross join lateral (`+graphstore.CurrentTupleRead(
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
-		`t.kind, t.to_kind, t.to_id, t.at, t.seq, t.asserted`,
+		`t.kind, t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = any($3::text[])`)+`
 		) f
 		where f.asserted
@@ -260,7 +265,7 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 	for rows.Next() {
 		var n int64
 		var held fact
-		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &held.at, &held.seq); err != nil {
+		if err := rows.Scan(&n, &held.kind, &held.toKind, &held.toID, &held.seq); err != nil {
 			return nil, fmt.Errorf("read a decision node's value: %w", err)
 		}
 		facts[int(n)-1] = append(facts[int(n)-1], held)
@@ -268,21 +273,21 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 	return facts, rows.Err()
 }
 
-func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]displaymodel.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
 		       `+versionEventRead("doc", "target.changed_version")+`,
-		       doc.id is not null, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
+		       doc.id::text, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 		       coalesce((select r.created_version from block_refs r
-		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+refs.TupleShaped+`'
+		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+graphstore.TupleShaped+`'
 		                   and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = s.to_id
 		                 order by r.created_version limit 1), 0)
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+graphstore.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
 		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
@@ -296,15 +301,15 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
 	}
 	defer rows.Close()
-	links := map[int][]model.DecisionLink{}
+	links := map[int][]displaymodel.DecisionLink{}
 	for rows.Next() {
 		var n int64
 		var address string
 		var event int64
-		var link model.DecisionLink
+		var link displaymodel.DecisionLink
 		var changedVersion *int
 		var changedEvent *int64
-		var document bool
+		var document *string
 		var refKey, slug, artifactKind string
 		var issueKey, project, session *string
 		var primary bool
@@ -315,10 +320,11 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			return nil, fmt.Errorf("read a decision node's shaped link: %w", err)
 		}
 		link.To.Kind, link.To.ID = refs.BlockNodeKind, address
-		if link.To.BlockID == "" && document {
+		if link.To.BlockID == "" && document != nil {
 			link.To.BlockID = strings.TrimPrefix(address, refKey+"#")
 		}
-		if document {
+		if document != nil {
+			link.ToArtifactID = *document
 			link.To.Document = refs.ArtifactRef(issueKey, stringOf(project), session, slug, artifactKind, primary)
 			link.To.Ref = refs.BlockRef(link.To.Document, link.To.BlockID)
 		}
@@ -347,7 +353,7 @@ func versionEventRead(doc, number string) string {
 		        order by e.id desc limit 1)`
 }
 
-func textChangedAfterTie(link model.DecisionLink) bool {
+func textChangedAfterTie(link displaymodel.DecisionLink) bool {
 	if link.TextChangedAt == nil {
 		return false
 	}
@@ -362,14 +368,14 @@ func (node heldNode) isDecision() bool {
 		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []displaymodel.DecisionLink) (displaymodel.Decision, staleBasis, error) {
 	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
 	}
 	basis := staleBasis{artifactID: node.artifactID, blockID: node.blockID}
 	if decision.Links == nil {
-		decision.Links = []model.DecisionLink{}
+		decision.Links = []displaymodel.DecisionLink{}
 	}
 	for index := range decision.Links {
 		decision.Links[index].FromBlock = node.blockID
@@ -421,11 +427,10 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		basis.words, basis.held = changed.words, changed.block != nil
 	}
 	decision.TextSHA256 = TextSum(decision.Text)
-	var kept, decider *fact
-	keptSum, keptSumHeld := "", false
+	var decider *fact
 	for index, held := range facts {
 		switch held.kind {
-		case refs.TupleFromAsk:
+		case graphstore.TupleFromAsk:
 			if held.toKind == graphstore.KindAsk {
 				decision.Asks = append(decision.Asks, held.toID)
 			}
@@ -433,12 +438,6 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			if decider == nil || held.seq > decider.seq {
 				decider = &facts[index]
 			}
-		case refs.TupleKeptBy:
-			if kept == nil || held.seq > kept.seq {
-				kept = &facts[index]
-			}
-		case refs.ValueKeptTextSum:
-			keptSum, keptSumHeld = held.toID, true
 		case refs.ValueReplaced:
 			switch held.toID {
 			case "true":
@@ -457,13 +456,9 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 			}
 		}
 	}
-	if decision.Kind == "agent" && kept != nil && keptSumHeld {
-		decision.Kept = &model.DecisionKeep{
-			ArtifactID: node.artifactID, BlockID: node.blockID, KeptBy: kept.toID, KeptAt: kept.at, TextSHA256: keptSum,
-		}
-		if node.keptVersion != nil {
-			decision.Kept.ChangedVersion = *node.keptVersion
-		}
+	if agreement := agreements.Kept(node.standing, decision.TextSHA256); agreement != nil {
+		keep := agreement.Keep(node.artifactID, node.blockID)
+		decision.Kept = &keep
 	}
 	decidedByPerson := decider != nil && decider.toKind == graphstore.KindPerson
 	decision.WaitingReview = decision.Kind == "agent" && !decidedByPerson && !decision.Replaced &&

@@ -22,6 +22,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { expectSidebarInboxCount } from "./inbox-threads";
 import { distinctKeys } from "./keyed-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
@@ -471,7 +472,7 @@ test("a session that leaves between a refused send and its restore is still in t
     ).toBeVisible();
     await expect(
       composer.getByRole("button", {
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
         exact: true,
       })
     ).toBeVisible();
@@ -529,21 +530,24 @@ test("opening a broadcast reads the answers it shows, on the badge, every agent'
   try {
     const agents = await alice.newPage();
     await agents.goto("/agents");
-    await expect(agents.getByText("New replies 3", { exact: true })).toBeVisible();
+    await expectSidebarInboxCount(agents, 3);
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title).getByText("New reply 1", { exact: true })).toBeVisible();
     }
 
     const page = await alice.newPage();
-    await page.goto(`/agents/broadcasts/${id}`);
+    await page.goto("/agents");
+    await expectSidebarInboxCount(page, 3);
+    await navigateInApp(page, `/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
     for (const session of [tester.session_id, observer.session_id, planner.session_id]) {
       await expect(view.getByText(`${session} reporting.`)).toBeVisible();
     }
-    await expect(page.getByText(/^New repl/)).toHaveCount(0);
+    await expectSidebarInboxCount(page, 0);
     await page.screenshot({ path: testInfo.outputPath("broadcast-read.png"), fullPage: true });
 
+    await expectSidebarInboxCount(agents, 0);
     await expect(agents.getByText(/^New repl/)).toHaveCount(0);
     for (const title of ["Tester", "Observer", "Planner"]) {
       await expect(agentRow(agents, title)).toBeVisible();
@@ -582,15 +586,15 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
   try {
     const page = await alice.newPage();
     await page.goto("/agents");
-    await expect(page.getByText("New replies 5", { exact: true })).toBeVisible();
+    await expectSidebarInboxCount(page, 5);
 
     await page.goto(`/agents/broadcasts/${id}`);
     const view = page.getByRole("region", { name: "Broadcast" });
     await expect(view.getByText("3 of 3 answered")).toBeVisible();
-    await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
+    await expectSidebarInboxCount(page, 2);
 
     await page.goto("/agents");
-    await expect(page.getByText("New replies 2", { exact: true })).toBeVisible();
+    await expectSidebarInboxCount(page, 2);
     await expect(agentRow(page, "Planner").getByText("New reply 1", { exact: true })).toBeVisible();
     await expect(agentRow(page, "Tester").getByText("New reply 1", { exact: true })).toBeVisible();
     await expect(agentRow(page, "Observer")).toBeVisible();

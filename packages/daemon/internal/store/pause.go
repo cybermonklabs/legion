@@ -102,7 +102,6 @@ type PauseRequest struct {
 	Reason  string
 	At      time.Time
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
-	Notice  func(pause Pause) (PauseRow, error)
 }
 
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
@@ -112,8 +111,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	if strings.TrimSpace(req.Reason) == "" {
 		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs a reason", req.Project)
 	}
-	if req.At.IsZero() || req.StopRow == nil {
-		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment and the builder of its stop rows", req.Project)
+	if req.At.IsZero() {
+		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment", req.Project)
 	}
 	token, err := claim.ProjectToken(req.Project)
 	if err != nil {
@@ -121,11 +120,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactKept(ctx, s.pool, "pause", func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
-		if err := LockAdmission(ctx, tx); err != nil {
-			return err
-		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err
@@ -143,21 +139,20 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
-		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
-		if err != nil {
-			return err
-		}
-		for _, stop := range live {
-			if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+		if req.StopRow != nil {
+			live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
+			if err != nil {
 				return err
 			}
-			if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow); err != nil {
-				return err
+			for _, stop := range live {
+				if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+					return err
+				}
+				if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow, req.At); err != nil {
+					return err
+				}
+				stops = append(stops, stop)
 			}
-			stops = append(stops, stop)
-		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, pause, req.Notice)
 		}
 		return nil
 	})
@@ -167,7 +162,7 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	return pause, stops, nil
 }
 
-func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseStopClaim, stopRow func(Pause, PauseStopClaim) (PauseRow, error)) error {
+func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseStopClaim, stopRow func(Pause, PauseStopClaim) (PauseRow, error), at time.Time) error {
 	row, err := stopRow(pause, stop)
 	if err != nil {
 		return fmt.Errorf("build the stop of %s: %w", stop.Claim, err)
@@ -175,80 +170,8 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	if row.Issue != stop.Issue && row.Issue != pause.Project {
 		return fmt.Errorf("the stop of %s is keyed by %q, neither its issue %s nor the project %s", stop.Claim, row.Issue, stop.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload}, at)
 	return err
-}
-
-func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseStopClaim, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	var asked []PauseStopClaim
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockPauseTx(ctx, tx, pause)
-		if err != nil {
-			return err
-		}
-		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ask pause %d's stops: %w", pause, err)
-	}
-	return asked, nil
-}
-
-func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	var asked []PauseStopClaim
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockPauseTx(ctx, tx, pause)
-		if err != nil {
-			return err
-		}
-		token, err := claim.ProjectToken(held.Project)
-		if err != nil {
-			return err
-		}
-		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
-		if err != nil {
-			return err
-		}
-		asked, err = askPauseStopsTx(ctx, tx, held, live, at, stopRow)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
-	}
-	return asked, nil
-}
-
-func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	if held.Ended() {
-		return nil, nil
-	}
-	var asked []PauseStopClaim
-	for _, stop := range claims {
-		var stopped bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_stops where pause_id = $1 and claim = $2)`,
-			held.ID, string(stop.Claim)).Scan(&stopped); err != nil {
-			return nil, fmt.Errorf("read pause %d's stop of %s: %w", held.ID, stop.Claim, err)
-		}
-		if stopped {
-			continue
-		}
-		opened, err := OpenPauseStopTx(ctx, tx, held, stop, at)
-		if err != nil {
-			return nil, err
-		}
-		if !opened {
-			continue
-		}
-		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow); err != nil {
-			return nil, err
-		}
-		asked = append(asked, stop)
-	}
-	return asked, nil
 }
 
 type ResumeRequest struct {
@@ -256,7 +179,6 @@ type ResumeRequest struct {
 	By       PauseActor
 	At       time.Time
 	MarkHeld func(ctx context.Context, tx pgx.Tx, held Pause) error
-	Notice   func(ended Pause) (PauseRow, error)
 	// OwedStart builds the start row of a launch the pause owes a worker whose issue the project
 	// records; the resume queues it in its own transaction.
 	OwedStart func(ended Pause, owed PauseLaunch) (PauseRow, error)
@@ -296,6 +218,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			pause.ID, req.At, string(req.By.Kind), req.By.Session)); err != nil {
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
+		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts where pause_id = $1`, pause.ID); err != nil {
+			return fmt.Errorf("clear the task starts held by pause %d: %w", pause.ID, err)
+		}
 		deleted, err := tx.Exec(ctx, `delete from outbox where `+pauseStopRowsOfPause+`
 			and project = $2 and (lease_until is null or lease_until <= $3)`,
 			pause.ID, req.Project, req.At)
@@ -312,17 +237,22 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			return fmt.Errorf("cancel the stops of pause %d: %w", pause.ID, err)
 		}
 		if req.OwedStart != nil {
-			if out.Launches, err = pauseLaunchesTx(ctx, tx, pause.ID); err != nil {
+			if err := treelock.ProjectRead(ctx); err != nil {
 				return err
 			}
-			for _, owed := range out.Launches {
-				if err := queueOwedStart(ctx, tx, out.Pause, owed, req.OwedStart); err != nil {
+			launches, err := pauseLaunchesTx(ctx, tx, pause.ID, "")
+			if err != nil {
+				return err
+			}
+			for _, owed := range launches {
+				queued, err := queueOwedStart(ctx, tx, out.Pause, owed, req.OwedStart, req.At)
+				if err != nil {
 					return err
 				}
+				if queued {
+					out.Launches = append(out.Launches, owed)
+				}
 			}
-		}
-		if req.Notice != nil {
-			return queuePauseNotice(ctx, tx, out.Pause, req.Notice)
 		}
 		return nil
 	})
@@ -332,31 +262,43 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	return out, nil
 }
 
-func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunch, start func(Pause, PauseLaunch) (PauseRow, error)) error {
+// QueueLatePauseLaunchTx records the start of a worker whose stop wrote its obligation after resume,
+// due at at by the daemon's clock.
+func QueueLatePauseLaunchTx(ctx context.Context, tx pgx.Tx, ended Pause, token claim.Token,
+	start func(Pause, PauseLaunch) (PauseRow, error), at time.Time,
+) (*PauseLaunch, error) {
+	owed, err := pauseLaunchesTx(ctx, tx, ended.ID, token)
+	if err != nil || len(owed) == 0 {
+		return nil, err
+	}
+	launch := owed[0]
+	queued, err := queueOwedStart(ctx, tx, ended, launch, start, at)
+	if err != nil || !queued {
+		return nil, err
+	}
+	return &launch, nil
+}
+
+func queueOwedStart(ctx context.Context, tx pgx.Tx, ended Pause, owed PauseLaunch, start func(Pause, PauseLaunch) (PauseRow, error), at time.Time) (bool, error) {
 	if !owed.Recorded {
-		return nil
+		tag, err := tx.Exec(ctx, `update claims set boot_relaunch_owed = true
+			where token = $1 and generation = $2 and state = 'queued' and locator is null and not over and not release_stopped
+				and not (stopped_start_row <> 0 and last_start_row <= greatest(stopped_start_row, 0))`,
+			string(owed.Claim), int64(owed.ClaimGeneration))
+		if err != nil {
+			return false, fmt.Errorf("record the wake pause %d owes %s: %w", ended.ID, owed.Claim, err)
+		}
+		return tag.RowsAffected() != 0, nil
 	}
 	row, err := start(ended, owed)
 	if err != nil {
-		return fmt.Errorf("build the start pause %d owes %s: %w", ended.ID, owed.Claim, err)
+		return false, fmt.Errorf("build the start pause %d owes %s: %w", ended.ID, owed.Claim, err)
 	}
 	if row.Issue != owed.Issue {
-		return fmt.Errorf("the start pause %d owes %s is keyed by %q, not its issue %s", ended.ID, owed.Claim, row.Issue, owed.Issue)
+		return false, fmt.Errorf("the start pause %d owes %s is keyed by %q, not its issue %s", ended.ID, owed.Claim, row.Issue, owed.Issue)
 	}
-	_, err = insertOutboxRow(ctx, tx, ended.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
-	return err
-}
-
-func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(Pause) (PauseRow, error)) error {
-	row, err := notice(pause)
-	if err != nil {
-		return fmt.Errorf("build the controller's notice of pause %d: %w", pause.ID, err)
-	}
-	if row.Issue != pause.Project {
-		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
-	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
-	return err
+	_, err = insertOutboxRow(ctx, tx, ended.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload}, at)
+	return err == nil, err
 }
 
 const pauseColumns = `id, project, began_at, by_kind, by_session, reason, ended_at,
@@ -402,6 +344,64 @@ func (s *Store) OpenPause(ctx context.Context, project string) (Pause, bool, err
 		return err
 	})
 	return pause, open, err
+}
+
+type PauseTaskStart struct {
+	ID      int64
+	Issue   string
+	Task    string
+	Attempt string
+	Claim   claim.Token
+	Since   time.Time
+}
+
+// ReplacePauseTaskStarts records all starts the issue's latest task reconcile found held by the
+// open pause. A repeat read of the same start keeps its row and waiting time. The rows of the kept
+// tasks, whose check failed in that reconcile, stay as an earlier read recorded them, also when the
+// reconcile read their start before the check failed; every other row the reconcile did not find is
+// removed.
+func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue string, starts []PauseTaskStart, kept []string, at time.Time) error {
+	tasks := make([]string, len(starts))
+	attempts := make([]string, len(starts))
+	claims := make([]string, len(starts))
+	for i, start := range starts {
+		tasks[i], attempts[i], claims[i] = start.Task, start.Attempt, string(start.Claim)
+	}
+	kept = append(make([]string, 0, len(kept)), kept...)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil || held.Ended() {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts
+			where pause_id = $1 and issue = $2 and task <> all($3::text[]) and task <> all($4::text[])`, pause, issue, tasks, kept); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into project_pause_task_starts as previous (pause_id, issue, task, attempt, claim, since)
+			select $1, $2, start.task, start.attempt, start.claim, $6
+			from unnest($3::text[], $4::text[], $5::text[]) as start(task, attempt, claim)
+			where start.task <> all($7::text[])
+			on conflict (pause_id, issue, task) do update
+				set attempt = excluded.attempt, claim = excluded.claim,
+					since = case when previous.attempt = excluded.attempt then previous.since else excluded.since end
+			where (previous.attempt, previous.claim) is distinct from (excluded.attempt, excluded.claim)`,
+			pause, issue, tasks, attempts, claims, at, kept)
+		return err
+	})
+}
+
+// PauseTaskStartsTx reads the task starts held by the pause through the caller's state transaction.
+func PauseTaskStartsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseTaskStart, error) {
+	rows, err := tx.Query(ctx, `select id, issue, claim, since from project_pause_task_starts
+		where pause_id = $1 order by since, id`, pause)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PauseTaskStart, error) {
+		var start PauseTaskStart
+		err := row.Scan(&start.ID, &start.Issue, &start.Claim, &start.Since)
+		return start, err
+	})
 }
 
 func LockPauseTx(ctx context.Context, tx pgx.Tx, id int64) (Pause, error) {

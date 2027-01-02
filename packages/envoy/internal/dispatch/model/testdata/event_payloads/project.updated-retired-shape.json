@@ -1,0 +1,12 @@
+{
+  "type": "project.updated",
+  "payload": {
+    "key": "ACME",
+    "name": "Example widgets",
+    "open_asks": 0,
+    "created_at": "2026-12-08T16:20:13.153446Z",
+    "rank_order": "priority_first",
+    "gated_steps": ["spec"],
+    "proven_sessions": false
+  }
+}

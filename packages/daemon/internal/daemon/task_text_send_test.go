@@ -8,8 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -218,6 +221,161 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}
 }
 
+func TestVerifiedCloseRetroSendsTheMergingTasksOwnBrief(t *testing.T) {
+	t.Parallel()
+	const other, previous, current = "Test the external service.", "Read the stored counter.", "Read and verify the stored counter."
+	const taskID = "reads"
+	for _, tc := range []struct {
+		name          string
+		bothMerge     bool
+		missingBranch bool
+	}{
+		{name: "only reads merges"},
+		{name: "both tasks merge", bothMerge: true},
+		{name: "reads has no recorded branch", missingBranch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			issue := retroRunningTree()
+			issue.Phase, issue.DispatchStatus, issue.LastDispatchSeq = phase.Admitted, issue.Status, 1
+			r := newRetroOutboxRig(t, []record.Issue{issue})
+			engine := workflow.New(r.records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Linger: time.Hour,
+				WorkspaceDir: func(name string, _ ghrepo.Repository) string { return "/work/" + name }}, quietLogger(), workflowtest.Core)
+			w := &workflowRuntime{pool: r.pool, records: r.records, engine: engine}
+			a := admit.New(r.records, engine, 1, issue.Project, quietLogger())
+			q := taskIssueQueue{work: w, lifecycleHandlers: admit.Handlers(r.records, issue.Project, engine, a)}
+			issueBranch := claim.IssueBranch(issue.Key)
+			readsBranch := issueBranch + "." + taskID
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+				Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: now}
+			tasks := []record.PlanTask{
+				{Issue: issue.Key, Generation: issue.Generation, Task: "outside-tests", PlanVersion: 1, BlockText: other,
+					DoesNotMerge: !tc.bothMerge, State: record.TaskWaiting},
+				{Issue: issue.Key, Generation: issue.Generation, Task: taskID, PlanVersion: 1, BlockText: previous, Merges: true,
+					State: record.TaskWaiting},
+			}
+			steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: taskID, Position: 1,
+				Role: "implementer", Type: "implementation", Agent: "implementer"}}
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				for i, want := range []string{issueBranch, readsBranch} {
+					id := storedTaskID(t, tx, r.records, issue.Key, issue.Generation, tasks[i].Task)
+					if i == 0 || !tc.missingBranch {
+						got, err := r.records.AssignTaskBranch(ctx, tx, id)
+						if err != nil || got != want {
+							t.Fatalf("assign branch to %s = %q (%v), want %q", tasks[i].Task, got, err, want)
+						}
+					}
+					place := record.TaskPlace{}
+					if i == 1 || tc.bothMerge {
+						place.Kind = record.PlaceMerge
+					}
+					if err := r.records.MoveTask(ctx, tx, id, place, record.TaskDone); err != nil {
+						return err
+					}
+				}
+				if err := r.records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now.Add(-time.Minute), false); err != nil {
+					return err
+				}
+				issue.Phase, issue.OwnState = phase.Verifying, record.IssueVerifying
+				return engine.WriteIssue(ctx, tx, issue)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			close := intake.DispatchIssue{Key: issue.Key, Type: "issue.closed", Status: "done",
+				Title: issue.Title, Rank: issue.Rank, VerifiedCloseAt: &now, Seq: 2, DaemonActor: true}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue.Key, Project: issue.Project, Status: "done", Revision: 2}
+			if err := q.applyTaskCloseFact(ctx, snapshot, 3, close); err != nil {
+				t.Fatalf("apply verified close: %v", err)
+			}
+			closed, err := store.ReadOnly(ctx, r.pool, "read verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return r.records.Issue(ctx, tx, issue.Key)
+			})
+			if err != nil || closed == nil || !closed.VerifiedClosedRoot() {
+				t.Fatalf("after verified close, issue = %+v (%v)", closed, err)
+			}
+			rows, err := r.pool.Query(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and payload ? 'retroRun'`, issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type queuedRetro struct {
+				id    int64
+				start record.SuperviseRequest
+			}
+			retros, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedRetro, error) {
+				var retro queuedRetro
+				err := row.Scan(&retro.id, &retro.start)
+				return retro, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.bothMerge {
+				if len(retros) != 0 {
+					t.Fatalf("verified close of two merging tasks queued %d phase retros, want none", len(retros))
+				}
+				return
+			}
+			if len(retros) != 1 || !strings.Contains(retros[0].start.Task, "\n```\n"+previous+"\n```\n") {
+				t.Fatalf("verified close queued %+v, want one retro with %q", retros, previous)
+			}
+			retro := retros[0]
+			if !strings.Contains(retro.start.Task, "This issue is closed:") || !strings.Contains(retro.start.Task, "Task: "+taskID) {
+				t.Fatalf("queue start does not name %s's task after close: %q", taskID, retro.start.Task)
+			}
+			version.Version = 2
+			tasks[0].PlanVersion, tasks[1].PlanVersion, tasks[1].BlockText = 2, 2, current
+			if !tc.missingBranch {
+				tasks[0].DoesNotMerge, tasks[0].Merges = false, true
+			}
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutPlan(ctx, tx, version, tasks, steps)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.sup.deps.TaskText, r.sup.deps.WorkingCopy = w.taskText, w.workingCopy
+			token, err := retro.start.ClaimOf("legion", issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{
+				Token: token, Role: retro.start.Role, Issue: issue.Key, Tree: issue.Tree, Project: "legion",
+				State: supervise.StateReady, Generation: 1, Session: retroAgentSession, SessionFile: retroAgentSessionFile,
+				WorkingRepository: new(ghrepo.MustParse(issue.Repo)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantCopy := "Working copy: branch " + readsBranch + ", directory /work/" + issue.Key + "." + taskID + "."
+			if tc.missingBranch {
+				wantCopy = "No working copy is recorded for this task."
+			}
+			for _, legacy := range []bool{false, true} {
+				start := retro.start
+				if legacy {
+					start.PlanTask, start.Branch = "", ""
+					start.Task = strings.Replace(start.Task, wantCopy,
+						"Working copy: branch "+issueBranch+", directory /work/"+issue.Key+".", 1)
+				}
+				d, why, err := r.runner.startWords(ctx, retro.id, record.StartOf{Agent: token, Request: start}, machine, "")
+				if err != nil || why != "" {
+					t.Fatalf("compose retro start with legacy payload %t: %q, %v", legacy, why, err)
+				}
+				if !strings.Contains(d.Task, "\n```\n"+current+"\n```\n") || strings.Contains(d.Task, other) {
+					t.Errorf("retro brief with legacy payload %t sent the wrong task text: %q", legacy, d.Task)
+				}
+				if !strings.HasPrefix(d.Task, wantCopy+"\n") {
+					t.Errorf("retro brief with legacy payload %t does not start with %q: %q", legacy, wantCopy, d.Task)
+				}
+			}
+		})
+	}
+}
+
 func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T) {
 	t.Parallel()
 	const key, taskID, entry = "LEGION-208", "work", int64(1)
@@ -237,7 +395,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 		place              record.TaskPlace
 		joined             bool
 	}{
-		{"first_implementation", "legion/LEGION-208", "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`",
+		{"first_implementation", "legion/LEGION-208", "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`",
 			claim.RoleImplementer, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, false},
 		{"later_review", "legion/LEGION-208.work", "Open this task's working copy: `",
 			claim.RoleReviewer, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, false},
@@ -296,11 +454,15 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			if want := tc.at != phase.Merging; workflow.HoldsTaskText(held) != want {
 				t.Fatalf("queued brief owner part: want present = %t, got %q", want, held)
 			}
+			blockText := owner
+			if tc.at == phase.Retro {
+				blockText = "The current instructions for the task that owns the retro."
+			}
 
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: at}
-				tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: taskID, PlanVersion: 1, BlockText: owner,
+				tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: taskID, PlanVersion: 1, BlockText: blockText,
 					State: record.TaskRunning, Place: standing, Merges: standing.Kind == record.PlaceMerge}}
 				steps := []record.PlanStep{
 					{Issue: key, Generation: 1, Task: taskID, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
@@ -315,7 +477,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				if tc.at != phase.Implementing {
 					tasks[0].Needs = []string{"earlier"}
 					tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "earlier", PlanVersion: 1,
-						State: record.TaskPassed})
+						State: record.TaskPassed, Merges: tc.at == phase.Retro})
 					steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "earlier", Position: 1,
 						Role: "implementer", Type: "implementation", Agent: "implementer"})
 				}
@@ -342,7 +504,8 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					if err := records.MarkRetroStarted(ctx, tx, key, issue.Generation, at); err != nil {
 						return err
 					}
-					if err := records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, at, token, entry); err != nil {
+					retro := record.TaskRetroKey{Issue: key, Generation: issue.Generation, Task: taskID}
+					if err := records.OpenTaskRetro(ctx, tx, retro, issue.Tree, at, at, token, entry); err != nil {
 						return err
 					}
 					start.Phase, start.Entry, start.RetroRun = "", 0, issue.Generation
@@ -413,6 +576,9 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					saved := d
 					control.change(&saved)
 					want := saved.Task
+					if control.name == "opaque_owner_text" {
+						want = strings.Replace(want, owner, blockText, 1)
+					}
 					if control.name == "next_change" && tc.at != phase.Implementing {
 						want = got
 					}
@@ -423,10 +589,11 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				})
 			}
 
-			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, queuedBody) {
-				t.Fatalf("sent brief = %q, want %q after the working copy line and the original brief after it", got, tc.want)
+			sentBody := strings.Replace(queuedBody, owner, blockText, 1)
+			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, sentBody) {
+				t.Fatalf("sent brief = %q, want %q after the working copy line followed by %q", got, tc.want, sentBody)
 			}
-			offer := strings.TrimSuffix(strings.TrimPrefix(got, copy), queuedBody)
+			offer := strings.TrimSuffix(strings.TrimPrefix(got, copy), sentBody)
 			if tc.at == phase.Implementing && !strings.Contains(offer, "git ls-remote --exit-code origin refs/heads/main") {
 				t.Errorf("implementation offer did not name the assigned input: %q", offer)
 			}

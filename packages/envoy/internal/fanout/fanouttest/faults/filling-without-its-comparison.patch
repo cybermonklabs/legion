@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fill.go b/packages/envoy/internal/fanout/fanouttest/fill.go
+--- a/packages/envoy/internal/fanout/fanouttest/fill.go
++++ b/packages/envoy/internal/fanout/fanouttest/fill.go
+@@ -419,7 +419,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if n := uint64(len(f.Copies)); mail.FirstSeq != 1 || mail.LastSeq != n || mail.Msgs != n {
++	if n := uint64(len(f.Copies)); n == 0 && (mail.FirstSeq != 1 || mail.LastSeq != n || mail.Msgs != n) {
+ 		return fmt.Errorf("%s holds %d copies from %d to %d, want %d from 1 on", native.MailboxStream, mail.Msgs, mail.FirstSeq, mail.LastSeq, n)
+ 	}
+ 	bucket, err := holds(ctx, w.js, rigStreams[2])

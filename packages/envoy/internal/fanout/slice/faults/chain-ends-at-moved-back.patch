@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/route/chain.go b/packages/envoy/internal/fanout/route/chain.go
+--- a/packages/envoy/internal/fanout/route/chain.go
++++ b/packages/envoy/internal/fanout/route/chain.go
+@@ -34,7 +34,9 @@
+ 			return link.Successor, nil, noEntry
+ 		case next.Kind == EntryList || next.Kind == EntryOwnEnd:
+ 			return link.Successor, next, reached
+-		case next.Kind == EntryMoveBackEnd || firstSeq(next) <= firstSeq(link):
++		case next.Kind == EntryMoveBackEnd:
++			return link.Successor, own, reached
++		case firstSeq(next) <= firstSeq(link):
+ 			return id, own, reached
+ 		}
+ 		link = next

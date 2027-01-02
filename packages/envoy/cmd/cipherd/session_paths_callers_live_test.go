@@ -4,17 +4,20 @@ package main
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dpopproof"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {
@@ -46,10 +49,8 @@ func presented(t *testing.T, token string, key *ecdsa.PrivateKey) *http.Request 
 	return request
 }
 
-func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
-	t.Parallel()
-	s := newPathStand(t)
-	s.start(t, []string{offersNative}, []string{offersNative, startsOnNative})
+func (s *pathStand) dispatchCheck(t *testing.T) *ciphertoken.Verifier {
+	t.Helper()
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL: "http://" + s.brokers[0].Addr, Account: staticAccount(accountToken(t, s.cluster, s.key, apiAccount)),
 		Origins: []string{holdersOrigin}, Replay: &spentProofs{}, Address: func(*http.Request) string { return "127.0.0.1" },
@@ -58,6 +59,14 @@ func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return verifier
+}
+
+func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative, startsOnNative})
+	verifier := s.dispatchCheck(t)
 	for process, path := range []string{"legacy", "native"} {
 		t.Run("on "+path, func(t *testing.T) {
 			p := s.session(t, "ses_on_"+path)
@@ -73,63 +82,44 @@ func TestDispatchTakesTheTokenOfAProgramThatNamesNoPath(t *testing.T) {
 	}
 }
 
-func TestTheListenerLearnsThatAnActorIsNotMovedYet(t *testing.T) {
-	t.Parallel()
-	const (
-		account = "actor-pilot@example-project.iam.gserviceaccount.com"
-		subject = "123456"
-		uid     = "actor-uid"
-	)
-	s := newPathStand(t)
-	actor := pathSession{pathStand: s, name: "ses_actor", proof: proofKey(t)}
-	google := oidctest.New(t)
-	googleKey := google.PublishKey(t, "google-key")
-	s.env = append(s.env, "BROKER_GOOGLE_OIDC_ISSUER="+google.URL(), "BROKER_ACTOR_PILOT="+strings.Join([]string{
-		account, subject, uid, registrarAccount, "example-owner", project, person, actor.name, machineAudience}, "="))
-	s.start(t, []string{offersNative}, []string{offersNative})
-
-	thumbprint, err := proof.Thumbprint(&actor.proof.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status, answer := newPlainBroker(s.brokers[0].Addr).postJSON(t, "/v1/oauth/exchange/actor-bindings", map[string]any{
-		"session": actor.name, "actor_uid": uid, "binding_generation": 1, "thumbprint": thumbprint,
-		"person": person, "project_scope": oauthwire.ProjectScopeNamed, "projects": []string{project},
-	}, accountToken(t, s.cluster, s.key, registrarAccount)); status != http.StatusOK {
-		t.Fatalf("the actor's binding = %d %v, want 200", status, answer)
-	}
-	if status, answer := s.ask(t, actor.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK || answer["path"] != "legacy" {
-		t.Fatalf("the operator's step = %d %v, want 200 with the path legacy", status, answer)
-	}
-	claims := google.Claims(subject, machineAudience)
-	claims["email"], claims["email_verified"] = account, true
-	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(30*time.Minute).Unix()
-	form := with(exchangeForm(google.Mint(t, googleKey, claims), actor.name), "subject_token_type", oauthwire.SubjectTokenTypeGoogle)
-	token, told, problem := actor.tokenFor(t, s.brokers[0], form)
-	if told != "native" || problem != "not_moved" {
-		t.Fatalf("the actor's token names the path %q and the problem %q, want native and not_moved", told, problem)
-	}
-
-	requireAnswered := func(when string, want storedPathAnswer) {
-		t.Helper()
-		for process, broker := range s.brokers {
-			if got := s.storedPathOf(t, broker, token); got != want {
-				t.Errorf("%s process %d answers the listener %+v, want %+v", when, process, got, want)
-			}
-		}
-	}
-	requireAnswered("before the actor's move", storedPathAnswer{path: "legacy", problem: "not_moved"})
-	actor.refused(t, token, "before its move")
-	s.move(t, actor.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-	requireAnswered("after the actor's move", storedPathAnswer{path: "native"})
-	actor.admitted(t, token, "native").Close()
-}
-
-func TestADaemonThatIsHeldToItsProjectsIsAdmitted(t *testing.T) {
+func TestADaemonIsHeldToItsProjectsAtTheHub(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative, "BROKER_NATS_SERVICES=daemon/-/-=" + podAccount + " operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover})
-	if err := s.connectAccount(t, podAccount); err != nil {
-		t.Errorf("the hub refused a daemon whose account the exchange gives a project: %v", err)
+	conn, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.platformToken(t, podAccount)), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err != nil {
+		t.Fatalf("the hub refused a daemon whose account the exchange gives a project: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	if service := s.labels(t, conn)["envoy-service"]; service == "" {
+		t.Error("the hub lists the daemon's connection without a label of its account")
+	}
+	rights := func(project string) []string {
+		grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{project}, podAccount)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant.Publish
+	}
+	readsAConsumerOf := func(theirs, others []string) string {
+		at := slices.IndexFunc(theirs, func(subject string) bool {
+			return strings.Contains(subject, ".CONSUMER.INFO.") && !slices.Contains(others, subject)
+		})
+		if at < 0 {
+			t.Fatalf("no consumer that one project alone may read is in %q", theirs)
+		}
+		return theirs[at]
+	}
+	own, others := rights(project), rights("EXAMPLE")
+	for _, row := range []struct {
+		subject string
+		refused bool
+	}{{readsAConsumerOf(own, others), false}, {readsAConsumerOf(others, own), true}} {
+		if err := errors.Join(conn.Publish(row.subject, nil), conn.FlushTimeout(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.LastError(); errors.Is(err, nats.ErrPermissionViolation) != row.refused || !row.refused && err != nil {
+			t.Errorf("a daemon of the project %s that asks %s is told %v, want a refusal: %t", project, row.subject, err, row.refused)
+		}
 	}
 }
