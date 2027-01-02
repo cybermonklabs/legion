@@ -418,7 +418,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
       expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
       expect(await topOf(below), "the refusal's own line moves the row below").toBe(
-        belowTop + line + 24
+        belowTop + line + (touch ? 48 : 24)
       );
 
       await page.unroute("**/api/v1/asks/*/answer");
