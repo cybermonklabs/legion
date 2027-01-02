@@ -31,13 +31,15 @@ import {
 import {
   activityResolutionMs,
   type IssueHours,
+  type Roles,
   rolesSchema,
+  type Sessions,
   sessionsSchema,
   type Timeline,
   timelineCompactionsParam,
   timelinePageSchema,
 } from "../../../../shared/timeline";
-import { isStaleGeneration } from "../../api";
+import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
@@ -89,6 +91,66 @@ export function loadChart(): Promise<Pick<MinimapModule, "default">> {
 const Minimap = lazy(loadChart);
 const timelinePath = "/api/timeline";
 const rowHeight = 44;
+
+/**
+ * The session an address opens: the `issue`, `host` and `session` of the page's query. `host` is
+ * null when the query names none, as a link from records that do not say where the session ran:
+ * the page then finds the session by its id among the issue's sessions.
+ */
+export type SessionAddress = { issue: string; host: string | null; session: string };
+const addressFields = ["issue", "host", "session"] as const;
+
+function addressKey(address: SessionAddress) {
+  return addressFields.map((name) => address[name] ?? "").join("\n");
+}
+
+/**
+ * The role row and session row an address names, read page by page from the issue's roles and
+ * each role's sessions; null when the issue has no such session in the window.
+ */
+async function findSession(
+  selection: Selection,
+  generation: string,
+  address: SessionAddress,
+  signal: AbortSignal
+) {
+  const issue = address.issue;
+  let roleCursor: string | null = null;
+  do {
+    const roles: Roles = await readActivity(
+      `${timelinePath}/roles`,
+      rolesSchema,
+      selection,
+      signal,
+      {
+        issue,
+        generation,
+        ...(roleCursor ? { cursor: roleCursor } : {}),
+      }
+    );
+    for (const role of roles.roles.rows) {
+      let cursor: string | null = null;
+      do {
+        const page: Sessions = await readActivity(
+          `${timelinePath}/sessions`,
+          sessionsSchema,
+          selection,
+          signal,
+          { issue, role: role.role, generation, ...(cursor ? { cursor } : {}) }
+        );
+        const session = page.sessions.rows.find(
+          (row) =>
+            row.sessionId === address.session &&
+            (address.host === null || row.host === address.host)
+        );
+        if (session) return { role, session };
+        cursor = page.sessions.next;
+      } while (cursor);
+    }
+    roleCursor = roles.roles.next;
+  } while (roleCursor);
+  return null;
+}
 
 function targetKey(target: Target) {
   const { kind, key } = target.group;
@@ -171,12 +233,21 @@ function TimelineRows({
   selection,
   reload,
   ask,
+  address,
+  setAddress,
+  moreGroups,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
   ask: SurfaceProps["ask"];
+  /** The session the page's address names; the page opens it once it finds it. */
+  address: SessionAddress | null;
+  /** Writes the open session in the page's address, or removes it when none is open. */
+  setAddress: (address: SessionAddress | null) => void;
+  /** The page is still loading later pages of the groups. */
+  moreGroups: boolean;
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
@@ -276,6 +347,55 @@ function TimelineRows({
     return rows;
   }, [groupRows, roleRows, sessionRows, expandedGroup, role]);
 
+  // The session the address names: found among its issue's roles and sessions, then opened with
+  // its issue and role expanded, once for each address. The page loads later pages of the issues
+  // until the issue shows, and the effect after the rows loads later pages of its roles and
+  // sessions until the session's row shows.
+  const [settled, setSettled] = useState<{ key: string; found: boolean }>();
+  const [reveal, setReveal] = useState<{ role: string; host: string; session: string }>();
+  const key = address && addressKey(address);
+  const addressGroup =
+    address && groups.find((group) => group.kind === "issue" && group.key === address.issue);
+  const missing =
+    key !== null &&
+    (settled?.key === key ? !settled.found : addressGroup === undefined && !moreGroups);
+  useEffect(() => {
+    if (!address || !addressGroup || key === null || settled?.key === key) return;
+    const controller = new AbortController();
+    findSession(selection, generation, address, controller.signal).then(
+      (found) => {
+        setSettled({ key, found: found !== null });
+        if (!found) return;
+        setExpandedGroup(addressGroup);
+        setRole(found.role.role);
+        setReveal({
+          role: found.role.role,
+          host: found.session.host,
+          session: found.session.sessionId,
+        });
+        setInspector((current) => ({
+          target: {
+            kind: "session",
+            group: addressGroup,
+            role: found.role,
+            session: found.session,
+          },
+          tab: "summary",
+          serial: (current?.serial ?? 0) + 1,
+        }));
+      },
+      () => {
+        if (!controller.signal.aborted) setSettled({ key, found: false });
+      }
+    );
+    return () => controller.abort();
+  }, [address, addressGroup, key, settled, selection, generation]);
+  // The lanes keep one `open` for the page's life, so it reads the address through a reference.
+  const addressing = useRef({ address, setAddress });
+  useLayoutEffect(() => {
+    addressing.current = { address, setAddress };
+  });
+
   const open = useCallback(
     (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
       invoker.current = button;
@@ -285,6 +405,20 @@ function TimelineRows({
         markerWindow,
         serial: (current?.serial ?? 0) + 1,
       }));
+      // An open session of an issue is in the page's address, so the address opens it again.
+      const { address: current, setAddress: write } = addressing.current;
+      const next: SessionAddress | null =
+        target.kind === "session" && target.group.kind === "issue"
+          ? {
+              issue: target.group.key,
+              host: target.session.host,
+              session: target.session.sessionId,
+            }
+          : null;
+      if (next) {
+        setSettled({ key: addressKey(next), found: true });
+        if (!current || addressKey(current) !== addressKey(next)) write(next);
+      } else if (current) write(null);
     },
     []
   );
@@ -528,6 +662,34 @@ function TimelineRows({
     if (parent) observer.observe(parent);
     return () => observer.disconnect();
   }, []);
+  // The addressed session's row: later pages of its role's and its own level load until it
+  // shows, then the tree scrolls to it. A page that cannot load ends the search.
+  useEffect(() => {
+    if (!reveal) return;
+    if (roles.isFetching) return;
+    if (
+      !roleRows.some(({ target }) => target.kind === "role" && target.role.role === reveal.role)
+    ) {
+      if (roles.hasNextPage && !roles.isFetchNextPageError) void roles.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    if (sessions.isFetching) return;
+    const index = lanes.findIndex(
+      (lane) =>
+        "row" in lane &&
+        lane.row.original.target.kind === "session" &&
+        lane.row.original.target.session.host === reveal.host &&
+        lane.row.original.target.session.sessionId === reveal.session
+    );
+    if (index < 0) {
+      if (sessions.hasNextPage && !sessions.isFetchNextPageError) void sessions.fetchNextPage();
+      else setReveal(undefined);
+      return;
+    }
+    virtualizer.scrollToIndex(index, { align: "center" });
+    setReveal(undefined);
+  }, [reveal, roles, sessions, roleRows, lanes, virtualizer]);
   const items = virtualizer.getVirtualItems();
   const selected = inspector && targetKey(inspector.target);
   const branchError =
@@ -559,6 +721,7 @@ function TimelineRows({
       phone={phone}
       close={() => {
         setInspector(undefined);
+        if (address) setAddress(null);
         restoreFocus()?.focus({ preventScroll: true });
       }}
     />
@@ -571,6 +734,11 @@ function TimelineRows({
             {groupKind === "experiment" ? "Experiments" : "Issues"} are sorted by active effort in
             this window, highest first.
           </p>
+          {address && missing && (
+            <p role="status">
+              {`This page did not find the session in its address among ${address.issue}'s sessions. The session may be outside this window, or its issue on a later page.`}
+            </p>
+          )}
           {groupKind === "issue" && (
             <span className="mark-legend">
               <span>
@@ -751,7 +919,21 @@ function windowIsClipped(requested: Selection["window"], served: Window) {
     : from > Date.parse(requested.from) || to < Date.parse(requested.to);
 }
 
-function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
+function TimelineView({
+  selection,
+  setSelection,
+  onWindowRead,
+  ask,
+  queryParameters,
+  setQueryParameters,
+}: SurfaceProps) {
+  // The address's fields as one string, so a new query object with the same fields keeps the
+  // session the page is finding.
+  const addressText = addressFields.map((name) => queryParameters.get(name) ?? "").join("\n");
+  const address = useMemo(() => {
+    const [issue, host, session] = addressText.split("\n");
+    return issue && session ? { issue, host: host || null, session } : null;
+  }, [addressText]);
   const experimentScope = selection.scope.kind === "experiments";
   const query = useActivityPages(
     timelinePath,
@@ -790,6 +972,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     [query.data]
   );
   const groupNoun = experimentScope ? "experiment" : "issue";
+  // An addressed issue on a later page of the issues: the page loads pages until it shows.
+  const moreGroups = query.hasNextPage && !query.isFetchNextPageError;
+  const addressedGroupShown =
+    address === null ||
+    groups.some((group) => group.kind === "issue" && group.key === address.issue);
+  useEffect(() => {
+    if (!addressedGroupShown && moreGroups && !query.isFetching) void query.fetchNextPage();
+  }, [addressedGroupShown, moreGroups, query]);
   const zoomScope = JSON.stringify(selection.scope);
   const [zoomState, setZoomState] = useState<{
     scope: string;
@@ -1133,6 +1323,21 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   selection={selection}
                   reload={reload}
                   ask={ask}
+                  address={address}
+                  setAddress={(next) =>
+                    setQueryParameters(
+                      new URLSearchParams(
+                        next
+                          ? {
+                              issue: next.issue,
+                              ...(next.host === null ? {} : { host: next.host }),
+                              session: next.session,
+                            }
+                          : {}
+                      )
+                    )
+                  }
+                  moreGroups={moreGroups}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">
@@ -1173,5 +1378,7 @@ export default {
   path: "/timeline",
   label: "Timeline",
   order: 10,
+  // A session's address: its issue, host and id open its inspector; with no host, its issue and id.
+  queryParameters: addressFields.map((name) => ({ name, resetOnScopeChange: true as const })),
   Component: TimelineView,
 } satisfies SurfaceDescriptor;

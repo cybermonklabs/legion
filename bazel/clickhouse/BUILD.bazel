@@ -13,6 +13,15 @@ alias(
     visibility = ["//visibility:public"],
 )
 
+# The release the store moves to next. Only server_26_12 runs it.
+alias(
+    name = "clickhouse_26_12",
+    actual = select({
+        "@platforms//cpu:aarch64": "@clickhouse_26_12_linux_arm64//:usr/bin/clickhouse",
+        "@platforms//cpu:x86_64": "@clickhouse_26_12_linux_amd64//:usr/bin/clickhouse",
+    }),
+)
+
 alias(
     name = "wget",
     actual = select({
@@ -29,7 +38,6 @@ _STATE_TOOL = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/st
 _SERVER_DATA = [
     "config.xml",
     "users.xml",
-    ":clickhouse",
     _FIXTURE + "legion.xml",
     _FIXTURE + "replica.xml",
     _FIXTURE + "users.xml",
@@ -156,15 +164,18 @@ clickhouse_state(
 # (run-clickhouse.sh, CLICKHOUSE_HOLD_VIEWS): a test starts each view it refreshes.
 _HOLDS_VIEWS = ["server_volume_timeline_held"]
 
+# Servers that run another ClickHouse release than :clickhouse, with that release's program.
+_RELEASES = {"server_26_12": ":clickhouse_26_12"}
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA + ([
+        data = _SERVER_DATA + [_RELEASES.get(name, ":clickhouse")] + ([
             state,
             _STATE_TOOL,
         ] if state else []),
         env = {
-            "CLICKHOUSE": "$(rlocationpath :clickhouse)",
+            "CLICKHOUSE": "$(rlocationpath %s)" % _RELEASES.get(name, ":clickhouse"),
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
             "CLICKHOUSE_BASE_USERS": "$(rlocationpath :users.xml)",
             "CLICKHOUSE_FIXTURE_CONFIG": "$(rlocationpath %slegion.xml)" % _FIXTURE,
@@ -220,6 +231,7 @@ _HOLDS_VIEWS = ["server_volume_timeline_held"]
     )
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
+        ("server_26_12", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
         ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),

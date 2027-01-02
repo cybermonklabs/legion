@@ -1,191 +1,230 @@
-import { Badge, Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId } from "react";
+import { Fragment, type ReactNode, useId } from "react";
 import { type Checkin, checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
 import { laggingHost } from "../../../../server/surfaces/overview/figures";
+import { pullCreditCoverageReason } from "../../../../server/surfaces/pulls/contract";
 import {
   type Coverage,
   type Receipt,
   type Selection,
   selectionParams,
 } from "../../../../shared/contract";
+import { unverifiedSessionMembershipReason } from "../../../../shared/session-membership";
 import { isStaleGeneration, readActivity, readActivityResponse, untilWarm } from "../../api";
 import { LoadError } from "../../receipt";
 import { formatCount, Period } from "./layout";
 import { formatUtc } from "./present";
 
-/**
- * One fact of a facts row: what it counts, its number, and the gap beside the number. A null
- * value shows "Not ready" and `reason`, never a number; a number with a `reason` is a recorded
- * lower bound, and the reason says what the records miss; a number without one is complete.
- * `detail` opens from the fact.
- */
 export type OverviewFact = {
   id: string;
+  name: readonly [one: string, many: string];
   label: string;
   value: number | null;
-  reason: string | null;
+  pending?: boolean;
+  partial?: boolean;
+  gaps: readonly string[];
   detail?: ReactNode;
 };
 
-function FactDetail({ label, children }: { label: string; children: ReactNode }) {
+const shown = (fact: OverviewFact) => {
+  const [one, many] = fact.name;
+  if (fact.pending) return `… ${many}`;
+  if (fact.value === null) return `${many} ?`;
+  return `${formatCount(fact.value)}${fact.partial ? "+" : ""} ${fact.value === 1 ? one : many}`;
+};
+
+function Count({ fact }: { fact: OverviewFact }) {
+  const state = fact.pending
+    ? "pending"
+    : fact.value === null
+      ? "unknown"
+      : fact.partial
+        ? "partial"
+        : "complete";
+  const text = shown(fact);
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <Button variant="link" aria-label={`Details of ${label}`}>
-            Details
-          </Button>
-        }
-      />
-      <PopoverPopup align="start" className="grid w-[min(22rem,calc(100vw-1.5rem))] gap-2 p-3">
-        <p className="text-xs font-semibold text-text-muted">{label}</p>
-        {children}
-      </PopoverPopup>
-    </Popover>
-  );
-}
-
-function Fact({ fact, own }: { fact: OverviewFact; own: string | null }) {
-  const { id, label, value, reason, detail } = fact;
-  const state = value === null ? "not-ready" : reason === null ? "complete" : "gap";
-  return (
-    <div className="grid min-w-0 content-start gap-1" data-fact={id} data-fact-state={state}>
-      <dt className="text-xs font-medium text-text-muted">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="text-lg leading-6 font-semibold tabular-nums" data-fact-value="">
-          {value === null ? <Badge>Not ready</Badge> : formatCount(value)}
-        </span>
-        {state === "gap" && (
-          <span className="text-xs text-text-muted" data-lower-bound="">
-            Lower bound
-          </span>
-        )}
-        {detail !== undefined && <FactDetail label={label}>{detail}</FactDetail>}
-        {own !== null && (
-          <span className="basis-full text-xs text-text-muted" data-fact-reason="">
-            {own}
-          </span>
-        )}
-      </dd>
-    </div>
-  );
-}
-
-/** A reason's sentences; a gap that several counts share is one or more of them. */
-const sentences = (text: string) => text.split(/(?<=\.)\s+(?=[A-Z0-9])/).filter(Boolean);
-
-/**
- * Splits the gaps of the counts with a number: a sentence that two or more of them share is
- * stated once, with the counts it affects, and each count keeps only its own sentences beside it.
- * A count with no number keeps its whole reason.
- */
-function splitGaps(facts: readonly OverviewFact[]) {
-  const counted = facts.filter((fact) => fact.value !== null && fact.reason !== null);
-  const holders = new Map<string, string[]>();
-  for (const fact of counted)
-    for (const sentence of new Set(sentences(fact.reason ?? "")))
-      holders.set(sentence, [...(holders.get(sentence) ?? []), fact.id]);
-  const shared = new Set([...holders].filter(([, ids]) => ids.length > 1).map(([text]) => text));
-  const own = new Map(
-    facts.map((fact) => {
-      if (fact.value === null || fact.reason === null) return [fact.id, fact.reason];
-      const left = sentences(fact.reason).filter((sentence) => !shared.has(sentence));
-      return [fact.id, left.length > 0 ? left.join(" ") : null];
-    })
-  );
-  // Adjacent shared sentences of the same counts are one gap, in the order they first appear.
-  const blocks: { ids: string[]; text: string }[] = [];
-  for (const [text, ids] of holders) {
-    if (!shared.has(text)) continue;
-    const last = blocks.at(-1);
-    if (last && last.ids.join("\n") === ids.join("\n")) last.text = `${last.text} ${text}`;
-    else blocks.push({ ids, text });
-  }
-  return { own, blocks };
-}
-
-/** One compact row of facts, wrapping to a grid where the row is narrow. */
-export function OverviewFacts({ facts }: { facts: readonly OverviewFact[] }) {
-  if (facts.length === 0) return <p className="text-xs text-text-muted">No counts to show.</p>;
-  const { own, blocks } = splitGaps(facts);
-  const labelOf = new Map(facts.map((fact) => [fact.id, fact.label]));
-  return (
-    <div className="grid gap-3">
-      <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-x-4 gap-y-3 wrap-anywhere">
-        {facts.map((fact) => (
-          <Fact key={fact.id} fact={fact} own={own.get(fact.id) ?? null} />
-        ))}
-      </dl>
-      {blocks.length > 0 && (
-        <ul className="grid gap-1 border-t border-border pt-2 text-xs text-text-muted wrap-anywhere">
-          {blocks.map(({ ids, text }) => (
-            <li key={text} data-shared-gap={ids.join(" ")}>
-              <span className="font-medium">
-                Lower bound for {ids.map((id) => labelOf.get(id)).join(", ")}:
-              </span>{" "}
-              {text}
-            </li>
-          ))}
-        </ul>
+    <span className="whitespace-nowrap tabular-nums" data-fact={fact.id} data-fact-state={state}>
+      {fact.detail === undefined ? (
+        text
+      ) : (
+        <Popover>
+          <PopoverTrigger render={<Button variant="link">{text}</Button>} />
+          <PopoverPopup align="start" className="grid w-[min(22rem,calc(100vw-1.5rem))] gap-2 p-3">
+            {fact.detail}
+          </PopoverPopup>
+        </Popover>
       )}
-    </div>
+    </span>
+  );
+}
+
+function gapItems(facts: readonly OverviewFact[]) {
+  const holders = new Map<string, string[]>();
+  for (const fact of facts)
+    for (const gap of new Set(fact.gaps)) holders.set(gap, [...(holders.get(gap) ?? []), fact.id]);
+  const items: { ids: string[]; texts: string[] }[] = [];
+  for (const [text, ids] of holders) {
+    const same = items.find((item) => item.ids.join(" ") === ids.join(" "));
+    if (same) same.texts.push(text);
+    else items.push({ ids, texts: [text] });
+  }
+  return items;
+}
+
+const lineGroups: readonly (readonly string[])[] = [
+  ["issues", "finished"],
+  ["openPulls", "merged"],
+  ["sessions"],
+];
+
+export function OverviewFacts({
+  facts,
+  window,
+}: {
+  facts: readonly OverviewFact[];
+  window?: { from: string; to: string } | undefined;
+}) {
+  const byId = new Map(facts.map((fact) => [fact.id, fact]));
+  const groups = lineGroups
+    .map((ids) => ids.flatMap((id) => byId.get(id) ?? []))
+    .filter((group) => group.length > 0);
+  const items = gapItems(facts);
+  const labelOf = new Map(facts.map((fact) => [fact.id, fact.label]));
+  const missing = items.length > 0 || window !== undefined;
+  return (
+    <p className="text-sm leading-7" data-counts-line="">
+      {groups.map((group, index) => (
+        <Fragment key={group[0]?.id}>
+          {index > 0 && (
+            <>
+              {" "}
+              <span aria-hidden="true">·</span>{" "}
+            </>
+          )}
+          {group.map((fact, at) => (
+            <Fragment key={fact.id}>
+              {at > 0 && ", "}
+              <Count fact={fact} />
+            </Fragment>
+          ))}
+        </Fragment>
+      ))}
+      {missing && " "}
+      {missing && (
+        <Popover>
+          <PopoverTrigger
+            render={
+              <Button variant="secondary-small" aria-label="What the counts miss">
+                ?
+              </Button>
+            }
+          />
+          <PopoverPopup align="end" className="w-[min(22rem,calc(100vw-1.5rem))] p-3">
+            <ul className="grid gap-1 text-xs wrap-anywhere" data-gaps="">
+              {window !== undefined && (
+                <li data-gap="window">
+                  <span className="font-medium">finished, merged:</span> <Period {...window} />
+                </li>
+              )}
+              {items.map(({ ids, texts }) => (
+                <li key={`${ids.join(" ")}:${texts[0]}`} data-gap={ids.join(" ")}>
+                  <span className="font-medium">
+                    {ids.map((id) => labelOf.get(id)).join(", ")}:
+                  </span>{" "}
+                  {texts.join("; ")}
+                </li>
+              ))}
+            </ul>
+          </PopoverPopup>
+        </Popover>
+      )}
+    </p>
   );
 }
 
 const overviewPath = "/api/overview";
 const checkinPath = "/api/overview/checkin";
 
-const labels = {
-  issues: "Issues in scope",
-  finished: "Issues finished in the window",
-  merged: "Pull requests merged in the window",
-  openPulls: "Open pull requests",
-  production: "Merges running in production",
-  sessions: "Sessions linked to these issues",
-} as const;
-type FactId = keyof typeof labels;
-const order: readonly FactId[] = [
+const counts = {
+  issues: { name: ["issue", "issues"], label: "issues" },
+  finished: { name: ["finished today", "finished today"], label: "finished" },
+  openPulls: {
+    name: ["open pull request", "open pull requests"],
+    label: "open pull requests",
+  },
+  merged: { name: ["merged today", "merged today"], label: "merged" },
+  sessions: { name: ["agent at work", "agents at work"], label: "agents at work" },
+  production: { name: ["in production", "in production"], label: "in production" },
+} as const satisfies Record<string, { name: readonly [string, string]; label: string }>;
+type CountId = keyof typeof counts;
+const order: readonly CountId[] = [
   "issues",
   "finished",
-  "merged",
   "openPulls",
-  "production",
+  "merged",
   "sessions",
+  "production",
 ];
 
-const loading = "Loading…";
-const readFailed = "The read failed.";
-const notKnown = "The records do not give this count for this selection.";
+const notKnown = "not known";
 
-/**
- * A fact as its claim allows: an unknown claim or a null value is "Not ready" with the claim's
- * reason; a partial claim gives the number with the claim's gap beside it; a complete claim
- * gives the number alone. `more` adds gaps the claim's own words do not already state.
- */
+const plain = new Map<string, string>([
+  [pullCreditCoverageReason, "some merge credits may be missing"],
+  [unverifiedSessionMembershipReason, "which sessions belong here is not known"],
+  ["the store could not verify the current deployments", "current deploys not known"],
+  ["The count can miss sessions on hosts whose agent records are not complete.", ""],
+  ["The read model has no session periods for the data it shows.", "no session data yet"],
+]);
+const rewrites: readonly [RegExp, string][] = [
+  [/^(\S+): agent records read through (.+)\.$/, "host $1 read to $2"],
+  [/^(\S+): no agent records read\.$/, "host $1 not read"],
+  [
+    /^([\d,]+) pull requests linked to the selection have no known state at .*$/,
+    "$1 of unknown state",
+  ],
+];
+
+function short(sentence: string) {
+  const known = plain.get(sentence);
+  if (known !== undefined) return known;
+  const rewrite = rewrites.find(([pattern]) => pattern.test(sentence));
+  return rewrite ? sentence.replace(...rewrite) : sentence;
+}
+
+function claimGaps(claim: Coverage) {
+  if (claim.state === "complete") return [];
+  if (claim.detail === null) return [notKnown];
+  const whole = plain.get(claim.detail);
+  if (whole !== undefined) return [whole];
+  return claim.detail
+    .split(/(?<=\.)\s+(?=\S)/)
+    .map(short)
+    .filter((gap) => gap !== "");
+}
+
 function claimed(
-  id: FactId,
+  id: CountId,
   claim: Coverage,
   value: number | null | undefined,
   more: readonly string[] = [],
   detail?: ReactNode
 ): OverviewFact {
-  const label = labels[id];
+  const base = { id, name: counts[id].name, label: counts[id].label };
   if (claim.state === "unknown" || value === null || value === undefined)
-    return { id, label, value: null, reason: claim.detail ?? notKnown };
-  const said = claim.state === "partial" ? claim.detail : null;
-  const gaps = [said, ...more.filter((gap) => !said?.includes(gap))].filter((gap) => gap !== null);
+    return { ...base, value: null, gaps: claimGaps({ ...claim, state: "unknown" }) };
+  const gaps = [...new Set([...claimGaps(claim), ...more])];
+  const partial = claim.state === "partial" || gaps.length > 0;
   return {
-    id,
-    label,
+    ...base,
     value,
-    reason: gaps.length > 0 ? gaps.join(" ") : null,
+    partial,
+    gaps: partial && gaps.length === 0 ? ["may be more"] : gaps,
     ...(detail === undefined ? {} : { detail }),
   };
 }
 
-/** The issues that reached done in the window, as the check-in's issue rows list them. */
 function FinishedIssues({ rows, more }: { rows: Checkin["doneByIssue"]; more: number }) {
   const done = rows?.rows.filter((row) => row.done === true) ?? [];
   return (
@@ -202,11 +241,7 @@ function FinishedIssues({ rows, more }: { rows: Checkin["doneByIssue"]; more: nu
           ))}
         </ul>
       )}
-      {more > 0 && (
-        <p className="text-xs text-text-muted">
-          {formatCount(more)} more finished {more === 1 ? "issue is" : "issues are"} not listed.
-        </p>
-      )}
+      {more > 0 && <p className="text-xs text-text-muted">and {formatCount(more)} more</p>}
     </>
   );
 }
@@ -223,95 +258,81 @@ function finishedFact(checkin: Checkin): OverviewFact {
 }
 
 function productionFact(checkin: Checkin): OverviewFact {
-  const production = checkin.production;
-  const count = production?.notKnown ?? 0;
-  const reasons = production?.reasons.map(
-    ({ reason, merges }) => `${reason} (${formatCount(merges)})`
-  );
+  const count = checkin.production?.notKnown ?? 0;
   const unplaced =
-    count > 0
-      ? `${formatCount(count)} ${count === 1 ? "merge is" : "merges are"} not known: ${reasons?.join("; ")}.`
-      : null;
+    count > 0 ? [`${formatCount(count)} ${count === 1 ? "merge" : "merges"} not placed`] : [];
   return claimed(
     "production",
     checkin.claims.production,
-    production?.inProduction,
-    unplaced === null ? [] : [unplaced]
+    checkin.production?.inProduction,
+    unplaced
   );
 }
 
 function openPullsFact(checkin: Checkin): OverviewFact {
   const unknown = checkin.pullCounts?.unknown ?? 0;
-  // The claim's own gap names these when it is partial, in the server's words.
-  const gap =
-    unknown > 0 &&
-    !checkin.claims.openPulls.detail?.includes(`${formatCount(unknown)} pull request`)
-      ? [
-          `${formatCount(unknown)} more ${unknown === 1 ? "pull request has" : "pull requests have"} no known state at ${formatUtc(checkin.pullsObservedAt)}.`,
-        ]
-      : [];
+  const gap = unknown > 0 ? [`${formatCount(unknown)} of unknown state`] : [];
   return claimed("openPulls", checkin.claims.openPulls, checkin.pullCounts?.open, gap);
 }
 
-/** The hosts whose agent records are not complete, each one the claim's gap does not name. */
 function hostGaps(claim: Coverage, checkin: Checkin | undefined) {
   const said = claim.state === "partial" ? (claim.detail ?? "") : "";
   return (checkin?.coverage ?? [])
     .filter(laggingHost)
     .filter(({ host }) => !said.includes(`${host}:`))
-    .map(({ host, through, detail }) =>
-      [
-        through === null
-          ? `${host}: no agent records read.`
-          : `${host}: agent records read through ${formatUtc(through)}.`,
-        detail,
-      ]
-        .filter((text) => text !== null)
-        .join(" ")
+    .map(({ host, through }) =>
+      through === null ? `host ${host} not read` : `host ${host} read to ${formatUtc(through)}`
     );
 }
 
 type Read<T> = { data: T | undefined; error: Error | null };
 
-/**
- * The facts of an issue, project or all-projects selection for its window: the issues and the
- * linked sessions from `/api/overview`, and what the check-in counts since the window's start.
- * A fact whose read is pending or failed says so.
- */
 export function overviewFacts(overview: Read<Overview>, checkin: Read<Checkin>): OverviewFact[] {
-  const waiting = (id: FactId, failed: boolean): OverviewFact => ({
+  const waiting = (id: CountId, failed: boolean): OverviewFact => ({
     id,
-    label: labels[id],
+    name: counts[id].name,
+    label: counts[id].label,
     value: null,
-    reason: failed ? readFailed : loading,
+    pending: !failed,
+    gaps: [],
   });
   const page = overview.data;
   if (!page) return order.map((id) => waiting(id, overview.error !== null));
   const done = checkin.data;
-  const pending = (id: FactId) => waiting(id, checkin.error !== null);
-  const issues = claimed("issues", page.claims.issues, page.activity.issues);
-  const facts: Record<FactId, OverviewFact> = {
-    issues:
-      issues.value === 0 && issues.reason === null
-        ? { ...issues, reason: "No issue is in this scope." }
-        : issues,
+  const pending = (id: CountId) => waiting(id, checkin.error !== null);
+  const facts: Record<CountId, OverviewFact> = {
+    issues: claimed("issues", page.claims.issues, page.activity.issues),
     finished: done ? finishedFact(done) : pending("finished"),
+    openPulls: done ? openPullsFact(done) : pending("openPulls"),
     merged: done
       ? claimed("merged", done.claims.merged, done.pullCounts?.merged)
       : pending("merged"),
-    openPulls: done ? openPullsFact(done) : pending("openPulls"),
-    production: done ? productionFact(done) : pending("production"),
     sessions: claimed(
       "sessions",
       page.claims.sessions,
       page.activity.linkedSessions,
       hostGaps(page.claims.sessions, done)
     ),
+    production: done ? productionFact(done) : pending("production"),
   };
   return order.map((id) => facts[id]);
 }
 
-/** The check-in of the receipt's scope and window, counted from the window's start. */
+const dayMs = 86_400_000;
+
+function forWindow(facts: readonly OverviewFact[], window: Receipt["window"] | undefined) {
+  if (window === undefined || Date.parse(window.to) - Date.parse(window.from) === dayMs)
+    return { facts, window: undefined };
+  return {
+    facts: facts.map((fact) =>
+      fact.id === "finished" || fact.id === "merged"
+        ? { ...fact, name: [fact.label, fact.label] as const }
+        : fact
+    ),
+    window,
+  };
+}
+
 async function readCheckin(receipt: Receipt, observedAt: string | null, signal: AbortSignal) {
   const params = selectionParams(receipt);
   params.set("since", receipt.window.from);
@@ -326,7 +347,6 @@ async function readCheckin(receipt: Receipt, observedAt: string | null, signal: 
   );
 }
 
-/** The facts row above the stuck list: it reads `/api/overview` and then its check-in. */
 export function OverviewCounts({
   selection,
   observedAt,
@@ -355,10 +375,9 @@ export function OverviewCounts({
     queryFn: receipt ? ({ signal }) => readCheckin(receipt, observedAt, signal) : skipToken,
     retry: false,
   });
-  const facts = overviewFacts(overview, checkin);
+  const line = forWindow(overviewFacts(overview, checkin), receipt?.window);
   const error = overview.error ?? checkin.error;
   function retry() {
-    // A stale check-in needs the Overview's new generation first; its key then reads again.
     if (overview.error || isStaleGeneration(checkin.error))
       void client.resetQueries({ queryKey: overviewKey, exact: true });
     else void checkin.refetch();
@@ -371,18 +390,10 @@ export function OverviewCounts({
       aria-busy={state === "loading" || undefined}
       data-overview-facts={state}
     >
-      <h2 id={heading} className="text-xs font-semibold text-text-muted">
+      <h2 id={heading} className="sr-only">
         Counts
-        {receipt && (
-          <span className="font-normal">
-            {" "}
-            for <Period {...receipt.window} />
-          </span>
-        )}
       </h2>
-      <div className="rounded-lg border border-border bg-surface px-4 py-3">
-        <OverviewFacts facts={facts} />
-      </div>
+      <OverviewFacts facts={line.facts} window={line.window} />
       {error && <LoadError error={error} reload={retry} />}
     </section>
   );
