@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  The number of items that an agent's edit or an upload gives a document is counted exactly, as the
-  next load of that document counts it.
+  At the limit of items that a document can hold, the number that an agent's edit or an upload gives
+  it is counted exactly, as the next load of that document counts it.
 time: 2027-01-02T01:00:00Z
 custom:
   Issue: INFRA-7364

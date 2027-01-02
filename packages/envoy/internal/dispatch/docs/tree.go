@@ -566,9 +566,11 @@ func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOp
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
 }
 
-func joinedCopy(doc *crdt.Doc, options ...crdt.DocOption) *crdt.Doc {
+func joinedCopy(doc *crdt.Doc, tooMany func(*crdt.Doc) bool, options ...crdt.DocOption) *crdt.Doc {
 	joined := doc.Clone(options...)
-	crdt.RunGC(joined)
+	if tooMany(joined) {
+		crdt.RunGC(joined)
+	}
 	return joined
 }
 

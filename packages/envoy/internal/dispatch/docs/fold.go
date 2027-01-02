@@ -239,7 +239,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		return first, nil, nil, nil
 	}
 	if needsDecodeCapCheck(doc) {
-		doc = joinedCopy(doc, documentCopyOptions(maxPending)...)
+		doc = joinedCopy(doc, needsDecodeCapCheck, documentCopyOptions(maxPending)...)
 	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
@@ -385,8 +385,10 @@ func editDocument(ctx context.Context, updates updateSource, client crdt.ClientI
 		return nil, nil
 	case err != nil:
 		return nil, err
-	case !parks(doc) && doc.StructCount() > maxItems:
-		doc = joinedFork(doc, doc.ClientID())
+	}
+	tooMany := func(doc *crdt.Doc) bool { return doc.StructCount() > maxItems }
+	if !parks(doc) && tooMany(doc) {
+		doc = joinedCopy(doc, tooMany, forkOptions(doc.ClientID())...)
 	}
 	if !eligibleEditDocument(doc, maxItems) {
 		return nil, nil

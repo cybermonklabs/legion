@@ -1353,7 +1353,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
 
 - An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
-  A document that took in text one letter at a time holds one item for each letter, and that clone holds one for each run of them, also where the text was deleted (`joinedCopy`).
+  A document that took in text one letter at a time holds one item for each letter, and that clone holds one for each run of letters that still stands.
+  Where the clone still holds too many items, its deleted text is joined too (`joinedCopy`).
+  It is joined only there, because compaction reads a history before and after it joins the deleted text, and keeps the join only where both read the same (`mergeDeleted`).
+  A history that fits only once its deleted text is joined comes to compaction joined, so there that comparison shows nothing.
   A load joins the stored rows' text in the same way (`fold`), so the items of an edit are counted as the next load counts them.
   So neither a load nor another copy of the open document is needed for that decision, and what a page typed after the edit's copy does not get the edit refused.
 
