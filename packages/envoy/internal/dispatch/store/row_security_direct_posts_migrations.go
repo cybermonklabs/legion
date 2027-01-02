@@ -42,7 +42,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
 		earlier[name] = table
 	}
-	return earlier
+	return beforeEventTypes(earlier, milestoneRecordType, testReportRecordedEventType)
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
@@ -260,7 +260,7 @@ const directPostStampsHead = `-- 20270101140020_direct_post_stamps.up.sql: a dir
 
 // RowSecurityDirectPostStampsSQL renders the stamps and the propagations that direct posts change.
 func RowSecurityDirectPostStampsSQL() (string, error) {
-	changed, err := changedStatements(beforeTestReports(contentBeforeDirectPosts()), beforeTestReports(contentBeforeClosedRows()))
+	changed, err := changedStatements(contentBeforeDirectPosts(), contentBeforeClosedRows())
 	if err != nil {
 		return "", err
 	}
@@ -281,11 +281,11 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 	for _, render := range []func(RowSecurityList) (string, error){
 		RowSecurityBlockAnchorSQL, RowSecurityEventKeySQL, RowSecurityKeyLookupSQL, RowSecurityStatusCommentsSQL, RowSecurityTextSearchSQL,
 	} {
-		held, err := render(beforeTestReports(beforeDirectPosts(RowSecurityClasses)))
+		held, err := render(beforeDirectPosts(RowSecurityClasses))
 		if err != nil {
 			return "", err
 		}
-		now, err := render(beforeTestReports(beforeClosedRows(RowSecurityClasses)))
+		now, err := render(beforeClosedRows(RowSecurityClasses))
 		if err != nil {
 			return "", err
 		}
@@ -336,7 +336,7 @@ var defaultsOfAWholeRow = map[string]string{
 // RowSecurityDirectPostMigrations renders one file a table, as far as the table is busy, for the columns and for the
 // policies that direct posts change.
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
-	earlier, later := beforeTestReports(contentBeforeDirectPosts()), beforeTestReports(contentBeforeClosedRows())
+	earlier, later := contentBeforeDirectPosts(), contentBeforeClosedRows()
 	columns, policies := map[string]string{}, map[string]string{}
 	for _, name := range standingContentTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()

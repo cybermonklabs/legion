@@ -39,7 +39,7 @@ func contentBeforeClosedRows() RowSecurityList {
 // RowSecurityClosedRowsSQL renders the stamps that close a row of the command bar which nobody can place, and begins each
 // step of the key fill over those tables again.
 func RowSecurityClosedRowsSQL() (string, error) {
-	changed, err := changedStatements(beforeTestReports(contentBeforeClosedRows()), beforeTestReports(contentBeforeReplyPreviews()))
+	changed, err := changedStatements(contentBeforeClosedRows(), contentBeforeReplyPreviews())
 	if err != nil {
 		return "", err
 	}
