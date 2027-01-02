@@ -79,7 +79,7 @@ for (const scheme of SCHEMES) {
   });
 
   for (const width of [1024, 390] as const) {
-    test(`at ${width} px in ${scheme} a row is at least ${FACE[width]} px high, with 12 px muted labels, 14 px values and 12 px semibold headings in the ink colour`, async ({
+    test(`at ${width} px in ${scheme} a row is at least ${FACE[width]} px high, with 12 px muted labels, 14 px values and 12 px semibold headings in the ink of the text`, async ({
       page,
     }) => {
       await openAll(page, width, scheme);
@@ -187,8 +187,7 @@ for (const scheme of SCHEMES) {
     await expect(control).toHaveAttribute("aria-expanded", "false");
     await expect(row).toBeHidden();
 
-    await control.focus();
-    await page.keyboard.press("Shift+Tab");
+    await page.getByRole("button", { name: "Envoy listener", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     const ring = await control.evaluate((node) => {

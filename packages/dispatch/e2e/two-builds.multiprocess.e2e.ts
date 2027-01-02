@@ -575,6 +575,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
+  const plansChart = hasChunk(dist, "PlanPanel");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -1105,14 +1106,16 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: "/settings",
     },
     {
+      loads: ["plan-chart"],
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
         page
           .locator("[data-issue-page]")
           .getByRole("heading", { exact: true, level: 1, name: shown.issue }),
+        ...(plansChart ? [page.locator("#issue-plan-panel [data-plan-body]")] : []),
       ],
-      url: issue,
+      url: `${issue}/plan`,
     },
   ];
 }
