@@ -13,7 +13,7 @@ import (
 
 func (s *Server) controllerAdmissionFor(ctx context.Context, q core.Queryer, route *core.ApiRoute, caller model.Actor, path core.PathValues) (requestkit.ControllerAdmission, bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	resolve, addressed := s.ResolverOf(route.ProjectOf)
+	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed || !requestkit.ProvesControllerSession(caller) {
 		return requestkit.ControllerAdmission{}, false, nil
 	}

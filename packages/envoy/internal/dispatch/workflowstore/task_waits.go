@@ -45,6 +45,10 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
 	})
 }
 
+const laterTaskWait = `select exists (select from workflow_task_waits
+	where issue_key = $1 and attempt = $2::uuid and launch = $3 and id > $4::uuid
+	and substr(id::text, 15, 1) = '7' and substr($4::uuid::text, 15, 1) = '7')`
+
 // DeclaredTaskWait is what DeclareTaskWait committed: the wait, whether its row changed, whether that change first
 // declared it, and each earlier wait of the same launch that the first declaration ended, as stored.
 type DeclaredTaskWait struct {
@@ -55,7 +59,9 @@ type DeclaredTaskWait struct {
 }
 
 // DeclareTaskWait declares the wait id or repeats its declaration. A first declaration ends every standing wait of
-// the same launch.
+// the same launch. An ID of version 7 names the time at which the agent made the wait, so a wait that comes after a
+// later one of its launch is stored as ended and leaves the later one alone. Waits with other IDs stand in the order
+// in which they come.
 func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string, in report.TaskWaitDeclaration, now time.Time) (DeclaredTaskWait, error) {
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if err == nil {
@@ -78,21 +84,31 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return DeclaredTaskWait{}, err
 	}
-	rows, err := tx.Query(ctx, `update workflow_task_waits set ended_at = $4
-		where issue_key = $1 and attempt = $2::uuid and launch = $3 and ended_at is null
-		returning id::text`,
-		w.Issue, in.Attempt, in.Launch, now)
-	if err != nil {
+	var late bool
+	if err := tx.QueryRow(ctx, laterTaskWait, w.Issue, in.Attempt, in.Launch, id).Scan(&late); err != nil {
 		return DeclaredTaskWait{}, err
 	}
-	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return DeclaredTaskWait{}, err
+	var endedAt *time.Time
+	var endReason *string
+	var ended []string
+	if late {
+		endedAt, endReason = &now, new(string(report.WaitEndInterrupted))
+	} else {
+		rows, err := tx.Query(ctx, `update workflow_task_waits set ended_at = $4
+			where issue_key = $1 and attempt = $2::uuid and launch = $3 and ended_at is null
+			returning id::text`,
+			w.Issue, in.Attempt, in.Launch, now)
+		if err != nil {
+			return DeclaredTaskWait{}, err
+		}
+		if ended, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return DeclaredTaskWait{}, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_waits
-		(issue_key, id, attempt, launch, session, waiting_on, wake_at, own_job, declared_at)
-		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)`,
-		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, in.OwnJob, now); err != nil {
+		(issue_key, id, attempt, launch, session, waiting_on, wake_at, own_job, declared_at, ended_at, end_reason)
+		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, in.OwnJob, now, endedAt, endReason); err != nil {
 		return DeclaredTaskWait{}, err
 	}
 	declared := DeclaredTaskWait{Changed: true, Created: true}
@@ -103,7 +119,7 @@ func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string
 	if len(ended) == 0 {
 		return declared, nil
 	}
-	rows, err = tx.Query(ctx, taskWaitRows+` and w.id = any($2::text[]::uuid[]) order by w.declared_at, w.id`, w.Issue, ended)
+	rows, err := tx.Query(ctx, taskWaitRows+` and w.id = any($2::text[]::uuid[]) order by w.declared_at, w.id`, w.Issue, ended)
 	if err != nil {
 		return DeclaredTaskWait{}, err
 	}

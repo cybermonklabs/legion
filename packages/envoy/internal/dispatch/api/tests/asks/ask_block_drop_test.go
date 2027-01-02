@@ -28,9 +28,12 @@ func TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused(t *testing.T) {
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 	versions := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 
-	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{
-		{"op": "insert", "after": "end", "markdown": "A tail paragraph."},
-		{"op": "delete", "block": "decision"},
+	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, map[string]any{
+		"ops": []map[string]any{
+			{"op": "insert", "after": "end", "markdown": "A tail paragraph."},
+			{"op": "delete", "block": "decision"},
+		},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	})
 	if refusal.Code != "INVALID_ASK_BLOCK" || !strings.Contains(refusal.Error, "decision") {
 		t.Fatalf("refusal = %#v, want INVALID_ASK_BLOCK naming the block decision", refusal)
@@ -55,11 +58,11 @@ func TestAReplaceRewritingTheBlockOfAnOpenAskUnderItsOwnIDIsRefused(t *testing.T
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Rewritten ask block", "decision", apitest.TransportAsk, "Which transport?")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
+	refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{{
 		"op":   "replace",
 		"find": "Context",
 		"with": ":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport ships first?\n:::",
-	}})
+	}}})
 	if refusal.Code != "INVALID_OP" || !strings.Contains(refusal.Error, `"decision" would name two blocks`) {
 		t.Fatalf("refusal = %#v, want INVALID_OP from the repeated-id guard", refusal)
 	}
@@ -89,7 +92,7 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			handler, _ := testserver.BlockAskHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask block from "+test.name, "Context\n\nPlaceholder.\n")
-			written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{test.op},
 			}, "alice")
 			if written.Code != http.StatusOK {
@@ -130,11 +133,11 @@ func TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule(t *testing.T) {
 		issue, askID := apitest.SeedBlockAsk(t, handler, "Code in a decision", "decision", apitest.TransportAsk, "Which transport?")
 		before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-		refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{
+		refusal := testserver.RefuseEdit(t, handler, issue.PrimaryArtifactID, map[string]any{"ops": []map[string]any{{
 			"op":   "replace",
 			"find": "Which transport?",
 			"with": "Which transport?\n\n```go\nrpc()\n```",
-		}})
+		}}})
 		if refusal.Code != "INVALID_ASK_BLOCK" ||
 			!strings.Contains(refusal.Error, `ask block "decision"`) || !strings.Contains(refusal.Error, "code_block") {
 			t.Fatalf("refusal = %#v, want INVALID_ASK_BLOCK naming the ask and the code block in it", refusal)
@@ -152,7 +155,7 @@ func TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule(t *testing.T) {
 		issue, askID := apitest.SeedBlockAsk(t, handler, "Options into a decision", "decision",
 			":::ask{#decision urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n", "Which transport?")
 
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]any{{
 				"op":   "replace",
 				"find": "Which transport?",

@@ -12,6 +12,10 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/projects/{key}/workflow-wait-candidates":   "only that project's proven daemon reads issue keys; TestProjectTaskWaitCandidatesExcludeHistoryAndOtherProjects checks a hidden project's open wait against a daemon of another project",
 })
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/handoffs/{id}",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/design-gate-changes",
