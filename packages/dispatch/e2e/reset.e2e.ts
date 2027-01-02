@@ -13,7 +13,7 @@ import { expect, test } from "./test";
 const key = "hashtext('the abandoned reset of e2e/reset.e2e.ts')";
 const thisDatabase = "(select oid from pg_database where datname = current_database())";
 
-const taskProgressRule = "paragraph-task-markers-v1";
+const taskProgressRule = "paragraph-task-markers-v2";
 
 const pairsIssue = "RSET-1";
 

@@ -1314,7 +1314,7 @@ func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.
 		document string
 		refused  bool
 	}{
-		{document: "# Body.\n", refused: true},
+		{document: "### Body.\n", refused: true},
 		{document: "| h |\n| --- |\n| Body. |\n", refused: true},
 		{document: "| Body. |\n| --- |\n| v |\n", refused: true},
 		{document: "Intro.\n\nBody.\n", refused: false},
