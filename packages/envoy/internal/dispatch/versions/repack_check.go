@@ -48,7 +48,7 @@ type RepackCheckReport struct {
 	LongestSourceStatement, ScratchWrites                                      time.Duration
 }
 
-var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms"}
+var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms", "artifact_version_sections"}
 
 const longestRunReads = 20
 
@@ -63,9 +63,10 @@ const manifestChunk = 64
 //     rows out of an answer without an error: PostgreSQL is asked before the first read and again
 //     after the last. Of the documents with the most versions each one whose text fits within
 //     MaxTextBytes beside those taken before it is chosen, the others left out for size; fewer
-//     than MinVersions versions, or a source without artifact_version_forms, is refused;
+//     than MinVersions versions, or a source without artifact_version_forms or artifact_version_sections,
+//     is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
-//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off,
+//     rows of repackSourceTables with its user triggers off,
 //     each document's versions up to the highest the selection read (copyRepackDocuments); the
 //     source's connection closes once the copy ends;
 //  3. the manifest records each version as every route reads it (manifestOf), and a version it
@@ -233,6 +234,8 @@ func requireWholeRepackSource(ctx context.Context, source *repackSource) error {
 		switch {
 		case t.kind == nil && t.name == "artifact_version_forms":
 			return errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
+		case t.kind == nil && t.name == "artifact_version_sections":
+			return errors.New("the source has no table artifact_version_sections: run the check once the source has run migration 20270102040501_artifact_version_sections")
 		case t.kind == nil:
 			return fmt.Errorf("the source has no table public.%s", t.name)
 		case *t.kind != "r" && *t.kind != "p":
@@ -318,6 +321,10 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 	if err != nil {
 		return err
 	}
+	sectionColumns, sectionList, err := copiedColumns(ctx, source, scratch, "artifact_version_sections", "s")
+	if err != nil {
+		return err
+	}
 	storedBytes := repackStoredBytes
 	for _, optional := range []struct {
 		held        []string
@@ -327,7 +334,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		{versionColumns, "v", "octet_length", []string{"project_key", "owner", "writer_project", "writer_person", "writer_origin", "recipient_project"}},
 		{versionColumns, "v", "pg_column_size", []string{"parties"}},
 		{formColumns, "f", "octet_length", []string{"project_key", "owner", "schema_digest"}},
-		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties"}},
+		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties", "word_pieces", "word_starts"}},
 	} {
 		for _, name := range optional.columns {
 			if slices.Contains(optional.held, name) {
@@ -336,6 +343,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		}
 	}
 	artifactStatement := `select ` + artifactList + ` from public.artifacts t where t.id = $1::uuid`
+	sectionsStatement := `select ` + sectionList + ` from public.artifact_version_sections s where s.artifact_id = $1::uuid`
 	sizesStatement := `select v.number, ` + storedBytes + `
 		  from public.artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
 		 where v.artifact_id = $1::uuid and v.number <= $2 order by v.number`
@@ -396,6 +404,13 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 				return fmt.Errorf("copy the artifact_version_forms rows of document %s from version %d: %w", document.id, start, err)
 			}
 			source.report.Versions += len(versionRows)
+		}
+		sections, err := sourceRows(ctx, source, rowValues, sectionsStatement, document.id)
+		if err != nil {
+			return fmt.Errorf("read the artifact_version_sections rows of document %s: %w", document.id, err)
+		}
+		if err := writeScratch(ctx, scratch, source.report, "artifact_version_sections", sectionColumns, sections); err != nil {
+			return fmt.Errorf("copy the artifact_version_sections rows of document %s: %w", document.id, err)
 		}
 	}
 	for _, table := range repackSourceTables {

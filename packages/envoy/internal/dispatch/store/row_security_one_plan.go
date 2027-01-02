@@ -176,7 +176,7 @@ var firstOnePlanFunctions = []string{
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
 	return function == "answer_agreements_row_security_stamp()"
-}), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
+}), []string{"agreements_row_security_stamp()", "artifact_version_sections_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comments_direct_row_security_stamp()"})
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.

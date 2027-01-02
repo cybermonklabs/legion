@@ -188,6 +188,12 @@ func (r *workerAloneRig) seedVersionPass() {
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
 }
 
+func (r *workerAloneRig) seedVersionFold() {
+	id := r.seedDocument("version-fold", "Turn 1 of the rope.")
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors)
+		select $1, turn, 'Turn ' || turn || ' of the rope.', '[]' from generate_series(2, 101) turn`, id)
+}
+
 func (r *workerAloneRig) seedVersionWords() {
 	id := r.seedDocument("version-words", "A text that waits for its words.")
 	for _, table := range []string{"artifact_versions", "document_search"} {

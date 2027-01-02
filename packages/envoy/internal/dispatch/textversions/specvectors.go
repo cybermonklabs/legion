@@ -166,7 +166,7 @@ var sweepCandidatesSQL = `
 	  cross join lateral (
 	    select case when c.candidate
 	             then pg_column_size(k.search)
-	                  + coalesce((select ` + versions.SearchSizeOf("a") + ` from public.artifact_versions a
+	                  + coalesce((select ` + versions.SearchReadSizeOf("a") + ` from public.artifact_versions a
 	                               where a.artifact_id = k.spec_artifact_id and a.number = k.spec_version), 0)
 	           end as bytes
 	    offset 0) b`

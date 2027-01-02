@@ -15,6 +15,14 @@ func beforeWrite(artifactID string) {
 	}
 }
 
+var duringFoldForTest func(artifactID string, section int)
+
+func duringFold(artifactID string, section int) {
+	if duringFoldForTest != nil {
+		duringFoldForTest(artifactID, section)
+	}
+}
+
 // SweepFinished reports whether the version pass has marked every stored document owed.
 func SweepFinished(ctx context.Context, q Querier) (bool, error) {
 	var finished bool

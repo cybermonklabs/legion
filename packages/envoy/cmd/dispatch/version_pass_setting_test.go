@@ -30,6 +30,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_VERSION_FOLD": func(t *testing.T) {
+		for value, off := range map[string]bool{"": false, "on": false, "off": true} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_VERSION_FOLD": value}); boot.VersionFoldOff != off {
+				t.Errorf("DISPATCH_VERSION_FOLD=%q: VersionFoldOff = %v, want %v", value, boot.VersionFoldOff, off)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_VERSION_FOLD": "OFF"}, `DISPATCH_VERSION_FOLD="OFF" (expected on or off)`)
+	},
+})
+
 var (
 	versionPassDeferral = logLine(versionPassDeferredLine, "setting", "DISPATCH_VERSION_PASS", "value", "off")
 	versionPassCall     = logLine("dispatch: version pass")

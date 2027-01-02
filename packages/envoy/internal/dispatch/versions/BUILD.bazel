@@ -6,10 +6,13 @@ go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "fold.go",
+        "folded.go",
         "nohooks.go",
         "pass.go",
         "plan.go",
         "repack_check.go",
+        "sections.go",
         "task_runs.go",
         "testhooks.go",
         "versions.go",
@@ -31,6 +34,7 @@ go_test(
     srcs = [
         "export_hooks_test.go",
         "export_test.go",
+        "fold_test.go",
         "pass_hooks_test.go",
         "pass_test.go",
         "plan_test.go",
