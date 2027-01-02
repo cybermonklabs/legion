@@ -713,6 +713,52 @@ func TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames(t *testing.T
 	}
 }
 
+// TestTheApprovalReadNamesTheVersionAReviewRecords: an approval request on one document names
+// version 1 while the document's latest version is 2, as a version written straight into its table
+// leaves it. The document's read names version 1 as the version a review records, beside its
+// latest version 2, and a review that names no version records version 1. With the request
+// answered, the read names the latest version.
+func TestTheApprovalReadNamesTheVersionAReviewRecords(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Review the version the request names", "A spec")
+	document := issue.PrimaryArtifactID
+	apitest.RequestApproval(t, handler, document)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, 2, markdown, authors from artifact_versions where artifact_id = $1 and number = 1
+	`, document); err != nil {
+		t.Fatalf("write version 2 as an older build would: %v", err)
+	}
+	approval := func() (latest, reviewed int) {
+		t.Helper()
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document, nil, "alice")
+		if read.Code != http.StatusOK {
+			t.Fatalf("read the document: status=%d body=%s", read.Code, read.Body.String())
+		}
+		shown := apitest.DecodeBody[struct {
+			Approval struct {
+				LatestVersion int `json:"latest_version"`
+				ReviewVersion int `json:"review_version"`
+			} `json:"approval"`
+		}](t, read).Approval
+		return shown.LatestVersion, shown.ReviewVersion
+	}
+	if latest, reviewed := approval(); latest != 2 || reviewed != 1 {
+		t.Fatalf("the read names latest version %d and review version %d, want 2 and the request's version 1", latest, reviewed)
+	}
+	recorded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, "alice")
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("review naming no version: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	if review := apitest.DecodeBody[model.ArtifactReview](t, recorded); review.Version != 1 {
+		t.Fatalf("the review records version %d, want the version 1 that the read named", review.Version)
+	}
+	if latest, reviewed := approval(); latest != 2 || reviewed != 2 {
+		t.Fatalf("with the request answered the read names latest version %d and review version %d, want 2 and 2", latest, reviewed)
+	}
+}
+
 // An architect writes a spec whose decisions are ask blocks and a human approves it straight
 // away. Settlement indexes those blocks seconds later, over words nobody has touched since. A
 // version minted for that indexing staled an approval a human had just given and closed Legion's
