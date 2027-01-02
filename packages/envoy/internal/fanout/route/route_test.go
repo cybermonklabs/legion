@@ -767,11 +767,12 @@ func TestTheSourceCheckPassesWhatEnvoyWritesForNoSession(t *testing.T) {
 		{"a wake report stated as Dispatch's", "dispatch", wake, wake, native.ForgedSourceReason},
 		{"a rate report stated as Envoy's", "envoy", "notifications.envoy.github_rate.none", "notifications.envoy.github_rate.none", native.ForgedSourceReason},
 		{"Dispatch's mail for a session stated as Envoy's", "envoy", dispatchA, dispatchA, native.ForgedSourceReason},
+		{"an instruction stated as Envoy's", "envoy", instructionA, instructionA, native.ForgedSourceReason},
 		{"a wake report on a session's own name", "envoy", agentA, wake, native.ForgedSourceReason},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newWorld(t, CheckSources())
+			w := newWorld(t, CheckSources(), InstructionsFrom(time.Unix(0, 0)))
 			w.list("ses_a", "notifications.>")
 			m := w.message(row.subject, envelope(row.subject, "source", row.source))
 			m.First = row.first

@@ -29,7 +29,7 @@ func (s *State) route(m Message) (Verdict, error) {
 	if closed && strings.HasPrefix(m.Subject, contracts.PrivatePrefix) {
 		return verdict, nil
 	}
-	msg, refusal := s.admit(m, closed && !contracts.UnderPerSessionFormPrefix(m.Subject))
+	msg, refusal := s.admit(m, closed && !namesASession(m.Subject))
 	if refusal != "" {
 		verdict.Forged = refusal
 		return verdict, nil
@@ -147,6 +147,10 @@ func (s *State) addDirect(m Message, verdict *Verdict) bool {
 		return true
 	}
 	return false
+}
+
+func namesASession(subject string) bool {
+	return contracts.UnderPerSessionFormPrefix(subject) || native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
 }
 
 func subagentAddress(address string) bool {
