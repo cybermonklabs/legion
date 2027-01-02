@@ -429,3 +429,24 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		})
 	}
 }
+
+// TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken: an actors daemon runs in its own pod and
+// trades that pod's identity at the secrets broker, so with no envoy_token_file it presents its broker
+// token to the Envoy listener, as a kubernetes daemon under agent_secrets.exchange_audience does.
+//
+// Control: the same daemon with envoy_token_file presents the file's bearer, and a tmux daemon with
+// neither presents no broker token.
+func TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken(t *testing.T) {
+	t.Parallel()
+	actors := Config{Runtime: Runtime{Name: RuntimeActors, Actors: &Actors{}}}
+	if !actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with no envoy_token_file presents no broker token to the listener; want its broker token: it holds no other credential the listener takes")
+	}
+	actors.EnvoyTokenFile = "/var/run/legion/ENVOY_TOKEN"
+	if actors.ListenerPresentsBrokerToken() {
+		t.Fatal("an actors daemon with envoy_token_file presents its broker token; want the file's bearer")
+	}
+	if (Config{Runtime: Runtime{Name: "tmux", Tmux: &Tmux{}}}).ListenerPresentsBrokerToken() {
+		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token; want none: it has no pod identity to trade")
+	}
+}

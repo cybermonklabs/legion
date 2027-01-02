@@ -82,7 +82,11 @@ func brokerReason(cfg config.Config) string {
 	if cfg.DispatchTokenBroker {
 		reasons = append(reasons, "dispatch_token_broker is set")
 	}
-	if cfg.ListenerPresentsBrokerToken() {
+	switch {
+	case !cfg.ListenerPresentsBrokerToken():
+	case cfg.Runtime.Actors != nil:
+		reasons = append(reasons, "envoy_token_file is unset under runtime actors")
+	default:
 		reasons = append(reasons, "envoy_token_file is unset beside runtime.kubernetes.agent_secrets.exchange_audience")
 	}
 	return strings.Join(reasons, " and ")

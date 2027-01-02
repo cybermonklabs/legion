@@ -2351,9 +2351,18 @@ func checkKubernetesKeys(file fileConfig) error {
 	return nil
 }
 
+// ListenerPresentsBrokerToken reports whether the daemon presents its own broker token to the Envoy
+// listener: it holds no envoy_token_file, and it trades its own pod identity at the secrets broker,
+// under runtime actors or under runtime.kubernetes.agent_secrets.exchange_audience.
 func (c Config) ListenerPresentsBrokerToken() bool {
+	if c.EnvoyTokenFile != "" {
+		return false
+	}
+	if c.Runtime.Actors != nil {
+		return true
+	}
 	k := c.Runtime.Kubernetes
-	return c.EnvoyTokenFile == "" && k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
+	return k != nil && k.AgentSecrets != nil && k.AgentSecrets.ExchangeAudience != ""
 }
 
 func checkPodReachable(cfg Config) error {
