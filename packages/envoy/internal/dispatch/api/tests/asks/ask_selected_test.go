@@ -91,11 +91,9 @@ func TestAskAnswerWithoutSelectedReadsAsEmptyList(t *testing.T) {
 
 		ctx := context.Background()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false
-			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'selected'
+			update asks set answer = jsonb_set(answer, '{selected}', 'null') where id = $1
 		`, askID); err != nil {
-			t.Fatalf("end the fact of what the answer selected: %v", err)
+			t.Fatalf("store null selected on the ask row: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			update events set payload = jsonb_set(payload, '{answer,selected}', 'null')
@@ -103,17 +101,17 @@ func TestAskAnswerWithoutSelectedReadsAsEmptyList(t *testing.T) {
 		`, askID); err != nil {
 			t.Fatalf("store null selected on the ask.answered event: %v", err)
 		}
-		var heldNull, eventNull bool
+		var rowNull, eventNull bool
 		if err := database.Pool.QueryRow(ctx, `
 			select
-			  (select answer->'selected' = 'null'::jsonb from ask_answers where ask_id = $1::text::uuid),
+			  (select answer->'selected' = 'null'::jsonb from asks where id = $1),
 			  (select bool_and(payload->'answer'->'selected' = 'null'::jsonb) from events
 			   where type = 'ask.answered' and payload->>'id' = $1::text)
-		`, askID).Scan(&heldNull, &eventNull); err != nil {
+		`, askID).Scan(&rowNull, &eventNull); err != nil {
 			t.Fatalf("check stored null selected: %v", err)
 		}
-		if !heldNull || !eventNull {
-			t.Fatalf("stored selected null: graph=%v event=%v, want both", heldNull, eventNull)
+		if !rowNull || !eventNull {
+			t.Fatalf("stored selected null: row=%v event=%v, want both", rowNull, eventNull)
 		}
 
 		requireAskReadsEmptySelected(t, handler, issue.Key, askID)
