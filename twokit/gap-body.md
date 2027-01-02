@@ -25,7 +25,7 @@ Three points from the review of #22449 are in here too:
 
 ## Contract change census
 
-- **The body of a `gap` does not change,** only when it comes. Its producer is `envoy-follow`, and its readers are the programs behind it. The example in the guide already handles it. No program outside this repository uses the command yet: a code search for `envoy-follow` finds nothing in `theorem-labs` and `sjawhar`, and only this repository in `cybermonklabs`.
+- **The body of a `gap` does not change,** only when it comes. Its producer is `envoy-follow`, and its readers are the programs behind it. The example in the guide already handles it. No program outside this repository uses the command yet: a code search for `envoy-follow` over every organisation that our App reaches finds this repository alone.
 - **`nativeclient`'s word `last_handled` carries `LogID` and `LogSeq`,** and now also comes, empty, where nothing was ever handled. `envoy-follow` is the only host that reads it. The shared model of a session's mail, `sessionmailruns`, already accepts the empty word. Search: `git grep 'WordLastHandled\|ToldLastHandled\|last_handled' -- packages docs`.
 - **No rollout order of its own.** The read service, `envoy-catchup`, needs no change for it.
 
