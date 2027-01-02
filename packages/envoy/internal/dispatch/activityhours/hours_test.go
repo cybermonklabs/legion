@@ -167,7 +167,7 @@ func TestTheChartAnswersTheExampleScopeWithTheNumbersAHandCountGives(t *testing.
 		t.Fatalf("telemetry %+v and hours %+v", page.Telemetry, page.Hours)
 	}
 	wantPage := activity.HoursPage{HourMs: 3_600_000, FirstHour: chartAt(2, 0), Count: 9, NowFrom: chartAt(7, 30), Through: new(wrote),
-		MissingHours: []time.Time{},
+		MissingHours: []time.Time{}, Coverage: activity.CoverageListedSessions,
 		Scope: activity.HoursTotals{
 			Agents: known(0, 0.5, 0, 0, 0, 0, 1.5, 0, 0.5), Peak: new(1.5), AgentHours: new(2.25), LastWorkAt: new(chartNow),
 			Now: &activity.HoursNow{Agents: 3, Roles: []activity.RoleNow{
@@ -242,6 +242,9 @@ func TestTheChartStatesWhyNoAgentFigureIsKnown(t *testing.T) {
 		}
 		if page.Telemetry.State != c.telemetry || page.Telemetry.Note == nil {
 			t.Errorf("%s: telemetry %+v, want %s with a note", c.name, page.Telemetry, c.telemetry)
+		}
+		if page.Hours.Coverage != activity.CoverageListedSessions {
+			t.Errorf("%s: coverage %q, want %q in every answer", c.name, page.Hours.Coverage, activity.CoverageListedSessions)
 		}
 		scope := page.Hours.Scope
 		if scope.Agents != nil || scope.Peak != nil || scope.AgentHours != nil || scope.Now != nil || scope.AgentHoursByRole != nil ||
@@ -357,6 +360,9 @@ func TestTheChartOfAPrivateProjectSaysSoAndAsksTheStoreNothing(t *testing.T) {
 		t.Errorf("a private project's chart read the store %d times and answers telemetry %+v and scope %s, want no read and "+
 			"every figure null beside private_project", len(fake.reads), page.Telemetry, show(page.Hours.Scope))
 	}
+	if page.Hours.Coverage != activity.CoverageListedSessions {
+		t.Errorf("a private project's chart has coverage %q, want %q in every answer", page.Hours.Coverage, activity.CoverageListedSessions)
+	}
 	for _, item := range page.Items {
 		if item.Hours.Unknown == nil || item.Hours.Unknown.Reason != activity.ReasonPrivateProject {
 			t.Errorf("%s's figures %s, want null beside private_project", item.Key, show(item.Hours))
@@ -397,7 +403,7 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 	missing := known(0, 0.5, 0, 0, 0, 0, 0, 0, 0.5)
 	missing[6] = nil
 	wantPage := activity.HoursPage{HourMs: 3_600_000, FirstHour: chartAt(2, 0), Count: 9, NowFrom: chartAt(7, 30), Through: new(wrote),
-		MissingHours: []time.Time{chartAt(8, 0)},
+		MissingHours: []time.Time{chartAt(8, 0)}, Coverage: activity.CoverageListedSessions,
 		Scope: activity.HoursTotals{
 			Agents: missing, Peak: new(0.5), AgentHours: new(0.75), LastWorkAt: new(chartNow),
 			AgentHoursByRole: []activity.RoleHours{{Role: "implementer", AgentHours: 0.5}, {Role: "reviewer", AgentHours: 0.25}},

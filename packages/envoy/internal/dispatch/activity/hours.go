@@ -44,8 +44,9 @@ var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_as
 // and is empty when every figure is null beside store_refused. A missing hour is null in every
 // Agents list; Now is null when a missing hour touches its span, and LastWorkAt when a missing hour
 // comes after it; the other figures count only the hours the store gave. A page draws a gap at a
-// missing hour, never a 0, and says beside each other figure how many hours it leaves out. Scope
-// holds the figures of the whole scope.
+// missing hour, never a 0, and says beside each other figure how many hours it leaves out.
+// Coverage is always CoverageListedSessions, whatever the scope, the reader or the data; a page
+// shows it as "not all agents are counted". Scope holds the figures of the whole scope.
 type HoursPage struct {
 	HourMs       int64       `json:"hour_ms"`
 	FirstHour    time.Time   `json:"first_hour"`
@@ -53,8 +54,13 @@ type HoursPage struct {
 	NowFrom      time.Time   `json:"now_from"`
 	Through      *time.Time  `json:"through"`
 	MissingHours []time.Time `json:"missing_hours" nullable:"false"`
+	Coverage     string      `json:"coverage" enum:"listed_sessions"`
 	Scope        HoursTotals `json:"scope"`
 }
+
+// CoverageListedSessions is the Coverage of every HoursPage: the figures count the sessions that
+// the store lists.
+const CoverageListedSessions = "listed_sessions"
 
 // HoursTotals are the agent figures of the whole scope, each session counted once also when it
 // works on two issues of the scope, with the agent hours of each role for the time card. Every

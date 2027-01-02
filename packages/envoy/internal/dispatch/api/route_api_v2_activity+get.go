@@ -51,7 +51,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when such an hour touches its span, last_work_at when one comes after it, an issue with no hour row in " +
 			"the hours read has the reason hours_missing instead of no_agent_data, and the other figures count the " +
 			"hours the store gave. A page draws a gap at each hour of hours.missing_hours, never a 0, and beside each figure " +
-			"that leaves those hours out says how many hours are missing. " +
+			"that leaves those hours out says how many hours are missing. hours.coverage is always listed_sessions, " +
+			"whatever the scope, the reader or the data, and a page shows it as \"not all agents are counted\". " +
 			"view=hours lists each open issue of the scope and each issue with agent data in the window, the most " +
 			"agent hours first. " +
 			"limit 1 to 200 (default 50) and offset page the rows; total counts every row of the scope, and is null " +

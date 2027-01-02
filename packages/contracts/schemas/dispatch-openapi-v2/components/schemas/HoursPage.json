@@ -4,6 +4,12 @@
     "count": {
       "type": "integer"
     },
+    "coverage": {
+      "enum": [
+        "listed_sessions"
+      ],
+      "type": "string"
+    },
     "first_hour": {
       "format": "date-time",
       "type": "string"
@@ -41,6 +47,7 @@
     "now_from",
     "through",
     "missing_hours",
+    "coverage",
     "scope"
   ],
   "type": "object"

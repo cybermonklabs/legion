@@ -366,6 +366,7 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			NowFrom:      c.cut.Add(-activity.HoursNowSpan),
 			Through:      counted.through,
 			MissingHours: missingHours,
+			Coverage:     activity.CoverageListedSessions,
 			Scope:        totals,
 		},
 	}, nil
