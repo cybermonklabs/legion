@@ -62,6 +62,8 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 			[]Landing{wrote("DEMO-1", "needs", `["DEMO-2","DEMO-3"]`)}, false},
 		{"the older record has another word for an address", goingtools.Field, seen(links("url"), nil), seen(links("github_pr"), nil), nil, true},
 		{"someone else added an address", goingtools.Field, seen(links("url"), nil), seen(links("github_pr", "github_pr"), nil), nil, false},
+		{"someone else replaced an address", goingtools.Field, seen(links("github_pr"), nil),
+			seen(strings.Replace(links("github_pr"), "/pull/1", "/pull/2", 1), nil), nil, false},
 		{"the plan added an address first and recorded another word", goingtools.Field, seen(`{"external_links":[]}`, nil), seen(links("github_pr"), nil),
 			[]Landing{wrote("DEMO-1", "external_links", `[{"url":"https://github.com/acme/widgets/pull/1","kind":"url"}]`)}, true},
 		{"the write was to another issue", goingtools.Field, seen(`{"status":"todo"}`, nil), seen(`{"status":"in_progress"}`, nil),
