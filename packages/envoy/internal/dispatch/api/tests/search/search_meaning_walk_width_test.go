@@ -84,6 +84,55 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 		 order by p.n`, project, owners)
 	buildWalkTwinGraphs(t, database, project)
 
+	func() {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		var all int
+		if err := tx.QueryRow(t.Context(), `select count(*) from meaning_vectors where project_key = $1 and kind = 'ask_part'`, project).Scan(&all); err != nil {
+			t.Fatal(err)
+		}
+		for _, setting := range []string{"hnsw.ef_search = 1000", "enable_sort = off", "enable_seqscan = off", "enable_bitmapscan = off"} {
+			if _, err := tx.Exec(t.Context(), "set local "+setting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		query := embed.Literal(apitest.QueryVector()[:1024])
+		const scan = `select owner_id::text from meaning_vectors where project_key = $1 and kind = 'ask_part' order by embedding_prefix <=> $2::halfvec(1024) limit 1000`
+		read := func(sql string) (lines []string) {
+			rows, err := tx.Query(t.Context(), sql, project, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				lines = append(lines, line)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return lines
+		}
+		has := func(lines []string, id string) bool {
+			for _, line := range lines {
+				if line == id {
+					return true
+				}
+			}
+			return false
+		}
+		got := read(scan)
+		for _, line := range read("explain " + scan) {
+			t.Logf("PLAN %.120s", line)
+		}
+		t.Errorf("SCAN reaches %d of %d pieces, the two nearest among them: %t and %t", len(got), all, has(got, nearest[0]), has(got, nearest[1]))
+	}()
 	walking, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Embedder: embedder, ForceMeaningVectorWalk: true, Clock: clocktest.Held(),
 	})
