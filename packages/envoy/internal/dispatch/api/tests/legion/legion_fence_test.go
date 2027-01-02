@@ -1445,8 +1445,9 @@ type fenceRouteWrite struct {
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
 // documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
-// under /api/internal that is for the daemon. The row of a route with a second address is sent there
-// first, where it is refused too (withSecondAddresses). Each other write moves the request
+// under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
+// route with a second address is sent there first, where it is refused too and stores nothing
+// (withSecondAddresses). Each other write moves the request
 // counter's passed by one, and the transaction counter's stale_epoch by one for each of its
 // transactions that wrote, refused at its step. The rows of a group share a server and a database
 // and run in order, so a row can rest on what the one before it stored: a row with an admitted check
@@ -1516,8 +1517,6 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	}
 }
 
-// withSecondAddresses puts before each row the same write at the internal address of its route, if it
-// has one. That write is refused and stores nothing, so the row goes on from what its before stored.
 func withSecondAddresses(served []core.ApiRouteForTest, rows []fenceRouteWrite) []fenceRouteWrite {
 	var all []fenceRouteWrite
 	for _, write := range rows {
@@ -1704,6 +1703,8 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"start_commit": apitest.HeadX, "end_commit": apitest.HeadY, "fix_check": "k-ci"}))},
 		{route: "PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", request: write(http.MethodPut,
 			issuePathV2+"/attestations/1/a/c/1", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
+		{route: "PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+			request: write(http.MethodPut, issuePathV2+"/pull-request-attestations/1/a/c/1/acme/widgets/7", apitest.AttestationBody(daemon, uuid.NewString(), "pass"))},
 		{route: "POST /api/v1/issues/{key}/artifacts", request: write(http.MethodPost, issuePath+"/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes\n\nWritten by a deposed daemon.\n", "actor": daemon})},
 		{route: "POST /api/v2/issues/{key}/artifacts", request: write(http.MethodPost, issuePathV2+"/artifacts",
