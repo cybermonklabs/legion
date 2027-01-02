@@ -4119,7 +4119,6 @@ function installRecordRestore(
     showNotice,
     showStatus,
     ledger,
-    userTopics,
     deliveryReply,
     tellAnswer,
     bridgeQueue,

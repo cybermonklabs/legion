@@ -2343,3 +2343,87 @@ describe("a session on the native path whose messages envoy-agent brought before
     })
   );
 });
+
+describe("two changes of the same topic, the second while the first is open", () => {
+  const OTHER = "notifications.team.beta";
+  const CHANGES = {
+    "a follow behind a follow": ["follow", "follow", [TOPIC, OTHER]],
+    "an unfollow behind an unfollow": ["unfollow", "unfollow", []],
+    "an unfollow behind a follow": ["follow", "unfollow", []],
+    "a follow behind an unfollow": ["unfollow", "follow", [TOPIC, OTHER]],
+  } as const;
+
+  const play = async (
+    path: "native" | "relay",
+    what: keyof typeof CHANGES,
+    end: "runs on" | "stops" | "is killed",
+    when: "at once" | "later" | "while the first one is saved" = "later"
+  ) => {
+    const [first, second, topics] = CHANGES[what];
+    const label = `two-${path}-${what}-${end}`.replaceAll(" ", "-");
+    const silent = Promise.withResolvers<undefined>();
+    let isHeld = false;
+    const options: RecordedHostOptions = {
+      meets: (called) =>
+        isHeld && called.startsWith("/v1/interests/") ? silent.promise : undefined,
+    };
+    const envoy = () => new StandInEnvoy(path === "native" ? undefined : "legacy");
+    const { host } = await start(label, envoy(), options);
+    if (first === "unfollow") await host.callTool("envoy_subscribe", { topics: [TOPIC, OTHER] });
+    isHeld = true;
+    const call = (operation: "follow" | "unfollow", named: readonly string[]) =>
+      host
+        .callTool(operation === "follow" ? "envoy_subscribe" : "envoy_unsubscribe", {
+          topics: named,
+        })
+        .catch((error: unknown) => error);
+    const journal = host.journal();
+    if (when === "while the first one is saved") journal.hold(() => true);
+    const calls = [call(first, [TOPIC])];
+    if (when !== "at once") await settle();
+    calls.push(call(second, [TOPIC, OTHER]));
+    if (when === "while the first one is saved") {
+      await settle();
+      journal.release();
+    }
+    await settle();
+    isHeld = false;
+    if (end === "runs on") {
+      silent.resolve(undefined);
+      await Promise.all(calls);
+    }
+    if (end === "stops") {
+      const stopping = host.shutDown();
+      silent.resolve(undefined);
+      await stopping;
+    }
+    const { host: back } = await startAgain(`${label}-again`, host, envoy(), "all", options);
+    silent.resolve(undefined);
+    await settle();
+    const { details } = await back.callTool("envoy_list", {});
+    if (process.env.PROBE) console.log(label, JSON.stringify(details));
+    return { topics, listed: [TOPIC, OTHER].filter((topic) => JSON.stringify(details).includes(topic)) };
+  };
+
+  describe.each(["relay", "native"] as const)("on the %s path", (path) => {
+    describe.each(Object.keys(CHANGES) as (keyof typeof CHANGES)[])("%s", (what) => {
+      test.each(["runs on", "stops", "is killed"] as const)(
+        "both count where the process %s",
+        async (end) =>
+          await inRow(async () => {
+            const { topics, listed } = await play(path, what, end);
+            expect(listed).toEqual([...topics]);
+          })()
+      );
+
+      test.each(["at once", "while the first one is saved"] as const)(
+        "both count where the second comes %s",
+        async (when) =>
+          await inRow(async () => {
+            const { topics, listed } = await play(path, what, "runs on", when);
+            expect(listed).toEqual([...topics]);
+          })()
+      );
+    });
+  });
+});

@@ -9,7 +9,7 @@ import { STOP_WITHDREW } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
-import { FOLLOW_SAVE_WAIT_MS } from "../src/follow-saves";
+import { CHANGE_WAIT_MS, FOLLOW_SAVE_WAIT_MS } from "../src/follow-saves";
 import { STOP_SAVE_WAIT_MS } from "../src/unwritten-frames";
 import {
   bootRecordedHost,
@@ -23,13 +23,15 @@ import {
 } from "./confirmed-host";
 import { rowProbe, useExtensionHarness } from "./extension-harness";
 
-const HELD_LIMITS = [STOP_SAVE_WAIT_MS, FOLLOW_SAVE_WAIT_MS];
+const HELD_LIMITS = [STOP_SAVE_WAIT_MS, FOLLOW_SAVE_WAIT_MS, CHANGE_WAIT_MS];
 
 let passHeld: (limitMs: number) => number;
 
 export const passStopLimit = (): number => passHeld(STOP_SAVE_WAIT_MS);
 
 export const passFollowLimit = (): number => passHeld(FOLLOW_SAVE_WAIT_MS);
+
+export const passChangeLimit = (): number => passHeld(CHANGE_WAIT_MS);
 
 export const MINUTE = 60_000;
 

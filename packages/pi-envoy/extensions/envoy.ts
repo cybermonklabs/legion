@@ -11919,9 +11919,7 @@ function installSubagentRelays(
     await registrations.onWire(parentID);
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     const isFollowed = (topic: string): boolean =>
-      parentTopicHeld(topic) ||
-      parentTopicHeld(topic, drainingFollows) ||
-      childTopicHeld(topic);
+      parentTopicHeld(topic) || parentTopicHeld(topic, drainingFollows) || childTopicHeld(topic);
     const owed = topics.filter((topic) => pendingSubagentRemovals.has(topic));
     topicTurns.remove(owed.filter((topic) => !isFollowed(topic)));
     const { stayed, error } = await releaseFollows(parentID, {
@@ -13432,7 +13430,10 @@ function installEnvoyToolExecute(
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
             ).then(() => saveRepeatedFollows(saves, relay, [...followedBefore], named));
-            saving.then(saved, saved);
+            const listed = (): void => {
+              if (native === undefined) saved();
+            };
+            saving.then(listed, listed);
             try {
               const answer = await registrations.register({
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
@@ -13531,7 +13532,7 @@ function installEnvoyToolExecute(
                 registryOnly !== undefined
               )
                 await saveFollows(saves, [...publicRemoved, ...unlisted], exactShortKeys);
-              saved();
+              if (registry === undefined) saved();
               const held = registrationState.heldRole();
               let error: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {

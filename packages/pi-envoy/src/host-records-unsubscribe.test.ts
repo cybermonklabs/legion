@@ -21,7 +21,7 @@ import {
 import { rowProbe, settle } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { start, useNativePath } from "../test/native-rows";
-import { MINUTE, settlement, useRecordedRows } from "../test/recorded-rows";
+import { MINUTE, passChangeLimit, settlement, useRecordedRows } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import {
   followChangesIn,
@@ -1451,4 +1451,79 @@ describe("a person's unsubscribe on the native path", () => {
       })
     );
   });
+});
+
+describe("a change that waits for its turn while the records do not answer", () => {
+  useNativePath();
+
+  const OTHER = "notifications.team.beta";
+  const WAITED =
+    "the call waited 15 seconds for an earlier change of the same topics, so the session changed nothing";
+  const STOPPED =
+    "the call was stopped while it waited for an earlier change of the same topics, so the session changed nothing";
+
+  const behindAnOpenFollow = async (label: string, path: "native" | "relay", follows = TOPIC) => {
+    const requesting = requestingDispatch();
+    const envoy = new StandInEnvoy(path === "native" ? undefined : "legacy");
+    const { host } = await start(label, envoy, { dispatch: requesting.dispatch });
+    await host.follow(follows);
+    const journal = host.journal();
+    journal.hold(() => true);
+    const first = host.follow([TOPIC, TEAM]);
+    await settle();
+    return { ...requesting, envoy, host, journal, first };
+  };
+  const textOf = (call: Promise<unknown>): Promise<string> =>
+    call.then(
+      (result) => JSON.stringify(result),
+      (error: unknown) => String(error)
+    );
+
+  test.each([
+    ["relay", "15 seconds have passed", TEAM, WAITED, `it still follows ${TEAM}`],
+    ["native", "15 seconds have passed", TEAM, WAITED, `it still follows ${TEAM}`],
+    ["relay", "the person stops it", TEAM, STOPPED, `it still follows ${TEAM}`],
+    ["native", "the person stops it", TEAM, STOPPED, `it still follows ${TEAM}`],
+  ] as const)(
+    "on the %s path, ends with no change once %s, and says what the session follows",
+    async (path, end, topic, why, state) =>
+      await inRow(async () => {
+        const label = `waits-${path}-${end.length}`;
+        const { host, journal, first } = await behindAnOpenFollow(label, path);
+        const stop = new AbortController();
+        const answer = textOf(host.unfollow(topic, stop.signal));
+        await settle();
+        if (end === "the person stops it") stop.abort(new Error("stopped by the person"));
+        else passChangeLimit();
+        expect(await answer).toContain(`${why}: ${state}`);
+        journal.release();
+        await first;
+        await settle();
+        expect(followsIn(journal.rows)?.topics).toContain(topic);
+      })()
+  );
+
+  test.each(["relay", "native"] as const)(
+    "on the %s path, is carried out in the end where a person asked for it",
+    async (path) =>
+      await inRow(async () => {
+        const { host, journal, first, envoy } = await behindAnOpenFollow(`person-${path}`, path, OTHER);
+        const notice = removalNotice(Date.now() + MINUTE);
+        const given = path === "native" ? envoy.library.give("m-1", notice) : host.relay(1, notice);
+        await settle();
+        passChangeLimit();
+        await settle();
+        expect(removalsIn(journal.rows)).toEqual([]);
+        journal.release();
+        await Promise.all([first, given]);
+        await until(
+          "the removal in the records",
+          rowProbe(() => isRemovalSaved(host))
+        );
+        await settle();
+        const { topics } = followsIn(journal.rows) ?? {};
+        expect(topics).toEqual(expect.arrayContaining([OTHER, TEAM]));
+        expect(topics).not.toContain(TOPIC);
+      })()
+  );
 });
