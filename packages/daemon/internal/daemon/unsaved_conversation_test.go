@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,12 +16,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -356,8 +360,13 @@ func (p *unsavedProject) grouped(when string, groups ...[]int) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	p.named(when+" the controller of "+p.key+" has", reasons, groups)
+}
+
+func (p *unsavedProject) named(what string, reasons []string, groups [][]int) {
+	p.t.Helper()
 	if len(reasons) != len(groups) {
-		p.t.Errorf("%s the controller of %s has %d notices of agents whose saves fail together, want %d: %q", when, p.key, len(reasons), len(groups), reasons)
+		p.t.Errorf("%s %d notices of agents whose saves fail together, want %d: %q", what, len(reasons), len(groups), reasons)
 		return
 	}
 	for i, group := range groups {
@@ -367,9 +376,97 @@ func (p *unsavedProject) grouped(when string, groups ...[]int) {
 			named = named && strings.Contains(reasons[i], string(token)+"/")
 		}
 		if !named {
-			p.t.Errorf("%s notice %d of the controller of %s says %q, want it to name the agents %v of %s alone", when, i+1, p.key, reasons[i], group, p.key)
+			p.t.Errorf("%s as notice %d %q, want it to name the agents %v of %s alone", what, i+1, reasons[i], group, p.key)
 		}
 	}
+}
+
+type unsavedControllers struct {
+	t        *testing.T
+	listener *idleRigListener
+	fences   int
+	projects map[string]*unsavedController
+}
+
+type unsavedController struct {
+	runner   *outbox
+	consumer *idleRigController
+}
+
+func newUnsavedControllers(t *testing.T, projects ...*unsavedProject) *unsavedControllers {
+	t.Helper()
+	_, natsURL := testnats.StartInProcess(t)
+	c := &unsavedControllers{t: t, listener: startIdleRigListener(t, natsURL, "unsaved", idleRigControllerListenerEnv...),
+		projects: map[string]*unsavedController{}}
+	for _, p := range projects {
+		token, err := claim.ProjectToken(p.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := "ses-unsaved-controller-" + token
+		registerProjectControllerAs(t, p.st.Pool().Config().ConnString(), p.key, session)
+		consumer := (&idleWakeRig{t: t, natsURL: natsURL, listener: c.listener, project: token}).startController(session, true)
+		consumer.holdRole()
+		envoy := notify.New(c.listener.url, "")
+		idleRigEventually(t, session+" to hold the controller role of "+p.key+" live", func() bool {
+			holder, err := envoy.RoleHolder(t.Context(), string(claim.ControllerToken(token)))
+			return err == nil && holder.Session == session && holder.State == notify.StateLive
+		})
+		c.projects[p.key] = &unsavedController{consumer: consumer, runner: &outbox{log: quietLogger(), pool: p.st.Pool(),
+			dispatchProject: p.key, records: record.NewStore(), notices: envoy, project: token,
+			now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
+	}
+	return c
+}
+
+func (c *unsavedControllers) deliver() {
+	c.t.Helper()
+	for _, key := range slices.Sorted(maps.Keys(c.projects)) {
+		controller := c.projects[key]
+		due, err := controller.runner.listDue(c.t.Context(), "", []record.OutboxKind{record.OutboxKindControllerNotice}, time.Now().UTC())
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		for _, row := range due {
+			if err := controller.runner.runRow(c.t.Context(), row); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+		var left int
+		var lastError string
+		if err := controller.runner.pool.QueryRow(c.t.Context(), `select count(*), coalesce(max(last_error), '') from outbox where kind = $1 and project = $2`,
+			string(record.OutboxKindControllerNotice), key).Scan(&left, &lastError); err != nil {
+			c.t.Fatal(err)
+		}
+		if left != 0 {
+			c.t.Fatalf("the daemon of %s left %d controller notices unsent: %s", key, left, lastError)
+		}
+		c.fences++
+		fence := fmt.Sprintf("fence %d after the controller notices of %s", c.fences, key)
+		if status, body := c.listener.send(map[string]any{"target_session": controller.consumer.session, "message": fence,
+			"source": "agent", "source_session": idleRigSender, "idempotency_key": fmt.Sprintf("unsaved-fence-%d", c.fences)}); status/100 != 2 {
+			c.t.Fatalf("send the controller of %s the %s = %d %s", key, fence, status, body)
+		}
+		idleRigEventually(c.t, "the controller of "+key+" to take the "+fence, func() bool { return controller.consumer.given(fence) == 1 })
+	}
+}
+
+func (c *unsavedControllers) told(when string, p *unsavedProject, groups ...[]int) {
+	c.t.Helper()
+	consumer := c.projects[p.key].consumer
+	consumer.mu.Lock()
+	seen := map[string]bool{}
+	var reasons []string
+	for _, frame := range consumer.frames {
+		var notice record.Notice
+		if json.Unmarshal([]byte(frame.Payload), &notice) != nil || notice.Kind != record.ConversationsUnsavedNotice || seen[frame.EventID] {
+			continue
+		}
+		seen[frame.EventID] = true
+		reasons = append(reasons, notice.Reason)
+	}
+	consumer.mu.Unlock()
+	p.named(when+" the controller of "+p.key+" was given", reasons, groups)
 }
 
 func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T) {
@@ -386,6 +483,7 @@ func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T
 	t.Run("three agents of each of two projects", func(t *testing.T) {
 		t.Parallel()
 		own, other := projects(t)
+		controllers := newUnsavedControllers(t, own, other)
 		for n := range 6 {
 			project := own
 			if n%2 == 1 {
@@ -396,8 +494,9 @@ func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T
 			}
 		}
 		const when = "after the saves of three agents of each project began to fail within five minutes"
-		own.grouped(when)
-		other.grouped(when)
+		controllers.deliver()
+		controllers.told(when, own)
+		controllers.told(when, other)
 		own.warned(when, map[int]int{0: 1, 2: 1, 4: 1})
 		other.warned(when, map[int]int{1: 1, 3: 1, 5: 1})
 	})
@@ -405,6 +504,7 @@ func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T
 	t.Run("six agents of one project", func(t *testing.T) {
 		t.Parallel()
 		own, other := projects(t)
+		controllers := newUnsavedControllers(t, own, other)
 		for round, when := range []string{"after the saves of six agents of the project began to fail within five minutes",
 			"after each of the six told the same failure again", "after each of the six told the same failure again to a restarted daemon"} {
 			if round == 2 {
@@ -415,10 +515,11 @@ func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T
 					t.Errorf("%s the failure of agent %d is held back, want it told or covered", when, n)
 				}
 			}
-			own.grouped(when, sixAgents)
+			controllers.deliver()
+			controllers.told(when, own, sixAgents)
 			own.warned(when, fiveTold)
 		}
-		other.grouped("after six agents of another project failed")
+		controllers.told("after six agents of another project failed", other)
 		other.warned("after six agents of another project failed", map[int]int{})
 	})
 
