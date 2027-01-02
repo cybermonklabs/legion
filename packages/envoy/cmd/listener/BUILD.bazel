@@ -18,20 +18,37 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
+_CI_WAIT_CLIS = [
+    _CI_WAIT_CLI,
+    "TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing",
+]
+
+# keep
 _CI_WAIT = [
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
+    "TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit",
+    "TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller",
     "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
     "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
+    "TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway",
+    "TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied",
+    "TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent",
     "TestCIWaitIgnoresAnExactReplayAcrossGenerationReset",
     "TestCIWaitKeepsAppVerdictAcrossGenerationReset",
+    "TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete",
+    "TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer",
     "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
     "TestCIWaitMergesRetainedCheckRuns",
     "TestCIWaitOrdersSettlementsForOneSHA",
     "TestCIWaitPreservesIndependentSettlementEvidence",
     "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
     "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
+    "TestCIWaitRefusesACallerPastItsLimitWhileAnotherCallerIsAdmitted",
     "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitRefusesAWaitPastTheListenersLimit",
+    "TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt",
     "TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling",
     "TestCIWaitReportsADeniedConsumerGrant",
     "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
@@ -220,6 +237,7 @@ go_library(
         "ci_repairs.go",
         "ci_verify.go",
         "ci_wait.go",
+        "ci_wait_limit.go",
         "claim_wiring.go",
         "clickhouse_durable.go",
         "confirmed.go",
@@ -874,7 +892,7 @@ listener_variant(
     name = "listener_test_loss_http",
     gotags = ["envoy_observation_test"],
     program = ":listener_observation_base",
-    visibility = ["//packages/envoy/internal/dispatch/access/losshttp:__pkg__"],
+    visibility = ["//packages/envoy/internal/lossdispatchtest/losshttp:__pkg__"],
     x_defs = {
         "main.brokerTokenGiveUpBuild": "none",
         "main.relayLifecycleBuild": "controlled",
@@ -1088,6 +1106,7 @@ go_test(
         "ci_repairs_fold_test.go",
         "ci_repairs_test.go",
         "ci_verify_test.go",
+        "ci_wait_limit_test.go",
         "ci_wait_test.go",
         "claim_authority_record_hooks_test.go",
         "claim_wiring_test.go",
@@ -1990,7 +2009,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + ROLE_TEXT_TESTS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI] + _EVENT_LINES),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + ROLE_TEXT_TESTS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + _CI_WAIT_CLIS + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2635,7 +2654,7 @@ go_test_part(
     of = "listener_test",
     args = [
         "-test.run",
-        anchored([_CI_WAIT_CLI]),
+        anchored(_CI_WAIT_CLIS),
     ],
     data = ["//packages/daemon/cmd/legion"],
     deadline = 60,
