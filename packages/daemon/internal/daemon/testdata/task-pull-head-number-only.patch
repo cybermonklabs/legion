@@ -6,10 +6,12 @@ Expect: TestAnUnreadPullNoticeUsesTheAssignedPullIdentity/same_number_in_another
 @@ -1664,8 +1664,5 @@
  func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, source report.ResultPullRequest) bool {
 -	followRename := source.RepositoryID > 0 && source.PullID > 0
- 	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+-	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 -		return pull.Number == source.Number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0) &&
 -			source.MatchesIdentity(pull.RepositoryID, pull.PullID) &&
 -			(followRename || strings.EqualFold(pull.Repository, source.Repository))
+-	})
++	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 +		return pull.Number == source.Number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
- 	})
++	})
  }
