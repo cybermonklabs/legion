@@ -316,9 +316,7 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		}
 		switch {
 		case s.expected.Workspace != "worktree":
-			want := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
-				SandboxWorktree: s.sandboxWorktree, Outside: s.issue != s.snapshot.Issue}
-			matches = live == want.sharedPlaceWorktree(s.issue)
+			matches = s.issuePlaceMatches(live)
 		case s.sandboxWorktree != nil:
 			matches = live == *s.sandboxWorktree
 		default:
@@ -340,6 +338,17 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		s.facts.Place = taskgraph.PlaceMatches
 	}
 	return nil
+}
+
+func (s *taskStart) issuePlaceMatches(live string) bool {
+	if live == "" {
+		return true
+	}
+	place := s.expected
+	place.PullRequest, place.Revision = cmp.Or(place.PullRequest, s.binding.PullRequest), cmp.Or(place.Revision, s.binding.Revision)
+	want := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: place,
+		SandboxWorktree: s.sandboxWorktree, Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
+	return want.usesMergeCopy() && live == want.sharedPlaceWorktree(s.issue)
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
@@ -906,7 +915,7 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 		return spec, err
 	}
 	spec.ConfirmedReviewBase, spec.ReviewComparison = &s.confirmed.ReviewBase, s.confirmed.ReviewComparison
-	spec.SandboxWorktree = s.sandboxWorktree
+	spec.SandboxWorktree, spec.Worker = s.sandboxWorktree, s.c.Token
 	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() && spec.Placement.Revision == "" && spec.ImportedWorktree == "" {
 		return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
 	}

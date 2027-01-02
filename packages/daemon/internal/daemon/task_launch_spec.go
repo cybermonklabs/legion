@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -37,6 +36,7 @@ type taskLaunchSpec struct {
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
 	Way                 *agentWay
+	Worker              claim.Token
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -54,7 +54,7 @@ func (task taskLaunchSpec) usesTaskWorktree() bool {
 
 func (task taskLaunchSpec) usesMergeCopy() bool {
 	role, p := taskRuntimeRole(task.Definition.Role), task.Placement
-	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside &&
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" &&
 		(p.Workspace == "" || p.Workspace == "issue") && p.Repository != "" && p.PullRequest > 0 &&
 		commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
 }
@@ -67,7 +67,7 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	if name == "" {
 		key := task.Placement.PlaceKey
 		if task.usesMergeCopy() {
-			key = "merge:" + strings.ToLower(task.Placement.Repository) + "#" + strconv.Itoa(task.Placement.PullRequest)
+			key = "merge-copy:" + string(task.Worker)
 		}
 		name = workspace.NativeTaskWorktree(issue, key)
 	}
