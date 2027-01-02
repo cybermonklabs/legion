@@ -4432,10 +4432,10 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 
 // TestALinkInTheCandidatesTreeLeavesTheIndexListWhole plants in the candidate's migrations directory,
 // as a commit of the candidate can, a file or a link of the ways back's name beside the list of index
-// checks that the replay wrote there. The candidate's one new migration carries no way back, so a write
-// through a link to that list would leave it as [], and the index check would check nothing. The replay
-// refuses such a file or link and leaves the list, the planted file and a file outside the tree as they
-// were. A tree with neither gets its ways back and keeps its list.
+// checks, which the test writes there as the replay does. The candidate's one new migration carries no
+// way back, so a write through a link to that list would leave it as [], and the index check would
+// check nothing. The replay refuses such a file or link and leaves the list, the planted file and a
+// file outside the tree as they were. A tree with neither gets its ways back and keeps its list.
 func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 	t.Parallel()
 	const noWayBack = "20270101045300_a_migration_with_no_way_back.up.sql"

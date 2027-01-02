@@ -134,9 +134,11 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // mark the database holds. The memory is the database's own: a second chain on that database skips the
 // way back, and a second database, in the same test or another, runs it. A clone takes no comment from
 // its template. Under Grouped, exec only gathers the blocks, so a second chain on a database that holds
-// such a mark fails its group rather than skip the way back. It asks about every candidate migration
-// before it runs the first way back, since a newer way back can delete an older migration's row. A
-// project key is checked as Run checks it.
+// such a mark fails its group rather than skip the way back. A mark stays when a later way back deletes
+// its migration's row, so a test that rolled that migration forward again on the database would skip
+// its way back there; the replay rolls candidate migrations forward only on the template. It asks
+// about every candidate migration before it runs the first way back, since a newer way back can delete
+// an older migration's row. A project key is checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
