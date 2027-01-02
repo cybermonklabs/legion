@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { appendStopped, rewriteStopped } from "./host-records-pi-stopped-journal";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digestOfWords } from "../../../packages/envoy-client/src/host/identity";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
-import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
+import { watchForPiRow } from "./host-records-pi-sql-row-watch";
+import { killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { keptNotices, piRows, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { aged, type Json, jsonl, rowText, until, withoutMarks } from "./host-records-runtime";
+import { aged, type Json, jsonl, Refusal, rowText, until, withoutMarks } from "./host-records-runtime";
 import { silentRecords } from "./host-records-unanswered-records";
 
 const STALL_MS = 35_000;
@@ -163,6 +165,8 @@ export async function burstNextStep(scenarios: PiScenarios, dir: string): Promis
   const { model, relay, door } = scenarios;
   const host = scenarios.pi(dir);
   await host.start();
+  if (!(await host.state()).proofControls.includes("findRow"))
+    throw new Refusal("The packed pi-envoy has no findRow observation for burst admission");
   const busy = piTag("busy");
   model.hold(busy);
   await host.prompt(busy);
@@ -231,7 +235,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   );
   await scenarios.restart(host, async () => {
     let hidden = 0;
-    await host.rewriteStopped((entry) => {
+    await rewriteStopped(host, (entry) => {
       let line = JSON.stringify(entry);
       if (entry.customType === RECORD_ENTRY || !line.includes(oldest)) return entry;
       if (line.includes(words)) hidden += 1;
@@ -264,7 +268,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
         },
       };
     });
-    host.appendStopped(
+    await appendStopped(host,
       Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
         customType: RECORD_ENTRY,
         data: { records: load.slice(batch * 100, (batch + 1) * 100) },
@@ -283,7 +287,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   assert(kept > 20_000, `The session kept ${kept} completions`);
 
   await scenarios.restart(host, async () => {
-    await host.rewriteStopped((entry) =>
+    await rewriteStopped(host, (entry) =>
       entry.customType === RECORD_ENTRY && JSON.stringify(entry).includes(oldest)
         ? {
             ...entry,
@@ -348,11 +352,14 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
 }
 
 export const HOUR_MS = 3_600_000;
+/** A message that shows in a session, and how much older the driver makes what the journal holds of it. */
 export interface AgedMessage {
+  /** The person's message, or the event of a session's or a topic's message. */
   readonly id: string;
   readonly words: string;
   readonly ms: number;
 }
+/** Moves the times that a stopped session's journal holds of each message back, in its lines and in its records. No clock changes. */
 export async function age(host: PiHost, messages: readonly AgedMessage[]): Promise<void> {
   const older = messages.map(() => ({ rows: 0, records: 0 }));
   const moved = (value: Json, kind: "rows" | "records"): Json => {
@@ -364,7 +371,7 @@ export async function age(host: PiHost, messages: readonly AgedMessage[]): Promi
     older[index]![kind] += 1;
     return JSON.parse(aged(line, messages[index]!.ms));
   };
-  await host.rewriteStopped((entry) => {
+  await rewriteStopped(host, (entry) => {
     if (entry.type !== "custom" || entry.customType !== RECORD_ENTRY) return moved(entry, "rows");
     const before: Json[] = entry.data.records;
     const records = before.map((row) => moved(row, "records"));
@@ -423,14 +430,15 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, own, 2);
 }
 
+/** The store gives no answer from the save of a first message on. Two more come before it answers again. */
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door } = scenarios;
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
-  const sent: { words: string; delivery: Json }[] = [];
+  const sent: { words: string; delivery: Json; isPerson: boolean }[] = [];
   const send = async (label: string, isPerson = false): Promise<string> => {
     const words = piTag(label);
-    sent.push({ words, delivery: await scenarios.send(host, words, isPerson) });
+    sent.push({ words, delivery: await scenarios.send(host, words, isPerson), isPerson });
     return words;
   };
   const hold = await host.holdSave(["HOST-RECORDS-PI-read-as-the-stall-began-"]);
@@ -465,16 +473,29 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
     );
     for (const end = Date.now() + limit + STALL_MS; Date.now() < end; await Bun.sleep(500))
       nothingEnds();
-    for (const { words, delivery } of sent) {
+    for (const { words, delivery, isPerson } of sent) {
       assert.equal(
         (await scenarios.rows(host, words)).length,
         0,
         "PostgreSQL saved a message in the stall, so nothing was stalled"
       );
-      assert(
-        relay.answers(delivery).some(({ data }) => data === "progress"),
-        "Envoy did not hear that a message still waits"
-      );
+      if (isPerson) {
+        assert(delivery.headers["Envoy-First-Handling"], "The Send has no first-handling proof");
+        assert.equal(
+          relay.answers(delivery).length,
+          0,
+          "The pending first-handling Send was acknowledged before it was claimed"
+        );
+        assert(
+          relay.deliveries.filter((copy) => copy.reply === delivery.reply).length >= 2,
+          "The listener did not retain and resend the pending Send during the stall"
+        );
+      } else {
+        assert(
+          relay.answers(delivery).some(({ data }) => data === "progress"),
+          "Envoy did not hear that a message still waits"
+        );
+      }
     }
   } finally {
     await hold.release();
@@ -504,6 +525,7 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
     );
 }
 
+/** The control lets the store refuse: with no message waiting, with two waiting, and at a start. */
 export async function storeGivesNoAnswer(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -573,6 +595,7 @@ export async function streamRestored(scenarios: PiScenarios, dir: string): Promi
   scenarios.note(host, "restored-stream", { lost, reused });
 }
 
+/** The plugin runs inside Oh My Pi, so the whole program is stopped as soon as the row is in its journal. */
 export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
@@ -588,11 +611,9 @@ export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise
     dir,
     tries: 12,
     stopAtTheRow: async (words, sort) => {
-      const file = host.journalFile();
-      assert(file !== undefined, "The session has no journal file");
       const { pid } = await host.state();
-      const stopped = await watchForRow({
-        file,
+      const stopped = await watchForPiRow({
+        host,
         words,
         pid,
         evidence: join(dir, `row-watch-${randomUUID()}`),
