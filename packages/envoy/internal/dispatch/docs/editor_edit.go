@@ -350,7 +350,7 @@ func (r editorRun) refusedRead(change int, read []json.RawMessage, tree *pmdoc.N
 func (r editorRun) refusedChange(refused *editorRefused, tree *pmdoc.Node) (*refusedChange, error) {
 	refusal, err := r.refusedRead(refused.Change, refused.Read, tree)
 	if err == nil && refusal == nil {
-		place := refusedPlace{tree: tree}
+		place := refusalPlace{tree: tree}
 		if !r.nested {
 			retried := r
 			retried.nested = true
@@ -436,12 +436,6 @@ func withNodes(node *pmdoc.Node, path []int, from, to int, nodes []*pmdoc.Node) 
 	children := slices.Clone(node.Children)
 	children[path[0]] = child
 	return withChildren(node, children), nil
-}
-
-func withChildren(node *pmdoc.Node, children []*pmdoc.Node) *pmdoc.Node {
-	with := *node
-	with.Children = children
-	return &with
 }
 
 func (r editorRun) settle(written []editorWritten, after pmdoc.ValidDocument) (*pmdoc.Node, []doctext.Change, error) {
