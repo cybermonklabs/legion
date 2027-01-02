@@ -1,0 +1,14 @@
+fix(envoy): envoy-follow's wait for its list begins anew only after a right list (INFRA-9590)
+
+The half minute after which messages go on without the list could begin
+again once: when an older list came while a message waited, or when a
+message under an older list came in between. So a message could wait
+longer than the guide says.
+
+The command now keeps the message that it held last. Only a list that is
+right for that message ends the wait. That includes the list that becomes
+right without a new one, because Envoy keeps a topic that the command
+wanted to end.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
