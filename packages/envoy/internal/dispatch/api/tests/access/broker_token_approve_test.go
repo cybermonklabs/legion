@@ -58,6 +58,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		"POST /api/v1/credential-requests/{id}/approve",
 		"PUT /api/v2/credential-requests/{id}/state",
 		"PATCH /api/v2/me/credential-requests/{id}",
+		"GET /api/v2/me/credential-requests",
 		"DELETE /api/v2/machine-logins/{id}",
 		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",
@@ -76,7 +77,10 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			asked := testserver.AtPublicAddress(t, table, route, apitest.RouteProbePath(route.Pattern), testserver.ApproveProbeBody(t, route))
 			before := credentials.Calls
 			for _, token := range tokens {
-				response := rig.Serve(caller.Presenting(t, asked.Method, asked.Target, token.token, asked.Body))
+				if route.Method == http.MethodGet && token.code == contracts.DispatchReadOnlyToken {
+					token.code = apicode.OAuthScopeRequired.V1Name()
+				}
+				response := rig.Serve(testserver.PresentApproveProbe(caller.Presenting(t, asked.Method, asked.Target, token.token, asked.Body), route))
 				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != http.StatusForbidden || refusal.Code != token.code {
 					t.Fatalf("%s %s under %s = %d %s, want 403 %s", route.Method, route.Pattern, token.name,
@@ -94,7 +98,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			if reached := credentials.Calls - before; reached != 0 {
 				t.Fatalf("%s %s: the broker tokens' requests reached the secrets broker %d times, want none", route.Method, route.Pattern, reached)
 			}
-			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
+			browser := rig.Serve(testserver.PresentApproveProbe(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson), route))
 			if refused, why := testserver.AuthRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, apitest.BrokerTestPerson, why, browser.Body.String())
 			}

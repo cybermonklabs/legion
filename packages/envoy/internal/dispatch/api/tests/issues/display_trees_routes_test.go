@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/credentialrequests"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -294,6 +295,7 @@ var plainTextFields = []plainTextField{
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
 	{report.TaskCheck{}, "Reason", plainProgramWords},
 	{cipherwire.PendingEntry{}, "Reason", plainUndrawn},
+	{credentialrequests.CredentialRequestV2{}, "Reason", plainUndrawn},
 	{cipherwire.LauncherCredentialResp{}, "Reason", plainUndrawn},
 	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
