@@ -61,6 +61,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The target keeps the default Bazel sandbox.
   A refusal to create the test's namespaces fails the test.
 
+- `bash_3_2` sets `LEGION_TEST_BASH_3_2` to GNU Bash 3.2.39, Debian's `bash` 3.2-4 with Debian 12's `libncurses5` and `libtinfo5`, all pinned by SHA-256 in `bazel/deb/bash-3.2.lock.json`.
+  Those libraries install to `lib/<triplet>`, so the repository names that directory in `library_roots`, before `usr/lib`, for its wrapper's `LD_LIBRARY_PATH`.
+  It has an x86_64 build alone: on an arm64 host the repository declares the executable compatible with no platform, and `//bazel/tools:bash_3_2` is compatible with x86_64 only, so `//:release_bash_3_tripwire_test`, which runs the release tripwire under it, carries the `x86_64` tag and is skipped as incompatible on arm64, never passed.
+
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
   Bun exits 0 when an optional package fails to download, so the install then fails if it lacks one that `bun.lock` gives for the machine, and names it.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
