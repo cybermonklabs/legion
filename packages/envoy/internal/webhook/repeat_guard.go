@@ -156,22 +156,15 @@ func (c *repeatClaim) markHandled(ctx context.Context) error {
 	return err
 }
 
-func (c *repeatClaim) finish(ctx context.Context, line *webhookLine) bool {
-	if c == nil {
-		return true
-	}
-	if err := c.markHandled(ctx); err != nil {
-		log.Printf("%s webhook repeat settlement failed: %v", line.route, err)
-		answerFailure(line, err, http.StatusServiceUnavailable, "service unavailable")
-		return false
-	}
-	return true
-}
-
 func (c *repeatClaim) answer(ctx context.Context, line *webhookLine) {
-	if c.finish(ctx, line) {
-		webhookOK(line)
+	if c != nil {
+		if err := c.markHandled(ctx); err != nil {
+			log.Printf("%s webhook repeat settlement failed: %v", line.route, err)
+			answerFailure(line, err, http.StatusServiceUnavailable, "service unavailable")
+			return
+		}
 	}
+	webhookOK(line)
 }
 
 func (c *repeatClaim) release(ctx context.Context) {
