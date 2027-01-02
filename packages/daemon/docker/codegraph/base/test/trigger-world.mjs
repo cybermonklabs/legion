@@ -19,6 +19,7 @@ import {
   jobName,
   readHead,
 } from "../trigger.mjs";
+import { BUILDER } from "./flow-helpers.mjs";
 import { FAKE_ENGINE, TOOL, tmpdir, env as toolEnv, writeConfig } from "./helpers.mjs";
 
 export const LEGION = {
@@ -280,8 +281,9 @@ export function triggerOver({
   });
 }
 
-// Runs a builder Job as its pod would: codegraph-base build with the Job's own arguments, the engine its image
-// names, the file:// buckets and the origin. The Job's --workdir is the pod's; this one is a directory here.
+// Runs a builder Job as its pod would: codegraph-base build with the Job's own arguments, as the builder's account,
+// with the engine its image names, the file:// buckets and the origin. The Job's --workdir is the pod's; this one is
+// a directory here.
 export function builderRunner({ engines, buckets, origin: source, env }) {
   const roots = Object.fromEntries(engines.map((engine) => [engine.image, engine.root]));
   return (job) => {
@@ -307,6 +309,7 @@ export function builderRunner({ engines, buckets, origin: source, env }) {
         {
           env: {
             ...env,
+            CODEGRAPH_BASES_TEST_IDENTITY: BUILDER,
             CODEGRAPH_BASE_ENGINE_ROOT: root,
             CODEGRAPH_BASE_CLI: path.join(root, "libexec", "codegraph"),
           },
@@ -364,19 +367,13 @@ export async function newestListed(backend, bucket, source, engine) {
   return index?.value.entries.at(-1) ?? null;
 }
 
-// The arms that wait on a change outside the trigger, with the change. The builder skips and orders by the newest
-// entry, not the newest usable one, until FixBuilder's change lands on the branch; then this is empty and arm 5b
-// must pass.
-export const WAIT_ON = { "5b": "the builder's newest-usable fix (FixBuilder)" };
-
 // c-r4-chains: legion with two engines, a fake GitHub, the fake manager running each Job with the real builder, and
 // a file:// bucket pair. Each arm throws an AssertionError whose message starts with the arm's label. A variant
 // replaces one piece: newestUsable({ backend }), readTip({ env }) or runner({ runner, backend }) (a wrapper of the
-// real runner). Arms named in waitOn record their failure instead of throwing; chain returns those failures.
-export async function chain({ newestUsable, readTip, runner: wrapRunner, waitOn = WAIT_ON } = {}) {
+// real runner).
+export async function chain({ newestUsable, readTip, runner: wrapRunner } = {}) {
   const clock = fakeClock();
   const manager = await fakeManager({ clock });
-  const waiting = [];
   try {
     const engines = [ENGINE_A, secondEngine()];
     const legion = origin();
@@ -399,8 +396,7 @@ export async function chain({ newestUsable, readTip, runner: wrapRunner, waitOn 
         await fn();
       } catch (error) {
         error.message = `arm ${label}: ${error.message}`;
-        if (!Object.hasOwn(waitOn, label)) throw error;
-        waiting.push(`${label} (${waitOn[label]}): ${error.message.split("\n")[0]}`);
+        throw error;
       }
     };
     const pass = async () => {
@@ -507,7 +503,6 @@ export async function chain({ newestUsable, readTip, runner: wrapRunner, waitOn 
       await manager.run(runner);
       await lists(next);
     });
-    return waiting;
   } finally {
     await manager.close();
   }
