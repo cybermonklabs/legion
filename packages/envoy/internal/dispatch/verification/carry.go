@@ -1,6 +1,7 @@
 package verification
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -96,7 +97,8 @@ func (d *decider) readBase() (Base, error) {
 }
 
 // ask reads the conflict worker's answer for every range of pairs, each from an earlier commit to
-// the head, in one Carries call, and records each answer. A pair the reader leaves out is unread.
+// the head, in one Carries call in commit order, so one decision always asks the same request, and
+// records each answer. A pair the reader leaves out is unread.
 // Where the base is unread, every pair is unread and the worker is not asked.
 func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 	if d.answers == nil {
@@ -115,6 +117,10 @@ func (d *decider) ask(pairs []conflicts.ForwardMergePair) error {
 		}
 		return nil
 	}
+	pairs = slices.Clone(pairs)
+	slices.SortFunc(pairs, func(a, b conflicts.ForwardMergePair) int {
+		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
+	})
 	answers, err := d.r.Carries(d.ctx, d.pr.Repo, base.SHA, pairs)
 	if err != nil {
 		return err

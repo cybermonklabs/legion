@@ -91,7 +91,7 @@ func TestDecideCarriesANamedAttestationFromItsReadHead(t *testing.T) {
 	}
 	want := Record{Kind: KindAttestation, ID: "impl/impl.2", Commit: headC, Source: "session session-impl.2 (step step-impl.2)",
 		Detail: "task impl, step 2 of task impl, pass", Carried: &Carry{From: headC, Answer: CarryBaseMergesOnly}}
-	if !slices.Contains(d.Counted, want) {
+	if !slices.ContainsFunc(d.Counted, func(record Record) bool { return reflect.DeepEqual(record, want) }) {
 		t.Fatalf("Decide counted %+v; want %+v", d.Counted, want)
 	}
 }
