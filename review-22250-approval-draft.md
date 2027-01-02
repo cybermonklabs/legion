@@ -1,7 +1,7 @@
 I approve this pull request at `0348c1079073aba9e33774388307698659f560b0`. I read the whole diff on #22160, `eabfd42f4ccea0e2cbcca61898fae0f0a1e93434..0348c1079073aba9e33774388307698659f560b0`, and this round's part of it from `3be9fabee5933a240be2d45e9db29861e3a8c3cf` on. Two agents audited the new part, one for correctness and security and one for structure.
 
 **What changed since my last review**
-- `835539009b` is the change I asked for. Where `key_fill_control` is missing, the cleanup now answers `ErrKeyFillsGone`, so the fill stops and does not try again. @@SEARCH@@
+- `835539009b` is the change I asked for. Where `key_fill_control` is missing, the cleanup now answers `ErrKeyFillsGone`, so the fill stops and does not try again. `TestTheKeyFillStopsWithoutItsControl` passes in both cases, in run `20270102T053511Z-0348c1079073-8041`.
 - The same statement now keeps the line `a migration` and every other line, and takes out only the rows of tables that left. The test writes its lines through `waitForRow` and has each case with a migration and without.
 - `0348c10790` joins #22160's head `eabfd42f4c`. That head only gives its own migration the number `20270102034217`, and nothing had to be resolved.
 - The README's new sentences match the code: a table that is dropped must leave `contentRelations` and `onePlanFunctions`, and three merged files name `comment_thread_follows` in a list.
@@ -11,8 +11,15 @@ I approve this pull request at `0348c1079073aba9e33774388307698659f560b0`. I rea
    - It says that a line of a left table can stay in `waits_for` where a server of release 1 holds the lease and ends every step itself. That is true, and my last review named it as a smaller point.
    - The line then does no harm. No code of the server decides anything from `waits_for`; an operator reads it to see what holds the fill. In this case the fill has ended, and the next server start that gets the lease takes the line out.
 2. It has no conflict with `main` at `05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc`, and the merged tree holds no migration number twice. No migration that `main` added writes `artifacts_row_security_propagate` or names `decision_keeps`.
-3. It compiles together with `main`. @@VET@@
-4. The tests of the changed packages. @@SUITE@@
+3. It compiles together with `main`. `//packages/envoy:go_vet_linux` and `:go_vet_darwin` pass on a merge of this head with `main` at `ca88dad6016921af65702df870874b6b5a2d4c1a`, run `20270102T054842Z-61ccbc2055cc-c1f9`. What `main` gained from there to `05d81a8b1ce1` touches no file of the key fill.
+4. The tests of the changed packages. The whole store suite and the two-build target ran at this head beside 102.6.0, run `20270102T053511Z-0348c1079073-6cb1`: 51 of 53 targets pass. Each red test, there and elsewhere:
+   - `store_generated_sql_test` gave up waiting for a pool to close. Alone at this head it passes, run `20270102T060202Z-0348c1079073-6d90`.
+   - @@TWOB@@
+   - `dispatch_issue_list_test`, in `Larger package tests / ci`, is red on `main` alone too. At `c1b433b4d598`, the commit of `main` that this branch holds, the same cases fail, run `20270102T060453Z-c1b433b4d598-8dc1`. #22141 caused it, and #22479 repairs it.
+   - `dispatch_test_shard_17`, in the same job, was broken by `main` and repaired there by #22318, after this branch's merge base.
+   - `store_test_shard_28`, in the same job, has no failed test. One test took 62.8 s against a cap of 60 s, and #22516 divides it.
+   - Three search targets were red in run `-8041`. All three pass at this head in run `20270102T060351Z-0348c1079073-a312`.
+   - The required `ci` is green at this head.
 
 **What I checked before, and it still holds:** the function differs from the one in force only by the table that leaves, a fill of release 1 that meets the migration ends every step, older releases agree and take back beside this build, and nobody can read more than before. I read the records of those runs, and they say what the body says. @@TWO@@
 
