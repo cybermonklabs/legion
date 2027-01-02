@@ -587,7 +587,12 @@ func ValidRoleClaimKey(key string) bool {
 	return ValidRoleName(role) && RoleClaimKey(project, role) == key
 }
 
+// ParseRoleClaimKey is the role that a key names, with its project. A cutoff names no role, so its role is
+// empty.
 func ParseRoleClaimKey(key string) (project, role string) {
+	if IsCutoffKey(key) {
+		return NoProject, ""
+	}
 	if project, role, found := strings.Cut(key, "."); found {
 		if (projectKey.MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
 			return project, role

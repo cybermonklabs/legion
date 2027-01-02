@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // RoleStorageInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's storage
@@ -37,10 +38,10 @@ func RoleStorageMarkReaders() []string {
 
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
-// stores its notices, its wakes and the holder markers of the roles it moves. It may write the groups'
-// records in both of their buckets and delete any key there, since the right to purge a stream names no
-// key. The role service does neither yet: the rights are for the release that fills a lost bucket. The
-// identity takes no call: those come on the role service's other sign-in.
+// stores its notices, its wakes and the holder markers of the roles it moves. It writes the groups'
+// records only to put back a spoiled value and to bring one of their two buckets up to the other, but it
+// may delete any key there, since the right to purge a stream names no key. The identity takes no call:
+// those come on the role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
 // fan-out's state bucket: a stored-message get there would also read the key of the wakes. It reads no
@@ -51,10 +52,11 @@ func RoleStorageMarkReaders() []string {
 // names a holder marker's subject, $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.notifications.envoy.holder.<role>:
 // nats-server refuses a create on that subject whose request names another filter or a second one, so
 // the consumer reads the role's markers alone. It reads the last marker, delivers it under
-// RoleStorageMarkInbox and ends once nobody listens. Role mail is the prefix without the hold's barrier,
-// which the held operator alone stores. The last two entries reach no stream: the push to a session,
-// and LoginSubject, since the role service serves nothing on a login whose end it does not know.
-// nats-server answers LoginSubject in every account, so no crossing carries it.
+// RoleStorageMarkInbox and ends once nobody listens. Role mail is the prefix without the hold's barrier
+// in each of its streams, which the held operator alone stores. LoginSubject reaches no stream: the
+// role service serves nothing on a login whose end it does not know. nats-server answers it in every
+// account, so no crossing carries it. The push that tells a session of its mail is RoleService's, since
+// a login that writes to a store has no right on a session's live subject.
 func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
@@ -66,11 +68,11 @@ func RoleStorage() Permissions {
 	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
 		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
 	}
+	for n := range topology.RoleMailStreams {
+		publish = append(publish, jsAPI+"STREAM.INFO."+n.Name(), jsAPI+"STREAM.MSG.GET."+n.Name(), jsAPI+"STREAM.PURGE."+n.Name())
+	}
 	const leases = kvStream + bus.RoleLeasesBucket
 	publish = append(publish,
-		jsAPI+"STREAM.INFO."+native.RoleMailboxStream,
-		jsAPI+"STREAM.MSG.GET."+native.RoleMailboxStream,
-		jsAPI+"STREAM.PURGE."+native.RoleMailboxStream,
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"CONSUMER.CREATE."+leases+".>",
 		jsAPI+"CONSUMER.DELETE."+leases+".>",
@@ -90,7 +92,6 @@ func RoleStorage() Permissions {
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
 		bus.PrivateLegionWakeSubjects(),
-		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
 	for _, name := range RoleStorageMarkReaders() {
@@ -99,7 +100,7 @@ func RoleStorage() Permissions {
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{RoleStorageInbox + ".>", RoleStorageMarkInbox + ".>"},
-		PublishDeny: []string{bus.RoleMailboxHoldBarrier},
+		PublishDeny: RoleMailBarriers(),
 	})
 }
 

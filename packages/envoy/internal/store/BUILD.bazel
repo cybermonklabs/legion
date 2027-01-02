@@ -59,6 +59,7 @@ go_test(
         "callers_recovery_drive_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
+        "cutoff_test.go",
         "delete_history_clock_test.go",
         "delete_newest_read_test.go",
         "diagnostic_names_test.go",

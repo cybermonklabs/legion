@@ -19,7 +19,7 @@ type Call struct{ Name, Key string }
 // Writes says whether the call changes the store.
 func (c Call) Writes() bool {
 	_, does, _ := strings.Cut(c.Name, ".")
-	return slices.Contains([]string{"Write", "Delete", "Put", "End", "Store", "Push", "Take"}, does)
+	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take", "MakeWhole"}, does)
 }
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
@@ -36,7 +36,6 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Mail = aroundMail{stores.Mail, hook}
 	stores.Groups = aroundGroups{stores.Groups, hook}
 	stores.Presence = aroundPresence{stores.Presence, hook}
-	stores.Marks = aroundMarks{stores.Marks, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
 	stores.Holders = aroundHolders{stores.Holders, hook}
@@ -87,8 +86,8 @@ type aroundMail struct {
 	hook Hook
 }
 
-func (m aroundMail) Identity(ctx context.Context) (string, error) {
-	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
+func (m aroundMail) Identity(ctx context.Context, of rolemailbox.Name) (string, error) {
+	return around(ctx, m.hook, Call{"Mail.Identity", string(of)}, func() (string, error) { return m.Store.Identity(ctx, of) })
 }
 
 func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
@@ -101,6 +100,18 @@ func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy,
 
 func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	return around(ctx, m.hook, Call{"Mail.Subjects", string(of)}, func() ([]string, error) { return m.Store.Subjects(ctx, of) })
+}
+
+func (m aroundMail) Parts(ctx context.Context) []rolemailbox.Part {
+	parts, err := around(ctx, m.hook, Call{Name: "Mail.Parts"}, func() ([]rolemailbox.Part, error) { return m.Store.Parts(ctx), nil })
+	if err != nil {
+		return []rolemailbox.Part{{Err: err}}
+	}
+	return parts
+}
+
+func (m aroundMail) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	return m.hook(ctx, Call{"Mail.EndStray", subject}, func() error { return m.Store.EndStray(context.WithoutCancel(ctx), part, subject, keep) })
 }
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {
@@ -116,6 +127,10 @@ func (g aroundGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 	return around(ctx, g.hook, Call{Name: "Groups.Read"}, func() (roleservice.Groups, error) { return g.GroupRecords.Read(ctx) })
 }
 
+func (g aroundGroups) MakeWhole(ctx context.Context) error {
+	return g.hook(ctx, Call{Name: "Groups.MakeWhole"}, func() error { return g.GroupRecords.MakeWhole(ctx) })
+}
+
 type aroundPresence struct {
 	roleservice.Presence
 	hook Hook
@@ -129,19 +144,6 @@ func (p aroundPresence) Known(ctx context.Context) (map[roleservice.Process]bool
 	return around(ctx, p.hook, Call{Name: "Presence.Known"}, func() (map[roleservice.Process]bool, error) { return p.Presence.Known(ctx) })
 }
 
-type aroundMarks struct {
-	roleservice.Marks
-	hook Hook
-}
-
-func (m aroundMarks) Read(ctx context.Context, session string) (rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{"Marks.Read", session}, func() (rolelease.Mark, error) { return m.Marks.Read(ctx, session) })
-}
-
-func (m aroundMarks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{Name: "Marks.Standing"}, func() (map[string]rolelease.Mark, error) { return m.Marks.Standing(ctx) })
-}
-
 type aroundProjects struct {
 	roleservice.Projects
 	hook Hook
@@ -152,8 +154,8 @@ func (p aroundProjects) Public(ctx context.Context, project string) rolelease.An
 	return answer
 }
 
-func (p aroundProjects) Named(ctx context.Context) ([]string, error) {
-	return around(ctx, p.hook, Call{Name: "Projects.Named"}, func() ([]string, error) { return p.Projects.Named(ctx) })
+func (p aroundProjects) Private(ctx context.Context) ([]string, error) {
+	return around(ctx, p.hook, Call{Name: "Projects.Private"}, func() ([]string, error) { return p.Projects.Private(ctx) })
 }
 
 type aroundNotices struct {

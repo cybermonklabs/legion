@@ -5,11 +5,11 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -578,7 +578,6 @@
- 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
- 		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
- 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
--		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
- 		{RoleAccount, bus.Stream, bus.HolderFenceSubjectPrefix + ">"},
+@@ -552,7 +552,6 @@
  	}
+ 	return append(families,
+ 		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+-		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+ 		writerFamily{RoleAccount, bus.Stream, bus.HolderFenceSubjectPrefix + ">"},
+ 	)
  }

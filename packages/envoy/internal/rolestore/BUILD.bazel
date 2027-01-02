@@ -1,17 +1,25 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _PARTS = {
+    "rolestore_behind_test": "TestStoreContractBehind",
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_contract_test": "TestStoreContract",
+    "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
     "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
+    "rolestore_lease_known_test": "TestWhatAProcessKnowsOfALease",
+    "rolestore_lost_connection_test": "TestALostConnectionIsSilenceAtEveryStepOfALook",
+    "rolestore_member_test": "TestTheStoresWorkBesideAMemberThatKnowsNoLeader",
+    "rolestore_processes_test": "TestTwoProcessesReadTwoRecordsUnderOneNumber",
     "rolestore_reader_cut_test": "TestAReaderOfTheGroupsWhoseReadIsCutOff",
     "rolestore_reader_silent_test": "TestAReaderOfTheGroupsWhileAStoreDoesNotAnswer",
     "rolestore_reader_test": "TestAReaderOfTheGroupsFollowsWhatTheServiceFollows",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
+    "rolestore_silence_test": "TestTheEndOfTheTimeIsSilenceAtEveryMoment",
     "rolestore_silent_test": "TestTheFirstStoreOfTheGroupsDoesNotAnswer",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
+    "rolestore_writer_test": "TestAGroupsRecordIsWrittenOutsideAMove",
 }
 
 go_library(
@@ -30,6 +38,7 @@ go_library(
         "read_group.go",
         "seen.go",
         "send_bytes.go",
+        "write_group.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolestore",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -56,9 +65,11 @@ go_test(
     size = "small",
     srcs = [
         "contract_test.go",
+        "cutoff_test.go",
         "export_test.go",
         "faults_test.go",
         "groups_test.go",
+        "held_test.go",
         "holders_test.go",
         "other_stores_test.go",
         "read_group_test.go",
@@ -68,6 +79,7 @@ go_test(
         "split_test.go",
         "spoiled_test.go",
         "unreadable_lease_test.go",
+        "write_group_test.go",
     ],
     args = [
         "-test.skip",
@@ -82,6 +94,8 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

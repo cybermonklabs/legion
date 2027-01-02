@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A send whose idempotency key is taken says that another message holds it, and no longer that another sender's does. The same sender can have used the key for other words.
+time: 2026-12-31T20:40:00Z
+custom:
+  Issue: INFRA-8535
