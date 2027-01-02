@@ -2,6 +2,7 @@ package going
 
 import (
 	"fmt"
+	"maps"
 
 	"net/http"
 
@@ -85,14 +86,29 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 	return buildGoingCatalogueOf(toolspec.DispatchTools, routes, table)
 }
 
-func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes)
-	served := make(map[string]bool, len(routes))
+func servedAtV2(routes []core.ApiRoute) (served, ended map[string]bool) {
+	served, ended = make(map[string]bool, len(routes)), map[string]bool{}
 	for _, route := range routes {
 		if route.Version == core.ApiV2 {
-			served[route.Method+" "+route.Pattern] = true
+			name := route.Method + " " + route.Pattern
+			served[name], ended[name] = true, route.HasEnded()
 		}
 	}
+	return served, ended
+}
+
+func toolsServedBy(routes []core.ApiRoute, table map[string][]goingtools.Route) map[string][]goingtools.Route {
+	served, _ := servedAtV2(routes)
+	held := maps.Clone(table)
+	maps.DeleteFunc(held, func(_ string, rows []goingtools.Route) bool {
+		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[row.Method+" "+row.Pattern] })
+	})
+	return held
+}
+
+func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	mutating := mutatingRoutes(routes)
+	served, ended := servedAtV2(routes)
 	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
@@ -182,19 +198,23 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	catalogue.ActionsV2 = goingActionsV2(catalogue)
+	catalogue.ActionsV2 = goingActionsV2(catalogue, ended)
 	return catalogue, nil
 }
 
-func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
+func goingActionsV2(catalogue core.GoingCatalogue, ended map[string]bool) []core.GoingActionV2 {
 	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
 	for index, action := range catalogue.ActionsForAPI {
-		routes := make([]core.GoingRouteV2, len(action.Routes))
-		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
-			if route.State != "" {
-				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
+		routes := make([]core.GoingRouteV2, 0, len(action.Routes))
+		for _, route := range action.Routes {
+			if ended[route.Method+" "+route.Pattern] {
+				continue
 			}
+			named := core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
+			if route.State != "" {
+				named.Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
+			}
+			routes = append(routes, named)
 		}
 		actions[index] = core.GoingActionV2{
 			Action: action.Action, Description: action.Description, Routes: routes,

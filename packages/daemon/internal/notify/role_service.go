@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 const roleServiceWait = native.RolePassWait + 3*time.Second
@@ -123,7 +124,8 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 		return nil, err
 	}
 	envelope, err := json.Marshal(listenerwire.Envelope{
-		EventID: uuid.NewString(), Source: "agent", SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
+		EventID: uuid.NewString(), Source: "agent", SourceSession: dispatch.DaemonSession(c.project),
+		SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
 		Topic: topic, DedupeKey: dedupeKey, IssuedAt: time.Now().UnixMilli(),
 		PayloadSummary: rolecaller.OneLineSummary(message), Payload: string(encoded),
 	})

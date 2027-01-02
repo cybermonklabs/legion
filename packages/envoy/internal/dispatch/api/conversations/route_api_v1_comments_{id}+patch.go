@@ -22,7 +22,7 @@ var RoutePatchV1CommentsId = core.DeclareRoute(core.RouteDecl{
 		"returns 413 CAP_EXCEEDED. If base_revision is stale or blocks is absent, block IDs follow the text " +
 		"instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a " +
 		"nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same " +
-		"error and names the field. The successor is PATCH /api/v2/comments/{id}. It also returns 403 " +
+		"error and names the field. The edit returns " + editedMentionRefusalText + ". The successor is PATCH /api/v2/comments/{id}. It also returns 403 " +
 		"NOT_AUTHOR for another author and returns 404 COMMENT_NOT_FOUND for a missing comment. words_revision " +
 		"names the revision of the comment's words that the edit was made over. Where the comment has another one " +
 		"now, the PATCH returns 409 NODE_CHANGED and writes nothing. That answer gives the comment's address in " +

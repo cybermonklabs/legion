@@ -1,8 +1,9 @@
+import type { CheckInInput } from "@legion/contracts/dispatch-api-v2";
+
 import type { IssueCheckInPart } from "../web/src/api/client";
 import { type Result, routeUrl } from "../web/src/api/paths";
-import { baseUrl, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, userHeaders } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
-import { testCall } from "./test-call";
 
 function processHeaders(process: DispatchProcess | undefined): Record<string, string> {
   return process === undefined ? {} : pinnedTo(process);
@@ -32,16 +33,15 @@ export async function issueCheckIn(
   return { check_in: answer.check_in };
 }
 
-export async function turnOnCheckIn(
+export async function writeCheckIn(
   login: string,
   key: string,
-  threadId: string,
-  sessionId: string,
+  change: CheckInInput,
   process?: DispatchProcess
 ): Promise<void> {
   const path = routeUrl("/api/v2/issues/{key}", { key });
   const response = await fetch(new URL(path, baseUrl), {
-    body: JSON.stringify({ check_in: { session_id: sessionId, thread_id: threadId } }),
+    body: JSON.stringify({ check_in: change }),
     headers: {
       "Content-Type": "application/json",
       ...(await userHeaders(login, process)),
@@ -50,8 +50,18 @@ export async function turnOnCheckIn(
     method: "PATCH",
   });
   if (!response.ok) {
-    throw new Error(`Turn on a check-in: ${response.status} ${await response.text()}`);
+    throw new Error(`Write a check-in: ${response.status} ${await response.text()}`);
   }
+}
+
+export async function turnOnCheckIn(
+  login: string,
+  key: string,
+  threadId: string,
+  sessionId: string,
+  process?: DispatchProcess
+): Promise<void> {
+  await writeCheckIn(login, key, { session_id: sessionId, thread_id: threadId }, process);
 }
 
 export async function recordReminder(
@@ -68,8 +78,7 @@ export async function recordReminder(
       check_in_id: checkInId,
     }),
     headers: {
-      ...testCall,
-      Authorization: `Bearer ${e2eAgentToken}`,
+      ...agentHeaders(),
       "Content-Type": "application/json",
       ...processHeaders(process),
     },

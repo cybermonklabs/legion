@@ -169,7 +169,7 @@ func (stream *oneSourceStream) copy(ctx context.Context, address string, header 
 	if err != nil {
 		return err
 	}
-	request.Header = header
+	maps.Copy(request.Header, header)
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return err

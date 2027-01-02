@@ -5,6 +5,7 @@ package artifacts_test
 import (
 	"bytes"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1085,7 +1086,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 								if err != nil {
 									t.Fatal(err)
 								}
-								outbound.Header = signed.Header.Clone()
+								maps.Copy(outbound.Header, signed.Header)
 								outbound.Header.Set(contracts.GoingRunHeader, run)
 								got, err := surface.Client().Do(outbound)
 								if err != nil {

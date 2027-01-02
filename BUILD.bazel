@@ -392,6 +392,24 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "ci_selector_dependents_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_selector_dependents_test",
+    ],
+    data = [
+        ".github/scripts/ci-required.py",
+        ".github/scripts/ci_selector_dependents_test.py",
+        ".github/scripts/ci_selector_guards_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
 harness_test(
     name = "ci_selector_names_test",
     size = "small",
@@ -1067,6 +1085,7 @@ _PACK_CONTENT_TOOLS = [
         size = "small",
         src = ".github/scripts/release-pack-content-test.sh",
         args = ["release_pack_content_test." + case],
+        cacheable = True,
         checkout = True,
         data = _PACK_CONTENT_DATA,
         tags = [

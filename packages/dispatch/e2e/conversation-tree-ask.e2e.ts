@@ -4,7 +4,7 @@
  *  words of the question its row draws, and one press of Rewrite sends one request */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, getAsk, userHeaders } from "./api";
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
@@ -24,8 +24,7 @@ interface ReadNode {
 }
 
 async function send(path: string, body: object, as: "session" | string): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },
@@ -63,12 +62,7 @@ async function readNodes(key: string): Promise<readonly ReadNode[]> {
 }
 
 async function replies(id: string): Promise<readonly string[]> {
-  const response = await fetch(new URL(`/api/v1/asks/${id}`, baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  expect(response.status, `the ask read: ${await response.clone().text()}`).toBe(200);
-  const read = (await response.json()) as { readonly replies?: readonly { body: string }[] };
-  return (read.replies ?? []).map((reply) => reply.body);
+  return ((await getAsk(id)).replies ?? []).map((reply) => reply.body);
 }
 
 function rowOf(page: Page, id: string): Locator {

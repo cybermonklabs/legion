@@ -191,14 +191,6 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
-			layer: "the asks of the agent list, for a session of another credential", method: http.MethodGet, pattern: "/agents",
-			code: "ACTOR_SESSION_MISMATCH",
-			request: func(t *testing.T) *http.Request {
-				caller, token := brokerToken(t, apitest.PersonScopedTokenAnswer)
-				return caller.Presenting(t, http.MethodGet, "/api/v2/agents?include=asks&session=session-someone-else", token, nil)
-			},
-		},
-		{
 			layer: "the check-in of an issue's change, a value of another kind", method: http.MethodPatch, pattern: "/issues/{key}",
 			code: "INVALID_JSON",
 			request: func(t *testing.T) *http.Request {

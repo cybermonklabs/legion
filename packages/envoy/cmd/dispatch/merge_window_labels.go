@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -19,6 +17,7 @@ import (
 type mergeWindowLabels struct {
 	broker *brokertokens.Client
 	gitHub *githubapp.Client
+	probes *mergeBrokerProbes
 }
 
 func ciGateWithoutBroker(gated []string) error {
@@ -28,28 +27,32 @@ func ciGateWithoutBroker(gated []string) error {
 	return errors.New("DISPATCH_MERGE_WINDOW_CI_GATE names repositories, and no secrets broker is set (DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE, DISPATCH_BROKER_SERVICE_ACCOUNT): the label is written through its GITHUB_MERGE_WINDOW_LABEL profile")
 }
 
-func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app *auth.AppConfig, apiBase string, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
+func newMergeWindowLabelsWith(ctx context.Context, probes *mergeBrokerProbes, app *auth.AppConfig, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
+	broker := probes.broker
 	if broker == nil {
 		return nil, ciGateWithoutBroker(gated)
 	}
 	if len(gated) > 0 {
-		err := askProfile(ctx, clock.Real(), broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true, slog.Default())
+		err := probes.askProfile(ctx, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true)
 		if errors.Is(err, errStartStopped) {
 			return nil, err
 		}
-		if err != nil {
+		switch {
+		case errors.Is(err, errBrokerProbeCap):
+			probes.parkJointly(gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
+		case err != nil:
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: the broker's %s profile does not serve the gated repositories: %w",
 				brokertokens.GITHUB_MERGE_WINDOW_LABEL, err)
 		}
 	}
-	gitHub, err := githubapp.New(app, apiBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()))...)
+	gitHub, err := githubapp.New(app, probes.apiBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()))...)
 	if err != nil {
 		return nil, err
 	}
 	if gitHub == nil {
 		return nil, errors.New("the merge window's label writes need the GitHub App's key")
 	}
-	return &mergeWindowLabels{broker: broker, gitHub: gitHub}, nil
+	return &mergeWindowLabels{broker: broker, gitHub: gitHub, probes: probes}, nil
 }
 
 // AddHeld is POST /repos/{repo}/issues/{number}/labels with HeldLabel, which answers every label
@@ -72,6 +75,9 @@ func (l *mergeWindowLabels) RemoveHeld(ctx context.Context, repo string, number 
 func (l *mergeWindowLabels) write(ctx context.Context, repo string, call func(ctx context.Context, token, owner, name string) ([]string, error)) ([]string, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
+		return nil, fmt.Errorf("%w: %w", mergewindow.ErrHeldLabelNotWritten, err)
+	}
+	if err := l.probes.beforeWrite(ctx, repo); err != nil {
 		return nil, fmt.Errorf("%w: %w", mergewindow.ErrHeldLabelNotWritten, err)
 	}
 	ctx, grant, err := brokertokens.Call(ctx, l.broker, l.gitHub, owner, brokertokens.GITHUB_MERGE_WINDOW_LABEL)

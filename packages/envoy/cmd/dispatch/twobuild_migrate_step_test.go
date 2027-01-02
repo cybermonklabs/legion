@@ -125,7 +125,7 @@ func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Durati
 	if err != nil {
 		return 0, err
 	}
-	req.Header = asUser(dispatchTestLogin)
+	maps.Copy(req.Header, asUser(dispatchTestLogin))
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return time.Since(begin), err

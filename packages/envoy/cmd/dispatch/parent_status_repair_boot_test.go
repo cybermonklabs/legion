@@ -75,6 +75,7 @@ func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	requireRepairBootComments(t, database, "ACME-1")
 	process.awaitLoggedLine(t, parentStatusRepairFinished.with("reopened", "1"))
 	requireRepairRule(t, process, true)
+	waitForEveryOrderPublished(t, database)
 	stopRepairBoot(t, process)
 
 	before := repairBootIssueRecord(t, database)
@@ -144,7 +145,7 @@ func askDuringRepairBoot(t *testing.T, process *dispatchProcess) *repairBootAske
 		if err != nil {
 			t.Fatalf("build GET %s: %v", path, err)
 		}
-		request.Header = asUser(dispatchTestLogin)
+		maps.Copy(request.Header, asUser(dispatchTestLogin))
 		asker.running.Go(func() {
 			for ctx.Err() == nil {
 				asker.ask(ctx, request, path)

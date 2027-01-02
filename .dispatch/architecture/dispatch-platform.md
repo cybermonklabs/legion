@@ -57,6 +57,7 @@ paths:
   - packages/envoy/internal/dispatch/platform/serverlog
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/pgchannels
+  - packages/envoy/internal/dispatch/testcall
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
   - packages/envoy/internal/dispatch/webcaps

@@ -1079,8 +1079,8 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	target := "/api/v1/issues?project=" + corpus.LargestProject
-	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n\r\n",
-		target, ts.Listener.Addr().String(), scaleCorpusReader)
+	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n%s: %s\r\n\r\n",
+		target, ts.Listener.Addr().String(), scaleCorpusReader, testcall.Header, testcall.Value)
 	if _, err := io.WriteString(conn, reqText); err != nil {
 		t.Fatalf("send request: %v", err)
 	}
@@ -1161,8 +1161,8 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
-				target, ts.Listener.Addr().String()); err != nil {
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\n%s: %s\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String(), testcall.Header, testcall.Value); err != nil {
 				t.Fatalf("write the list request: %v", err)
 			}
 

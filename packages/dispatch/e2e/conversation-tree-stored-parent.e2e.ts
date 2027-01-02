@@ -3,7 +3,7 @@
  *  same person opened first and left open, for a second new check under one requirement, and with
  *  more than 50 later rows below the row it was written after */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -38,8 +38,7 @@ async function newIssue(title: string): Promise<string> {
 }
 
 async function send(path: string, body: object, as: "session" | "alice"): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },

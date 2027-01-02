@@ -3,9 +3,9 @@
 // other request as production does.
 //
 // A request of httptest.NewRequest is marked already. One that goes over a network needs Header, which
-// a test sets on each request that it writes. Never set it on a client or a transport that a program
-// shares, such as http.DefaultClient: the program's requests would then pass in a test and get the 410
-// in production.
+// a test sets on each request that it writes. Add any other header to that request's map: a map in its
+// place takes the mark off. Never set Header on a client or a transport that a program shares, such as
+// http.DefaultClient: the program's requests would then pass in a test and get the 410 in production.
 package testcall
 
 import (

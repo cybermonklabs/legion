@@ -4,7 +4,7 @@
  *  while that row is folded away the drawn rows above it carry a lighter mark */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { contrastOf } from "./contrast";
 import { viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
@@ -15,8 +15,7 @@ const PROJECT = "GAPS";
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
 async function send(path: string, body: object, as: "session" | string): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },

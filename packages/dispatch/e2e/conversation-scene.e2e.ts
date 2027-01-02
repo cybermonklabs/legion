@@ -5,7 +5,7 @@
  *  a write the server stores, all on one page load */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -47,7 +47,7 @@ interface Written {
 async function asSession(path: string, body: object): Promise<Response> {
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify({ actor: SESSION, ...body }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
 }

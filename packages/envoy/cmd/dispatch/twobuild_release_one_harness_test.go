@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -606,7 +607,7 @@ func releaseOneCall(t *testing.T, p *dispatchProcess, method, path string, body 
 
 func releaseOneCallClosing(t *testing.T, p *dispatchProcess, method, path string, body any, header http.Header) (httpAnswer, bool) {
 	t.Helper()
-	request, err := http.NewRequest(method, p.url(path), strings.NewReader(jsonBody(t, body)))
+	request, err := testcall.NewRequest(method, p.url(path), strings.NewReader(jsonBody(t, body)))
 	if err != nil {
 		t.Fatalf("make the request %s %s: %v", method, path, err)
 	}

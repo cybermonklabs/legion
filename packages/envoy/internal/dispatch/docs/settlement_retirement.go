@@ -30,7 +30,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	if !closes {
 		return
 	}
-	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
+	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(s.settling)))
 	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
 		return state.warmed != nil && state.warmed.doc == held && !s.isSettleTimerArmed(state.settle) && !state.keptAtLocked(s.roomIdleClock.Now())
 	}, retireOptions{}); err != nil {

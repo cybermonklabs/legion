@@ -394,7 +394,7 @@ func (s *session) Save(_ context.Context, news nativeclient.SessionNews, stored 
 func (s *session) keeps(news nativeclient.SessionNews) {
 	isOver := func(c nativeclient.TopicChange) bool {
 		return slices.Contains(news.Answered, c.ID) || !c.Ends && c.WasFollowed && slices.ContainsFunc(news.TakenOff, func(n nativeclient.TopicNotice) bool {
-			return n.Topic == c.Topic && n.Reason != "changed_elsewhere"
+			return n.Topic == c.Topic && n.Reason != nativeclient.ChangedElsewhere
 		})
 	}
 	s.mail.Changes = slices.DeleteFunc(slices.Concat(news.Changes, s.mail.Changes), isOver)

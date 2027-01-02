@@ -331,7 +331,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 						visits.Add(route)
 					}
 					if route.CallerIntrospection {
-						introspection = append(introspection, name)
+						if !route.HasEnded() {
+							introspection = append(introspection, name)
+						}
 						visits.Add(route)
 					}
 				}

@@ -3,7 +3,7 @@
  *  and who rejected a proposal, at 1440 and at 390 px */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -21,7 +21,7 @@ interface Written {
 async function asSession(key: string, route: string, body: object): Promise<Response> {
   return fetch(new URL(`/api/v2/issues/${key}/${route}`, baseUrl), {
     body: JSON.stringify(body),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
 }

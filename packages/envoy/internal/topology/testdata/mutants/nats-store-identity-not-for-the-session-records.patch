@@ -5,11 +5,11 @@
 # must fail: TestTheIdentityOfTheSessionRecords/IsGivenBesideARecord
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -412,7 +412,6 @@
+@@ -413,7 +413,6 @@
  	switch s.Name() {
  	case native.MailboxStream,
  		"KV_" + PrivateProjectsBucket,
 -		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.TransfersBucket,
  		"KV_" + native.FanoutBucket:
  		return true
- 	}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,7 +158,7 @@ func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r.Header = signed.Header.Clone()
+				maps.Copy(r.Header, signed.Header)
 				r.ContentLength = int64(len(body))
 				response, err := surface.Client().Do(r)
 				if err != nil {

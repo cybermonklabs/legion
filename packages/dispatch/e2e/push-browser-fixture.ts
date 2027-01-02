@@ -9,6 +9,7 @@ import { devSignInPath } from "./api";
 import { keepTodaysConversation } from "./conversation-option";
 import type { FakePush, FakePushSubscription } from "./fake-push";
 import type { PushRig } from "./push-rig";
+import { markTestCalls } from "./test-call";
 
 const alice = "alice";
 const settings = "/settings";
@@ -17,6 +18,7 @@ const ship = "Ship";
 const title = "New release";
 
 async function signIn(context: BrowserContext, origin: string) {
+  markTestCalls(context.request);
   const response = await context.request.get(new URL(devSignInPath(alice), origin).href, {
     maxRedirects: 0,
   });
@@ -310,8 +312,8 @@ async function pushFor(rig: PushRig, askID: string): Promise<FakePush> {
 }
 
 async function answer(context: BrowserContext, origin: string, id: string) {
-  const response = await context.request.post(`${origin}/api/v1/asks/${id}/answer`, {
-    data: { expected_edited_at: null, selected: [ship] },
+  const response = await context.request.put(`${origin}/api/v2/asks/${id}/state`, {
+    data: { expected_edited_at: null, selected: [ship], state: "answered" },
     headers: { Origin: origin },
   });
   expect(response.ok(), await response.text()).toBe(true);

@@ -5,6 +5,7 @@ package artifacts_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -182,7 +183,7 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build the request that empties the bucket: %v", err)
 			}
-			spend.Header = apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-that-empties-the-bucket", nil))
+			maps.Copy(spend.Header, apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-that-empties-the-bucket", nil)))
 			response, err := limited.Server.Client().Do(spend)
 			if err != nil {
 				t.Fatalf("GET /api/v1/whoami to empty the bucket: %v", err)

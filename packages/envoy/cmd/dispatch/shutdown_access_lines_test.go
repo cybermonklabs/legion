@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -248,7 +249,7 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header = asUser(dispatchTestLogin)
+	maps.Copy(request.Header, asUser(dispatchTestLogin))
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		t.Fatalf("read the shutdown refusal: %v", err)

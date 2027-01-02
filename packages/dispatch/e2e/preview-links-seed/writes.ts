@@ -6,6 +6,7 @@ import {
   refusalCode,
   sourceProject,
 } from "../referenced-by-reading";
+import { testCall } from "../test-call";
 import {
   FIRST_STAND_IN,
   madeDocumentBlocks,
@@ -60,7 +61,7 @@ export class Preview {
 
   async status(path: string): Promise<number> {
     const response = await fetch(new URL(`/api/v1/${path}`, this.base), {
-      headers: { Cookie: this.cookie },
+      headers: { ...testCall, Cookie: this.cookie },
     });
     await response.body?.cancel();
     return response.status;
@@ -78,6 +79,7 @@ export class Preview {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {
+        ...testCall,
         Cookie: this.cookie,
         ...(body === undefined
           ? {}

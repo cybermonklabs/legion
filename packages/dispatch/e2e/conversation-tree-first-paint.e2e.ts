@@ -4,7 +4,7 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { answerAsk, baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, answerAsk, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import {
@@ -32,8 +32,7 @@ const READ_AFTER_MS = 600;
 const FAULTS_SHOWN = 12;
 
 async function send(path: string, body: object, as: "session" | "alice"): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },

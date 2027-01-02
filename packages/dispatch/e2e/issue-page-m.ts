@@ -12,7 +12,7 @@ import { routeUrl } from "../web/src/api/paths";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
-import { baseUrl, e2eAgentToken, getIssue } from "./api";
+import { agentHeaders, baseUrl, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { expectOpeningLanded, focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
@@ -519,7 +519,7 @@ async function putAsDaemon(
 ): Promise<void> {
   const response = await fetch(new URL(routeUrl(route, params), baseUrl), {
     body: JSON.stringify(input),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "PUT",
   });
   if (!response.ok) {
@@ -568,7 +568,7 @@ export async function putPlan(
 export async function referencesTo(reference: string): Promise<GraphReferences> {
   const response = await fetch(
     new URL(routeUrl("/api/v1/references", {}, { to: reference }), baseUrl),
-    { headers: { Authorization: `Bearer ${e2eAgentToken}` } }
+    { headers: agentHeaders() }
   );
   if (!response.ok) {
     throw new Error(

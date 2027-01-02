@@ -30,7 +30,7 @@ import (
 func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t, apptest.WithoutTestHooks())
-	composed, ended := make(map[string]app.ComposedRoute, len(server.Composed)), endedNames(server)
+	composed, ended := make(map[string]app.ComposedRoute, len(server.Composed)), endedNames(server.Composed)
 	for _, route := range server.Composed {
 		composed[route.Key()] = route
 	}

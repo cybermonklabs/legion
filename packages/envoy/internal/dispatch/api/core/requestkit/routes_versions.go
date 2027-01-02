@@ -120,7 +120,7 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range ServedInternally(routes) {
 		address := route.Method + " " + route.Pattern
-		if len(route.Internal.Programs) == 0 {
+		if len(route.Internal.Programs) == 0 || slices.Contains(route.Internal.Programs, "") {
 			faults = append(faults, address+" names no program that it is for")
 		}
 		if held, want := routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {
@@ -128,6 +128,36 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 		}
 	}
 	return faults
+}
+
+// EndedFaults names each route that states an end at a version it is not served at. Nothing ends
+// there: production goes on serving the route at its own version, and each list names it.
+func EndedFaults(routes []core.ApiRoute) []string {
+	var faults []string
+	for index := range routes {
+		route := &routes[index]
+		for name, end := range endNames {
+			if route.Ended&end&^publicVersions(route) != 0 {
+				faults = append(faults, fmt.Sprintf("%s %s states %s, and it is not served there", route.Method, route.Pattern, name))
+			}
+		}
+	}
+	slices.Sort(faults)
+	return faults
+}
+
+var endNames = map[string]routing.Ended{"EndedV1": routing.EndedV1, "EndedV2": routing.EndedV2}
+
+func publicVersions(route *core.ApiRoute) routing.Ended {
+	switch {
+	case !route.Columns && !route.TestHook.Marked(), route.Versions == routing.OnlyV1:
+		return routing.EndedV1
+	case route.Versions == routing.OnlyV2:
+		return routing.EndedV2
+	case route.Versions == routing.OnlyInternal:
+		return 0
+	}
+	return routing.EndedBoth
 }
 
 // ServedInternally is the routes that stand under /api/internal.
