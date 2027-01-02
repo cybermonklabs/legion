@@ -1271,7 +1271,7 @@ and for secrets.
    earliest 72 hours after the last auth pod and the last listener have ended that stored no path, or
    stored it in another database than the one in use now. So setting or changing
    `BROKER_NATS_LOGIN_DATABASE_URL` starts the 72 hours anew. After a loss of that database, they count
-   from step 5 below. Until then a session without a path can have unread mail on its old path, and it
+   from step 4 below. Until then a session without a path can have unread mail on its old path, and it
    would leave that behind.
    Before `BROKER_NATS_NEW_SESSION_PATH=native`, the hub also lets in no machine without a login of its
    own, and the listener can serve a session that began on `native` and whose machine connects without a
@@ -1363,33 +1363,23 @@ again:
    - The hold row is set, or left out because a stop stood.
    - 15 minutes have passed since the last pod with the old address ended. The cut does not recognise a
      connection from before the loss.
-3. Set the path of each session that has a change in the move tool's record or a list in the log. Read
-   every record and every list before the first request, and go on only when each could be read: a wrong
-   path can lose mail. Every other session gets no request. Take the first line that fits:
-
-   | The session | Send |
-   | --- | --- |
-   | Its newest stored change has a `place` as high as the tool's record and the log, or higher | nothing |
-   | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
-   | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
-   | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
-
-4. While each run of the tool is still ended, write the `link` that `GET` now answers for a session into
-   the tool's open record of it: as the record's `path_link` and, where a request is open, as that
-   request's `after`, in one write. A record that holds two different links there does not decode. A
-   path that was set again has another `link` than before the restore, and a request that names the old
-   one is refused with `other_path` for good. Give up each move that was opened and has made no change: its
-   session may have no path now, and then `GET` names no `link`.
-5. If Dispatch's database came back older too, keep `restore` until you have followed "After a restore of
+3. Run `envoy-admin session repair --all` until it says `None left.`, as
+   [its own page](../../deploy/session-move.md#after-the-loss-of-the-sign-in-services-database) says. It gives
+   each session that has a change in the move tool's record or a list in the log its path and its number back,
+   and writes the new link of that path into the tool's open record. It reads every record and every list before
+   its first request, and sets no path while one of them cannot be read: a wrong path can lose mail. Every
+   other session gets no request.
+4. If Dispatch's database came back older too, keep `restore` until you have followed "After a restore of
    Dispatch's database" in `docs/site/src/content/docs/broker/operate.md`, and Dispatch has given out its
    list after its own comparison. Until then it gives a session the projects of its backup.
    One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
    copies, and take out `BROKER_NATS_NATIVE_SESSIONS` and `BROKER_NATS_NEW_SESSION_PATH`, since neither
    goes without the offer. A session that is on `native` stays there. The programs ask every 30 seconds in
    that time and come back by themselves. Each session without a path gets `legacy` when it signs in, or
-   when a listener says that it serves it. Only one that replaces a session on `native` gets `native`.
-6. An offer that names a session may come as soon as that session's path is stored. An offer to every session
-   together with credentials of actors comes at the earliest 72 hours after step 5, and so does
+   when a listener says that it serves it. Only one that replaces a session on `native` gets `native`. Then run
+   the command of step 3 once more: it repairs the records.
+5. An offer that names a session may come as soon as that session's path is stored. An offer to every session
+   together with credentials of actors comes at the earliest 72 hours after step 4, and so does
    `BROKER_NATS_NEW_SESSION_PATH=native`: until then a session without a path, an actor too, can have unread
    mail on its old one, and nothing lists those. Right after the offer to every session, move each actor that
    is on `legacy`, since the hub refuses it from then on.
