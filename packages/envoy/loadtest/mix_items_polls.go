@@ -54,9 +54,6 @@ func mixAnsweredSessionsSQL(deliveries string) string {
 		select unnest(e.published_destinations) as subject from ` + deliveries + ` e
 			where e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL + ` and e.created_at >= $1 and ` + mixListedEventSQL + `
 		union all
-		select '` + contracts.AgentTopicPrefix + `' || r.addressee from public.event_recipients r join public.events e on e.id = r.event_id
-			where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words and r.event_at >= $1 and ` + mixListedEventSQL + `
-		union all
 		select '` + contracts.AgentTopicPrefix + `' || d.session_id from public.comments c join public.comment_deliveries d on d.comment_id = c.id
 			where c.author->>'kind' = 'user' and c.created_at >= $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all

@@ -16,7 +16,8 @@ import (
 )
 
 // The server lists to a session what people wrote to it in the last 72 hours, by an event or by a
-// delivery, and nothing that an agent wrote. Its catch-up pass writes the recipients of the sent events.
+// delivery, and nothing that an agent wrote. It reads no list from event_recipients, so a session that only
+// that table names has an empty one.
 func TestThePollsFindAnAnswerAsOftenAsTheHoursDid(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
@@ -65,8 +66,8 @@ func TestThePollsFindAnAnswerAsOftenAsTheHoursDid(t *testing.T) {
 			answered = append(answered, id)
 		}
 	}
-	if len(answered) != 5 {
-		t.Fatalf("UNKNOWN: the server lists something to %q, want five of the eight sessions", answered)
+	if want := []string{"ses-topic", "ses-project-topic", "ses-mention", "ses-message"}; !slices.Equal(answered, want) {
+		t.Fatalf("UNKNOWN: the server lists something to %q, want %q", answered, want)
 	}
 
 	const polls = 4000
@@ -92,7 +93,7 @@ func TestThePollsFindAnAnswerAsOftenAsTheHoursDid(t *testing.T) {
 		}
 	}
 	mr.setup.opt.rosterIDs = ids
-	want := mixItemPolls{AnsweredShare: share, AnsweredSessions: 5, EmptySessions: 3}
+	want := mixItemPolls{AnsweredShare: share, AnsweredSessions: 4, EmptySessions: 4}
 	if got := mr.record(nil, nil, nil, mixSocketCounts{}).ItemPolls; got == nil || *got != want {
 		t.Errorf("the run records its polls as %+v, want %+v", got, want)
 	}
