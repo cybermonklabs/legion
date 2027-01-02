@@ -1265,7 +1265,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	t.Cleanup(func() {
-		if t.Failed() {
+		if t.Failed() || strings.HasPrefix(t.Name(), "TestBlockedIssuesAreNotStartedAgainstScratchDispatch") || strings.HasPrefix(t.Name(), "TestAStoppedTreeStaysStopped") {
 			t.Logf("the daemon's log:\n%s", kept.String())
 		}
 	})
