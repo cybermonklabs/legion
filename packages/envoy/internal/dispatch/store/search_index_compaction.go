@@ -932,4 +932,5 @@ func (s *Store) closeOnceAnswered(conn *pgx.Conn, answered func()) {
 	closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	_ = conn.Close(closing)
+	advisorystore.ReportClosed(conn)
 }

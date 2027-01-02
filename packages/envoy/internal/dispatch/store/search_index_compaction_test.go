@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,7 +220,7 @@ type deafProcess struct {
 func (p *deafProcess) configure(config *pgxpool.Config) {
 	// Each statement is one message, so the cancel does not wait for the answer to a prepare, which the process would not hear.
 	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-	config.ConnConfig.Tracer = p
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, p)
 	dial := config.ConnConfig.DialFunc
 	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		socket, err := dial(ctx, network, address)
@@ -512,6 +515,66 @@ func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 	}
 	if !cleanedUp(t, s) {
 		t.Error("the clean-up of the step did not get to its end")
+	}
+}
+
+// A process that stops while its end of a step waits closes that session once its statement answers,
+// and the close ends each hold of the session's transaction: the lease of the cancels, which it
+// tried, and the lease of the steps, which it waited for shared. Each ends as one duty-lease hold.
+//
+// Negative control: a close that does not report the connection to the registry ends neither hold.
+//
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
+func TestAStoppedEndOfAStepEndsItsHoldsAtItsClose(t *testing.T) {
+	ctx := testwait.Context(t)
+	s := openStoreWithALongStep(t)
+	pid, ended := startLongStep(t, s, true, true)
+	ears := &deafProcess{dead: make(chan struct{})}
+	ears.listens.Store(true)
+	t.Cleanup(sync.OnceFunc(func() { close(ears.dead) }))
+	process, _ := processOf(t, s, ears.configure)
+	letGo := holdStepGate(t, s)
+	built := buildElsewhere(t, s, pid)
+	registry := metrics.New()
+	advisorystore.Instrument(registry)
+	leaseSamples := func(metric string) (count int) {
+		prefix := metric + `_count{lock="` + advisorystore.DutyLease.Name + `"} `
+		for line := range strings.SplitSeq(string(registry.Text(metric)), "\n") {
+			if value, ok := strings.CutPrefix(line, prefix); ok {
+				count, _ = strconv.Atoi(value)
+			}
+		}
+		return count
+	}
+
+	living, stop := context.WithCancel(ctx)
+	defer stop()
+	first := make(chan error, 1)
+	go func() {
+		_, err := process.EndSearchIndexStepWaitedFor(living)
+		first <- err
+	}()
+	awaitAtStepGate(t, s, "the step to clean up")
+	stop()
+	if err := testwait.Receive(t, "the process that cancelled the step to stop", first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the process that cancelled the step and stopped answers %v, want %v", err, context.Canceled)
+	}
+	if holds := leaseSamples("envoy_dispatch_advisory_lock_hold_seconds"); holds != 0 {
+		t.Fatalf("while the stopped process's session waits for the step, %d duty-lease holds ended, want none", holds)
+	}
+	letGo()
+	if err := testwait.Receive(t, "the step to end", ended); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the step ended with %v, want a cancel", err)
+	}
+	if err := testwait.Receive(t, "the build to end", built); err != nil {
+		t.Errorf("the build beside the step: %v", err)
+	}
+	testwait.Until(t, "the stopped process's two duty-lease holds to end at its close", func() (int, bool) {
+		holds := leaseSamples("envoy_dispatch_advisory_lock_hold_seconds")
+		return holds, holds == 2
+	})
+	if waits := leaseSamples("envoy_dispatch_advisory_lock_wait_seconds"); waits != 2 {
+		t.Errorf("the stopped process recorded %d duty-lease waits, want its try of the lease of the cancels and its wait for the lease of the steps", waits)
 	}
 }
 
