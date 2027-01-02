@@ -1,14 +1,16 @@
 -- 20270102110000_search_text_versions_without_body.up.sql — search_text_versions keeps no words.
 --
--- Each word of a row stands in its event, its comment, or the edition that kept it, and a search at a past time takes it
--- from there (store.TextVersionWords). The table keeps the vector that finds the row, which none of those places has.
+-- A search at a past time takes the words of a row from its event, its comment, or the edition that kept them
+-- (store.TextVersionWords), and no program reads the column. The table keeps the vector that finds the row, which none of
+-- those places has.
 --
 -- The functions that write a row keep their names and arguments, so a server that still passes the words to them goes on
 -- writing. They leave p_words alone: the caller needs the words for the vector, and has them at hand.
 --
--- Every writer of a row first holds the row of search_text_versions_fill. This file takes that row before it asks for the
--- table, so no batch is between its first and its last call of a function when the column goes, and a batch that comes
--- later calls the new one. A save changes subject_project alone, and waits for the lock at most as long as this file does.
+-- Each batch that writes rows through them first holds the row of search_text_versions_fill. This file takes that row
+-- before it asks for the table, so no batch is between its first and its last call of a function when the column goes, and
+-- a batch that comes later calls the new one. A save never asks for that row. It changes only the keys that say who may
+-- read a row, and waits for the table while this file holds it or asks for it.
 --
 -- The drop writes no row, so it gives no disk back. A row loses its words when it is written anew. pg_repack writes all
 -- of them anew beside the running server, and only after it does the table take less room.

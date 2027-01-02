@@ -3,6 +3,7 @@ package textversions
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -15,9 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
+// keepGivenWords keeps the words that the fill passes to its two functions: it gives the table its column body again, and
+// the functions the form in which they write it.
+func keepGivenWords(t *testing.T, database *store.Store) {
+	t.Helper()
+	functions, err := fs.ReadFile(store.Migrations(), "migrations/20270102100000_search_text_version_writes.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `alter table public.search_text_versions add column body text;
+		`+strings.ReplaceAll(string(functions), "create function", "create or replace function"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("keep the words that the fill passes: %v", err)
+	}
+}
+
 func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	keepGivenWords(t, database)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
 	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
@@ -56,11 +72,8 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	toHorizon()
 
 	rows, err := database.Pool.Query(t.Context(), `
-		select v.kind || ' ' || v.id || ' at ' || v.event_seq, v.body_from, (v.search = case v.kind
-		         when 'issue' then issue_search_vector(v.id, w.words, a.markdown) else search_vector('', search_text(w.words)) end) is true
-		  from search_text_versions v
-		  left join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version
-		  cross join lateral (select `+store.TextVersionWords("v")+` as words) w`)
+		select v.kind || ' ' || v.id || ' at ' || v.event_seq, v.body_from, v.body = `+store.TextVersionWords("v")+` is true
+		  from search_text_versions v`)
 	if err != nil {
 		t.Fatalf("read the words of every version: %v", err)
 	}
@@ -70,7 +83,7 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	if _, err := pgx.ForEachRow(rows, []any{&row, &source, &same}, func() error {
 		sources = append(sources, source)
 		if !same {
-			t.Errorf("the version of %s, whose words came from %q, finds words in their one place that do not make its vector", row, source)
+			t.Errorf("the version of %s, whose words came from %q, finds other words in their one place", row, source)
 		}
 		return nil
 	}); err != nil {

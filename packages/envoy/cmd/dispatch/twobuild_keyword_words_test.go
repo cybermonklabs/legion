@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// TestBothBuildsFindAtAPastTimeTheWordsThatEitherFilled: each build alone fills search_text_versions, which holds no
-// words of its own, from a comment and its edit. Both builds then find the comment by the words it had at each time.
+// TestBothBuildsFindAtAPastTimeTheWordsThatEitherFilled: the previous release fills search_text_versions from a comment
+// and its edit before this build's migrations, goes on through them, and fills it from another one on the new schema.
+// Then this build fills it alone. Each build finds each comment by the words it had at each time.
 func TestBothBuildsFindAtAPastTimeTheWordsThatEitherFilled(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 1)
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
 	type filled struct {
 		by, comment, first, second string
 		unedited, edited           asof.Cut
@@ -61,12 +62,17 @@ func TestBothBuildsFindAtAPastTimeTheWordsThatEitherFilled(t *testing.T) {
 	}
 
 	previous := builds.startPrevious(t, nil)
-	byPrevious := fill(previous, builds.previousName(), "ibex", "capybara")
+	before := fill(previous, builds.previousName(), "ibex", "capybara")
+	requireFound(previous, builds.previousName(), before)
+	builds.migrateLane(t, builds.executable)
+	byPrevious := fill(previous, builds.previousName(), "heron", "marmot")
+	requireFound(previous, builds.previousName(), before)
 	requireFound(previous, builds.previousName(), byPrevious)
 	previous.Terminate(t)
 	previous.WaitExit(t, "SIGTERM")
 	current := builds.startCurrent(t, nil)
 	byCurrent := fill(current, builds.currentName(), "wombat", "narwhal")
+	requireFound(current, builds.currentName(), before)
 	requireFound(current, builds.currentName(), byPrevious)
 	requireFound(current, builds.currentName(), byCurrent)
 	current.Terminate(t)

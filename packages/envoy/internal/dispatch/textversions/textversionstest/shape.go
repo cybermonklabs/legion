@@ -273,7 +273,7 @@ func (w *shapeWriter) measureFirstSpec(n int) {
 	issue := w.issues[n]
 	var bytes int64
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select pg_column_size($2::text) + pg_column_size(issue_search_vector($1, $2, `+versions.TextOf("a")+`))
+		select pg_column_size(issue_search_vector($1, $2, `+versions.TextOf("a")+`))
 		  from artifact_versions a where a.artifact_id = $3::uuid and a.number = 1`,
 		issue.Key, issue.Title, issue.Artifact).Scan(&bytes); err != nil {
 		t.Fatalf("measure the first version of %s: %v", issue.Key, err)

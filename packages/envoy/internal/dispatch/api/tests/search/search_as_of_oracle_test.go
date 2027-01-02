@@ -82,8 +82,10 @@ func keepMainsWords(t testing.TB, database *store.Store) {
 	}); err != nil {
 		t.Fatalf("give main's statement the words that it reads: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum (full, analyze) public.search_text_versions"); err != nil {
-		t.Fatalf("write the keyword table anew with main's words: %v", err)
+	for _, statement := range []string{"vacuum full public.search_text_versions", "vacuum analyze public.search_text_versions"} {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, statement); err != nil {
+			t.Fatalf("write the keyword table anew with main's words: %s: %v", statement, err)
+		}
 	}
 }
 

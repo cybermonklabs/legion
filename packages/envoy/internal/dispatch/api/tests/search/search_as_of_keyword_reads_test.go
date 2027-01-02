@@ -29,8 +29,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
-	keepMainsWords(t, database)
 	cut := cutReadsCutNow(t, database)
+	keepMainsWords(t, database)
 	statements := &apitest.StatementCounter{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Tracer: statements, Embedder: fixture.Embedder,
