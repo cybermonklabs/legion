@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -351,7 +352,7 @@ var internalWords = []struct {
 	{regexp.MustCompile(`\b\w+_\w+\b`), "a name with an underscore"},
 	{regexp.MustCompile(`\b[\w/-]+\.(?:rs|py|go|ts|js|v|md|json|sh|yaml|yml|toml|sql|txt)\b`), "a file name"},
 	{regexp.MustCompile(`(?i)\b(?:implementer|reviewer|tester|planner|architect|helper)-\d+\b`), "an agent's name"},
-	{regexp.MustCompile(`\b[A-Z][A-Z0-9]+-\d+\b`), "an issue key"},
+	{regexp.MustCompile(`\b` + keyshape.IssueKeyShape + `\b`), "an issue key"},
 	{regexp.MustCompile("`[^`]+`"), "text in backticks"},
 }
 

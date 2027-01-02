@@ -95,7 +95,10 @@ describe("the text of a check-in report on the page", () => {
     if (hostile?.body_tree === undefined) {
       throw new Error("the fixture lacks the hostile example's tree");
     }
-    for (const doc of [engine.parse(hostile.text, "space", "text"), engine.draw(hostile.body_tree)]) {
+    for (const doc of [
+      engine.parse(hostile.text, "space", "text"),
+      engine.draw(hostile.body_tree),
+    ]) {
       if (doc === undefined) {
         throw new Error(`the page did not read ${hostile.text}`);
       }

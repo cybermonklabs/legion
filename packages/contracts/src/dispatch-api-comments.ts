@@ -99,7 +99,7 @@ export const CommentCheckInReportSchema = /* @__PURE__ */ lazySchema(
     z
       .strictObject({
         ...checkInReportMarkFields,
-        fields: z.strictObject(checkInReportFieldsFields).readonly().nullable(),
+        fields: z.strictObject(checkInReportFieldsFields).readonly().optional(),
       })
       .readonly()
 );

@@ -10,21 +10,13 @@
       "type": "string"
     },
     "fields": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/CheckInReportFields"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The report's fields as its text reads back. Null where an edit of the text or a delete left no report in it; the comment then stays, with its text."
+      "$ref": "#/components/schemas/CheckInReportFields",
+      "description": "The report's fields as its text reads back. Absent where an edit of the text or a delete left no report in it; the comment then stays, with its text."
     }
   },
   "required": [
     "check_in_id",
-    "due_at",
-    "fields"
+    "due_at"
   ],
   "type": "object"
 }

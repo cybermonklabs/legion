@@ -143,7 +143,7 @@ type CheckInReportMark struct {
 // reads back as (checkinreport.Parse).
 type CommentCheckInReport struct {
 	CheckInReportMark
-	Fields *checkinreport.Report `json:"fields" description:"The report's fields as its text reads back. Null where an edit of the text or a delete left no report in it; the comment then stays, with its text."`
+	Fields *checkinreport.Report `json:"fields,omitempty" description:"The report's fields as its text reads back. Absent where an edit of the text or a delete left no report in it; the comment then stays, with its text."`
 }
 
 // CheckInReportRead is the comment's check-in report as an answer gives it: the mark, and the

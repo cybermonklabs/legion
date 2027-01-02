@@ -17,7 +17,7 @@ body: |-
   `advice.check_in_report` says what the report could say better, among it an item of over 25
   words and more than 5 items in `finished`, `doing` or `from_you`, and Dispatch keeps the report as it was sent. Each answer that gives the
   comment, a delete's too (its schema is now `DeletedComment`), gives `check_in_report`
-  (`check_in_id`, `due_at`, and `fields` as the answer's text reads back, null where an edit or a
+  (`check_in_id`, `due_at`, and `fields` as the answer's text reads back, absent where an edit or a
   delete left no report). The comment's events carry `check_in_report` with `check_in_id` and
   `due_at` alone, and `server.started`'s `emits_fields` names it for `comment.created`,
   `comment.edited`, `comment.resolved` and `comment.deleted`. New refusal code: `CHECK_IN_REPORTED` (409, with the first report's `comment_id`
