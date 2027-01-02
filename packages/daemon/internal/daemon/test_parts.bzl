@@ -73,6 +73,7 @@ _TASK_LAUNCH_ROLES = [
     "TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered",
     "TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect",
     "TestCommittedTaskImportRestoresOnlyItsRecordedRole",
+    "TestImportedRoleDocumentReadsWaitOneBoundAndKeepWhatTheyRead",
     "TestSessionFitUsesTheRoleSelectedForTheTask",
 ]
 

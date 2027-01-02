@@ -261,8 +261,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
 	var client *dispatch.HTTPClient
+	documents := newPlanDocuments(func(ctx context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+		return client.PlanDocument(ctx, artifact, version)
+	})
 	client = daemonDispatchClient(cfg, dispatchTransport, release, dispatch.WithImportedWorkflowRoles(func(ctx context.Context, snapshot *dispatch.WorkflowSnapshot) error {
-		return restoreImportedWorkflowRoles(ctx, st.Pool(), snapshot, client.PlanDocument)
+		return restoreImportedWorkflowRoles(ctx, st.Pool(), snapshot, documents)
 	}))
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,

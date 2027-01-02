@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -345,9 +346,7 @@ func ownsImportedRole(snapshot *dispatch.WorkflowSnapshot, plan *dispatch.Workfl
 		a.TeamProject == snapshot.Project && cmp.Or(a.TeamIssue, snapshot.Issue) == snapshot.Issue && missesImportedRole(a.Definition)
 }
 
-func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapshot *dispatch.WorkflowSnapshot,
-	readDocument func(context.Context, string, int) (dispatch.DocumentVersion, error),
-) error {
+func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapshot *dispatch.WorkflowSnapshot, documents *planDocuments) error {
 	plan := snapshot.NativePlan()
 	if plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || plan.Version == nil ||
 		!slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return ownsImportedRole(snapshot, plan, a) }) {
@@ -431,18 +430,16 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 	if len(reads) == 0 {
 		return nil
 	}
-	type documentRead struct {
-		doc dispatch.DocumentVersion
-		err error
+	var versions []int
+	for _, i := range reads {
+		if version := snapshot.Attempts[i].PlanVersion; !slices.Contains(versions, version) {
+			versions = append(versions, version)
+		}
 	}
-	documents := make(map[int]documentRead)
+	held := documents.versions(ctx, *plan.ArtifactID, versions)
 	for _, i := range reads {
 		a := &snapshot.Attempts[i]
-		read, ok := documents[a.PlanVersion]
-		if !ok {
-			read.doc, read.err = readDocument(ctx, *plan.ArtifactID, a.PlanVersion)
-			documents[a.PlanVersion] = read
-		}
+		read := held[a.PlanVersion]
 		if read.err != nil {
 			if !dispatch.Missing(read.err) {
 				a.Definition.RoleReadError = fmt.Errorf("read version %d of plan document %s for the imported role %s: %w", a.PlanVersion, *plan.ArtifactID, a.Definition.Role, read.err)
@@ -463,6 +460,77 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 		}
 	}
 	return nil
+}
+
+const (
+	planDocumentReadBound = 10 * time.Second
+	planDocumentRetry     = 30 * time.Second
+)
+
+type planDocumentKey struct {
+	artifact string
+	version  int
+}
+
+type planDocumentRead struct {
+	doc   dispatch.DocumentVersion
+	err   error
+	until time.Time
+}
+
+type planDocuments struct {
+	read            func(context.Context, string, int) (dispatch.DocumentVersion, error)
+	bound, cooldown time.Duration
+	now             func() time.Time
+	mu              sync.Mutex
+	held            map[planDocumentKey]planDocumentRead
+}
+
+func newPlanDocuments(read func(context.Context, string, int) (dispatch.DocumentVersion, error)) *planDocuments {
+	return &planDocuments{read: read, bound: planDocumentReadBound, cooldown: planDocumentRetry, now: time.Now,
+		held: make(map[planDocumentKey]planDocumentRead)}
+}
+
+func (p *planDocuments) versions(ctx context.Context, artifact string, versions []int) map[int]planDocumentRead {
+	found := make(map[int]planDocumentRead, len(versions))
+	var missing []int
+	p.mu.Lock()
+	now := p.now()
+	for _, version := range versions {
+		if read, ok := p.held[planDocumentKey{artifact, version}]; ok && (read.err == nil || now.Before(read.until)) {
+			found[version] = read
+			continue
+		}
+		missing = append(missing, version)
+	}
+	p.mu.Unlock()
+	if len(missing) == 0 {
+		return found
+	}
+	bounded, cancel := context.WithTimeout(ctx, p.bound)
+	defer cancel()
+	reads := make([]planDocumentRead, len(missing))
+	var all sync.WaitGroup
+	for i, version := range missing {
+		all.Go(func() {
+			reads[i].doc, reads[i].err = p.read(bounded, artifact, version)
+		})
+	}
+	all.Wait()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, version := range missing {
+		read := reads[i]
+		switch {
+		case read.err == nil:
+			p.held[planDocumentKey{artifact, version}] = read
+		case !dispatch.Missing(read.err) && ctx.Err() == nil:
+			read.until = p.now().Add(p.cooldown)
+			p.held[planDocumentKey{artifact, version}] = read
+		}
+		found[version] = read
+	}
+	return found
 }
 
 type legacyTaskDefinition struct {
