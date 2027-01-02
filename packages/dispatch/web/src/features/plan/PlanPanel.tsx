@@ -462,21 +462,6 @@ export default function PlanPanel({
             ? { id: blockNodeId(slug, task.key), type: "plan_task" }
             : undefined
         }
-        onFocusRow={(task) => {
-          const planned = task.issue_key === undefined ? ownTasks.get(task.key) : undefined;
-          if (planned === undefined && !factsShown.current) return;
-          factsShown.current = planned !== undefined;
-          setFocusedNode(
-            planned === undefined || slug === undefined
-              ? undefined
-              : {
-                  id: blockNodeId(slug, planned.id),
-                  reference: planned.reference,
-                  text: task.label,
-                  type: "plan_task",
-                }
-          );
-        }}
         onLand={(row) => {
           setTaken(revealed);
           landOnRow(row, landingHold, acts.current?.signal);
