@@ -35,7 +35,7 @@ Story commit: `bb2bbc6d7e75` on top of origin/main `8cb167e785c5`. `tests.patch`
 11. Fault 3.1 (completion without the current claim): red at item 3.
 12. Fault 4.1 (parent approval instead of pending source approval): red at item 6, on the actual launch.
 13. Fault 5.1 (execution access bypassed): red at item 6, on the held attempt.
-14. Fault 6 (the take admits the source): red at item 5 on the status read. A second mutant that gives the source an admission slot (`not-controls/6.1.patch`) did not reach the home daemon's path and left the slot read unchanged, so it is not a control. The slot read is in the part, but no run has shown it red.
+14. Fault 6 (the take admits the source): red at item 5 on the status read. Fault 6.1 (the source daemon records the backlogged source and gives it a slot when an outside team holds its task): red at item 5 on the admission read (`slot:false` before, `slot:true` after).
 15. Fault 7.1 (session-only author compare): red at item 8: the merger opens on the author's pass alone.
 
 ## Fault runs (story commit plus the patch, all in one batch with a green baseline)
@@ -48,11 +48,13 @@ Story commit: `bb2bbc6d7e75` on top of origin/main `8cb167e785c5`. `tests.patch`
 | 4.1 | child-rows-wait-for-their-own-conditions | `:350` pending-child-before-approval: the contributor's task on ... started before its own conditions held |
 | 5.1 | child-rows-wait-for-their-own-conditions | `:351` denied-child-without-access: the contributor holds ...'s task as attempt ... |
 | 6 | backlog-source-task-starts-without-source-admission | `:295` the take changed the original issue's status or parent: ... Status:backlog ... Status:in_progress |
+| 6.1 | backlog-source-task-starts-without-source-admission | `:308` the take gave the backlogged source an admission: before map[... slot:false slots:1 ...], after map[... slot:true slots:2 ...] |
 | 7.1 | author-pass-does-not-open-the-merge | `:404` the merge route opened on the author's own pass at ... alone |
 
 Not controls:
 - `not-controls/1.1.patch` (a take clears other team runs' holds): red, but at the top-level wait for the contributor's worker (`:187`, timed out), before any part. It is not at an assertion.
-- `not-controls/6.1.patch`: green (see item 14).
+
+Why the first 6.1 stayed green: it reached the path. The home daemon's intake worker reconciled the backlog source after the take and ran the mutant's insert, but `slots.issue` is a foreign key to the daemon's local `issues` table (`packages/daemon/internal/store/migrations/0004_record.up.sql:63-66`), and the daemon has no local record of an unlabeled backlog issue. The insert failed with `slots_issue_fkey` and the worker retried it four times (`logs/run-f6.1-testlogs`, daemon log in the run artifacts). The current 6.1 records the issue first and then takes the slot.
 
 ## Observations
 
