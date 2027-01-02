@@ -964,7 +964,12 @@ describe("a person's unsubscribe on the native path", () => {
       journal.hold((each) => JSON.stringify(each).includes(AT.write));
       const { library } = envoy;
       const listed = library.save({ list: { topics: [], leavesOut: [], at: AT } });
-      const ended = library.save({ takenOff: [{ topic: TEAM, reason: "person" }] });
+      let askedBefore = 0;
+      const ends = async () => {
+        await library.save({ takenOff: [{ topic: TEAM, reason: "person" }] });
+        askedBefore = library.changes.length;
+      };
+      const ended = ends();
       await settle();
       const asked = host.callTool("envoy_subscribe", { topics: [TEAM] });
       await settle();
@@ -972,7 +977,7 @@ describe("a person's unsubscribe on the native path", () => {
       const [answer] = await Promise.all([asked, listed, ended]);
       await settle();
       expect({
-        asks: asksOf(envoy),
+        asks: library.changes.slice(askedBefore).map(({ kind, topic }) => `${kind} ${topic}`),
         saved: followsIn(host.journal().rows)?.topics,
         isListed: JSON.stringify(await host.callTool("envoy_list", {})).includes(TEAM),
         isRefused: JSON.stringify(answer).includes("no longer holds it"),
