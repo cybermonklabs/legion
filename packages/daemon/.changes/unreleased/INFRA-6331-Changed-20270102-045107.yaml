@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  The shared role texts carry no command syntax or flags: each command's help holds them.
+  The role texts carry no command syntax or flags: each command's help holds them.
   The engineering rules on CI restarts and on CI reads for subagents are in the pod part only, so the controller no longer gets them.
-  Each rule on CI reads, subagent briefs and branch preparation is stated once.
+  The controller's project lookup moves from the shared part to the controller part, so a controller whose text a deployment replaces gets it only from that text.
+  Each rule is stated once. A sentence that a tool description or a refusal already gives the role in its task mode leaves the role text, and so does a paragraph past its role's size target with no case.
 time: 2027-01-02T04:51:07Z
 custom:
     Issue: INFRA-6331

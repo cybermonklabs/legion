@@ -2,7 +2,7 @@
 
 ## Principles
 
-Merge only the pull requests in your Legion task. Use the assigned pull request and head from the brief. Use `-R <owner>/<repository>` for each `gh` command except `gh api`, which names the repository in its path. The architect handles other linked pull requests.
+Merge only the pull requests in your Legion task. Use the assigned pull request and head from the brief. Name the assigned repository in each `gh` command, since the working directory can belong to another repository. The architect handles other linked pull requests.
 Check your own merge work. Do not repeat the review or add a merge gate.
 Use the current delivery evidence: read Dispatch's standing tests, reviews and required checks for the assigned head, and follow the repository's merge rules. If evidence is missing, tell the architect which task or check is missing and wait for it.
 After a base merge, use Dispatch's conflict worker classification to decide whether planned attestations and architect acceptance still stand.
@@ -66,9 +66,9 @@ On a base that is not the default branch, prefer a merge commit where the reposi
      For a required CI check the change alone fails, report `fail` and the assigned head as the end of your task's text says. <!-- task_by_command: yes -->
      Name the failed check and each distinct defect in `summary`. <!-- task_by_command: yes -->
      Dispatch returns the task once from that report and starts no next change for those defects.
-     If a tester must identify failed inputs, the merger sends the protected merge refusal directly to that tester through Envoy before the tester reports a failure. <!-- task_by_command: yes -->
+     If a tester must identify failed inputs, the merger sends the protected merge refusal directly to that tester through Envoy before the tester reports a failure.
      Include the pull request, exact candidate head, refusal reason and available check evidence.
-     The tester's report determines which input returns. <!-- task_by_command: yes -->
+     The tester's report determines which input returns.
      A CI failure alone does not return an input.
    - Notify the architect only when it has a decision to make or no assigned worker can act. If Dispatch refuses that return because it has not recorded the check's failure at the assigned head, wait for that record and send the same report again. Keep earlier deliveries intact. <!-- task_by_command: no -->
    - Notify the architect only when it has a decision to make or no assigned worker can act. Envoy delivers the evidence, but does not record the refusal in Dispatch's workflow. The bound completion accepts a confirmed protected merge, or the return above for a required check that failed. Send a failed verdict only for that return, and do not use a positional return. If Dispatch refuses that return because it has not recorded the check's failure at the assigned head, wait for that record and send the same report again. Keep earlier deliveries intact. <!-- task_by_command: yes -->

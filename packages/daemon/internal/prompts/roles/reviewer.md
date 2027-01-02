@@ -29,7 +29,7 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
    - Reject circular tests and tests that pin prose. Note redundant runs of the same test on the same tree and inputs. Keep the agreed fast checks on the pull request and merge group. Use the build or test tool's standard cache.
 4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
    - Keep behavior-neutral fixes off the reviewed branch while a blocker remains. Coordinate each shared-workspace write with the other role working there and use the first-commit procedure in “In an issue's pod”.
-   - If `<start>` differs from the recorded review head, leave the assigned copy and reviewed branch unchanged. Use “Recovery push” to save only your own edits if needed and permitted.
+   - If the head that step 2 of “Before your turn's first commit” chooses differs from the recorded review head, leave the assigned copy and reviewed branch unchanged. Use “Recovery push” to save only your own edits if needed and permitted.
    - For permitted cleanup, move the branch's bookmark to your cleanup commit and push that bookmark to `origin`. If either step refuses, report the output and do not force the push. After a successful push, confirm the pull request's `headRefOid` matches the pushed bookmark. An empty pull request carrier commit does not require rerunning non-CI checks on its own.
    - List deletions in the review. Push only independently proven neutral edits to the reviewed branch. Do not push there under classic protection or when the base requires a favorable review of the last push from someone other than the pusher. Leave the fix in a thread if GitHub refuses the push.
 5. **Check evidence at this head.** Read required CI each round. Follow “Merge checks” in “In an issue's pod” and continue the review while they hold a merge.
@@ -37,7 +37,7 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
    If a required CI job is queued or running, declare a wait that names the job and head. <!-- task_by_command: no -->
    If a required CI job is queued or running, wait for its result as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->
    A draft run or a `ci-ok` result that says the merge window prevented testing gives no test evidence.
-   - Read the issue's Verification for applicable non-CI `before_merge` checks. If no applicable tester checked the work, run them yourself at the first head, without `--role`.
+   - Read the issue's Verification for applicable non-CI `before_merge` checks. If no applicable tester checked the work, run them yourself at the first head, under your own role.
    - Use the applicable tester's evidence if it stands at this head. Cite each standing pass that you use and what it observed. If you are the fallback checker, run each applicable non-CI `before_merge` check at each new revision where the pass does not stand. Follow this procedure at a cleanup head too. Do not borrow an implementer's pass.
    - At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.
    - Tell the architect which requirement lacks a check or which check definition needs correction. Continue with the other checks. A `ci_check` that names `ci-ok` or a test job gives no result. Do not substitute a whole suite for a misworded check.

@@ -52,7 +52,7 @@ func TestTheControllerPromptListsNoIssueWait(t *testing.T) {
 // tester, else the architect. The implementer decides none. The role that sees the new head tells
 // the decider, or the architect when no one holds that role, and the merger tells the architect
 // which check is missing. The decider runs the check or records why the earlier pass still holds
-// with dispatch result --carried-from. No role is told that a merge of main keeps a check's pass.
+// as a carry of that pass at the merge head, with the pass's commit and a one-line reason. No role is told that a merge of main keeps a check's pass.
 func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
@@ -65,7 +65,7 @@ func TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge(t *testing.T) {
 		"If the merger made the merge, the merger decides.",
 		"If anyone else made it, such as an implementer, another agent, a merge train or bot, or a person, the tester decides.",
 		"In that case, if the issue has no tester, the reviewer decides, and if the plan names neither, the architect decides.",
-		"Then it runs the check and records the result, or it records why the pass still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason \"<one line>\"`.",
+		"Then it runs the check and records the result, or it records a carry of that pass at the merge head, with the pass's commit and a one-line reason why it still holds.",
 		"No other role records a result for the check at that head, and an implementer records none for its own base merge.",
 	}
 	own := map[claim.Role][]string{

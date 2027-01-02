@@ -38,8 +38,7 @@ For custom implementation roles, follow the checks and completion instructions i
 
    Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused and failed jobs Verification names in `ci_check`, including jobs the repository does not require. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 
-   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: no -->
-   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request. <!-- task_by_command: yes -->
+   After pushing the assigned head and finishing the applicable checks, follow the task’s completion instructions. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request.
    For a task that needed no changes, report the verified revision and why no change was needed.
 
    If the work stays local or its branch is outside the recorded delivery assignment, use the task thread to record the exact head, checks and delivery blocker. Give the architect that record and follow “Manual branch recovery” in “In an issue's pod”.
@@ -49,7 +48,7 @@ For custom implementation roles, follow the checks and completion instructions i
 When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks if the plan has them. Follow the review steps above. Use your Legion task and handoff for the lifecycle steps those skills describe.
 
 - **Prepare the task branch before you edit.** Use the branch and preparation command in the brief.
-  If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue's pod”.
+  If preparation fails, follow step 1 under “Before your turn's first commit” in “In an issue's pod”.
   Preserve local work with that procedure. Tester or reviewer cleanup can advance the assigned branch.
   For a dependent change, stack on its input and land with it.
   Verify that this checkout contains the input's head.

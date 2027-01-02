@@ -31,10 +31,10 @@
 
 #### Three rounds, then a step back
 
-1. Count the rounds that send the pull request back. A round counts when a tester failure, a reviewer's request for changes, or a CI fix that commits a change sends the work back; a round with several of these is one round. A CI fix that commits no change and whose checks all pass sends nothing back. After the third such round, no fourth round starts: the work goes to the joint repair below, and so does each later return. Legion sets no limit on joint repair passes; the work goes on until it passes.
+1. Count one pull-request return for each round that ends with a changed result or a `fail`: a tester failure, a reviewer's `fail`, or a CI fix that commits a change. A round with several of these is one return. A CI fix that commits no change and whose checks all pass is no return. After the third return, no fourth round starts: the work goes to the joint repair below, and so does each later return. Legion sets no limit on joint repair passes; the work goes on until it passes.
 2. The planner, tester and reviewer use the architect's diagnosis to find the cause on Envoy. The architect fills in if the plan has no planner task. Together they write and record one repair plan that covers every finding.
    You can diagnose the problem on a recovery branch.
-3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's `pass`, the reviewer's approval and passing required checks. Send defects found after the pass to the architect.
+3. The implementer, tester and reviewer work through the plan together on Envoy in one pass. Fix each defect found in the pass inside it, without returning the work. The pass ends when the same commit has the tester's `pass`, the reviewer's `pass` and passing required checks. Send defects found after the pass to the architect.
 
 #### Checks and pushes
 
@@ -42,7 +42,7 @@
 - **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once: its failed jobs, or all its jobs where the repository's guide says so. Never close and reopen a pull request, or flip it to draft and back, to start its CI again. Restart another red run only when all of these hold: the run is at its first attempt; it tested an older base that lacks a fix now on the target branch; the failed check passes at a commit, pushed to another branch, that merges the same head into the target branch's tip; and the repository's guide says that a rerun of all jobs tests the head on the current base, and none of its exceptions holds. Then start one rerun of all jobs. In every other case, wait for the pull request's next push. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
 - **Merge checks.** The merge window's check, `Legion merge order` or `merge-window`, `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
-  Continue testing and review without waiting on those checks.
+  Roles that do not merge continue their work without waiting on those checks.
   A merge hold alone warrants no retry, code change or return to an earlier phase.
   A `ci-ok` result that says `Not tested: the merge window holds this pull request`, a skipped check, or a draft run supplies no test evidence.
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
@@ -64,7 +64,7 @@
 ### Working with Legion
 
 - **The current state first.** On a relaunch or a wake, call `read_record` before you act. <!-- task_by_command: no -->
-- **The current state first.** When a message says that a task waits for you, and on a relaunch or a wake, run `dispatch task start` before you act. It prints the text of your task each time you run it. Use the `Task instructions` section for the owner's task text. Read the issue's state with `dispatch read`. <!-- task_by_command: yes -->
+- **The current state first.** When a message says that a task waits for you, and on a relaunch or a wake, run `dispatch task start` before you act. It prints the text of your task each time you run it. Read the issue's state with `dispatch read`. <!-- task_by_command: yes -->
 - **A session can outlive its task.** Finish the assignment with a report. The plan may reuse the same session on another task.
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
 - **Report your current attempt.** Name the required inputs you used, including indirect inputs at their revisions in their own repositories. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: no -->
@@ -188,7 +188,7 @@
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
 - **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace that your brief names, in its `Working copy:` line or in the line that says "Your task's branch is". Its `origin` uses the deployment's configured repository route.
-  1. Run your brief's working-copy command before you fetch the branch. If it shows `<revision>`, resolve it as the brief says. Where your `legion` lacks that command, run the fallback that the brief or notice prints. Follow the remedy that either prints, and switch to a newer Legion binary if it tells you to. If the command and its fallback fail without a remedy, report the error to the architect and follow “Manual branch recovery” below.
+  1. Run your brief's working-copy command before you fetch the branch. If it shows `<revision>`, resolve it as the brief says. Where your `legion` lacks that command, run the fallback that the brief or notice prints. Where nothing prints one for a new issue branch, check whether the branch exists on `origin`, create it at the brief's revision if it does not, and on any other answer report the error and follow “Manual branch recovery”. Follow the remedy that either prints, and switch to a newer Legion binary if it tells you to. If the command and its fallback fail without a remedy, report the error to the architect and follow “Manual branch recovery” below.
   2. Fetch the exact branch from `origin`. Start from the one newest head among the local bookmark, the fetched head and every parent of `@`, so that local commits ahead of `origin` stay.
      If the fetch fails or no single newest head exists, make no delivery commit or merge. Keep the assigned branch and its unpushed work, including edits inside `@`.
      Give the architect the output, the branch heads you know and every parent of `@`. Say which heads you could not verify.
