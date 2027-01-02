@@ -8763,7 +8763,13 @@ function installAgentStream(
     const session = eventSessionID(context);
     if (vars.subagentID !== "" && session === vars.subagentID) {
       later.subagentInbox.contextCleared();
-    } else unwritten.contextCleared(session);
+      return;
+    }
+    const reset = context?.sessionManager
+      .getEntries()
+      .findLast((entry) => stringField(entry, "type") === "reset_boundary");
+    const resetAtMs = Date.parse(stringField(reset, "timestamp") ?? "");
+    unwritten.contextCleared(session, Number.isNaN(resetAtMs) ? undefined : resetAtMs);
   });
 
   pi.on("message_start", async (event, context) => {

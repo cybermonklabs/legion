@@ -2634,7 +2634,7 @@ describe("the room that Envoy cards take in a context", () => {
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
 
-    frames.contextCleared("s1");
+    frames.contextCleared("s1", Date.now());
     expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1"]);
     expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
     expect(frames.waiting()).toBe(1);
@@ -2646,14 +2646,43 @@ describe("the room that Envoy cards take in a context", () => {
     frames.sendCard("s1", "event words", "aside", githubOf(1), claim);
     expect(handed).toHaveLength(1);
 
-    frames.contextCleared("s2");
+    frames.contextCleared("s2", Date.now());
     expect(handed).toHaveLength(1);
-    frames.contextCleared("s1");
+    frames.contextCleared("s1", Date.now());
     expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1", "gh-1"]);
     expect(became).toEqual([]);
     expect(asked).toEqual([]);
     expect(frames.waiting()).toBe(1);
   });
+
+  test.each([
+    ["the host tags cards", { takesCardsBack: true }, {}, 0, githubOf(1)],
+    ["the clear was written before the card was handed", {}, {}, -1, githubOf(1)],
+    [
+      "the session admits no turn",
+      {},
+      { admits: false },
+      0,
+      { sessionId: "s1", source: "agent", eventId: "mail-1", sender: "ses_peer" },
+    ],
+  ] as const)(
+    "a context clear gives back no accepted card when %s",
+    (_what, host, later, resetOffset, card) => {
+      const { frames, state, handed, asked } = harness();
+      Object.assign(state, host);
+      const { claim, became } = notingClaim();
+      const before = Date.now();
+      frames.sendCard("s1", "event words", "aside", card, claim);
+      expect(handed).toHaveLength(1);
+      Object.assign(state, later);
+
+      frames.contextCleared("s1", resetOffset < 0 ? before - 1 : Date.now());
+      expect(handed).toHaveLength(1);
+      expect(became).toEqual([]);
+      expect(asked).toEqual([]);
+      expect(frames.waiting()).toBe(1);
+    }
+  );
 
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",

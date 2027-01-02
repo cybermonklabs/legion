@@ -712,6 +712,7 @@ test("a clear gives back each card the child dropped unwritten and keeps a card 
   expect(child.sent).toEqual(["kept words", "dropped words"]);
   child.showQueued(1);
   await settle();
+  child.entries.push({ type: "reset_boundary", id: "reset-1" });
 
   child.inbox.contextCleared();
   expect(await refused).toBe("at-work");
@@ -720,5 +721,32 @@ test("a clear gives back each card the child dropped unwritten and keeps a card 
   save.resolve();
   await kept;
   expect(ends).toEqual(["kept"]);
+  await child.inbox.close();
+});
+
+test("a clear keeps a card the child was handed after its reset boundary", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  child.entries.push({ type: "reset_boundary", id: "reset-1" });
+  let end: string | undefined = "pending";
+  const survivor = child.inbox
+    .deliver(event(0), "survivor words", undefined, "notifications.github.checks")
+    .then(
+      () => {
+        end = "written";
+      },
+      (error: unknown) => {
+        end = childRefusalOf(error);
+      }
+    );
+  await settle();
+  expect(child.sent).toEqual(["survivor words"]);
+
+  child.inbox.contextCleared();
+  await settle();
+  expect(end).toBe("pending");
+  child.showQueued();
+  await survivor;
+  expect(end).toBe("written");
+  expect(child.sent).toEqual(["survivor words"]);
   await child.inbox.close();
 });

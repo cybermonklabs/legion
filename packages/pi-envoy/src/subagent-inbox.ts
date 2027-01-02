@@ -69,6 +69,9 @@ interface IndexedCard {
 
 const entryKey = (entry: unknown): unknown => stringField(entry, "id") ?? entry;
 
+const entriesOf = ({ sessionManager }: SessionContext): readonly unknown[] =>
+  sessionManager.getEntriesView?.() ?? sessionManager.getEntries();
+
 class SubagentJournal {
   readonly #cards = new Map<string, IndexedCard[]>();
   readonly #legacy = new Map<string, IndexedCard[]>();
@@ -146,6 +149,7 @@ interface PendingMail {
   readonly settled: PromiseWithResolvers<void>;
   readonly ended: AbortController;
   handedAfterCopies?: number;
+  handedAfterEntries?: number;
   saved: boolean;
   needsAnswer: boolean;
   unwrittenBytes: number;
@@ -303,17 +307,21 @@ export class SubagentInbox {
 
   contextCleared(): void {
     const context = this.#host.context();
+    if (context === undefined) return;
     let journal: SubagentJournal | undefined;
+    let resetAt = -1;
     try {
-      if (context !== undefined) {
-        journal = this.#readJournal(context);
-        this.#reconciledRevision = -1;
-        this.#saveHandedFromJournal(context, journal);
-      }
+      resetAt = entriesOf(context).findLastIndex(
+        (entry) => stringField(entry, "type") === "reset_boundary"
+      );
+      journal = this.#readJournal(context);
+      this.#reconciledRevision = -1;
+      this.#saveHandedFromJournal(context, journal);
     } catch {}
     for (const pending of this.#unreceipted) {
       const before = pending.handedAfterCopies;
       if (before === undefined || pending.saving !== undefined) continue;
+      if ((pending.handedAfterEntries ?? Number.POSITIVE_INFINITY) > resetAt) continue;
       if (journal?.lines(pending.identity)[before] !== undefined) continue;
       pending.settled.reject(new ChildRefusedError("at-work"));
     }
@@ -421,6 +429,7 @@ export class SubagentInbox {
     copies: number
   ): void {
     pending.handedAfterCopies = copies;
+    pending.handedAfterEntries = entriesOf(pending.context).length;
     pending.unwrittenBytes = cardBytes(content);
     this.#unwrittenBytes += pending.unwrittenBytes;
     this.#unreceipted.add(pending);
@@ -441,8 +450,7 @@ export class SubagentInbox {
   }
 
   #readJournal(context: SessionContext): SubagentJournal {
-    const manager = context.sessionManager;
-    this.#journal.read(manager.getSessionId(), manager.getEntriesView?.() ?? manager.getEntries());
+    this.#journal.read(context.sessionManager.getSessionId(), entriesOf(context));
     return this.#journal;
   }
 

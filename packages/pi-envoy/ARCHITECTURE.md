@@ -423,6 +423,8 @@ claude-envoy is the same design for Claude Code.
   To save an agent's message, the plugin removes the oldest event files of any age until the message fits, and removes none when that would not make room;
   past that, and for an event card when only young files are left, the stub says that the store is full, and names the event.
   The limit is kept per process: two processes that save into one session at the same moment can pass it by a few files.
+
+- The card text that Oh My Pi has been handed and has not written is bounded.
   Oh My Pi queues the asides that it gets during a run or a compaction and adds all of them to its next request,
   so the plugin limits the card text that it has handed and Oh My Pi has not written:
   `src/unwritten-frames.ts` for the session, and `src/subagent-inbox.ts` for each task subagent.
@@ -438,9 +440,14 @@ claude-envoy is the same design for Claude Code.
   The total counts text only; a picture goes as it is.
   A stub keeps the identity and the tag of its card, so the records take its line as the card's line.
   A card that waits, and a stub, gets its `done` only once Oh My Pi has written its line, as every card does.
-  After a `/clear` (`session_clear`), Oh My Pi has dropped the cards that it accepted and had not written:
-  the plugin frees their bytes and gives each back, so Envoy delivers it again, in the session and in a task subagent; a card whose save runs keeps it.
   A task subagent that ends while event cards wait for room gives them up, as it gives up the cards that it has not saved.
+
+- A `/clear` (`session_clear`) gives back the cards that Oh My Pi dropped.
+  Oh My Pi has dropped the cards that it accepted and had not written.
+  On a host that tags cards, the heartbeat's withdrawal check finds each dropped card gone and gives it back, so the clear itself gives back nothing.
+  In a task subagent and on a host without tags, the plugin gives back each card handed before the clear's `reset_boundary` entry that has no line and no running save, so Envoy delivers it again, and a card handed after it stays;
+  a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, and nothing is lost.
+  A card given back at a clear starts no turn while admission is closed.
 
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
   A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
