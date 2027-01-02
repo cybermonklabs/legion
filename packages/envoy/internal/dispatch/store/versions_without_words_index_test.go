@@ -47,24 +47,28 @@ func TestTheVersionsWithoutWordsAreReadOldestFirstByTheirIndexAlone(t *testing.T
 // the two for independent and expects a fifth of the table where a few versions wait. The count must read those few alone,
 // since the step that makes the words asks for it all the time.
 //
+// A count of them all reads the whole table here, as it does in a large one. That takes a few rows to a page, in no order
+// of time, or the index costs less than the table even for a fifth of it. And it takes so many rows that a fifth of them
+// is far more than a thousand, or the limit saves nothing.
+//
 // The count stops after the oldest thousand. The versions that the caller leaves out must not fill them up: with more than
 // a thousand of those, it still says that others wait.
 func TestTheVersionsWithoutWordsAreCountedByTheirIndexAmongManyOthers(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openTestStore(t)
-	const stored, failed = 4000, 1100
+	const stored, failed, bytes = 20_000, 1100, 1250
 	document := seedPrimaryDocument(t, database, "DEM-1", "has its words")
 	makeVersionWords(t, database)
 	execFixture(t, ctx, database, "seed a file", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 		values ('DEM-1', 'DEM', 'image-png', 'image.png', 'image', '{"kind":"user","id":"alice"}')`)
 	withoutTriggers(t, ctx, database, fmt.Sprintf(`
 		insert into artifact_versions (artifact_id, number, content, mime, size, authors, created_at)
-		select a.id, n, '\x89504e47'::bytea, 'image/png', 4, '[]', now() - n * interval '1 second'
-		  from artifacts a cross join generate_series(1, %d) n where a.slug = 'image-png' order by md5(n::text)`, stored*3/10), fmt.Sprintf(`
+		select a.id, n, convert_to(rpad('', %d, 'x'), 'UTF8'), 'image/png', %d, '[]', now() - n * interval '1 second'
+		  from artifacts a cross join generate_series(1, %d) n where a.slug = 'image-png' order by md5(n::text)`, bytes, bytes, stored*3/10), fmt.Sprintf(`
 		insert into artifact_versions (artifact_id, number, markdown, search, size, authors, created_at)
-		select '%s', n, 'The marlinspike lies aft.', to_tsvector('english', 'The marlinspike lies aft.'), 25, '[]', now() - n * interval '1 second'
-		  from generate_series(2, %d) n order by md5(n::text)`, document, stored*7/10),
+		select '%s', n, rpad('The marlinspike lies aft.', %d, ' .'), to_tsvector('english', 'The marlinspike lies aft.'), %d, '[]', now() - n * interval '1 second'
+		  from generate_series(2, %d) n order by md5(n::text)`, document, bytes, bytes, stored*7/10),
 		fmt.Sprintf(`update artifact_versions set search = null where artifact_id = '%s' and number in (30, 20, 10)`, document),
 		`analyze artifact_versions`)
 
@@ -73,7 +77,7 @@ func TestTheVersionsWithoutWordsAreCountedByTheirIndexAmongManyOthers(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if waiting.Versions != 3 || waiting.Others != 2 || waiting.Bytes != 3*25 {
+	if waiting.Versions != 3 || waiting.Others != 2 || waiting.Bytes != 3*bytes {
 		t.Errorf("the versions without words read %+v, want three, two beside the one left out, and the bytes of the three", waiting)
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, versionsWithoutWordsQuery, nil, []string{beside})
