@@ -27,11 +27,11 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 			reason:   `with "<div>x</div>" is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block`,
 		},
 		{
-			name:     "a line break that reshapes the block it lands in",
+			name:     "a line break in a heading of one line",
 			document: "### Body.\n",
 			op:       model.EditOp{Op: "replace", Find: "Body.", With: "a x\\\ny b"},
 			field:    "with",
-			reason:   "with \"a x\\\\\\ny b\" is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
+			reason:   "with \"a x\\\\\\ny b\" carries a hard break, which a heading or a table cell cannot hold: it is written on one line, so the break would end the block there; write the text without the break, or insert a new block after this one",
 		},
 		{
 			name:     "code holding a pipe in a table cell",

@@ -66,8 +66,8 @@ func (t *Tables) row(table *pmdoc.Node) *pmdoc.Node {
 
 // Edit is a copy of table after one edit, and the name of that edit: some cells have other content,
 // alignment or spans, rows are added or deleted, a row is replaced by one of the same words with
-// other ids, mostly beside a changed cell, or the header changes. The cells of an added row are not
-// aligned yet, as in an edit that has not settled them.
+// other ids, mostly beside a changed cell, a row gets more cells than the header, or the header
+// changes. The cells of an added row are not aligned yet, as in an edit that has not settled them.
 func (t *Tables) Edit(table *pmdoc.Node) (edited *pmdoc.Node, edit string) {
 	edited = copied(table)
 	at := 1 + t.random.IntN(len(edited.Children)-1)
@@ -105,6 +105,12 @@ func (t *Tables) Edit(table *pmdoc.Node) (edited *pmdoc.Node, edit string) {
 			write(cell, t.content()...)
 		}
 		return edited, "a row replaced by the same words"
+	case choice < 11 && t.random.IntN(2) == 0:
+		row := t.bodyRow(edited)
+		for len(row.Children) <= len(edited.Children[0].Children) {
+			row.Children = append(row.Children, t.cell("table_cell", pmdoc.Null[string]()))
+		}
+		return edited, "a row wider than the header"
 	case choice < 11:
 		if cell := t.bodyCell(edited); cell != nil {
 			t.span(cell)
@@ -223,9 +229,6 @@ func LineEnds() []*pmdoc.Node {
 		{Type: "text", Text: "two\nlines", Marks: []pmdoc.Mark{{Type: "inlineCode"}}},
 	}
 }
-
-// UnclosedTag returns inline HTML that reads back as text, since no character closes its tag.
-func UnclosedTag() *pmdoc.Node { return html("<b") }
 
 func html(value string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}

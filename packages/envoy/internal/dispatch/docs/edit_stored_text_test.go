@@ -170,7 +170,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
+				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>\n\nqux <p>\n")
 				browserSpreadsSecondItem(t, service, artifactID)
 				for _, damage := range test.damage {
 					editLiveTree(t, service, artifactID, damage)
@@ -191,7 +191,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
 					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
 				}
-				want := strings.Replace(before, "<div>x</div> bar\n\n", "", 1)
+				want := strings.Replace(before, "<div>\n\n", "", 1)
 				if got := documentText(t, service, artifactID); want == before || got != want {
 					t.Fatalf("the delete stored %q, want %q", got, want)
 				}
