@@ -63,7 +63,9 @@ func TestInboxViewCutsLongTextOnClaudeCodeAndCodexHosts(t *testing.T) {
 		}
 		var names []string
 		for _, entry := range entries {
-			names = append(names, filepath.Join(dir, entry.Name()))
+			if entry.Name() != clikit.SpillIndexName {
+				names = append(names, filepath.Join(dir, entry.Name()))
+			}
 		}
 		return names
 	}
