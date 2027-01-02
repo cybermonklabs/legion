@@ -181,7 +181,7 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 var ReadIssueKeysForTest = readIssueKeys
 
 var ServerBeginIssueListReadForTest = func(s *apiissues.Server, ctx apicontext.Context, queue func(batch *pgx.Batch)) (apicontext.Context, *issueListRead, error) {
-	return Of(s.Server).beginIssueListRead(core.WithHeldViewer(ctx, *model.ServerViewer), &pgx.Batch{}, func(_ apicontext.Context, batch *pgx.Batch) { queue(batch) })
+	return Of(s.Server).beginIssueListRead(core.WithHeldViewer(ctx, *model.ServerViewer), func(_ apicontext.Context, batch *pgx.Batch) { queue(batch) })
 }
 
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON

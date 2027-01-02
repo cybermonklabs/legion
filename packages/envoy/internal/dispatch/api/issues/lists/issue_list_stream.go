@@ -88,12 +88,16 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string, error) {
 	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, apiissues.DefaultIssueStreamStatementTimeout)
 	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), stream.firstBlocks*cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
-	settings := &pgx.Batch{}
-	store.QueueExec(settings, "set the limits of a streamed issue listing's transaction",
-		"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
-		fmt.Sprintf("%dms", apiissues.WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", apiissues.WholeMilliseconds(bound)))
 	stream.line.Hold()
-	ctx, read, err := (&Server{Server: stream.S}).beginIssueListRead(ctx, settings, func(ctx context.Context, batch *pgx.Batch) {
+	opened := false
+	ctx, read, err := (&Server{Server: stream.S}).beginIssueListRead(ctx, func(ctx context.Context, batch *pgx.Batch) {
+		if opened {
+			store.QueueExec(batch, "close the cursor of the viewer before the snapshot's", "close "+issueStreamCursor)
+		}
+		opened = true
+		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
+			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
+			fmt.Sprintf("%dms", apiissues.WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", apiissues.WholeMilliseconds(bound)))
 		query, arguments := stream.listing(ctx)
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+query, arguments...)

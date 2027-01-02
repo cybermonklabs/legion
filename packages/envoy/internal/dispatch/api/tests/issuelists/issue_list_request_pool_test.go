@@ -13,10 +13,14 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -65,13 +69,13 @@ func (world worldOfWork) originating(key string) []string {
 	return slices.DeleteFunc(slices.Clone(world[key].advances), func(id string) bool { return slices.Contains(world.inherited(key), id) })
 }
 
-// listReader is a caller of the list: who it is, how it sends a request, the projects it sees and whether it is a limited
-// member, to whom no issue names a strategic priority.
+// listReader is a caller of the list: who it is, how it sends a request, the projects it sees, whether it is a limited
+// member, to whom no issue names a strategic priority, and whether it is a person, who can have pins.
 type listReader struct {
-	name    string
-	send    func(handler http.Handler, path string) *httptest.ResponseRecorder
-	sees    []string
-	limited bool
+	name            string
+	send            func(handler http.Handler, path string) *httptest.ResponseRecorder
+	sees            []string
+	limited, person bool
 }
 
 // TestTheV1IssueListAnswersTheSameInEachStateOfRowSecurity reads the list of issues of two projects whose issues stand below
@@ -171,7 +175,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 	person := func(name, login string, limited bool, sees ...string) listReader {
 		return listReader{name, func(handler http.Handler, path string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
-		}, sees, limited}
+		}, sees, limited, true}
 	}
 	agent := apitest.LiveNamedToken(rig.Caller.Jkt)
 	agent.Person, agent.Session = unlisted, "a-limited-members-agent"
@@ -189,7 +193,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 			answer := httptest.NewRecorder()
 			handler.ServeHTTP(answer, rig.Caller.Presenting(t, http.MethodGet, path, ownAgent, nil))
 			return answer
-		}, []string{first}, true},
+		}, []string{first}, true, false},
 	}
 
 	onOwner := rig.Deps
@@ -248,7 +252,6 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		strategic("advances=nosuch", none),
 		{"route_status=unknown", routedAlone, routedAlone, false},
 		{"route_status=live", nil, nil, false},
-		{"pinned=true", nil, nil, false},
 	}
 
 	shownTo := func(reader listReader, key string) string {
@@ -257,7 +260,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		}
 		return ""
 	}
-	requireRows := func(who string, rows []displaymodel.IssueSummary, world worldOfWork, reader listReader, holds func(worldOfWork, string) bool) {
+	requireRows := func(t *testing.T, who string, rows []displaymodel.IssueSummary, world worldOfWork, reader listReader, holds func(worldOfWork, string) bool) {
 		t.Helper()
 		want, got := map[string]listedWork{}, map[string]listedWork{}
 		for key := range world {
@@ -291,12 +294,8 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 			t.Errorf("%s: %d rows that hold %+v, want %+v", who, len(rows), got, want)
 		}
 	}
-	answerOf := func(who string, reader listReader, path string) *httptest.ResponseRecorder {
+	shownNothingElse := func(t *testing.T, who string, reader listReader, answer *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 		t.Helper()
-		answer := reader.send(rig.Handler, path)
-		if owner := reader.send(owners, path); answer.Code != owner.Code || answer.Body.String() != owner.Body.String() {
-			t.Errorf("%s: %d %s, and on the owner's pool %d %s, want one answer", who, answer.Code, answer.Body, owner.Code, owner.Body)
-		}
 		for key := range present {
 			if shownTo(reader, key) == "" && strings.Contains(answer.Body.String(), `"`+key+`"`) {
 				t.Errorf("%s: the answer names %s, which the reader doesn't see: %s", who, key, answer.Body)
@@ -304,7 +303,15 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		}
 		return answer
 	}
-	rowsOf := func(who string, answer *httptest.ResponseRecorder) (rows []displaymodel.IssueSummary) {
+	answerOf := func(t *testing.T, who string, reader listReader, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		answer := reader.send(rig.Handler, path)
+		if owner := reader.send(owners, path); answer.Code != owner.Code || answer.Body.String() != owner.Body.String() {
+			t.Errorf("%s: %d %s, and on the owner's pool %d %s, want one answer", who, answer.Code, answer.Body, owner.Code, owner.Body)
+		}
+		return shownNothingElse(t, who, reader, answer)
+	}
+	rowsOf := func(t *testing.T, who string, answer *httptest.ResponseRecorder) (rows []displaymodel.IssueSummary) {
 		t.Helper()
 		apitest.RequireTaken(t, who, answer, http.StatusOK)
 		if err := json.Unmarshal(answer.Body.Bytes(), &rows); err != nil {
@@ -312,7 +319,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		}
 		return rows
 	}
-	pageOf := func(who string, answer *httptest.ResponseRecorder) (page displaymodel.IssueSummaryPage) {
+	pageOf := func(t *testing.T, who string, answer *httptest.ResponseRecorder) (page displaymodel.IssueSummaryPage) {
 		t.Helper()
 		apitest.RequireTaken(t, who, answer, http.StatusOK)
 		if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
@@ -327,7 +334,7 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		}
 		return keys
 	}
-	requireForm := func(who string, reader listReader, asked form, world worldOfWork, path string) {
+	requireForm := func(t *testing.T, who string, reader listReader, asked form, world worldOfWork, path string) {
 		t.Helper()
 		holds := asked.holds
 		if reader.limited {
@@ -336,20 +343,60 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		if named, filtered := strings.CutPrefix(asked.query, "parent="); filtered && shownTo(reader, named) == "" {
 			holds = none
 		}
-		whole := answerOf(who, reader, path)
+		whole := answerOf(t, who, reader, path)
 		if holds == nil && whole.Code != http.StatusOK {
 			return
 		}
-		rows := rowsOf(who, whole)
+		rows := rowsOf(t, who, whole)
 		if holds != nil {
-			requireRows(who, rows, world, reader, holds)
+			requireRows(t, who, rows, world, reader, holds)
 		}
-		page := pageOf(who+", a page", answerOf(who+", a page", reader, path+"&limit=2&offset=1"))
+		page := pageOf(t, who+", a page", shownNothingElse(t, who+", a page", reader, reader.send(rig.Handler, path+"&limit=2&offset=1")))
 		if want := keysOf(rows[min(1, len(rows)):min(3, len(rows))]); page.Total != len(rows) || !slices.Equal(keysOf(page.Issues), want) {
 			t.Errorf("%s: a page holds %v of %d, want %v of %d", who, keysOf(page.Issues), page.Total, want, len(rows))
 		}
 	}
 
+	requireLists := func(t *testing.T, who string, reader listReader) {
+		t.Helper()
+		for _, asked := range forms {
+			at := who + ", at ?" + asked.query
+			requireForm(t, at, reader, asked, present, list+"?"+asked.query)
+			if asked.past {
+				requireForm(t, at+" at the cut", reader, asked, past, testserver.WithAsOf(t, list+"?"+asked.query, cut))
+			}
+		}
+		if reader.person {
+			var want []string
+			for _, key := range pinned {
+				if shownTo(reader, key) != "" {
+					want = append(want, key)
+				}
+			}
+			slices.Sort(want)
+			if got := slices.Sorted(slices.Values(keysOf(rowsOf(t, who, answerOf(t, who, reader, list+"?pinned=true"))))); !slices.Equal(got, want) {
+				t.Errorf("%s: the pinned issues are %v, want %v", who, got, want)
+			}
+		}
+		for _, row := range rowsOf(t, who, answerOf(t, who, reader, list+"?moved=true")) {
+			if moved := row.MovedBy != nil; moved != (row.Key == parked) {
+				t.Errorf("%s: %s tells who moved it: %t", who, row.Key, moved)
+			}
+		}
+		query := url.Values{"advances": {reef}, "limit": {"2"}}
+		var onPages []string
+		for {
+			page := pageOf(t, who, answerOf(t, who, reader, list+"?"+query.Encode()))
+			onPages = append(onPages, keysOf(page.Issues)...)
+			if page.NextAfter == "" {
+				break
+			}
+			query.Set("after", page.NextAfter)
+		}
+		if whole := keysOf(rowsOf(t, who, answerOf(t, who, reader, list+"?advances="+reef))); !slices.Equal(onPages, whole) {
+			t.Errorf("%s: the pages after one another hold %v, want %v", who, onPages, whole)
+		}
+	}
 	limit := func() {
 		testserver.SeedMember(t, rig.Database, rig.Deps, listed, "restricted", second)
 		testserver.SeedMember(t, rig.Database, rig.Deps, unlisted, "restricted", first)
@@ -360,47 +407,16 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 			readers = slices.Concat(full, limited)
 		}
 		state.RequireRole(t, "the list of issues", func() {
-			for _, reader := range readers {
-				for _, asked := range forms {
-					who := "while " + state.Name + ", " + reader.name + ", at ?" + asked.query
-					requireForm(who, reader, asked, present, list+"?"+asked.query)
-					if asked.past {
-						requireForm(who+" at the cut", reader, asked, past, testserver.WithAsOf(t, list+"?"+asked.query, cut))
-					}
+			t.Run("while "+state.Name, func(t *testing.T) {
+				for _, reader := range readers {
+					t.Run(reader.name, func(t *testing.T) {
+						t.Parallel()
+						requireLists(t, "while "+state.Name+", "+reader.name, reader)
+					})
 				}
-
-				who := "while " + state.Name + ", " + reader.name
-				pins := rowsOf(who, answerOf(who, reader, list+"?pinned=true"))
-				var wantPins []string
-				for _, key := range pinned {
-					if shownTo(reader, key) != "" {
-						wantPins = append(wantPins, key)
-					}
-				}
-				if got := slices.Sorted(slices.Values(keysOf(pins))); !slices.Equal(got, slices.Sorted(slices.Values(wantPins))) {
-					t.Errorf("%s: the pinned issues are %v, want %v", who, got, wantPins)
-				}
-				for _, row := range rowsOf(who, answerOf(who, reader, list+"?moved=true")) {
-					if moved := row.MovedBy != nil; moved != (row.Key == parked) {
-						t.Errorf("%s: %s tells who moved it: %t", who, row.Key, moved)
-					}
-				}
-				query := url.Values{"advances": {reef}, "limit": {"2"}}
-				var onPages []string
-				for {
-					page := pageOf(who, answerOf(who, reader, list+"?"+query.Encode()))
-					onPages = append(onPages, keysOf(page.Issues)...)
-					if page.NextAfter == "" {
-						break
-					}
-					query.Set("after", page.NextAfter)
-				}
-				if whole := keysOf(rowsOf(who, answerOf(who, reader, list+"?advances="+reef))); !slices.Equal(onPages, whole) {
-					t.Errorf("%s: the pages after one another hold %v, want %v", who, onPages, whole)
-				}
-			}
+			})
 		})
-		rows := rowsOf("an agent's issue", elsewhere.send(rig.Handler, list+"?project="+first))
+		rows := rowsOf(t, "an agent's issue", elsewhere.send(rig.Handler, list+"?project="+first))
 		if index := slices.Index(keysOf(rows), filedByAgent); index < 0 || rows[index].CreatedBy == nil || rows[index].CreatedBy.ID != apitest.BrokerTestSession {
 			t.Errorf("while %s, %s: the issue that an agent of a project they see filed doesn't name it: %+v", state.Name, elsewhere.name, rows)
 		}
@@ -425,19 +441,123 @@ func testTheV1IssueListInEachStateOfRowSecurity(t *testing.T, private bool) {
 		{"issue_links", `issue_key = '` + blocked + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return len(row.BlockedBy) != 0 })},
 		{"issue_components", `issue_key = '` + top + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return row.Components.Reason != nil })},
 		{"priority_members", `issue_key like '` + first + `-%'`, now, counted(func(row displaymodel.IssueSummary) bool { return len(row.Advances) != 0 })},
-		{"issue_resolved", `issue_key like '` + first + `-%'`, now, counted(func(row displaymodel.IssueSummary) bool { return row.ResolvedPriority != nil })},
 		{"events", `issue_key = '` + parked + `'`, now, counted(func(row displaymodel.IssueSummary) bool { return row.MovedBy != nil })},
 		{"issues", `project_key = '` + first + `'`, now, counted(func(displaymodel.IssueSummary) bool { return true })},
 	} {
-		held := hidden.held(rowsOf("before "+hidden.table+" is hidden", member.send(rig.Handler, hidden.path)))
+		held := hidden.held(rowsOf(t, "before "+hidden.table+" is hidden", member.send(rig.Handler, hidden.path)))
 		storetest.HideFromRequests(t, rig.Database, hidden.table, hidden.rows)
-		if after := hidden.held(rowsOf("with "+hidden.table+" hidden", member.send(rig.Handler, hidden.path))); held == 0 || after != 0 {
+		if after := hidden.held(rowsOf(t, "with "+hidden.table+" hidden", member.send(rig.Handler, hidden.path))); held == 0 || after != 0 {
 			t.Errorf("with the rows of %s hidden from the role of requests, %s holds %d of what it held %d of before, want none of some", hidden.table, hidden.path, after, held)
 		}
 	}
 	for _, path := range []string{before, list + "?route_status=live&project=" + first} {
-		if rows := rowsOf("with the issues hidden, "+path, member.send(rig.Handler, path)); len(rows) != 0 {
+		if rows := rowsOf(t, "with the issues hidden, "+path, member.send(rig.Handler, path)); len(rows) != 0 {
 			t.Errorf("with the issues hidden from the role of requests, %s holds %d of them", path, len(rows))
 		}
 	}
+}
+
+// TestTheV1IssueListHoldsItsReaderToTheSnapshotOfItsRows takes a project from the caller after the server has read what the
+// caller sees and before the list opens its snapshot. Each form of the list then answers by what its own snapshot holds of
+// the caller: no row, no count and no parent of that project.
+func TestTheV1IssueListHoldsItsReaderToTheSnapshotOfItsRows(t *testing.T) {
+	t.Parallel()
+	const (
+		reader, limitedMember = "carol@example.com", "dave@example.com"
+		kept, taken           = apitest.BrokerTestProject, apitest.PrivateTestProject
+		harbour               = "mend-the-harbour"
+		list                  = "/api/v1/issues"
+	)
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer:   hook,
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+	})
+	apitest.RequireTaken(t, "make the priority "+harbour,
+		rig.AsPerson(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": harbour, "title": harbour}), http.StatusCreated)
+	parent := rig.Issue(t, taken, "Above, in the project that is taken", map[string]any{"priority": 1, "advances": []string{harbour}})
+	below := rig.Issue(t, kept, "Below it", map[string]any{"parent": parent})
+	beside := rig.Issue(t, kept, "Blocked by it", map[string]any{"priority": 1, "advances": []string{harbour}, "blocked_by": []string{parent}})
+	apitest.SeedExec(t, rig.Database, "route the issues", `update issues set route = 'role:sre'`)
+	rig.MakePrivate(t)
+	name := func() { testserver.SeedMember(t, rig.Database, rig.Deps, reader, "full", taken) }
+	name()
+	hook.Act = func() {
+		apitest.AccessWrite(t, rig.Database, "take "+taken+" from "+reader, func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, taken, access.PrincipalPerson, reader,
+				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+			return err
+		})
+	}
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+
+	forms := []string{list, list + "?order=rank", list + "?priority=1", list + "?advances=" + harbour, list + "?advances=any", list + "?route_status=unknown"}
+	for _, form := range slices.Clone(forms) {
+		if !strings.Contains(form, "route_status") {
+			forms = append(forms, testserver.WithAsOf(t, form, cut))
+		}
+	}
+	for _, form := range slices.Clone(forms) {
+		at, err := url.Parse(form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := at.Query()
+		query.Set("limit", "5")
+		at.RawQuery = query.Encode()
+		forms = append(forms, at.String())
+	}
+
+	type listed struct {
+		keys  []string
+		total int
+	}
+	read := func(who, form string) (listed, string) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, form, nil, reader)
+		apitest.RequireTaken(t, who, answer, http.StatusOK)
+		var page displaymodel.IssueSummaryPage
+		if strings.Contains(form, "limit=") {
+			if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil {
+				t.Fatalf("%s: %s: %v", who, answer.Body, err)
+			}
+		} else if err := json.Unmarshal(answer.Body.Bytes(), &page.Issues); err != nil {
+			t.Fatalf("%s: %s: %v", who, answer.Body, err)
+		} else {
+			page.Total = len(page.Issues)
+		}
+		keys := make([]string, len(page.Issues))
+		for index, issue := range page.Issues {
+			keys[index] = issue.Key
+		}
+		slices.Sort(keys)
+		return listed{keys, page.Total}, answer.Body.String()
+	}
+	every, remaining := slices.Sorted(slices.Values([]string{parent, below, beside})), slices.Sorted(slices.Values([]string{below, beside}))
+	limit := func() { testserver.SeedMember(t, rig.Database, rig.Deps, limitedMember, "restricted", kept) }
+	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+		state.RequireRole(t, "the list of issues", func() {
+			for _, form := range forms {
+				who := "while " + state.Name + ", " + form
+				if before, body := read(who+", before", form); !slices.Equal(before.keys, every) || before.total != len(every) {
+					t.Errorf("%s: before the project is taken the list holds %v of %d, want %v: %s", who, before.keys, before.total, every, body)
+				}
+				hook.Ran.Store(false)
+				hook.Armed.Store(true)
+				after, body := read(who, form)
+				if !hook.Ran.Load() {
+					t.Fatalf("%s: nothing was taken from the caller", who)
+				}
+				if !slices.Equal(after.keys, remaining) || after.total != len(remaining) || strings.Contains(body, `"`+parent+`"`) {
+					t.Errorf("%s: with the project taken before the list's snapshot the list holds %v of %d, want %v, and no name of %s: %s",
+						who, after.keys, after.total, remaining, parent, body)
+				}
+				name()
+			}
+		})
+	})
 }

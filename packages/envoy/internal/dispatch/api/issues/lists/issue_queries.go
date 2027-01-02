@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -141,10 +140,20 @@ func listingQueryAtCut(filters, projectFilter, childSeen, order string, paramete
 		from ` + listed + ` cross join lateral (select one.* from issues one where one.key = ` + listed + `.key offset 0) i
 	), subjects as (
 		select key from built
-	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `
+	), ` + reads.walk + reads.advancesTerms + `, ` + reads.valueTerms + `, open_asks_at_cut as materialized (
+		` + asof.OpenAsksOfIssues(`select key from subjects`, cut) + `
+	), progress_at_cut as materialized (
+		select named.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from (
+			` + asof.IssuesNamingParents(`select key from subjects`, cut) + `
+		) named
+		cross join lateral (select c.status from issues c where c.key = named.candidate_key and c.parent_key = named.parent_key` + childSeen + ` offset 0) c
+		group by named.parent_key
+	)
 	select ` + total + IssueSummaryColumns(issuekit.IssueAdvancesColumns, reads.values) + `
 	from built i
-	` + issueSummaryJoins(reads.values, issuekit.IssueProgressLateralOf(true, childSeen), IssueMovedJoin) + `
+	` + issueSummaryJoins(reads.values, `left join open_asks_at_cut open_asks on open_asks.issue_key = i.key`,
+		`left join progress_at_cut progress on progress.parent_key = i.key`, IssueMovedJoin) + `
 	order by ` + order + `
 `
 }
@@ -314,8 +323,9 @@ const issueSummaryPrimaryArtifactJoin = `left join lateral (
 		limit 1
 	) spec on true`
 
-func issueSummaryJoins(values ListingValues, progress, moved string) string {
+func issueSummaryJoins(values ListingValues, openAsks, progress, moved string) string {
 	return issueSubjectsJoins + `
+	` + openAsks + `
 	` + progress + `
 	` + IssueListAdvancesJoin + `
 	` + values.Joins + `
@@ -328,12 +338,7 @@ var issueSubjectsJoins = `left join (
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
 		group by l.issue_key
 	) blockers on blockers.issue_key = i.key
-	` + issueSummaryPrimaryArtifactJoin + `
-	left join lateral (
-		select count(*) as total
-		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.issue_key = i.key and a.row_open
-	) open_asks on true`
+	` + issueSummaryPrimaryArtifactJoin
 
 //carry:part issue_list.go
 

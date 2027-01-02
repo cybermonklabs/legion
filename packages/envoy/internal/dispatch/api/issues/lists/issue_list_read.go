@@ -19,17 +19,23 @@ type issueListRead struct {
 	tx       pgx.Tx
 }
 
-func (s *Server) beginIssueListRead(ctx context.Context, settings *pgx.Batch, queue func(ctx context.Context, batch *pgx.Batch)) (context.Context, *issueListRead, error) {
+func (s *Server) beginIssueListRead(ctx context.Context, queue func(ctx context.Context, batch *pgx.Batch)) (context.Context, *issueListRead, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	snapshot, err := s.StoreOf(ctx).Pool.ReadSnapshot(ctx, settings)
+	batch := &pgx.Batch{}
+	queue(ctx, batch)
+	snapshotViewer, err := core.QueueSnapshotViewer(ctx, batch)
+	if err != nil {
+		return ctx, nil, err
+	}
+	snapshot, err := s.StoreOf(ctx).Pool.ReadSnapshot(ctx, batch)
 	if err != nil {
 		return ctx, nil, err
 	}
 	snapshot.HoldUntilRelease()
 	read := &issueListRead{snapshot: snapshot, tx: snapshot.Tx()}
-	seen, _, err := core.SnapshotViewerOf(ctx, read.tx)
-	if err == nil {
-		batch := &pgx.Batch{}
+	seen, changed, err := snapshotViewer()
+	if err == nil && changed {
+		batch = &pgx.Batch{}
 		queue(seen, batch)
 		err = read.send(seen, batch, false)
 	}
@@ -54,9 +60,9 @@ func (read *issueListRead) release(ctx context.Context) {
 // ReadIssuePageByKeys reads the issues of one page. Its context carries the viewer that the page's own snapshot holds, for
 // whom listing names the statement of the keys, and by whom the caller shapes the answer.
 func (s *Server) ReadIssuePageByKeys(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any), moved bool, beside func(batch *pgx.Batch, keys []string) []string) (context.Context, []displaymodel.IssueSummary, error) {
-	settings, keys := &pgx.Batch{}, []string(nil)
-	store.QueueExec(settings, "set the limits of an issue page's transaction", PlainReadSettings+", "+preferIndexReads)
-	ctx, read, err := s.beginIssueListRead(ctx, settings, func(ctx context.Context, batch *pgx.Batch) {
+	var keys []string
+	ctx, read, err := s.beginIssueListRead(ctx, func(ctx context.Context, batch *pgx.Batch) {
+		store.QueueExec(batch, "set the limits of an issue page's transaction", PlainReadSettings+", "+preferIndexReads)
 		query, arguments := listing(ctx)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	})
