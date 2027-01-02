@@ -1095,6 +1095,7 @@ go_test(
         "upload_render_once_test.go",
         "upload_typed_text_test.go",
         "uploaded_document_version_test.go",
+        "uploaded_parts_store_test.go",
         "uploaded_parts_test.go",
         "version_document_pass_test.go",
         "version_document_test.go",
