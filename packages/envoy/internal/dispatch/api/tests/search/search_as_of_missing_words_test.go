@@ -107,6 +107,11 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		"a word to leave out alone":         apitest.Keywords("-marlinspike"),
 		"a phrase around a word not stored": apitest.Keywords(`"marlinspike the anchor"`),
 		"a phrase of one word two times":    apitest.Keywords(`"marlinspike marlinspike"`),
+		"a word and a phrase":               apitest.Keywords(`marlinspike "lies aft"`),
+		"two phrases":                       apitest.Keywords(`"marlinspike lies" "lies aft"`),
+		"a phrase and one to leave out":     apitest.Keywords(`"marlinspike lies" -"lies forward"`),
+		"a phrase or a word":                apitest.Keywords(`"marlinspike lies" OR anchor`),
+		"a word and a hyphen":               apitest.Keywords("marlinspike e2e-test"),
 	}
 	names := slices.Sorted(maps.Keys(searches))
 	targets := make([]string, len(names))
@@ -153,7 +158,8 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	if !reflect.DeepEqual(before["a word and a mark"], before["a word"]) || len(before["a word's beginning"].([]any)) != 0 {
 		t.Fatalf("the search at the cut for marlinspike:* answers\n%v\nand for marlinsp:*\n%v\nwant the answers of marlinspike, and none, because a search matches whole words", before["a word and a mark"], before["a word's beginning"])
 	}
-	for name, want := range map[string]int{"a word and a phrase to leave out": 6, "a word and a hyphen to leave out": 6, "a phrase around a word not stored": 1, "a phrase of one word two times": 1} {
+	for name, want := range map[string]int{"a word and a phrase to leave out": 6, "a word and a hyphen to leave out": 6, "a phrase around a word not stored": 1, "a phrase of one word two times": 1,
+		"a word and a phrase": 1, "two phrases": 1, "a phrase and one to leave out": 2, "a phrase or a word": 4, "a word and a hyphen": 1} {
 		if found := before[name].([]any); len(found) != want {
 			t.Fatalf("the search at the cut for %s answers %d items, want %d:\n%v", name, len(found), want, found)
 		}
