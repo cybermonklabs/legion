@@ -300,7 +300,10 @@ _AIRLOCK_MUTANTS_APPLY_PARTS = 8
             "--apply-only",
             "--part=%d/%d" % (part, _AIRLOCK_MUTANTS_APPLY_PARTS),
         ],
-        data = ["//packages/envoy:tree"],
+        data = [
+            "//dispatch/internal:tree",
+            "//packages/envoy:tree",
+        ],
         tags = ["block-network"],
         tools = ["patch"],
     )
