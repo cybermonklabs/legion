@@ -644,7 +644,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 	if err == nil {
-		err = ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, keep, func() core.WriteAnswer {
+		err = ledger.CommitReading(r.Context(), core.HandingOver(w, r, keep, func() core.WriteAnswer {
 			comment.Deliveries = attempts
 			handed := core.WriteAnswer{Status: http.StatusCreated, Body: answer(), Events: core.AppendedEvents(events...)}
 			if awaitsAttempt {

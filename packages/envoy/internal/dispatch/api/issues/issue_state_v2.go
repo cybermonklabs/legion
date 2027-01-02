@@ -612,7 +612,7 @@ func (run *issueStateRun) apply(
 		return core.StatusChangeAnswer{}, err
 	}
 	going := issuekit.Of(s).GoingIssueCommit(ctx, "field", planned.plan.Named, run.key, http.StatusOK)
-	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx, appended []model.Event) error {
 		if going != nil {
 			if err := going(ctx, tx); err != nil {
 				return err
@@ -620,7 +620,7 @@ func (run *issueStateRun) apply(
 		}
 		planned.answer = projectedStatusChange(ctx, tx, planned.answer)
 		return run.last(tx, core.WriteAnswer{
-			Status: http.StatusOK, Body: planned.answer, Events: slices.Concat(ledger.Events(), core.AppendedEvents(planned.appended...)),
+			Status: http.StatusOK, Body: planned.answer, Events: slices.Concat(appended, core.AppendedEvents(planned.appended...)),
 		})
 	}); err != nil {
 		return core.StatusChangeAnswer{}, err

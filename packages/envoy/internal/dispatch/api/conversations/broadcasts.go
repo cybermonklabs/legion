@@ -348,7 +348,7 @@ func (s *Server) WriteBroadcast(
 	}); err != nil {
 		return BroadcastRead{}, nil, time.Time{}, err
 	}
-	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx, appended []model.Event) error {
 		sent.Recipients = make([]broadcastRecipient, len(recipients))
 		for position, recipient := range recipients {
 			copies[position].Deliveries = []model.CommentDelivery{attempts[position]}
@@ -356,7 +356,7 @@ func (s *Server) WriteBroadcast(
 				SessionID: recipient.sessionID, Message: core.NewShapedMessage(core.MessageOfComment(copies[position]), false), Replies: []core.ShapedMessage{},
 			}
 		}
-		return written(tx, sent, slices.Concat(ledger.Events(), core.AppendedEvents(created...)))
+		return written(tx, sent, slices.Concat(appended, core.AppendedEvents(created...)))
 	}); err != nil {
 		return BroadcastRead{}, nil, time.Time{}, err
 	}

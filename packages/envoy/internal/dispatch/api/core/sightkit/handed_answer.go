@@ -132,18 +132,29 @@ func (h *HandedAnswer) Name(capture *WriteEventCapture, recipients *model.WriteR
 	h.capture, h.named = capture, recipients
 }
 
+// LaterEvents is the part of an answer that names the events which a step after the commit appends.
+const LaterEvents = "write_recipients"
+
 // UnlikeEvents is how the events that the handler published by name after its commit differ from those that its
 // handed-over answer names, "" where they do not. A wait for a delivery names the receipts that the relay stored too, which
-// no commit of the write holds.
+// no commit of the write holds. In a test build it is also which events the transaction of that answer stored and the
+// answer does not name, unless the handler left them out on purpose.
 func (h *HandedAnswer) UnlikeEvents() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.capture == nil {
 		return ""
 	}
-	published, complete := h.capture.observed()
+	published, apart, complete := h.capture.observed()
 	named := slices.Clone(h.named.EventIDs)
-	if slices.Contains(h.later, LaterAnswer) || slices.Contains(h.later, LaterDeliveries) {
+	if unnamed := slices.DeleteFunc(store.AppendedIn(h.tx), func(id int64) bool {
+		return slices.Contains(named, id) || slices.Contains(apart, id)
+	}); h.named.Known && len(unnamed) > 0 {
+		return fmt.Sprintf("its transaction stored the events %v, which its answer does not name", unnamed)
+	}
+	if slices.ContainsFunc(h.later, func(part string) bool {
+		return part == LaterAnswer || part == LaterDeliveries || part == LaterEvents
+	}) {
 		complete = h.named.Known
 		published = slices.DeleteFunc(published, func(id int64) bool { return !slices.Contains(named, id) })
 	}

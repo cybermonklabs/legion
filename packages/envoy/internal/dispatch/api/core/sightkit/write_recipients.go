@@ -40,6 +40,7 @@ type WriteValueResponse struct {
 type WriteEventCapture struct {
 	mu       sync.Mutex
 	Ids      []int64 `json:"-" dispatch:"private"`
+	apart    []int64
 	closed   bool
 	Complete bool `json:"-" dispatch:"private"`
 }
@@ -79,10 +80,23 @@ func (capture *WriteEventCapture) Appended(appended []model.Event) (*model.Write
 	return &model.WriteRecipients{Known: capture.Complete, Items: []model.WriteRecipient{}, EventIDs: ids}, nil
 }
 
-func (capture *WriteEventCapture) observed() (ids []int64, complete bool) {
+func (capture *WriteEventCapture) observed() (ids, apart []int64, complete bool) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
-	return slices.Clone(capture.Ids), capture.Complete
+	return slices.Clone(capture.Ids), slices.Clone(capture.apart), capture.Complete
+}
+
+// LeaveOut says that the answer of the write of ctx leaves out events that the write stored.
+func LeaveOut(ctx context.Context, events ...model.Event) {
+	capture, _ := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture)
+	if capture == nil {
+		return
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	for _, event := range events {
+		capture.apart = append(capture.apart, event.ID)
+	}
 }
 
 type WriteCaptureKey struct{}

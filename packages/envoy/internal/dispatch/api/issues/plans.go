@@ -576,7 +576,7 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	var committed []model.Event
-	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, ledger, func(ctx context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		committed = append([]model.Event{event}, workerEvents...)
 		committed = append(committed, architectEvents...)
 		committed = append(committed, core.AppendedEvents(notices...)...)
@@ -721,7 +721,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 	published := func() []model.Event {
 		return append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)
 	}
-	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: http.StatusOK, Body: record, Events: published()}
 	})); err != nil {
 		s.WriteHandlerError(w, r, err)

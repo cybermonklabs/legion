@@ -105,6 +105,7 @@ const (
 	KnownSessionIDMax                   = sightkit.KnownSessionIDMax
 	LaterAnswer                         = sightkit.LaterAnswer
 	LaterDeliveries                     = sightkit.LaterDeliveries
+	LaterEvents                         = sightkit.LaterEvents
 	LegionDaemon                        = sightkit.LegionDaemon
 	LegionDaemonSessionPrefix           = sightkit.LegionDaemonSessionPrefix
 	LegionTool                          = sightkit.LegionTool
@@ -673,6 +674,8 @@ func ViewerReadRefusal(err error) error {
 func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {
 	return sightkit.WithProtectedProjects(frame, protected)
 }
+
+func leaveOut(ctx context.Context, events ...model.Event) { sightkit.LeaveOut(ctx, events...) }
 
 func WithholdWriteRecipients(ctx context.Context) {
 	sightkit.WithholdWriteRecipients(ctx)

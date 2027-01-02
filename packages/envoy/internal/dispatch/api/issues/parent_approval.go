@@ -306,7 +306,7 @@ func (s *Server) takeParentApproval(w http.ResponseWriter, r *http.Request, proj
 			return parentApprovalResponse{}, "", err
 		}
 	}
-	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+	if err := ledger.CommitReading(ctx, core.HandingOver(w, r, nil, func() core.WriteAnswer {
 		return core.WriteAnswer{Status: response.status(), Body: response}
 	})); err != nil {
 		return parentApprovalResponse{}, "", err

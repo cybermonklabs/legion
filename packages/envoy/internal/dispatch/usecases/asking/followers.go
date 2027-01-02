@@ -40,7 +40,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, last 
 	var appended []*model.Event
 	end := a.ending(last, func() Written { return Written{Ask: asks.Ask{ID: follow.AskID}, Events: stored(appended)} })
 	var lock store.OwnerLock
-	committed, err := a.withoutDocuments(ctx, a.holding(follow.AskID, ToFollow, &lock), func(ctx context.Context, tx store.Tx) error {
+	committed, err := a.withoutDocuments(ctx, a.holding(follow.AskID, ToFollow, &lock), func(ctx context.Context, tx store.Tx, ofDocuments []model.Event) error {
 		if undoes {
 			if err := undo.Keep(ctx, tx, follow); err != nil {
 				return err
@@ -49,7 +49,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, last 
 		if end == nil {
 			return nil
 		}
-		return end(ctx, tx)
+		return end(ctx, tx, ofDocuments)
 	}, func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error {
 		if undoes {
 			if err := undo.Check(ctx, tx, follow); err != nil {
@@ -74,7 +74,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, last 
 			return nil
 		}
 		if end != nil {
-			if err := end(ctx, tx); err != nil {
+			if err := end(ctx, tx, nil); err != nil {
 				return err
 			}
 		}

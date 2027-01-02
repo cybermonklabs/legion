@@ -148,11 +148,11 @@ func (s *Server) repairIssueAsksTx(
 	default:
 		return repair, nil
 	}
-	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx) error {
+	if err := ledger.CommitReading(ctx, func(_ context.Context, tx pgx.Tx, appended []model.Event) error {
 		if last == nil {
 			return nil
 		}
-		return last(tx, restored, slices.Concat(ledger.Events(), core.AppendedEvents(events...)))
+		return last(tx, restored, slices.Concat(appended, core.AppendedEvents(events...)))
 	}); err != nil {
 		return IssueAskRepair{}, err
 	}

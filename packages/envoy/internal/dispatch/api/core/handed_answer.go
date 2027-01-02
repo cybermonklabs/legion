@@ -9,14 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // WriteAnswer is the answer to a write as its transaction knows it. Events are those that the transaction appended and the
 // handler publishes by name. Later names the members of Body that only a step after the commit can give, each of which
-// Body gives as not known, or is LaterAnswer where that step can change the status.
+// Body gives as not known, or is LaterAnswer where that step can change the status. LaterEvents is one where that step
+// appends events that the answer names too.
 type WriteAnswer struct {
 	Status int           `json:"-" dispatch:"private"`
 	Body   any           `json:"-" dispatch:"private"`
@@ -96,7 +96,8 @@ func handOverWritten(w http.ResponseWriter, r *http.Request, tx pgx.Tx, later []
 
 // LastStep takes again the step after the commit of a write, for the repeat of a request that ended before that step did.
 // stored is the body that the commit left, and the answer is what the step makes of it, with the events that followed the
-// commit, nil where it still makes nothing. It writes nothing and sends nothing.
+// commit, nil where it still makes nothing. The server of that request can still run, cut off from its key, so a step that
+// writes or sends does so once for both.
 type LastStep func(s *Server, r *http.Request, stored []byte) (*WriteAnswer, error)
 
 // WithLastStep is held with the answer of the route's last step, where the request that held the key ended before it.
@@ -152,21 +153,20 @@ func (s *Server) CommitAnswer(
 	return true
 }
 
-// HandingOver is the last step of the write of r that ledger commits, for its CommitReading: it hands over the answer,
-// with the events of the ledger before those that the handler appended. The queue of the ledger fills parts of an answer
-// and gives its events their ids, so answer runs once the queue has, after keep, the last step of the write itself where
-// it has one.
+// HandingOver is the last step of the write of r, for docs.Ledger.CommitReading: it hands over the answer, with the events
+// of the ledger before those that the handler appended. The queue of the ledger fills parts of an answer and gives its
+// events their ids, so answer runs once the queue has, after keep, the last step of the write itself where it has one.
 func HandingOver(
-	w http.ResponseWriter, r *http.Request, ledger *docs.Ledger, keep func(context.Context, pgx.Tx) error, answer func() WriteAnswer,
-) func(context.Context, pgx.Tx) error {
-	return func(ctx context.Context, tx pgx.Tx) error {
+	w http.ResponseWriter, r *http.Request, keep func(context.Context, pgx.Tx) error, answer func() WriteAnswer,
+) func(context.Context, pgx.Tx, []model.Event) error {
+	return func(ctx context.Context, tx pgx.Tx, appended []model.Event) error {
 		if keep != nil {
 			if err := keep(ctx, tx); err != nil {
 				return err
 			}
 		}
 		handed := answer()
-		handed.Events = slices.Concat(ledger.Events(), handed.Events)
+		handed.Events = slices.Concat(appended, handed.Events)
 		return HandOver(w, r, tx, handed)
 	}
 }

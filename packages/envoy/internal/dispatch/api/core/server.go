@@ -1755,6 +1755,7 @@ func (s *Server) PublishAt(ctx context.Context, at time.Time, committed ...model
 // answers, since its answer names whom the reply itself reaches.
 func (s *Server) PublishUnnamed(ctx context.Context, committed ...model.Event) {
 	s.publishUnnamedAt(ctx, time.Time{}, committed)
+	leaveOut(ctx, committed...)
 }
 
 func (s *Server) publishUnnamedAt(ctx context.Context, at time.Time, committed []model.Event) {

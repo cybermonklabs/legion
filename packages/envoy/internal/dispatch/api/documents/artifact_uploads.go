@@ -519,7 +519,7 @@ func (s *Server) storeArtifact(
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
 	}
 	var responsePayload any
-	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
 		responsePayload, err = answer.body(ctx, tx, artifact, version)
 		return err
 	}, func() core.WriteAnswer {
