@@ -312,7 +312,7 @@ if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$work/legion.yaml"
 fi
 case $run in
-  sandbox | sandbox-paused | create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
+  sandbox | sandbox-paused | microvm-sandbox | create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
   six-saves-fail) sed -i 's/^\( *issue: .*memory: \)3Gi,/\16Gi,/' "$work/legion.yaml" ;;
 esac
 cp "$work/legion.yaml" "$evidence/legion.yaml"
@@ -362,5 +362,6 @@ else
   "$root/scripts/e2e/$script" --program "$program" --case "$case" ${run:+--run "$run"} ${spec:+--spec-file "$root/scripts/e2e/$spec"} \
     --run-dir "$evidence/case" 2>&1 | tee "$evidence/case.log" || answered=$?
 fi
-said=$(sed -n '$p' "$evidence/case.log")
+said=$(awk '/^(PASS|FAIL|UNKNOWN)/ { said = $0; more = /^FAIL/ ? 3 : 0; next } more > 0 && !/^[{]/ { said = said " " $0; more-- }
+  { last = $0 } END { print said == "" ? last : said }' "$evidence/case.log")
 judged=$answered

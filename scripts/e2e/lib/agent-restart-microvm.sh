@@ -78,7 +78,7 @@ microvm_restarts() {
   kind_fault "$what" on "$(jq -r .name "$dir/pod-before.json")" >"$dir/fault.json" || unknown "the fault did not act"
   while [ "$SECONDS" -lt "$end" ]; do
     watches 0 'last.pods | any(.uid != $before[0].pod or .restarts > 0)' && kind_faulty=''
-    ! talks 0 'any(.[]; .at > $from and acts)' || break
+    [ -n "$kind_faulty" ] || ! talks 0 'any(.[]; .at > $from and acts)' || break
     sleep 3
   done
   watches 60 false || true
