@@ -17,8 +17,8 @@ create trigger verification_owe_document_blocks_insert after insert on document_
   for each row when (new.type = 'check') execute function verification_owe_on_verification_document();
 create trigger verification_owe_document_blocks_update after update on document_blocks
   for each row when ((old.type = 'check' or new.type = 'check')
-    and (old.artifact_id, old.block_id, old.type, old.text_sha256, old.changed_version)
-    is distinct from (new.artifact_id, new.block_id, new.type, new.text_sha256, new.changed_version))
+    and (old.type, old.text_sha256, old.changed_version)
+    is distinct from (new.type, new.text_sha256, new.changed_version))
   execute function verification_owe_on_verification_document();
 create trigger verification_owe_document_blocks_delete after delete on document_blocks
   for each row when (old.type = 'check') execute function verification_owe_on_verification_document();
