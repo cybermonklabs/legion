@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"encoding/base64"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -50,6 +52,7 @@ func TestEachLossOfMailIsToldOnce(t *testing.T) {
 	t.Run("a copy ends after the gap behind it was confirmed", aCopyEndsAfterTheGapBehindItWasConfirmed)
 	t.Run("copies end after the gap of a lost one behind them was confirmed", copiesEndAfterTheGapBehindThemWasConfirmed)
 	t.Run("a full record meets a loss that only mail finds", aFullRecordMeetsALossThatOnlyMailFinds)
+	t.Run("a copy for a subagent ends unread", aCopyForASubagentEndsUnread)
 	t.Run("the mailboxes come back from below the place", theMailboxesComeBackFromBelowThePlace)
 	t.Run("the records come back from below the place", theRecordsComeBackFromBelowThePlace)
 }
@@ -246,6 +249,18 @@ func aCopyEndsAfterTheGapBehindItWasConfirmed(t *testing.T) {
 	require.NoError(t, r.stop(t))
 	h.endsMailUpTo(places[0].Seq)
 	s.program(h.run(runsAs{old: h.box, ahead: pastTheMail})).hearsOnceOf(places[0].Seq)
+}
+
+func aCopyForASubagentEndsUnread(t *testing.T) {
+	h, s, places := startLoss(t, 2)
+	last := h.keeps(lossSession, posted{subject: contracts.LegacyAgentSubject(contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(lossSession)) + "~task")})
+	r := h.run(runsAs{old: h.box})
+	s.confirms(s.upTo(places[0]))
+	require.NoError(t, r.stop(t))
+	h.endsMailUpTo(last.Seq)
+	p := s.program(h.run(runsAs{old: h.box, ahead: 5 * 24 * time.Hour}))
+	require.True(t, p.hearsOnceOf(last.Seq).OpenStart, "the host knows better since when")
+	require.Empty(t, p.got[lossSession])
 }
 
 func aFullRecordMeetsALossThatOnlyMailFinds(t *testing.T) {
