@@ -276,6 +276,7 @@ func TestSettleRightEndsWithItsContext(t *testing.T) {
 				}
 				err = r.e.tryClose(ctx, c)
 				r.e.closes.keep(c)
+				r.e.closes.done(c)
 			} else {
 				var s RightSettlement
 				s, err = r.e.settleRight(ctx, r.sid, attempt)

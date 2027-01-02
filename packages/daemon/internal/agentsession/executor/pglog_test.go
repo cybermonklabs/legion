@@ -118,8 +118,23 @@ var errLostAfterCommit = errors.New("test: commit the close, then lose its answe
 // its context: a log that does not answer until the caller gives up.
 var errBlockUntilDone = errors.New("test: answer nothing until the close's context ends")
 
+type lostAfterCommitUntil struct{ answer <-chan struct{} }
+
+func (lostAfterCommitUntil) Error() string { return "test: commit the close, then hold its answer" }
+
 func (p *pgLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
 	err := p.closeRefused("handoff", detail)
+	var held lostAfterCommitUntil
+	if errors.As(err, &held) {
+		if err := p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child); err != nil {
+			return err
+		}
+		select {
+		case <-held.answer:
+		case <-ctx.Done():
+		}
+		return errLostAfterCommit
+	}
 	if errors.Is(err, errLostAfterCommit) {
 		if err := p.PG.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child); err != nil {
 			return err

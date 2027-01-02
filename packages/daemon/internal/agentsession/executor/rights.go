@@ -89,7 +89,9 @@ func (e *Executor) settleRight(ctx context.Context, sid, attempt uuid.UUID) (Rig
 	}
 
 	c, kept := e.closes.takeAttempt(sid, attempt)
-	if !kept {
+	if kept {
+		defer e.closes.done(c)
+	} else {
 		// The generation is held through the close, so an idle release cannot retire it while its
 		// reaper is asked about the attempt.
 		var gen *generation

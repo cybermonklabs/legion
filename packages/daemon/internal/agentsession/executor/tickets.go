@@ -47,6 +47,7 @@ type ticketClose struct {
 type ticketCloses struct {
 	mu      sync.Mutex
 	pending map[uuid.UUID][]ticketClose
+	trying  map[*generation]int
 }
 
 func (t *ticketCloses) keep(c ticketClose) {
@@ -63,11 +64,14 @@ func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
 	defer t.mu.Unlock()
 	owed := t.pending[session]
 	delete(t.pending, session)
+	for _, c := range owed {
+		t.beginLocked(c)
+	}
 	return owed
 }
 
 // takeAttempt takes the one kept close of an attempt, so no other caller tries it while the
-// caller holds it. The caller keeps it again when it cannot close it.
+// caller holds it. The caller keeps it again when it cannot close it, and then calls done.
 func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -80,15 +84,60 @@ func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, boo
 			} else {
 				t.pending[session] = owed
 			}
+			t.beginLocked(c)
 			return c, true
 		}
 	}
 	return ticketClose{}, false
 }
 
+func (t *ticketCloses) begin(c ticketClose) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.beginLocked(c)
+}
+
+func (t *ticketCloses) beginLocked(c ticketClose) {
+	if c.gen == nil {
+		return
+	}
+	if t.trying == nil {
+		t.trying = map[*generation]int{}
+	}
+	t.trying[c.gen]++
+}
+
+func (t *ticketCloses) done(c ticketClose) {
+	if c.gen == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.trying[c.gen]--
+	if t.trying[c.gen] <= 0 {
+		delete(t.trying, c.gen)
+	}
+}
+
+func (t *ticketCloses) holds(session uuid.UUID, gen *generation) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.trying[gen] > 0 {
+		return true
+	}
+	for _, c := range t.pending[session] {
+		if c.gen == gen {
+			return true
+		}
+	}
+	return false
+}
+
 // closeLaunch closes one launch right now, and keeps the close to try again when the log or the
 // reaper cannot take it yet.
 func (e *Executor) closeLaunch(ctx context.Context, c ticketClose) {
+	e.closes.begin(c)
+	defer e.closes.done(c)
 	if err := e.tryClose(ctx, c); err != nil {
 		e.closeFailed(c, err)
 	}
@@ -139,6 +188,7 @@ func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool
 				e.closeFailed(c, err)
 			}
 		}
+		e.closes.done(c)
 	}
 }
 
