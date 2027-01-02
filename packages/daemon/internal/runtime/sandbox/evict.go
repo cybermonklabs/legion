@@ -174,7 +174,7 @@ func (r *Runtime) replaceByEviction(ctx context.Context, s *sandbox, old *corev1
 	if err := r.checkSelectedReplacement(ctx, published, next, key); err != nil {
 		return nil, nil, err
 	}
-	if err := r.bindLauncherSecrets(ctx, published, l.roles, string(next.UID)); err != nil {
+	if err := r.bindLauncherSecrets(ctx, published, l.roles, l.launcherSecrets, string(next.UID)); err != nil {
 		return nil, nil, err
 	}
 	dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })

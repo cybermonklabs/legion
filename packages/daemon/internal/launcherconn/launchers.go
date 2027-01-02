@@ -65,6 +65,7 @@ type Session struct {
 	ReadsWorkspace   bool
 	TaskWorktrees    bool
 	EnvoyProgram     bool
+	EnvoyCommand     bool
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
@@ -127,7 +128,7 @@ func (d *Launchers) accept(token claim.Token, issue string, keptSince time.Time,
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
-		taskStart: hello.DispatchTaskStart, EnvoyProgram: hello.EnvoyProgram,
+		taskStart: hello.DispatchTaskStart, EnvoyProgram: hello.EnvoyProgram, EnvoyCommand: hello.EnvoyCommand,
 		orders: hello.Orders, scopeStop: scopeStop, panePeer: peer}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -233,6 +234,8 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.LauncherCancelTurnAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherCompactAnswer:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherTaskWaitsAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)

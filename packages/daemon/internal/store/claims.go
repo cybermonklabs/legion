@@ -62,7 +62,6 @@ const claimColumnsTail = `, c.session,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
-	case when c.update_round_epoch_opened_at = c.update_opened_at then c.update_round_withdrawals else 0 end,
 	c.update_left_round, c.provider_error_run, c.death_charged,
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
@@ -84,7 +83,7 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure` + claimScopeColumns
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure` + claimScopeColumns + claimRoundWithdrawals
 
 const claimScopeColumns = `,
 	exists (select 1 from execution_scopes e where e.claim_token = c.token and e.ended_at is null)
@@ -95,6 +94,9 @@ const claimScopeColumns = `,
 			(e.locator->>'incarnation' = c.infrastructure_failure #>> '{pendingStop,locator,incarnation}'
 			or e.generation = c.generation and (c.infrastructure_failure #>> '{pendingStop,locator,incarnation}') is null)),
 	exists (select 1 from execution_scopes e where e.claim_token = c.token and e.ended_at is null and e.stop_requested_at is not null)`
+
+const claimRoundWithdrawals = `, case when c.update_round_epoch_opened_at = c.update_opened_at then c.update_round_withdrawals else 0 end`
+
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -819,6 +821,7 @@ func claimInt4Columns(c supervise.Claim) []int4Column {
 		{"plugin_relaunch_for", c.PluginRelaunchFor},
 		{"provider_error_run", c.ProviderErrorRun},
 		{"serving_check_look", c.ServingCheckLook.Look},
+		{"update_round_withdrawals", c.UpdateRoundWithdrawals},
 	}
 }
 
@@ -957,13 +960,21 @@ func claimColumnsStored(stored []string, scopeTable bool) (columns string, missi
 		}
 		columns, missing = columns+", "+column.absent, true
 	}
-	if scopeTable && slices.Contains(stored, "infrastructure_failure") {
-		return columns + claimScopeColumns, missing
+	hasInfrastructureFailure := slices.Contains(stored, "infrastructure_failure")
+	switch {
+	case scopeTable && hasInfrastructureFailure:
+		columns += claimScopeColumns
+	case hasInfrastructureFailure:
+		columns, missing = columns+`, c.locator is not null or (c.infrastructure_failure ? 'pendingStop') is true, false`, true
+	default:
+		columns, missing = columns+", c.locator is not null, false", true
 	}
-	if slices.Contains(stored, "infrastructure_failure") {
-		return columns + `, c.locator is not null or (c.infrastructure_failure ? 'pendingStop') is true, false`, true
+	if slices.Contains(stored, "update_round_epoch_opened_at") && slices.Contains(stored, "update_round_withdrawals") {
+		columns += claimRoundWithdrawals
+	} else {
+		columns, missing = columns+", 0", true
 	}
-	return columns + ", c.locator is not null, false", true
+	return columns, missing
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
@@ -1797,7 +1808,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
-		&c.UpdateRoundWithdrawals,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
@@ -1814,7 +1824,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
-		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.InfrastructureFailure, &c.UnresolvedExecutionScopes, &c.ExecutionStopOwed)
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.InfrastructureFailure,
+		&c.UnresolvedExecutionScopes, &c.ExecutionStopOwed, &c.UpdateRoundWithdrawals)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

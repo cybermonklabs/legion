@@ -17,12 +17,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each session that follows it (how explicit), wrote a comment in it (how writer), or wrote its document " +
 			"(how document), and, while the comment's issue has no route and no session claimant, each session " +
 			"that wrote the issue's spec (how spec), less each session whose leave of it stands (DELETE " +
-			"/api/v2/comments/{id}/followers/{session_id}). {id} is any comment of the thread, its first or a reply. " +
+			"/api/v2/comments/{id}/followers/{session_id}), and less each session the caller may not see, which " +
+			"the reply reaches all the same. {id} is any comment of the thread, its first or a reply. " +
 			"The thread's writers come first, its first comment's then each reply's in the order they were written, " +
 			"then the document's credits, then the sessions that follow it and are none of these, then the spec's " +
 			"credits. Each session comes once, at the first place that holds it; its how is explicit where it follows " +
 			"the thread, else the first of writer, document and spec that names it. Each carries the newest " +
-			"title the session stamped, empty where it stamped none; [] when nobody follows. Delivery applies one more " +
+			"title the session stamped, empty where it stamped none; [] when there is no session to list. Delivery applies one more " +
 			"rule the list does not model: a person's comment on an issue a session claims does not reach a session " +
 			"only the document credits. The holder of the issue's claim and of its route, and a session a reply " +
 			"mentions, are reached by their own rules and are not listed. Any credential that can read the comment's " +

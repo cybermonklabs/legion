@@ -345,7 +345,7 @@ func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchK
 		fields.Kinds = kinds
 	}
 	fields.Text, fields.Limit = cmp.Or(fields.Text, keywordListQuery), searchkit.SearchDefaultLimit
-	fields.Who, fields.Lists = model.Actor{Kind: "user", ID: "alice"}, lists
+	fields.Who, fields.Lists, fields.ConditionStops = model.Actor{Kind: "user", ID: "alice"}, lists, true
 	return *searchkit.NewSearchParametersForTest(fields)
 }
 
@@ -681,13 +681,13 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 // word, the newest first in the keyword list. Only those past the hundredth place have a window, as
 // many as the walk over own windows reads. A hundred comments without the word are nearer to the
 // query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With the arms on, the arm reaches the project and its
+// windows of the comments that words find. With every arm on, the arm reaches the project and its
 // list of comments holds the hundred nearer ones alone, so each comment past the hundredth place,
 // which that list does not hold, adds its place by its own window after them: the list by meaning
 // is one list by similarity, and a row that words find and that list does not hold yet goes into it
 // by its own similarity (searchOwnWindowLegs). A second project holds two documents that hold another
 // word, each with one window farther from the query than a hundred documents without the word: with
-// the arms off each adds its place among the documents that words find, with the arms on its place
+// the arms off each adds its place among the documents that words find, with every arm on its place
 // after the hundred that the arm lists.
 func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
 	t.Parallel()
@@ -695,7 +695,11 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 	for _, arms := range []bool{true, false} {
 		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: arms, SearchOneKeywordList: true, KeywordListWideRows: 1})
+			run := core.MeaningVectorArmsOff
+			if arms {
+				run = core.MeaningVectorArmsAll
+			}
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: run, SearchOneKeywordList: true, KeywordListWideRows: 1})
 			host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
 			written := 0
 			write := func(text string, similarity int) string {
