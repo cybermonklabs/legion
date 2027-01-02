@@ -87,6 +87,7 @@
           "^packages/dispatch/web/src/features/conversation/CachedAuthor\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/CommentDeliveryList\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/ComposerDeliveryNotices\\.tsx$",
+          "^packages/dispatch/web/src/features/conversation/CommentEdit\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/ComposerHeader\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/ConversationCards\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/ConversationTab\\.tsx$",

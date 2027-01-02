@@ -80,6 +80,7 @@ import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { BYLINE_NAME } from "../ask-body/ask-agent";
 import { HeldFoot, HeldFootBox, usePaneHoldsFoot } from "../ask-body/held-foot";
 import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
+import { DeletedCommentEdit } from "../conversation/CommentEdit";
 import {
   agentThreadOf,
   type ComposerOwner,
@@ -148,6 +149,7 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
+import { TurnEditAct, TurnEditor, TurnEditsContext, useTurnEdit, useTurnEdits } from "./turn-edit";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -355,6 +357,33 @@ const ThreadTurnView = memo(function ThreadTurnView({
       <EditedMark at={turn.edited} deleted={turn.deleted} />
     </>
   );
+  const turnRef = useRef<HTMLDivElement>(null);
+  const edited = read ? turn : undefined;
+  const edit = useTurnEdit(edited, turnRef);
+  const shownWords =
+    edit.shown === "editor" && edited !== undefined ? (
+      <div className={framed ? "col-start-2 mt-1" : undefined}>
+        {root ? <SubjectHeading /> : null}
+        <TurnEditor handOff={edit.handOff} turn={edited} />
+      </div>
+    ) : (
+      words
+    );
+  const kept = edit.shown === "kept" ? <DeletedCommentEdit commentId={turn.id} /> : null;
+  const acts =
+    actions == null && edit.shown !== "act" ? null : (
+      <span
+        className="relative ml-auto flex shrink-0 items-center gap-1"
+        data-inbox-turn-actions=""
+      >
+        {edit.shown === "act" ? (
+          <span className="mr-2 flex last:mr-0">
+            <TurnEditAct handOff={edit.handOff} id={turn.id} />
+          </span>
+        ) : null}
+        {actions}
+      </span>
+    );
   if (framed) {
     return (
       <div
@@ -362,6 +391,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         data-focus-place={place ? "" : undefined}
         data-inbox-thread-first-unread={first === true ? "" : undefined}
         data-inbox-thread-turn={turn.id}
+        ref={turnRef}
         data-inbox-thread-unread={unread ? "" : undefined}
       >
         <p
@@ -373,17 +403,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
             <span className="shrink-0 whitespace-pre">{facts}</span>
           </span>
           {unread ? <UnreadDot /> : null}
-          {actions == null ? null : (
-            <span
-              className="relative ml-auto flex shrink-0 items-center gap-1"
-              data-inbox-turn-actions=""
-            >
-              {actions}
-            </span>
-          )}
+          {acts}
         </p>
-        {words}
-        <div className="col-start-2">{drawnNote}</div>
+        {shownWords}
+        {kept === null ? null : <div className="col-start-2">{kept}</div>}
+        {edit.shown === "editor" ? null : <div className="col-start-2">{drawnNote}</div>}
       </div>
     );
   }
@@ -393,6 +417,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-focus-place={place ? "" : undefined}
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
+      ref={turnRef}
       data-inbox-thread-unread={unread ? "" : undefined}
     >
       <p
@@ -409,17 +434,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
             New
           </span>
         ) : null}
-        {actions == null ? null : (
-          <span
-            className="relative ml-auto flex shrink-0 items-center gap-1"
-            data-inbox-turn-actions=""
-          >
-            {actions}
-          </span>
-        )}
+        {acts}
       </p>
-      {words}
-      {drawnNote}
+      {shownWords}
+      {kept}
+      {edit.shown === "editor" ? null : drawnNote}
     </div>
   );
 });
@@ -566,8 +585,10 @@ function ThreadTurns({
     return turn == null ? undefined : ownStopOf(turn);
   });
   const firstUnread = useRef<HTMLDivElement>(null);
+  const editingId = useContext(TurnEditsContext)?.editingId;
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
+    open: editingId,
     order,
     replies,
     unread,
@@ -931,61 +952,65 @@ function CommentThreadBody({
         : checkInLinesByTurn([root, ...(read?.replies ?? [])], reminders),
     [hereCheckIn, read?.replies, reminders, root]
   );
+  const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const edits = useTurnEdits(thread.thread_id, owner, closed);
   return (
-    <QuotableReplyThread
-      checkInFoot={
-        issueKey === undefined || hereCheckIn === undefined
-          ? undefined
-          : { checkIn: hereCheckIn, issueKey }
-      }
-      checkInLines={checkInLines}
-      opening={opening}
-      openAtFirstUnread={openAtFirstUnread}
-      owner={owner}
-      replies={replies}
-      root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
-      sending={sending}
-      stale={
-        failed === undefined || opening !== undefined
-          ? undefined
-          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
-      }
-      thread={thread}
-      turnActions={turnActions}
-    >
-      {known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
-        <KeptReplyToDeleted
-          actor={known.author}
-          mutationKey={threadSendKey(thread.thread_id)}
-          parentKind="comment"
-        />
-      ) : (
-        <StoredReplies key={`composer:${thread.thread_id}`} value={posts}>
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            frame="mt-2"
-            inline
-            kind="comment"
+    <TurnEditsContext value={edits}>
+      <QuotableReplyThread
+        checkInFoot={
+          issueKey === undefined || hereCheckIn === undefined
+            ? undefined
+            : { checkIn: hereCheckIn, issueKey }
+        }
+        checkInLines={checkInLines}
+        opening={opening}
+        openAtFirstUnread={openAtFirstUnread}
+        owner={owner}
+        replies={replies}
+        root={root === undefined ? undefined : issueTurn(root, thread.thread_id, posts)}
+        sending={sending}
+        stale={
+          failed === undefined || opening !== undefined
+            ? undefined
+            : { error: failed.error, retry: refetch, retrying: comments.isFetching }
+        }
+        thread={thread}
+        turnActions={turnActions}
+      >
+        {known === undefined || owner === undefined ? null : postDeletion(known) !== null ? (
+          <KeptReplyToDeleted
+            actor={known.author}
             mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            readPending={root === undefined}
-            replyParent={known}
-            replyTo={{
-              actor: known.author,
-              excerpt: "",
-              id: known.id,
-              parentKind: "comment",
-              thread: root === undefined ? undefined : agentThreadOf(root, [root, ...posts]),
-              questionDocument: known.question_document,
-            }}
-            standing
+            parentKind="comment"
           />
-        </StoredReplies>
-      )}
-    </QuotableReplyThread>
+        ) : (
+          <StoredReplies key={`composer:${thread.thread_id}`} value={posts}>
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
+              kind="comment"
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={owner}
+              readPending={root === undefined}
+              replyParent={known}
+              replyTo={{
+                actor: known.author,
+                excerpt: "",
+                id: known.id,
+                parentKind: "comment",
+                thread: root === undefined ? undefined : agentThreadOf(root, [root, ...posts]),
+                questionDocument: known.question_document,
+              }}
+              standing
+            />
+          </StoredReplies>
+        )}
+      </QuotableReplyThread>
+    </TurnEditsContext>
   );
 }
 

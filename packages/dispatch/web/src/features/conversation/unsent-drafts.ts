@@ -124,6 +124,23 @@ function parseSent(kept: string): SentDraft | undefined {
   return keptDraft(draft) ? restoredDraft(draft) : undefined;
 }
 
+const EDIT_NAME = '["comment-edit",';
+const FORMER_EDIT_NAME = '["threads-comment-edit",';
+
+function formerNameOf(name: string): string | undefined {
+  return name.startsWith(EDIT_NAME)
+    ? `${FORMER_EDIT_NAME}${name.slice(EDIT_NAME.length)}`
+    : undefined;
+}
+
+function awayDraftsOf(kept: string, formerKept: string): readonly AwayDraft[] {
+  const shown = parseAway(kept);
+  const behind = parseAway(formerKept).filter(
+    (away) => !shown.some((one) => sameAway(one, awayAddressOf(away)))
+  );
+  return [...shown, ...behind];
+}
+
 const drafts = new WeakMap<QueryClient, UnsentDrafts>();
 
 export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
@@ -140,7 +157,8 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
     }
     function useAway(name: string): readonly AwayDraft[] {
       const [kept] = awayStore.useDraft(name);
-      return useMemo(() => parseAway(kept), [kept]);
+      const [formerKept] = awayStore.useDraft(formerNameOf(name) ?? "");
+      return useMemo(() => awayDraftsOf(kept, formerKept), [formerKept, kept]);
     }
     const writeAway = (name: string, at: AwayAddress, away: AwayDraft | undefined) =>
       awayStore.set(name, (kept) => {
@@ -149,11 +167,14 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
         return next.length === 0 ? "" : JSON.stringify(next);
       });
     unsent = {
-      forgetAway: (name, at) => writeAway(name, at, undefined),
+      forgetAway: (name, at) => {
+        const shown = parseAway(awayStore.read(name)).some((away) => sameAway(away, at));
+        writeAway(shown ? name : (formerNameOf(name) ?? name), at, undefined);
+      },
       keepAway: (name, away) => writeAway(name, awayAddressOf(away), away),
       read: (name) => parseSent(store.read(name)),
       readAway: (name, replyTo, anchor, statement) =>
-        parseAway(awayStore.read(name)).find((away) =>
+        awayDraftsOf(awayStore.read(name), awayStore.read(formerNameOf(name) ?? "")).find((away) =>
           sameAway(away, { anchor, replyTo, statement })
         ),
       signedIn: (login) => {

@@ -74,11 +74,15 @@ function turnOf(comment: Comment): ThreadTurn {
   };
 }
 
-function seeded(root: Comment, issue?: Partial<IssueDetails>): DispatchQueryClient {
+function seeded(
+  root: Comment,
+  issue?: Partial<IssueDetails>,
+  viewer = "carol"
+): DispatchQueryClient {
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: viewer });
   client.setQueryData(userStateQuery().queryKey, {});
   client.setQueryData(commentQuery(root.id).queryKey, { ...READ, comment: root });
   if (issue !== undefined) client.setQueryData(issueQuery(ISSUE).queryKey, issue as IssueDetails);
@@ -644,6 +648,30 @@ test("Enter on Reject suggestion puts the focus on its turn once it lands, and a
     await act(afterFrameAndTasks);
     expect(reject).toHaveBeenCalledTimes(1);
     expect(pin).not.toHaveBeenCalled();
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test("for the comment's author Edit stands first on the line, so Enter on Reject suggestion still puts the focus on its turn, and a second Enter opens no editor", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null }, "alice");
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: REJECTED });
+  const reject = spyOn(api, "rejectComment").mockResolvedValue(REJECTED);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    const pressed = await screen.findByRole("button", { name: "Reject suggestion" });
+    expect(actionsOffered()).toEqual(["Edit", "Pin", "Accept suggestion", "Reject suggestion"]);
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pressed.isConnected).toBe(false));
+    await act(afterFrameAndTasks);
+    expect(paneFocus()).toEqual({ control: "its turn", inPane: true });
+    await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("textbox", { name: "Edit comment" })).toBeNull();
   } finally {
     stopFocusFixup();
   }

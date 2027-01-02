@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import type { ComponentProps, ReactNode } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
@@ -10,6 +11,7 @@ import { PageSend } from "./PageSend";
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 
 export function ComposerFoot(props: {
+  readonly cancel?: () => void;
   readonly children: ReactNode;
   readonly compact: boolean;
   readonly docked: boolean;
@@ -38,6 +40,7 @@ function DockedComposerFoot(props: ComponentProps<typeof ComposerFoot>): ReactNo
 
 function renderComposerFoot(
   {
+    cancel,
     children,
     compact,
     footId,
@@ -58,21 +61,33 @@ function renderComposerFoot(
 ): ReactNode {
   const Send = palette === "page" ? PageSend : RefusableButton;
   const draftPills = compact ? null : <DraftPills holdOn={pillsHold} pills={pills} />;
+  const send = (
+    <Send
+      busy={sendBusy}
+      className={sendClass}
+      held={held}
+      refusal={submitReason ?? null}
+      refusalShownBy={footId}
+      type="submit"
+      wordsMark={sendMark}
+    >
+      {title}
+    </Send>
+  );
   return (
     <>
       {pillsBeforeSend ? draftPills : null}
       {children}
-      <Send
-        busy={sendBusy}
-        className={sendClass}
-        held={held}
-        refusal={submitReason ?? null}
-        refusalShownBy={footId}
-        type="submit"
-        wordsMark={sendMark}
-      >
-        {title}
-      </Send>
+      {cancel === undefined ? (
+        send
+      ) : (
+        <div className="flex items-center gap-3">
+          {send}
+          <Button onClick={cancel} variant="link">
+            Cancel
+          </Button>
+        </div>
+      )}
       {sentTone === undefined ? null : (
         <ReplySent
           className={`${unsent === undefined ? "ps-2" : ""} ${sentTone}`}

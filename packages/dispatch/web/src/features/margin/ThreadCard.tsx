@@ -4,13 +4,11 @@ import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -24,18 +22,25 @@ import {
 import {
   borderDefault,
   card,
-  dangerText,
   pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { CommentDeliveryList, type MentionRetry } from "../conversation/CommentDeliveryList";
+import {
+  CommentEditor,
+  DeletedCommentEdit,
+  EditButton,
+  offersEdit,
+  useEditing,
+  useEditorHandOff,
+} from "../conversation/CommentEdit";
 import { commentReplyMentions } from "../conversation/composer-draft";
 import { agentThreadOf, replyTargets } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import type { CommentDeliveryAttempt } from "../conversation/delivery";
-import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
+import { useHeldSend } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -69,8 +74,6 @@ import {
   type ThreadComment,
 } from "./useMarginItems";
 import type { MarginReply } from "./useMarginReply";
-
-const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
@@ -324,51 +327,6 @@ function CommentByline({
   );
 }
 
-function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
-  const mutationKey = [...COMMENT_EDIT_SEND_KEY, commentId];
-  const store = useHeldSends();
-  const held = useHeldSend(mutationKey);
-  const unsent = useUnsentDrafts();
-  const { copy, status } = useCopyFeedback();
-  const name = composerNameOf(mutationKey);
-  const kept = unsent
-    .useAway(name)
-    .find((away) => away.replyTo === null && away.anchor === undefined);
-  const refused = held?.status === "refused" ? held : undefined;
-  const draft = refused?.draft.draft ?? (held === undefined ? kept?.draft : undefined);
-  if (draft === undefined) return null;
-  return (
-    <div className="mt-2 space-y-2">
-      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
-        <p>
-          This comment was deleted, and Dispatch saves no edit of a deleted comment. Your unsaved
-          edit is kept in this browser.
-        </p>
-        {status === "copied" ? <p>Your edit is copied.</p> : null}
-        {typeof status === "object" ? (
-          <p className={dangerText}>
-            Your edit was not copied: this browser refused the clipboard. It is still kept here.
-          </p>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-6 xl:any-pointer-coarse:pb-3">
-        <Button onClick={() => copy(draft.body)} variant="link">
-          Copy my edit
-        </Button>
-        <Button
-          onClick={() => {
-            if (refused !== undefined) store.discard(mutationKey);
-            else unsent.forgetAway(name, { anchor: undefined, replyTo: null });
-          }}
-          variant="link-danger"
-        >
-          Discard my edit
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function KeptReplyToDecided({
   accepted,
   actor,
@@ -523,50 +481,31 @@ export function ThreadCard({
     replies: thread.replies,
   });
   const threadItems = [root, ...thread.replies];
-  const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
+  const editingPost = useEditing(editingId);
   const editing = (comment: ThreadComment) =>
-    postDeletion(comment) === null &&
-    (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
-  const editorClosed = useRef(false);
-  const editorLeft = useFocusHandOff((left) => {
-    const card = articleRef.current;
-    if (card === null) return undefined;
-    const edit = card.querySelector<HTMLElement>(
-      `[data-comment-edit="${left.dataset.commentEditor}"]`
-    );
-    if (edit !== null) return edit;
-    return ownStopOf(card);
-  }, editorClosed);
+    editingPost({ deleted: postDeletion(comment), id: comment.id });
+  const editorHandOff = useEditorHandOff(() => articleRef.current);
   const renderEditor = (comment: ThreadComment) => (
-    <div className="contents" data-comment-editor={comment.id} ref={editorLeft}>
-      <MentionComposer
-        box="margin-comment-edit"
-        edit={{ body: comment.body, id: comment.id }}
-        kind="comment"
-        mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
-        onClose={(byReader) => {
-          editorClosed.current = byReader;
-          setEditingId(undefined);
-        }}
-        onSent={() => setEditingId(undefined)}
-        owner={composerOwner(owner)}
-        saveEdit={onEdit}
-      />
-    </div>
+    <CommentEditor
+      body={comment.body}
+      box="margin-comment-edit"
+      handOff={editorHandOff}
+      id={comment.id}
+      onLeave={() => setEditingId(undefined)}
+      owner={composerOwner(owner)}
+      saveEdit={onEdit}
+    />
   );
   const editButton = (comment: ThreadComment) =>
-    savingCommentEditId === undefined &&
-    !isClosed &&
-    postDeletion(comment) === null &&
-    comment.author.kind === "user" &&
-    comment.author.id === viewerLogin ? (
-      <Button
-        data-comment-edit={comment.id}
-        onClick={() => setEditingId(comment.id)}
-        variant="link"
-      >
-        Edit
-      </Button>
+    offersEdit(
+      { author: comment.author, deleted: postDeletion(comment), id: comment.id },
+      { closed: isClosed, saving: savingCommentEditId, viewer: viewerLogin }
+    ) ? (
+      <EditButton
+        handOff={editorHandOff}
+        id={comment.id}
+        onPress={() => setEditingId(comment.id)}
+      />
     ) : null;
   const authorText = useCachedAgentText();
   const replyParent = reply?.post ?? root;

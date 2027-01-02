@@ -183,6 +183,13 @@ function hold(client: QueryClient, mutationKey: MutationKey, answer: () => Promi
 
 const HELD_EDIT_NAME = "comment-body-save";
 
+const RENAMED_SENDS = [{ from: "threads-comment-edit", to: "comment-edit" }] as const;
+
+function renamedSend(name: readonly string[]): readonly string[] {
+  const renamed = RENAMED_SENDS.find(({ from }) => name[0] === from);
+  return renamed === undefined ? name : [renamed.to, ...name.slice(1)];
+}
+
 export const INBOX_COMPOSE_COMMENT_KEY = ["inbox-compose-comment"] as const;
 
 const INBOX_COMPOSE_SEND_PREFIX = ["agent-composer", "inbox-compose"] as const;
@@ -257,7 +264,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   refusalOfAnotherBuild: (send, refusal) =>
     savesHeldEdit(send) && refusal.kind === "api" && refusal.code === "PRECONDITION_REQUIRED",
   restore: ({ draft, mutationKey: kept, request, rowKey, stoppedSend }) => {
-    const mutationKey = kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept;
+    const mutationKey = renamedSend(kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept);
     return {
       draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
       mutationKey:
