@@ -1,0 +1,11 @@
+Fault: Stage the whole recovery listing in one transaction with no batch size limit
+Expect: the timeout left 0 staged history keys; want the exact first 1024 committed and the failed batch rolled back
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index 30b50f9b720..33256cafbc5 100644
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -679,3 +679,3 @@ func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []
+ 	}
+-	for batch := range slices.Chunk(summaries, recoveryMirrorBatchSize) {
++	for batch := range slices.Chunk(summaries, max(1, len(summaries))) {
+ 		if err := w.recoveryMirrorTransaction(ctx, "stage a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {

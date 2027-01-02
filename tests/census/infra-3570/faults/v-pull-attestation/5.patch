@@ -1,0 +1,11 @@
+Fault: the pull-request attestation route drops the repository and number of its target, so the stored verdict names no pull request
+Expect: write lost the task's pull request or passed head
+diff --git a/packages/envoy/internal/dispatch/api/issues/attestations.go b/packages/envoy/internal/dispatch/api/issues/attestations.go
+index d16969e83e3..63bf008d765 100644
+--- a/packages/envoy/internal/dispatch/api/issues/attestations.go
++++ b/packages/envoy/internal/dispatch/api/issues/attestations.go
+@@ -85,3 +85,3 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request,
+ 		}
+-		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
++		_ = number
+ 	}

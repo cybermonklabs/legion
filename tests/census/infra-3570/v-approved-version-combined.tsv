@@ -10,3 +10,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 5b72fb6993b4141f531023718e0da7ae38c9c33cbcf537f9ee77e5bde32de82f	bazel	//packages/daemon/internal/daemon:daemon_test_shard_11	TestFrozenApprovedVersionAuthoredSpecLaunchLive	-	treatment	-	-
 5b72fb6993b4141f531023718e0da7ae38c9c33cbcf537f9ee77e5bde32de82f	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved	-	treatment	-	-
 5b72fb6993b4141f531023718e0da7ae38c9c33cbcf537f9ee77e5bde32de82f	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestACheckerRunsAChangedCheckAgain	-	treatment	-	-
+5b72fb6993b4141f531023718e0da7ae38c9c33cbcf537f9ee77e5bde32de82f	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved	approved-v2	control	1	tests/census/infra-3570/faults/v-approved-version/1.patch

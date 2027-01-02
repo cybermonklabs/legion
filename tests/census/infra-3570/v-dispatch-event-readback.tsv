@@ -11,3 +11,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f	bazel	//packages/daemon/internal/daemon:daemon_test_shard_43	TestANoticeThatClaimsAParentChangeItsStoredEventLacksQueuesNoRoot	-	treatment	-	-
 61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f	bazel	//packages/daemon/internal/intake:intake_test_shard_1	TestOnlyAKeptRoleWakeReloadsItsIssueAndItNamesNoDispatchEvent	-	treatment	-	-
 61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f	bazel	//packages/envoy/cmd/listener:listener_test_shard_2	TestAMarkedSendThatNamesNoSourceSessionIsKeptOnlyForALiveHolder	-	treatment	-	-
+61f3f1c68092879a0fd8b67f4a12f28576c3ffb3c82d66cd21e5e8fed5887f7f	bazel	//packages/daemon/internal/intake:intake_test	TestEveryDispatchFactIsReadBackBeforeItApplies	issue.updated/stored_with_its_Seq_and_Status_changed	control	4	tests/census/infra-3570/faults/v-dispatch-event-readback/4.patch
