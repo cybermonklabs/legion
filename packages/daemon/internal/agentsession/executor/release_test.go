@@ -570,7 +570,7 @@ func TestANoticeDuringACheckKeepsItsRetryActive(t *testing.T) {
 	s.mu.Unlock()
 	due := time.Now()
 	r.e.generationsMu.Lock()
-	r.e.idle[r.sid] = idleEntry{due: due, busy: true}
+	r.e.idle[r.sid] = idleEntry{due: due, wait: idleRetryCap, busy: true}
 	r.e.generationsMu.Unlock()
 	before := r.scheduled.Load()
 	resume := r.pauseSweep(t)
