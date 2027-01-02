@@ -16,6 +16,8 @@ type uploadDocument struct {
 	name     string
 	markdown string
 	target   func(s *subject, block int) bool
+	// own says that the document is stored as the engine writes it, and not as the Go copy does.
+	own bool
 }
 
 func longerThan(size int) func(s *subject, block int) bool {
@@ -28,22 +30,22 @@ func uploadDocuments() []uploadDocument {
 	var out []uploadDocument
 	for _, size := range []int{7 << 10, 68 << 10, 308 << 10, mib} {
 		markdown, _ := documentAround(w.paragraph(1000), size, w)
-		out = append(out, uploadDocument{fmt.Sprintf("plan, %d KB", size>>10), markdown, longerThan(100)})
+		out = append(out, uploadDocument{fmt.Sprintf("plan, %d KB", size>>10), markdown, longerThan(100), false})
 	}
 	markdown, _ := documentAround(w.paragraph(640_000), mib, w)
-	out = append(out, uploadDocument{"1 MiB, a paragraph of 640 KB", markdown, longerThan(600_000)})
+	out = append(out, uploadDocument{"1 MiB, a paragraph of 640 KB", markdown, longerThan(600_000), false})
 	var long []string
 	for size := 50_000; size <= 100_000; size += 10_000 {
 		long = append(long, w.paragraph(size), w.paragraph(400))
 	}
 	markdown, _ = documentAround(strings.Join(long, "\n\n"), mib, w)
-	out = append(out, uploadDocument{"1 MiB, paragraphs of 50 to 100 KB", markdown, longerThan(50_000)})
+	out = append(out, uploadDocument{"1 MiB, paragraphs of 50 to 100 KB", markdown, longerThan(50_000), false})
 	rows := []string{"| Name | What it says | Where |", "| --- | --- | --- |"}
 	for range 1000 {
 		rows = append(rows, "| "+w.words(2)+" | "+strings.TrimSuffix(w.paragraph(500), ".")+" | `"+w.word()+"` |")
 	}
 	markdown, _ = documentAround(strings.Join(rows, "\n"), mib, w)
-	out = append(out, uploadDocument{"1 MiB, a table of 1,000 rows", markdown, func(s *subject, block int) bool { return s.tree.Children[block].Type == "table" }})
+	out = append(out, uploadDocument{"1 MiB, a table of 1,000 rows", markdown, func(s *subject, block int) bool { return s.tree.Children[block].Type == "table" }, false})
 	var tasks []string
 	for size := 50_000; size <= 150_000; size += 20_000 {
 		var inner []string
@@ -55,7 +57,7 @@ func uploadDocuments() []uploadDocument {
 		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
 	}
 	markdown, _ = documentAround(strings.Join(tasks, "\n\n"), mib, w)
-	return append(out, uploadDocument{"1 MiB, typed blocks of 50 to 150 KB", markdown, longerThan(50_000)})
+	return append(out, uploadDocument{"1 MiB, typed blocks of 50 to 150 KB", markdown, longerThan(50_000), false})
 }
 
 // signs are words with a sign that the engine's writer may write with a backslash and without one.
@@ -71,7 +73,7 @@ var signs = []func(w *writer) string{
 }
 
 // smallDocuments are documents of 68 KB whose changed paragraphs are read whole. In one of two these
-// hold signs, one in every ten words.
+// hold signs, one in every ten words. The last ones are stored as the engine writes them.
 func smallDocuments() []uploadDocument {
 	w := &writer{random: rand.New(rand.NewPCG(10564, 32))}
 	var out []uploadDocument
@@ -90,7 +92,13 @@ func smallDocuments() []uploadDocument {
 			if with {
 				name += ", with signs"
 			}
-			out = append(out, uploadDocument{name, markdown, longerThan(size * 8 / 10)})
+			out = append(out, uploadDocument{name, markdown, longerThan(size * 8 / 10), false})
+		}
+	}
+	for _, d := range slices.Clone(out) {
+		if strings.HasSuffix(d.name, "with signs") {
+			d.name, d.own = d.name+", stored in its own spelling", true
+			out = append(out, d)
 		}
 	}
 	return out
@@ -172,6 +180,11 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 			continue
 		}
 		s := newSubject(d.markdown)
+		if d.own {
+			got := engineReader{engine}.read(d.markdown, newClock())
+			check(got.err)
+			s = subjectFrom(got.blocks, got.texts)
+		}
 		var targets []int
 		for block := range s.tops {
 			if d.target(s, block) && s.tree.Children[block].Type != "heading" {
