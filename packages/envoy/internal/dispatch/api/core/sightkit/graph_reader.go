@@ -5,6 +5,7 @@ import (
 
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ type LazyViewer struct {
 	Viewer model.Viewer    `json:"-" dispatch:"private"`
 	Err    error           `json:"-" dispatch:"private"`
 	Epoch  <-chan struct{} `json:"-" dispatch:"private"`
+	At     time.Time       `json:"-" dispatch:"private"`
 	hold   atomic.Pointer[model.Viewer]
 	Listed atomic.Pointer[string] `json:"-" dispatch:"private"`
 }
