@@ -46,11 +46,11 @@ func releaseOneCarriedPost(t *testing.T, database *store.Store, session string, 
 	var post string
 	releaseOneScan(t, database, "store a carried post", `
 		insert into messages (author, body, target, broadcast_id, broadcast_position)
-		values ('{"kind":"user","id":"alice"}', 'A carried post.', 'session:' || $1, $2, case when $2::uuid is not null then 0 end)
+		values ('{"kind":"user","id":"alice","proven":true}', 'A carried post.', 'session:' || $1, $2, case when $2::uuid is not null then 0 end)
 		returning id::text`, []any{session, broadcast}, &post)
 	releaseOneExec(t, database, "store the carried post's sent attempt", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, post, session)
+		values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice","proven":true}')`, post, session)
 	return post
 }
 
@@ -480,7 +480,7 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	head, issue, s := run.head, run.issue, uuid.NewString()
 	var broadcast string
 	releaseOneScan(t, run.database, "store the broadcast of a carried copy",
-		`insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"alice"}', 'A carried broadcast.', 'steer') returning id::text`, nil, &broadcast)
+		`insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"alice","proven":true}', 'A carried broadcast.', 'steer') returning id::text`, nil, &broadcast)
 	carried, carriedCopy := releaseOneCarriedPost(t, run.database, s, nil), releaseOneCarriedPost(t, run.database, s, &broadcast)
 	root := releaseOneDirectPost(t, head, s, "The frames' direct post.", "steer", nil)
 	reply := releaseOneID(t, "alice's reply that quotes the direct post", releaseOneCall(t, head, http.MethodPost, "/api/v2/agents/"+s+"/comments",
