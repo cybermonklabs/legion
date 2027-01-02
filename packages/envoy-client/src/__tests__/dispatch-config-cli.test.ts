@@ -47,7 +47,17 @@ beforeEach(() => {
       }
       if (path === "/api/v2/projects")
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
-      if (path === "/api/v2/projects/CORE") return Response.json({ key: "CORE", sources: [] });
+      const daemon = () => (current === null ? null : { state_url: current });
+      if (request.method === "GET" && path === "/api/v2/projects/CORE") {
+        const include = searchParams.get("include");
+        return Response.json({
+          key: "CORE",
+          ...(include === "sources" ? { sources: [] } : {}),
+          ...(include === "daemon" ? { daemon: daemon() } : {}),
+        });
+      }
+      if (request.method === "DELETE" && path === "/api/v2/projects/CORE/sources/acme/infra")
+        return new Response(null, { status: writeReply === "empty-200" ? 200 : 204 });
       if (path === "/api/v2/settings") {
         return Response.json({
           new_issue: { label: "", session: "" },
@@ -55,16 +65,16 @@ beforeEach(() => {
           left_out: ["credential_broker", "push"],
         });
       }
-      if (path !== "/api/v2/projects/CORE/legion/daemon") {
+      if (request.method !== "PATCH" || path !== "/api/v2/projects/CORE") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       }
-      if (request.method !== "GET" && body?.actor?.kind !== "session") {
+      if (body?.actor?.kind !== "session") {
         return Response.json(
           { code: "ACTOR_KIND", error: "bearer callers require actor.kind session" },
           { status: 400 }
         );
       }
-      if (request.method !== "GET" && refusal) {
+      if (refusal) {
         const text = "project-scoped credential cannot write deployment settings";
         return Response.json(
           {
@@ -78,37 +88,19 @@ beforeEach(() => {
           { status: 403, headers: { "Content-Type": "application/problem+json" } }
         );
       }
-      if (request.method === "PUT" && writeReply === "html")
+      if (writeReply === "html")
         return new Response("<html>sign in</html>", { headers: { "Content-Type": "text/html" } });
-      if (request.method === "PUT" && writeReply === "invalid-json")
+      if (writeReply === "invalid-json")
         return new Response("{", { headers: { "Content-Type": "application/json" } });
-      if (request.method === "PUT" && writeReply === "empty-200")
-        return new Response(null, { status: 200 });
-      if (request.method === "DELETE" && writeReply === "empty-200")
-        return new Response(null, { status: 200 });
-      if (request.method === "PUT" && writeReply === "json-202")
-        return Response.json({ accepted: true }, { status: 202 });
-      if (recipients && request.method === "PUT") {
-        current = body.state_url;
-        return Response.json({
-          project: "CORE",
-          state_url: current,
-          write_recipients: { known: true, items: [], event_ids: [] },
-        });
-      }
-      if (recipients && request.method === "DELETE") {
-        current = null;
-        return Response.json({
-          value: null,
-          write_recipients: { known: true, items: [], event_ids: [] },
-        });
-      }
-      if (request.method === "PUT") current = body.state_url;
-      if (request.method === "DELETE") {
-        current = null;
-        return new Response(null, { status: 204 });
-      }
-      return Response.json(current === null ? null : { project: "CORE", state_url: current });
+      if (writeReply === "empty-200") return new Response(null, { status: 200 });
+      if (writeReply === "json-202") return Response.json({ accepted: true }, { status: 202 });
+      current = body.daemon?.state_url ?? null;
+      return Response.json({
+        key: "CORE",
+        gated_steps: [],
+        daemon: daemon(),
+        ...(recipients ? { write_recipients: { known: true, items: [], event_ids: [] } } : {}),
+      });
     },
   });
 });
@@ -151,11 +143,15 @@ describe("dispatch config through the CLI", () => {
       "CORE"
     );
     expect(set.code).toBe(0);
+    expect(JSON.parse(set.stdout)).toEqual({
+      project: "CORE",
+      state_url: "https://daemon.internal.example",
+    });
     expect(requests[0]).toEqual({
-      method: "PUT",
-      path: "/api/v2/projects/CORE/legion/daemon",
+      method: "PATCH",
+      path: "/api/v2/projects/CORE",
       body: {
-        state_url: "https://daemon.internal.example",
+        daemon: { state_url: "https://daemon.internal.example" },
         actor: {
           kind: "session",
           id: session,
@@ -165,10 +161,16 @@ describe("dispatch config through the CLI", () => {
     });
     const get = await run("config", "get", "legion-daemon", "--project", "CORE");
     expect(get.code).toBe(0);
-    expect(get.stdout).toContain("https://daemon.internal.example");
+    expect(JSON.parse(get.stdout)).toEqual({
+      project: "CORE",
+      state_url: "https://daemon.internal.example",
+    });
     const unset = await run("config", "unset", "legion-daemon", "--project", "CORE");
     expect(unset.code).toBe(0);
+    expect(JSON.parse(unset.stdout)).toBeNull();
+    expect(requests[2]?.method).toBe("PATCH");
     expect(requests[2]?.body).toEqual({
+      daemon: null,
       actor: {
         kind: "session",
         id: session,
@@ -177,7 +179,7 @@ describe("dispatch config through the CLI", () => {
     });
     const after = await run("config", "get", "legion-daemon", "--project", "CORE");
     expect(after.code).toBe(0);
-    expect(after.stdout).not.toContain("https://daemon.internal.example");
+    expect(JSON.parse(after.stdout)).toBeNull();
   });
 
   test("set and unset return JSON with write recipients", async () => {
@@ -412,23 +414,15 @@ describe("dispatch config through the CLI", () => {
     expect(current).toBeNull();
   });
 
-  test("refuses an empty 200 instead of a daemon delete's 204", async () => {
-    expect(
-      (
-        await run(
-          "config",
-          "set",
-          "legion-daemon",
-          "https://daemon.internal.example",
-          "--project",
-          "CORE"
-        )
-      ).code
-    ).toBe(0);
+  test.each([
+    ["legion-daemon", "PATCH"],
+    ["architecture-sources/acme/infra", "DELETE"],
+  ])("refuses an empty 200 as the answer to an unset of %s", async (setting, method) => {
     writeReply = "empty-200";
-    const result = await run("config", "unset", "legion-daemon", "--project", "CORE");
+    const result = await run("config", "unset", setting, "--project", "CORE");
     expect(result.code).toBe(1);
     expect(result.stdout + result.stderr).toContain("may have");
+    expect(requests.at(-1)?.method).toBe(method);
   });
   test("reports the server's refusal of a project-scoped credential", async () => {
     refusal = true;

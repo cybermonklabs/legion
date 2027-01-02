@@ -34,6 +34,7 @@ import {
   planReviewBody,
   prioritiesBody,
   projectBody,
+  projectWithDaemon,
   projectWithSources,
   reviewBody,
   SESSION,
@@ -478,8 +479,8 @@ function answerFor(
     if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
-    if (rest === "legion/daemon")
-      return response({ project: segments[3], state_url: "https://daemon.internal.example" });
+    if (segments[1] === "v2" && rest === "" && query.get("include") === "daemon")
+      return response(projectWithDaemon(segments[3]));
     if (segments[1] === "v2" && rest === "" && method === "GET")
       return response(
         projectWithSources(segments[3], {

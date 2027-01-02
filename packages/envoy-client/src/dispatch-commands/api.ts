@@ -145,6 +145,8 @@ const READ_ONLY_PROJECT_FIELDS = Object.values(DISPATCH_SETTINGS).flatMap((entry
   entry.shape === "readonly" && entry.list === "projects" ? [entry.field] : []
 );
 
+const PROJECT_WRITE = "/api/v2/projects/{key}";
+
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
   (entry) => {
     if (entry.shape === "readonly") return [];
@@ -152,7 +154,7 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
       method,
       pattern: entry.write,
       commands: ["config"],
-      ...("list" in entry && entry.list === "projects"
+      ...(entry.write === PROJECT_WRITE
         ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS }
         : {}),
     }));
@@ -167,6 +169,7 @@ const EARLIER_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v2/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v2/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v2/settings/new-issue", ["PUT", "DELETE"]],
