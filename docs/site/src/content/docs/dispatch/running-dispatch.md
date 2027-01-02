@@ -156,7 +156,9 @@ So at `listener`, a server with `ENVOY_MACHINE_ID` and the `api` or the `worker`
 - If the role service serves a group of roles already, the server refuses to start and names `DISPATCH_ROLE_DELIVERY`.
 - If the listener serves every role, or no role service that holds roles runs, the server starts.
 - If there is no answer for ten seconds, the server logs the error `dispatch: Envoy did not say who serves roles` and starts.
-  Check the setting then, since the server can be sending to roles that the listener no longer serves.
+- If NATS refuses Dispatch the right to ask, the server logs the same error and starts at once. The auth service gives that right from `legion-envoy` 80.0.0 on, so update the auth service before Dispatch.
+
+After that error check the setting, since the server can be sending to roles that the listener no longer serves.
 
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
 At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.

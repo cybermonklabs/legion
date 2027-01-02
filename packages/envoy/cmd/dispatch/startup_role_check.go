@@ -44,6 +44,7 @@ func (state *startupState) checkWhoServesRoles() {
 }
 
 func requireListenerServesAll(ctx context.Context, served servedRoles, clk clock.Clock, log *slog.Logger) error {
+	start := clk.Now()
 	checking, cancel := clk.WithTimeout(ctx, roleCheckWait)
 	defer cancel()
 	for {
@@ -57,12 +58,12 @@ func requireListenerServesAll(ctx context.Context, served servedRoles, clk clock
 			log.Info("dispatch: no role service that holds roles runs, so the listener serves them all")
 			return nil
 		}
-		if clk.Sleep(checking, roleCheckEvery) == nil && checking.Err() == nil {
+		if !errors.Is(err, envoybus.ErrRefused) && clk.Sleep(checking, roleCheckEvery) == nil && checking.Err() == nil {
 			continue
 		}
 		if ctx.Err() == nil {
 			log.Error("dispatch: Envoy did not say who serves roles; starting with every role at the listener",
-				"setting", roleDeliverySetting, "waited", roleCheckWait, "error", err)
+				"setting", roleDeliverySetting, "waited", clk.Now().Sub(start), "error", err)
 		}
 		return nil
 	}

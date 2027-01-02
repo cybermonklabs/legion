@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -50,6 +51,7 @@ func TestTheStartAsksWhoServes(t *testing.T) {
 		{name: "the listener serves every role", answers: []servedAnswer{{all: true}}, asked: 1},
 		{name: "a group of roles has moved", answers: []servedAnswer{{all: false}}, asked: 1, refused: true},
 		{name: "nobody listens", answers: []servedAnswer{{err: envoybus.ErrNobodyListens}}, asked: 1, lines: []slog.Level{slog.LevelInfo}},
+		{name: "NATS refuses the right to ask", answers: []servedAnswer{{err: fmt.Errorf("who holds each role: %w", envoybus.ErrRefused)}}, asked: 1, lines: []slog.Level{slog.LevelError}},
 		{name: "unavailable for ten seconds", answers: []servedAnswer{unavailable}, seconds: 10, asked: 10, lines: []slog.Level{slog.LevelError}},
 		{name: "no answer for ten seconds", answers: []servedAnswer{{silent: true}}, seconds: 10, asked: 1, lines: []slog.Level{slog.LevelError}},
 		{name: "unavailable, then the listener serves every role", answers: []servedAnswer{unavailable, unavailable, {all: true}}, seconds: 2, asked: 3},

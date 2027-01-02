@@ -30,7 +30,9 @@ body: |-
 
   With `DISPATCH_ROLE_DELIVERY=listener` and `ENVOY_MACHINE_ID`, a server with the `api` or the `worker`
   role asks the role service at its start, and refuses to start where the role service already serves a
-  group of roles. Where it gets no answer for ten seconds, it logs an error and starts.
+  group of roles. Where it gets no answer for ten seconds, it logs an error and starts. Where NATS refuses
+  it the right to ask, it logs that error and starts at once. The auth service gives that right from
+  80.0.0 on, so update the auth service first.
 time: 2026-12-29T12:00:00Z
 custom:
   Issue: INFRA-9354
