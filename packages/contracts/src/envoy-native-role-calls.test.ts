@@ -132,6 +132,25 @@ test("a page holds as many copies as fit, and never more than 100", () => {
   expect(text.length).toBeLessThanOrEqual(full.length);
 });
 
+test("a page of holders names at most 100 unreadable roles", () => {
+  const roles = Array.from({ length: 101 }, (_, i) => ({
+    project: "ACME",
+    role: `role-${String(i).padStart(3, "0")}`,
+  }));
+  const group = { side: "service", number: 9 } as const;
+  const text = (unreadable: readonly calls.RoleName[]): string =>
+    calls.encodeRoleHoldersAnswer({
+      result: "page",
+      next: null,
+      listener_serves_all: false,
+      groups: { small: group, rest: group },
+      holders: [],
+      unreadable,
+    });
+  expect(text(roles.slice(1))).toContain('"role":"role-100"');
+  expect(() => text(roles)).toThrow("101 unreadable roles, more than 100");
+});
+
 test("a body of more than 10,000 brackets is text", () => {
   const nested = page([{ ...copy, body: "[".repeat(10_001) }]);
   expect(calls.decodeRoleCatchupAnswer(calls.encodeRoleCatchupAnswer(nested))).toEqual(nested);
