@@ -870,6 +870,7 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
 	var account string
+	owner := ownerOf(entry)
 	switch entry.Kind {
 	case config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
@@ -879,13 +880,16 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 		if grant, placed = layout.LogMove(user); placed {
 			account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: user})
 		}
+		if layout.Step == natslayout.StepNative {
+			owner = natsgrant.LogMoveOwner()
+		}
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}
 	if layout.Step == natslayout.StepNative {
 		grant = natslayout.AtNative(string(entry.Kind), grant)
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
+	return Decision{Name: entry.Name(), Grant: grant, Owner: owner, Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
 }
 
 func operatesStreams(kind config.NATSServiceKind) bool {

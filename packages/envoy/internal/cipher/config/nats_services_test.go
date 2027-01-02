@@ -641,7 +641,7 @@ func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
 	for entry, taken := range map[string]bool{
 		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
 		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
-		"connection-cut/-/*": false, "session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
+		"connection-cut/-/*": false, "session-watch/-/*": false, "log-move/-/*": false, "proof-frontier/-/EXAMPLE": false,
 	} {
 		services, err := ParseNATSServices(entry+"="+role, settings)
 		if !taken {

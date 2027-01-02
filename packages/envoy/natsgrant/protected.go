@@ -101,6 +101,7 @@ const (
 	ownerFanout
 	ownerCatchupStore
 	ownerSessionWatch
+	ownerLogMove
 )
 
 type ConsumerOwner struct {
@@ -168,6 +169,12 @@ func CatchupStoreOwner() ConsumerOwner {
 
 func SessionWatchOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerSessionWatch}
+}
+
+// LogMoveOwner is envoy-infra log-move on the servers that the log goes to. It makes the reader of each
+// program there, sets its place and, on the way back, deletes it. It pulls and acknowledges for none.
+func LogMoveOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerLogMove}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -405,6 +412,8 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if name.family == consumerSessionWatch {
 			return consumerReaderCalls
 		}
+	case ownerLogMove:
+		return consumerCreate | consumerReset | consumerDelete
 	}
 	return 0
 }

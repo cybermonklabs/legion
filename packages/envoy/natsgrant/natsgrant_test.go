@@ -694,6 +694,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"catchup-answer", natsgrant.CatchupAnswer(), natsgrant.CatchupAnswerInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
+		{"log-move on the servers that the log leaves", natsgrant.LogMoveSource([]string{bus.Stream}), natsgrant.OperatorInbox, nil},
+		{"log-move on the servers that the log goes to", natsgrant.LogMoveTarget([]string{bus.Stream}), natsgrant.OperatorInbox, nil},
 		{"fanout", natsgrant.Fanout(), natsgrant.FanoutInbox, nil},
 		{"fanout-answer", natsgrant.FanoutAnswer(), "", nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
