@@ -61,7 +61,7 @@ func (r *roomRendering) standsBeside(ctx context.Context, live *crdt.Doc, schema
 	if schema == pmdoc.ServedSchema().Digest() {
 		return true
 	}
-	read, _, err := r.residentRead(ctx, live, false)
+	read, _, err := r.residentRead(ctx, live)
 	if unread := documentSchemaError(err); unread != nil {
 		return errors.Is(unread, ErrDocOutsideSchema) || errors.Is(unread, ErrDocNewerContent)
 	}
@@ -110,5 +110,6 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if declared <= pmdoc.SchemaVersion() && !rendering.standsBeside(ctx, live, schema, *markdown, *token) {
 		return versions.Stored{}, "", false, nil
 	}
+	rendering.renewTree()
 	return versions.Stored{Text: *markdown, RendererVersion: renderer, SchemaVersion: declared}, *token, true, nil
 }

@@ -90,7 +90,7 @@ func ReadUnsharedAfter(before ValidDocument, frag *crdt.YXmlFragment, kept func(
 func unsharedReader(inexact map[*Node]bool) *treeReader {
 	reader := &treeReader{own: true, inexact: &inexactNodes{unshared: true, nodes: maps.Clone(inexact)}}
 	reader.text = func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-		return readUnsharedText(text, copyAttrs, reader.inexact)
+		return readUnsharedText(text, copyAttrs, reader.inexact, reader.sharesWords)
 	}
 	return reader
 }
@@ -117,10 +117,11 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 }
 
 type treeReader struct {
-	text    textReader
-	own     bool
-	inexact *inexactNodes
-	edited  *editedElements
+	text        textReader
+	own         bool
+	inexact     *inexactNodes
+	edited      *editedElements
+	sharesWords bool
 }
 
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
@@ -257,23 +258,22 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
-func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
+func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes, sharesWords bool) ([]*Node, error) {
 	var out []*Node
 	current := make(crdt.Attributes)
-	var run strings.Builder
+	run := textPieces{shared: sharesWords}
 	var runAttrs crdt.Attributes
 	attrsDirty := false
 
 	flush := func() error {
-		if run.Len() == 0 {
+		if run.empty() {
 			return nil
 		}
-		n, err := deltaTextNode(run.String(), runAttrs, copyAttrs)
+		n, err := deltaTextNode(run.take(), runAttrs, copyAttrs)
 		if err != nil {
 			return err
 		}
 		out = append(out, n)
-		run.Reset()
 		runAttrs = nil
 		return nil
 	}
@@ -285,7 +285,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
 			switch {
-			case run.Len() == 0:
+			case run.empty():
 				runAttrs = cloneYAttributes(current)
 			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
 				if err := flush(); err != nil {
@@ -294,7 +294,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
 				runAttrs = cloneYAttributes(current)
 			}
 			attrsDirty = false
-			run.WriteString(content.Str)
+			run.add(content.Str)
 		case *crdt.ContentEmbed:
 			if err := flush(); err != nil {
 				return nil, err
@@ -320,6 +320,40 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool, inexact *inexactNodes
 		return nil, err
 	}
 	return out, nil
+}
+
+type textPieces struct {
+	shared bool
+	first  string
+	all    strings.Builder
+}
+
+func (p *textPieces) empty() bool { return p.first == "" }
+
+func (p *textPieces) add(piece string) {
+	switch {
+	case piece == "":
+	case p.first == "":
+		p.first = piece
+	default:
+		if p.all.Len() == 0 {
+			p.all.WriteString(p.first)
+		}
+		p.all.WriteString(piece)
+	}
+}
+
+func (p *textPieces) take() string {
+	text := p.first
+	switch {
+	case p.all.Len() > 0:
+		text = p.all.String()
+	case !p.shared:
+		text = strings.Clone(text)
+	}
+	p.first = ""
+	p.all.Reset()
+	return text
 }
 
 func sameYTextRunAttrs(a, b crdt.Attributes) bool {

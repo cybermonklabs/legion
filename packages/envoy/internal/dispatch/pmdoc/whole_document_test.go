@@ -30,6 +30,14 @@ func TableRows(doc *Node) (map[string][]TableRow, error) {
 	return valid.TableRows()
 }
 
+func BlockIndexAndTableRows(doc *Node) (*BlockIndex, map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "BlockIndexAndTableRows")
+	if err != nil {
+		return nil, nil, err
+	}
+	return valid.BlockIndexAndTableRows()
+}
+
 func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]TableRow, error) {
 	valid, err := ValidateDocument(doc, "BlockPathsAndTableRows")
 	if err != nil {

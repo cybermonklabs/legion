@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -30,6 +31,7 @@ type roomRendering struct {
 	rendering  *layoutRendering
 	fragment   *crdt.YXmlFragment
 	blocks     []roomBlock
+	tree       roomTree
 	chargeKept func(kept int64)
 	asks       map[string]struct{}
 	seq        uint64
@@ -44,6 +46,7 @@ type roomRendering struct {
 	paths  *renderPathCounts
 	hooks  *commitHooks
 	logger *slog.Logger
+	clock  clock.Clock
 }
 
 type schemaVerdict int32
@@ -161,6 +164,7 @@ type renderPathCounts struct {
 	residentReadBuilds atomic.Uint64
 	residentReadJoins  atomic.Uint64
 	blockPathWalks     atomic.Uint64
+	treeBlockReads     atomic.Uint64
 }
 
 const maxTouchedBlocks = 64
@@ -242,6 +246,7 @@ type roomBlock struct {
 	node crdt.SharedType
 	id   string
 	asks []string
+	tree *pmdoc.Node
 }
 
 type takenRendering struct {
@@ -293,7 +298,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			}
 			r.rendering, r.asks = nil, nil
 			r.measureVerdict(verdictUnknown, served)
-			r.blocks = appendChildBlocks(nil, view, fragment)
+			r.blocks, r.tree.weight = appendChildBlocks(nil, view, fragment), 0
 			note.contentChanged, note.asks, note.verdict = true, readAsks{}, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
@@ -351,7 +356,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	}
 	touched := blocks
 	if stale {
-		touched, blocks = nil, r.childBlocks(view, fragment)
+		touched, blocks, r.tree.weight = nil, r.childBlocks(view, fragment), 0
 	}
 	r.renderWhole(view, fragment, blocks, touched, note, before, served, inFragment)
 	r.finish(blocks, fragmentChanged || stale)
@@ -382,6 +387,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				hits++
 				edit = pmdoc.BlockChanged
 				old[index].id = blockIDOf(view, old[index].node)
+				r.forgetTree(&old[index])
 				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, index)
 			}
@@ -407,6 +413,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 		for ; taken < end; taken++ {
 			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
+			r.forgetTree(&old[taken])
 			if len(old[taken].asks) > 0 {
 				scratch.droppedAsks = true
 			}
@@ -427,6 +434,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			if _, hit := changed[node]; hit {
 				edit = pmdoc.BlockChanged
 				block.id = blockIDOf(view, node)
+				r.forgetTree(&block)
 				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, len(next))
 			}
@@ -694,12 +702,12 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced bool) {
 		r.resident.rendering = r.rendering
 	}
 	r.resident.blocks = len(r.blocks)
-	r.chargeKeptLocked()
+	r.chargeTreeLocked()
 }
 
 func (r *roomRendering) chargeKeptLocked() {
 	cache := &r.resident
-	kept := int64(cache.blocks) * roomHeapPerBlock
+	kept := int64(cache.blocks)*roomHeapPerBlock + cache.tree
 	if cache.entry != nil {
 		kept += cache.entry.weight - int64(len(cache.entry.markdown))
 	}
@@ -800,7 +808,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger, clock: s.roomIdleClock}
 	rendering.chargeKept = func(kept int64) { s.chargeKept(load, kept) }
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {

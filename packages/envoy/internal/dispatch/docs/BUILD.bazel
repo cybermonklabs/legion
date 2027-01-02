@@ -150,6 +150,7 @@ go_library(
         "room_signals.go",
         "room_socket_close.go",
         "room_sync.go",
+        "room_tree.go",
         "room_tx.go",
         "room_unstored.go",
         "roomcursor.go",
@@ -331,6 +332,12 @@ _FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
 
 # keep
 _NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
+
+# keep
+_KEPT_TREE = [
+    "TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes",
+    "TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy",
+]
 
 # keep
 _EDIT_REBUILD = [
@@ -724,6 +731,7 @@ go_test(
         "kept_editor_credit_test.go",
         "kept_places_cost_hooks_test.go",
         "kept_places_test.go",
+        "kept_tree_checks_test.go",
         "keystroke_fixture_bench_test.go",
         "late_unload_test.go",
         "ledger_queue_hooks_test.go",
@@ -954,6 +962,9 @@ go_test(
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_tree_cost_test.go",
+        "room_tree_heap_test.go",
+        "room_tree_test.go",
         "room_tx_end_test.go",
         "roomstate_lifecycle_test.go",
         "schema_admission_sockets_hooks_test.go",
@@ -1629,6 +1640,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_NESTED_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_kept_tree_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_TREE),
         "-test.v",
     ],
     deadline = 60,
