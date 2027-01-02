@@ -6,17 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 )
-
-var googleFrontEnds = []netip.Prefix{
-	netip.MustParsePrefix("35.191.0.0/16"),
-	netip.MustParsePrefix("130.211.0.0/22"),
-	netip.MustParsePrefix("2600:2d00:1:1::/64"),
-}
 
 const trustedProxyRangesEnvVar = "ENVOY_TRUSTED_PROXY_RANGES"
 
@@ -47,20 +40,12 @@ func parseTrustedProxyRanges(value string) ([]netip.Prefix, error) {
 	return ranges, nil
 }
 
-func forwardingProxies(edge bool, trusted []netip.Prefix) []netip.Prefix {
-	if !edge {
-		return trusted
-	}
-	return slices.Concat(googleFrontEnds, trusted)
-}
-
 func describeForwardingProxies(auth listenerAPIAuth) string {
-	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
-	if len(proxies) == 0 {
+	if len(auth.trustedProxies) == 0 {
 		return "none (each caller is its connection's address)"
 	}
-	names := make([]string, len(proxies))
-	for i, prefix := range proxies {
+	names := make([]string, len(auth.trustedProxies))
+	for i, prefix := range auth.trustedProxies {
 		names[i] = prefix.String()
 	}
 	return strings.Join(names, ", ")

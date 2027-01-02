@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -158,71 +157,10 @@ func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Stor
 	return state.store, true
 }
 
-func (r *legionAgentRegistry) store() *legionagents.Store { return r.state.Load().store }
-
-func (r *legionAgentRegistry) unread() error {
-	if state := r.state.Load(); state.store == nil && !state.missing {
-		return errLegionRegistryNotOpen
-	}
-	return nil
-}
-
 type legionAgentBatchFailure struct {
 	Code    string `json:"code,omitempty"`
 	Error   string `json:"error"`
 	Written int    `json:"written"`
-}
-
-func answerLegionAgent(sessions *session.SessionRegistry, agent legionagents.Agent, answering bool) listenerwire.LegionAgentAnswer {
-	_, state := sessions.Lookup(agent.SessionID)
-	return listenerwire.LegionAgentAnswer{LegionAgent: agent, Live: sessionIsLive(state), Answering: answering}
-}
-
-func answerLegionAgents(ctx context.Context, registry *legionagents.Store, sessions *session.SessionRegistry, agents []legionagents.Agent, projects map[string]bool) (listenerwire.LegionAgentList, error) {
-	entries := make([]listenerwire.LegionAgentAnswer, len(agents))
-	for i, agent := range agents {
-		answering, read := projects[agent.LegionProject]
-		if !read {
-			var err error
-			if answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject); err != nil {
-				return listenerwire.LegionAgentList{}, err
-			}
-			projects[agent.LegionProject] = answering
-		}
-		entries[i] = answerLegionAgent(sessions, agent, answering)
-	}
-	return listenerwire.LegionAgentList{Entries: entries}, nil
-}
-
-func (d *listenerDeps) hidesLegionAgents(r *http.Request, asked legionagents.Entry) (bool, error) {
-	if !edgeScopeOf(r, nil).showsIssue(asked.Issue) {
-		return true, nil
-	}
-	refusal := d.privateProjects.holdOf(r).agentRefusal(asked)
-	if errors.Is(refusal, errHidden) {
-		return true, nil
-	}
-	return false, refusal
-}
-
-func warnMalformedEntryHidden(logger *logging.Logger, sessionID string, err error) {
-	if errors.Is(err, legionagents.ErrMalformedRecord) {
-		logger.Warn("listener answered as without a Legion agent registry entry that does not decode: the entry names no issue to judge the caller by",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
-}
-
-func noLegionAgents() listenerwire.LegionAgentList {
-	return listenerwire.LegionAgentList{Entries: []listenerwire.LegionAgentAnswer{}}
-}
-
-func legionProjectAnswers(ctx context.Context, registry *legionagents.Store, project string) (bool, error) {
-	record, found, err := registry.Project(ctx, project)
-	return found && record.Answering, err
-}
-
-func legionAgentReadContext(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(r.Context(), legionagents.ReadTimeout)
 }
 
 func legionAgentErrorStatus(err error) int {
@@ -270,10 +208,6 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 }
 
 func (d *listenerDeps) refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
-	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
-		refusal.write(w)
-		return "", true
-	}
 	refusal, project := registryWriteRule(r, d.legionKeyPolicy, logger)
 	if refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
@@ -308,224 +242,72 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		switch r.Method {
-		case http.MethodGet:
-			registry, ok := d.legionAgents.serving(w)
-			if !ok {
-				return
-			}
-			ctx, cancel := legionAgentReadContext(r)
-			defer cancel()
-			scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
-			entry, err := registry.Entry(ctx, sessionID)
-			if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
-				read := err
-				if shown, confErr := scope.showsAgentConfirmed(ctx, d.sessions, entry); confErr != nil {
-					err = confErr
-				} else if !shown {
-					err = legionagents.ErrNotFound
-				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHidden) {
-					err = legionagents.ErrNotFound
-				} else if refusal != nil {
-					privateProjectsUnknownRefusal().write(w)
-					return
-				}
-				if errors.Is(err, legionagents.ErrNotFound) {
-					warnMalformedEntryHidden(logger, sessionID, read)
-				}
-			}
-			if errors.Is(err, legionagents.ErrNotFound) {
-				if hold.blind() {
-					privateProjectsUnknownRefusal().write(w)
-					return
-				}
-				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
-				return
-			}
-			var agent legionagents.Agent
-			if err == nil {
-				agent, err = registry.WithReplacement(ctx, entry)
-				err = scope.malformedConfirmed(ctx, d.sessions, entry.Issue, err)
-			}
-			if err == nil {
-				agent, err = scope.replacementConfirmed(ctx, d.sessions, agent)
-			}
-			var answering bool
-			if err == nil {
-				answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject)
-			}
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
-		case http.MethodPut:
-			project, refused := d.refuseRegistryWrite(w, r, logger)
-			if refused {
-				return
-			}
-			if err := legionagents.ValidateSessionID(sessionID); err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			var entry legionagents.Entry
-			if !decodeAPIBody(w, r, &entry) {
-				return
-			}
-			if entry.SessionID != sessionID {
-				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
-				return
-			}
-			if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
-				return
-			}
-			registry, ok := d.legionAgents.serving(w)
-			if !ok {
-				return
-			}
-			stored, err := registry.Put(r.Context(), entry)
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, stored)
-		default:
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		}
-	}
-}
-
-func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		project, refused := d.refuseRegistryWrite(w, r, logger)
+		if refused {
 			return
 		}
-		token := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/roles/")
-		if token == "" {
-			writeJSONError(w, http.StatusBadRequest, "role_token is required", "role_token")
+		if err := legionagents.ValidateSessionID(sessionID); err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		var entry legionagents.Entry
+		if !decodeAPIBody(w, r, &entry) {
+			return
+		}
+		if entry.SessionID != sessionID {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
+			return
+		}
+		if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
 			return
 		}
 		registry, ok := d.legionAgents.serving(w)
 		if !ok {
 			return
 		}
-		if err := legionagents.ValidateRoleToken(token); err != nil {
-			writeLegionAgentError(w, err)
-			return
-		}
-		project, issue := legionagents.RoleTokenParts(token)
-		hidden, err := d.hidesLegionAgents(r, legionagents.Entry{Issue: issue, RoleToken: token})
-		if err != nil {
-			privateProjectsUnknownRefusal().write(w)
-			return
-		}
-		if hidden {
-			writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: noLegionAgents()})
-			return
-		}
-		ctx, cancel := legionAgentReadContext(r)
-		defer cancel()
-		agents, err := registry.ByRoleToken(ctx, token)
-		agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
+		stored, err := registry.Put(r.Context(), entry)
 		if err != nil {
 			writeLegionAgentError(w, err)
 			return
 		}
-		answering, err := legionProjectAnswers(ctx, registry, project)
-		if err != nil {
-			writeLegionAgentError(w, err)
-			return
-		}
-		list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{project: answering})
-		if err != nil {
-			writeLegionAgentError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: list, Answering: answering})
+		writeJSON(w, http.StatusOK, stored)
 	}
 }
 
 func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			issue := r.URL.Query().Get("issue")
-			if issue == "" {
-				writeJSONError(w, http.StatusBadRequest, "issue is required", "issue")
-				return
-			}
-			registry, ok := d.legionAgents.serving(w)
-			if !ok {
-				return
-			}
-			if err := legionagents.ValidateIssue(issue); err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			hidden, err := d.hidesLegionAgents(r, legionagents.Entry{Issue: issue})
-			if err != nil {
-				privateProjectsUnknownRefusal().write(w)
-				return
-			}
-			if hidden {
-				writeJSON(w, http.StatusOK, noLegionAgents())
-				return
-			}
-			ctx, cancel := legionAgentReadContext(r)
-			defer cancel()
-			agents, err := registry.ByIssue(ctx, issue)
-			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, list)
-		case http.MethodPut:
-			project, refused := d.refuseRegistryWrite(w, r, logger)
-			if refused {
-				return
-			}
-			var body listenerwire.LegionAgentBatch
-			if !decodeAPIBody(w, r, &body) {
-				return
-			}
-			if body.Entries == nil {
-				writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
-				return
-			}
-			for _, entry := range body.Entries {
-				if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
-					return
-				}
-			}
-			registry, ok := d.legionAgents.serving(w)
-			if !ok {
-				return
-			}
-			stored, err := registry.PutAll(r.Context(), body.Entries)
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
-		default:
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		project, refused := d.refuseRegistryWrite(w, r, logger)
+		if refused {
+			return
 		}
+		var body listenerwire.LegionAgentBatch
+		if !decodeAPIBody(w, r, &body) {
+			return
+		}
+		if body.Entries == nil {
+			writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
+			return
+		}
+		for _, entry := range body.Entries {
+			if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
+				return
+			}
+		}
+		registry, ok := d.legionAgents.serving(w)
+		if !ok {
+			return
+		}
+		stored, err := registry.PutAll(r.Context(), body.Entries)
+		if err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
 	}
 }
 
 func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut {
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-			return
-		}
 		writable, refused := d.refuseRegistryWrite(w, r, logger)
 		if refused {
 			return

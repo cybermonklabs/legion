@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/refusal"
 )
 
 const apiBodyLimit = 4 << 20
@@ -40,15 +39,18 @@ func decodeAPIBody(w http.ResponseWriter, r *http.Request, into any) bool {
 	return true
 }
 
-func decodeRegistrationBody(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, into any) bool {
-	status, message := readAPIBody(w, r, into)
-	switch status {
-	case 0:
-		return true
-	case http.StatusRequestEntityTooLarge:
-		refusals.writeError(w, r, refusal.BodyTooLarge, status, message)
-	default:
-		refusals.writeError(w, r, refusal.InvalidJSON, status, message)
+// nativeWriter is the server's own writer under every wrapper: http.MaxBytesReader closes the
+// connection of a body over the limit through that writer alone.
+func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		next := wrapped.Unwrap()
+		if next == nil {
+			return w
+		}
+		w = next
 	}
-	return false
 }

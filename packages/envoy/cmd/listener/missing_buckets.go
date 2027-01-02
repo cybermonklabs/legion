@@ -18,13 +18,8 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-const optionalCopiedBucket = bus.KnownSessionBucket
-
-const optionalBucketMissingLine = "listener KV bucket is missing; the listener serves without it, and its store answers no record and writes none until the bucket is there"
 
 const missingBucketLine = "listener KV bucket is missing"
 
@@ -37,16 +32,8 @@ const (
 )
 
 type missingBuckets struct {
-	mu     sync.Mutex
-	names  []string
-	warned bool
-}
-
-func (m *missingBuckets) foundMissingAtStart() {
-	m.observe(bucketReads{missing: []string{optionalCopiedBucket}})
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.warned = true
+	mu    sync.Mutex
+	names []string
 }
 
 func (m *missingBuckets) observe(reads bucketReads) {
@@ -68,10 +55,6 @@ func (m *missingBuckets) list() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.names)
-}
-
-func (m *missingBuckets) required() []string {
-	return slices.DeleteFunc(m.list(), func(bucket string) bool { return bucket == optionalCopiedBucket })
 }
 
 func (m *missingBuckets) holdsAnyOf(buckets []string) bool {
@@ -97,7 +80,7 @@ func anyOf(a, b []string) bool {
 }
 
 func (m *missingBuckets) err() error {
-	names := m.required()
+	names := m.list()
 	if len(names) == 0 {
 		return nil
 	}
@@ -130,14 +113,10 @@ func (e *bucketsMissingError) Error() string {
 }
 
 func listenerCopiedBuckets(ci bool) []string {
-	return slices.DeleteFunc(bus.CopiedBuckets(), func(bucket string) bool { return bucket == bus.CIStateBucket && !ci })
-}
-
-func monitoredBuckets(copied []string, known *session.KnownSessions) []string {
-	if !known.Unreadable() {
-		return copied
+	if !ci {
+		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(copied), func(bucket string) bool { return bucket == bus.KnownSessionBucket })
+	return []string{bus.CIStateBucket}
 }
 
 func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
@@ -212,29 +191,10 @@ func checkCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.Jet
 	return reads
 }
 
-func checkMonitoredBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets) {
-	reads := checkCopiedBuckets(ctx, logger, js, monitoredBuckets(copied, known), missing)
-	if slices.Contains(reads.present, bus.KnownSessionBucket) {
-		known.BucketPresent(ctx)
-	}
-}
-
 func (m *missingBuckets) report(logger *logging.Logger) {
-	for _, bucket := range m.required() {
+	for _, bucket := range m.list() {
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
-			slog.String("action", missingBucketRepair))
-	}
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	warn := !m.warned && slices.Contains(m.names, optionalCopiedBucket)
-	m.warned = m.warned || warn
-	m.mu.Unlock()
-	if warn {
-		logger.Warn(optionalBucketMissingLine,
-			slog.String("bucket", optionalCopiedBucket),
 			slog.String("action", missingBucketRepair))
 	}
 }
@@ -244,7 +204,6 @@ func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js func() n
 }
 
 func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
-	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
 	var logged time.Time
 	for {
 		reads := readBuckets(ctx, js(), buckets)

@@ -19,17 +19,3 @@ func listenerDeadlineWaitArm(name, value string) func(context.Context, time.Dura
 		return giveUp.WithTimeout(clock.Real(), ctx, bound)
 	}
 }
-
-func listenerRelaySocketCheckContext(value string) func() (context.Context, context.CancelFunc) {
-	arm := listenerDeadlineWaitArm("relaySocketCheckWaitBuild", value)
-	if arm == nil {
-		return relaySocketDefaultCheckContext
-	}
-	return func() (context.Context, context.CancelFunc) {
-		return arm(context.Background(), relaySocketCheckWait)
-	}
-}
-
-func relaySocketDefaultCheckContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), relaySocketCheckWait)
-}

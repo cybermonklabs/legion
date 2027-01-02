@@ -32,7 +32,6 @@ const (
 )
 
 var (
-	errCheckWaitRepository = errors.New("repository is outside the caller's projects")
 	errCheckWaitCredential = errors.New("Envoy credentials expired while waiting")
 	errCheckWaitLost       = errors.New("check subscription lost")
 )
@@ -79,40 +78,16 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
 			return
 		}
-		authorized := func() error {
-			projects, edge := heldProjects(r)
-			if !edge {
-				return nil
-			}
-			if d.repositories == nil {
-				return errRepositoriesUnknown
-			}
-			return waitForCheckAuthorization(ctx, func() error {
-				repositories, err := d.repositories.readFresh(ctx, projects)
-				if err == nil && !repositoryNamed(repositories, owner, repo) {
-					return errCheckWaitRepository
+		payload, cleanup, err := waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
+			return revalidateCheckWaitCredential(r.WithContext(ctx))
+		})
+		if cleanup != nil {
+			defer func() {
+				if r.Context().Err() == nil {
+					_ = http.NewResponseController(w).Flush()
 				}
-				return err
-			})
-		}
-		var payload string
-		err := authorized()
-		if err == nil {
-			var cleanup func()
-			payload, cleanup, err = waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
-				if err := authorized(); err != nil {
-					return err
-				}
-				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			})
-			if cleanup != nil {
-				defer func() {
-					if r.Context().Err() == nil {
-						_ = http.NewResponseController(w).Flush()
-					}
-					cleanup()
-				}()
-			}
+				cleanup()
+			}()
 		}
 		switch {
 		case r.Context().Err() != nil:
@@ -128,8 +103,6 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
 		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
-		case errors.Is(err, errCheckWaitRepository):
-			writeJSONError(w, http.StatusForbidden, err.Error())
 		case err != nil:
 			logger.Warn("check wait could not read a settlement", slog.String("error", err.Error()))
 			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription unavailable")

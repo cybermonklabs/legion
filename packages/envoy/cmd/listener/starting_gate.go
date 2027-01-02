@@ -7,15 +7,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type startingGate struct {
-	name     string
-	logger   *logging.Logger
-	mux      atomic.Pointer[http.ServeMux]
-	refusals *registrationRefusals
+	name   string
+	logger *logging.Logger
+	mux    atomic.Pointer[http.ServeMux]
 }
 
 func newStartingGate(name string, logger *logging.Logger) *startingGate {
@@ -48,19 +46,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		slog.String("method", callerText(r.Method)),
 		requestPath(r),
 	)
-	if isListRead(r) {
-		writeListRefilling(w)
-		return
-	}
-	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
-	} else {
-		g.refusals.writeJSON(w, r, refusal.NotReady, http.StatusServiceUnavailable,
-			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
-	}
-	if record := requestRecordOf(r); record != nil {
-		record.write(http.StatusServiceUnavailable, outcomeStarting)
-	}
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 }
 
 func (g *startingGate) ahead(next http.Handler) http.Handler {
@@ -73,14 +59,10 @@ func (g *startingGate) ahead(next http.Handler) http.Handler {
 	})
 }
 
-func isListRead(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
-}
-
 // v1API serves /v1 behind checkRefusalCodes, so the check also judges the 503s the starting gate
 // and API auth write before a route runs.
-func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return checkRefusalCodes(auth.refusals.countUncaused(auth.logger, recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))))
+func v1API(auth listenerAPIAuth, gate *startingGate, old *oldPrograms) http.Handler {
+	return checkRefusalCodes(old.ahead(gate.ahead(apiAuth(auth, gate))))
 }
 
 // readyzHandler answers a probe, not a request it refuses, so its 503 names no code.
@@ -116,11 +98,8 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 }
 
 func startingRefill(d *listenerDeps) string {
-	switch {
-	case d.ciStore != nil && !d.ciStore.CacheServable():
+	if d.ciStore != nil && !d.ciStore.CacheServable() {
 		return "ci cache refilling"
-	case (d.registry != nil && d.registry.Servable() != nil) || (d.sessions != nil && d.sessions.Servable() != nil):
-		return "session list refilling"
 	}
 	return ""
 }

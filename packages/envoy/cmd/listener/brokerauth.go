@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +14,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -133,9 +131,6 @@ type brokerTokens struct {
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
 
-	untold     *metrics.Counter
-	saidUntold sync.Once
-
 	proofs   *spentProofs
 	replicas int
 	options  []spentProofOption
@@ -168,10 +163,6 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 	}
 }
 
-func withBrokerTokenHTTP(client *http.Client) spentProofOption {
-	return func(o *spentProofOpts) { o.http = client }
-}
-
 func withProofsGivenBack(givesBack bool) spentProofOption {
 	return func(o *spentProofOpts) { o.givesBack = givesBack }
 }
@@ -184,8 +175,11 @@ func spentProofHandle(kv bus.KeyValue, givesBack bool) (bus.KeyValue, error) {
 }
 
 func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+	if b == nil {
+		return nil
+	}
 	kv, err := b.openProofs(ctx, conn, replicas, options...)
-	if err != nil || b == nil {
+	if err != nil {
 		return err
 	}
 	var opts spentProofOpts
@@ -203,15 +197,10 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Account:             b.config.account(),
 		Origins:             b.config.origins(),
 		Replay:              proofs,
-		ServesDelegation:    true,
 		AsksCurrentProjects: true,
-		AsksStoredPath:      true,
-		ServesSession:       servesSession,
-		ServesUntold:        b.servesUntold,
 		Address:             listenerSourceAddress,
 		HTTP:                httpClient,
 		WaitArm:             arm,
-		Now:                 relayTokenNow(),
 		Logger:              b.logger,
 	})
 	if err != nil {
@@ -229,18 +218,9 @@ func (b *brokerTokens) openProofs(ctx context.Context, conn *nats.Conn, replicas
 	}
 	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
-		if b == nil {
-			return bus.KeyValue{}, fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
-		}
 		return bus.KeyValue{}, fmt.Errorf("%s needs JetStream for the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	kv, err := ensureSpentProofBucket(ctx, conn, js, replicas)
-	if b == nil {
-		if err != nil {
-			return bus.KeyValue{}, fmt.Errorf("the spent-proof bucket %s, which every listener opens so an edge listener finds it, did not open: %w", bus.DPoPProofBucket, err)
-		}
-		return kv, nil
-	}
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
@@ -275,33 +255,6 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 		TTL:      spentProofRetention,
 		Storage:  nats.FileStorage,
 		Replicas: replicas,
-	})
-}
-
-var (
-	servingMethods = map[string]string{subscribeRoute: http.MethodPost, relaySocketPattern: http.MethodGet}
-
-	servingRoutes = func() *http.ServeMux {
-		routes := http.NewServeMux()
-		for pattern := range servingMethods {
-			routes.Handle(pattern, http.NotFoundHandler())
-		}
-		return routes
-	}()
-)
-
-func servesSession(r *http.Request) bool {
-	_, pattern := servingRoutes.Handler(r)
-	method, serves := servingMethods[pattern]
-	return serves && r.Method == method
-}
-
-const servesUntoldMetric = "envoy_listener_serves_untold_total"
-
-func (b *brokerTokens) servesUntold() {
-	b.untold.Inc()
-	b.saidUntold.Do(func() {
-		cmp.Or(b.logger, slog.Default()).Warn("listener: the auth service does not let this listener's account say which sessions it is about to serve, so a session without a mail path keeps none while this listener serves it; it is logged once and counted on " + servesUntoldMetric)
 	})
 }
 
@@ -345,8 +298,6 @@ func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
 	current.Consented, admitted.Consented = nil, nil
 	for _, caller := range []*ciphertoken.Caller{&current, &admitted} {
 		caller.NotHeldUntil, caller.ProjectsCheckedAt = time.Time{}, 0
-		caller.StoredPath, caller.StoredPathPlace, caller.OnlyPath = "", nil, ""
-		caller.PathProblem, caller.PathInstall, caller.ListDiffers = "", "", ""
 	}
 	return reflect.DeepEqual(current, admitted)
 }
@@ -355,9 +306,6 @@ func (b *brokerTokens) registerMetrics(met *metrics.Registry) {
 	if b == nil {
 		return
 	}
-	b.untold = met.NewCounter(servesUntoldMetric,
-		"Registrations and relay sockets that this listener could not tell the auth service of before it served them, since its account lacks the right, counted once for each question to the auth service")
-	b.untold.Declare()
 	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
@@ -406,7 +354,7 @@ func newSpentProofs(kv bus.KeyValue) *spentProofs {
 	return s
 }
 
-func spentProofCreateBound() time.Duration { return listenerSendRequestBudget }
+const spentProofCreateBound = contracts.ListenerCallTimeout * 7 / 10
 
 func (s *spentProofs) clk() clock.Timeouts {
 	if s.clock == nil {
@@ -419,7 +367,7 @@ func (s *spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _
 	kv := *s.handle.Load()
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
-	ctx, cancel := clock.WithShownTimeout(s.clk(), ctx, spentProofCreateBound())
+	ctx, cancel := clock.WithShownTimeout(s.clk(), ctx, spentProofCreateBound)
 	defer cancel()
 	revision, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
 		return kv.CreateWithin(ctx, key, nil)
@@ -509,14 +457,6 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
-func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
-	return withVerifiedCredentialExpires(ctx, expires)
-}
-
-func brokerTokenExpires(r *http.Request) (time.Time, bool) {
-	return verifiedCredentialExpires(r)
-}
-
 func daemonCaller(r *http.Request) bool {
 	return provedDaemonProject(r) != ""
 }
@@ -533,27 +473,10 @@ func provedDaemonProject(r *http.Request) string {
 	return project
 }
 
-func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
-	caller, _ := brokerCaller(r)
-	return daemonCaller(r) && item.SourceSession == caller.Session
-}
-
-func sessionNotBound(r *http.Request, logger *logging.Logger, session string) string {
-	caller, ok := brokerCaller(r)
-	if !ok || session == "" || caller.Session == session {
-		return ""
-	}
-	logger.Warn("listener: broker token acts as another session",
-		slog.String("token_session", caller.Session),
-		slog.String("request_session", session),
-		requestPath(r))
-	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
-}
-
 func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.Logger) (refusal, project string) {
 	caller, ok := brokerCaller(r)
 	if !ok {
-		if !decideLegionKey(policy, false).refuses() {
+		if policy != legionKeyEnforce {
 			return "", ""
 		}
 		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
