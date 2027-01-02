@@ -406,6 +406,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
 		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the claim plan's check for the session that holds the issue",
+		why:     "the route admits signed-in callers and the handler reads the current claim under the issue owner lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/claim-plan"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/claim-plan"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			callers := callerfixture.CapturedCallers()
+			at := slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == "session-own" })
+			if at < 0 {
+				t.Fatal("the claim holder is missing from the caller fixture")
+			}
+			v.kind = callers[at]
+			built := v.fresh(t)
+			return v.Send(t, built.Send, built.Target)
+		}},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
