@@ -98,6 +98,7 @@ func TestARequestsWriteKeepsTheStepsThatItsWriterCannotRead(t *testing.T) {
 func TestAWronglyPlacedStepIsRefusedWhole(t *testing.T) {
 	t.Parallel()
 	database := openWithStepsOfAPrivateIssue(t)
+	changeRow(t, database, withoutThePlacementIndex)
 	var checked string
 	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.workflow_sync_step(text)'::regprocedure)`).Scan(&checked); err != nil {
 		t.Fatal(err)

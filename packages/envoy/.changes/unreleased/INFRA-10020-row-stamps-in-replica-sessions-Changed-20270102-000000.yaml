@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A database that gets Dispatch's source rows through logical replication alone now gives the rows that its triggers derive their project by itself, in `workflow_step_order`, `comment_list_marks`, `comment_watermarks` and `issues_never_appended`. A subscriber that gets these tables too has to disable their `zz_row_security_stamp` triggers, as the guide for running Dispatch says. The database also refuses a second placement of a workflow step where two transactions write at the same moment.
+time: 2027-01-02T00:00:00Z
+custom:
+  Issue: INFRA-10020
