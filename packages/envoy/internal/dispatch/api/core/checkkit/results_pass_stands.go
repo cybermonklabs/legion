@@ -257,7 +257,7 @@ func SubjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 	var roles passRoles
 	for i := range check.Results {
 		result := &check.Results[i]
-		if !atCommit(result) || StandingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) {
+		if derivedAtAnotherHead(*result, ci) {
 			continue
 		}
 		switch {
