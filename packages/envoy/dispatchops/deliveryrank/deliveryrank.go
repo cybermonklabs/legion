@@ -36,6 +36,7 @@ var OfProject = routing.Declare(Operations, routing.Operation[Input, Answer]{
 		NoRequestKey:   true,
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound},
 			{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},

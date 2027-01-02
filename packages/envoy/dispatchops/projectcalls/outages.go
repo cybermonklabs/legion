@@ -32,7 +32,7 @@ var RecordOutage = routing.Declare(Operations, routing.Operation[OutageInput, Ou
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, ProjectScopedCallers: true,
 		NoCommand: "The Legion daemon writes this operation from its durable outbox.",
 		Refusals: []apicode.Refusal{
-			undeclaredKey, projectMissing, projectNotCovered,
+			undeclaredKey, valueInvalid, projectMissing, projectNotCovered,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject},
 			{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},

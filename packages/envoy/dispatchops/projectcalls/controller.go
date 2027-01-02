@@ -32,7 +32,7 @@ var PublishController = routing.Declare(Operations, routing.Operation[Controller
 		Sight:        routing.SightProjectSettings, FullMembersOnly: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, projectMissing,
+			undeclaredKey, valueInvalid, projectMissing,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject},
 			{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch},

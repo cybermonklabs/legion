@@ -37,7 +37,7 @@ var RaiseFence = routing.Declare(Operations, routing.Operation[FenceInput, Fence
 		OwnerRules: []ownerrule.Rule{legion.OwnerRaisesFence},
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
-			undeclaredKey,
+			undeclaredKey, valueInvalid,
 			{Condition: apicode.FenceRaisedByAnother, Code: apicode.FenceWriter},
 			{Condition: apicode.FenceEpochInvalid, Code: apicode.FenceInput},
 			{Condition: apicode.FenceGateHeld, Code: apicode.FenceBusy},

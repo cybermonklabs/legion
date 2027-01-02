@@ -33,6 +33,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 			WriteNote: "Writes nothing itself. Where GitHub answers with a rate limit, the GitHub client records that limit in github_rate_limits, as it does for every caller that reads GitHub."},
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.RepositoryPathInvalid, Code: apicode.InvalidRepository},
 			{Condition: apicode.GitHubAppKeyMissing, Code: apicode.GitHubAppUnconfigured},
 			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
