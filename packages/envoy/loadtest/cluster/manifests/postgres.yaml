@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: postgres
+  name: __P__postgres
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -19,7 +19,7 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: postgres
+  name: __P__postgres
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -27,7 +27,7 @@ metadata:
   annotations:
     dispatch-loadtest/tier: __PG_TIER__
 spec:
-  serviceName: postgres
+  serviceName: __P__postgres
   replicas: 1
   persistentVolumeClaimRetentionPolicy:
     whenDeleted: Delete
@@ -186,7 +186,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: postgres-credentials
+                  name: __P__postgres-credentials
                   key: password
             - name: PGDATA
               value: /var/lib/postgresql/copy/pgdata
@@ -208,7 +208,7 @@ spec:
               memory: __PG_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
-            - name: data
+            - name: __P__data
               mountPath: /var/lib/postgresql/copy
             - name: shm
               mountPath: /dev/shm
@@ -230,7 +230,7 @@ spec:
             sizeLimit: 256Mi
   volumeClaimTemplates:
     - metadata:
-        name: data
+        name: __P__data
         labels:
           app.kubernetes.io/part-of: dispatch-loadtest
           dispatch-loadtest/run: __RUN_ID__

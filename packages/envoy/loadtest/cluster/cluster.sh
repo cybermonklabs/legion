@@ -734,6 +734,8 @@
 #       sent. Where loadgen run ends during its lists, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
+#       'move F GET <route> -> GET <route>[?query] without=<field>[,<field>]' moves only the requests
+#       whose query names none of the fields, and no load starts where the server lacks the new route.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
 #       one-project[=KEY] per-hour=N|share=F' adds issue creates or board moves in one project, KEY or
 #       the one with the most creates; a run with such a line passes no load at ten times.
@@ -1083,21 +1085,23 @@
 #       and tenfold, the one after a failure too. A lock of
 #       another run is deleted only when --run names that run. A run another PID namespace
 #       started keeps its daemons: down says so, and they stop on their own (below).
-#   cluster.sh end-run --namespace NS --job JOB --at TIME [--run ID [--discard-copy]]   waits until
+#   cluster.sh end-run --namespace NS --job JOB --at TIME [--run ID] [--discard-copy]   waits until
 #       TIME (RFC 3339) and then deletes, as down does, what is left of the run that the run-job Job
-#       JOB made with --own-names, or, with --run, of the run ID that JOB holds, which a run with its
-#       Postgres in the namespace needs, since its parts do not carry JOB's name. No deadline ends a run's Dispatch, listener, hub and stand-ins: only the run's
+#       JOB made with --own-names, or, with --run, of the run ID that JOB holds, which a run made
+#       without --own-names needs, since its parts do not carry JOB's name. No deadline ends a run's Dispatch, listener, hub and stand-ins: only the run's
 #       own end does, so a run whose Job is lost keeps them up. Start it with the run, as a Job of
 #       its own (run-job --retries): TIME is fixed, so a pod that takes over after an eviction ends
 #       the run at the same time. Set TIME past JOB's own deadline and its 600 s of clean-up: a JOB
 #       that still runs at TIME is deleted first. It finds the run by the fixed names of its lock,
-#       runner, hub, hub claims, listener and Dispatch, and deletes nothing of another run, no
+#       runner, Postgres, hub, their claims, listener and Dispatch, and deletes nothing of another run, no
 #       recall evidence and no campaign record. It fails, naming them, where parts named as JOB's
 #       carry no run label. It ends before TIME, deleting nothing, once JOB has ended and nothing
-#       of its run is left; a JOB that it never saw may still start, so for that it waits. With --run it
+#       of its run is left; a JOB that it never saw may still start, so for that it waits. It
 #       deletes nothing, and fails, where down would keep the finished copy (--discard-copy deletes it
 #       all the same) or where the lock names a holder that is no pod of JOB, as after a take-over:
-#       give the Job that took the run over an end-run of its own. ID is in JOB's log once up has begun.
+#       give the Job that took the run over an end-run of its own. A run made with --own-names is taken
+#       over by a Job of the same name, which the first Job's end-run cannot tell from the first: delete
+#       that end-run with the first Job. ID is in JOB's log once up has begun.
 #       The scratch instance has its own end, --delete-after.
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
@@ -1284,7 +1288,11 @@
 #       flags with the given ones in their place, and under --layout split also --api-replicas and
 #       --worker-replicas for that window alone (with --hold-before-window the hub's claim counts the
 #       run's --duration twice, for these windows), release ends the Job and leaves the run, down removes
-#       it; any other is that command of cluster.sh on the run, with its own flags: start, copy and
+#       it. With --worker-replicas 0 the worker goes to 0 once the window's checks have passed, before its
+#       load: no event leaves Dispatch for the bus, the outbox is not read, the run's pre-window phase is
+#       left out, --kill-at, --rollout-at and a seed's copy are refused, and the report says that no worker
+#       ran. The next window has the run's workers again.
+#       Any other command is that command of cluster.sh on the run, with its own flags: start, copy and
 #       snapshot need --private-projects and --public-projects there too. The Job's log holds its
 #       output, and no list of private projects. A held run on a Cloud SQL instance takes neither copy
 #       nor snapshot, since it does not stop, copy or snapshot the instance, and release takes it down.
@@ -2223,8 +2231,13 @@
 #       --own-names gives the run a name of its own, RUN, which the Job's command reads from
 #       LOADTEST_RUN_NAME: the run's lock and every object of its copy take the prefix RUN-, so
 #       runs given names of their own go at once in one namespace, each with its own lock, NATS hub,
-#       Dispatch, listener, runner and stand-ins. RUN is then at most 30 characters, and the run
-#       takes --database cloudsql (the in-cluster guard reads the namespace's one lock).
+#       Dispatch, listener, runner and stand-ins and, with its database in the cluster, its own
+#       Postgres (RUN-postgres, its claim RUN-data-RUN-postgres-0 and its login RUN-postgres-credentials),
+#       so several runs can each start from a claim of one VolumeSnapshot (tenfold --from-snapshot). The
+#       copy's target guard holds such a run to its own lock and its own Postgres Service. RUN is then
+#       at most 30 characters. A later Job that takes the run over (tenfold --take-over) is given the
+#       same --name and --own-names, once the first Job is deleted. The runs share the namespace's quota,
+#       which each up reads before it makes its claims, so start one after the other's claims stand.
 #       Prepare, replay and step output frames use that Job name as their run id; retrieve them
 #       with job-files-fetch -job RUN -run RUN. Without --own-names, frames use the generated
 #       lt-... run id. The run id for local directories and teardown stays generated in both cases.
@@ -2649,7 +2662,8 @@
 # and stopping nothing -- step names, job names and pods repeat across runs, so an orphan of one
 # run must never TERM another run's job of the same name.
 #
-# The names the copy answers to are fixed -- the Job runner and the pod postgres-0, the
+# The names the copy answers to are fixed, after the prefix of a run with a name of its own (run-job
+# --own-names) -- the Job runner and the pod postgres-0, the
 # deployments dispatch, listener and dispatch-listener, the lock ConfigMap -- except the runner Job's one pod, whose
 # generated name up resolves once and records in state.json (runner_pod, RUNNER_POD), so each name
 # reaches whatever run holds the namespace now and the runner pod reaches this run's own pod.
@@ -2781,7 +2795,7 @@ job_pod_deadline() {
     echo "$1"
   fi
 }
-LOCK=${P}dispatch-loadtest-lock
+LOCK=${P}dispatch-loadtest-lock RUN_STATE_SECRET=${P}loadtest-run-state
 # A pod can wait long for its node: the quota that the region's node pools share can hold a new one back.
 POD_WAIT_SECONDS=2700
 STALE_SECONDS=900
@@ -3126,7 +3140,7 @@ SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after t
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
-REPLAY_BASE_BUILD="" REPLAY_COPY_SOURCE=""
+REPLAY_BASE_BUILD="" REPLAY_COPY_SOURCE="" REPLAY_NO_WORKER=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
 REPLAY_START_S=0 REPLAY_LOAD_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_RUNS="" REPLAY_WINDOW_POLL_SECONDS=10
 PREWARM_STEP="" PREWARM_AT=0 PREWARM_REQUESTED_AT="" PREWARM_ACCEPTING_AT="" PREWARM_READY_AT="" PREWARM_STEPS_JSON='[]' PREWARM_SET=""
@@ -3823,8 +3837,8 @@ manifest_values() {
        "DSN_HOST=\(.cloudsql.host)", "DSN_PORT=\(.cloudsql.port)", "DSN_LOGIN_SECRET=\(.cloudsql.login_secret)",
        "DSN_SSLMODE=require", "DSN_INSTANCE=\(.cloudsql.instance)"
      else
-       "DSN_HOST=postgres.\(.namespace).svc", "DSN_PORT=5432", "DSN_LOGIN_SECRET=postgres-credentials",
-       "DSN_SSLMODE=disable", "DSN_INSTANCE=postgres"
+       "DSN_HOST=\($p)postgres.\(.namespace).svc", "DSN_PORT=5432", "DSN_LOGIN_SECRET=\($p)postgres-credentials",
+       "DSN_SSLMODE=disable", "DSN_INSTANCE=\($p)postgres"
      end),
     (if .github_fake != null then
        "GITHUB_FAKE_IMAGE=\(.github_fake.image)", "GITHUB_FAKE_LATENCY=\(.github_fake.latency)",
@@ -3981,7 +3995,7 @@ use_run() {
     run=$lock_run
   elif [ -n "$lock_run" ] && [ "$run" != "$lock_run" ]; then
     note "the lock ConfigMap $LOCK in $NS names run $lock_run; --run names run $run."
-    die "$CMD: run $run is not the run that is up in $NS: run $lock_run is, and the copy's fixed names (the pods runner and postgres-0, the deployments dispatch and listener) all reach its copy, so a command of run $run would drive run $lock_run's. cluster.sh status --namespace $NS reads run $lock_run; cluster.sh collect --namespace $NS --run $run packs run $run's results; cluster.sh down --namespace $NS --run $run removes what is left of run $run."
+    die "$CMD: run $run is not the run that is up in $NS: run $lock_run is, and the copy's fixed names (the pods ${P}runner and ${P}postgres-0, the deployments ${P}dispatch and ${P}listener) all reach its copy, so a command of run $run would drive run $lock_run's. cluster.sh status --namespace $NS reads run $lock_run; cluster.sh collect --namespace $NS --run $run packs run $run's results; cluster.sh down --namespace $NS --run $run removes what is left of run $run."
   fi
   valid run "$run" || die "run id '$run' is not one cluster.sh makes"
   set_run "$run"
@@ -4143,7 +4157,7 @@ endpoints() {
   )
 }
 
-pg_url() { printf 'postgres://dispatch:%s@postgres.%s.svc:5432/dispatch?sslmode=disable\n' "$(state .secrets.pg_password)" "$NS"; }
+pg_url() { printf 'postgres://dispatch:%s@%spostgres.%s.svc:5432/dispatch?sslmode=disable\n' "$(state .secrets.pg_password)" "$P" "$NS"; }
 
 credentials() {
   replay_api_tokens && pg_url
@@ -4629,8 +4643,8 @@ message_place() {
 }
 
 psql_at() {
-  source_private "psql in the Postgres pod postgres-0" \
-    kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -At -c "$2"
+  source_private "psql in the Postgres pod ${P}postgres-0" \
+    kube_read exec "${P}postgres-0" -c postgres -- "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -At -c "$2"
 }
 psql_write() {
   postgres_exec "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -At -c "$2"
@@ -4745,7 +4759,7 @@ exec_said() {
   exec_look read "$at" err >&2 2>/dev/null || true
 }
 
-postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
+postgres_exec() { copy_exec "${P}postgres-0" postgres "the Postgres pod ${P}postgres-0" "$@"; }
 
 db_exists() {
   local count
@@ -4779,16 +4793,16 @@ pg_stats() {
 
 pg_disk() {
   local out rc=0
-  out=$(kube_read exec postgres-0 -c postgres -- df -B1 --output=size,used,avail "$PG_DATA_MOUNT" 2>&1) || rc=$?
+  out=$(kube_read exec "${P}postgres-0" -c postgres -- df -B1 --output=size,used,avail "$PG_DATA_MOUNT" 2>&1) || rc=$?
   if ((rc != 0)); then
-    printf 'df of %s in postgres-0 failed (exit %s): %s\n' "$PG_DATA_MOUNT" "$rc" "$(tr '\n' ' ' <<<"$out")"
+    printf 'df of %s in %s failed (exit %s): %s\n' "$PG_DATA_MOUNT" "${P}postgres-0" "$rc" "$(tr '\n' ' ' <<<"$out")"
     return 1
   fi
   if awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $1, $2, $3; found = 1; exit }
     END { exit !found }' <<<"$out"; then
     return 0
   fi
-  printf 'df of %s in postgres-0 gave no size, used and free bytes: %s\n' "$PG_DATA_MOUNT" "$(tr '\n' ' ' <<<"$out")"
+  printf 'df of %s in %s gave no size, used and free bytes: %s\n' "$PG_DATA_MOUNT" "${P}postgres-0" "$(tr '\n' ' ' <<<"$out")"
   return 1
 }
 
@@ -6348,7 +6362,7 @@ f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap '\''rm -f "$f"'\'' EXIT
 cat >"$f" || exit 1
 '"$load$accept" sh "${args[@]}" >"$log" 2>&1 \
-      <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
+      <<<"host=${P}postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
       rc=$?
     restore_delete
     ((rc == 0)) || die "restore: loadgen restore ended with $rc ($(failure_facts "$log")); its private log is $log"
@@ -6481,16 +6495,16 @@ copy_load_state() {
     COPY_TARGET_NOTE="-target cloudsql, instance ${st[3]:-}, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
   else
     local service_run lock lock_run v
-    service_run=$(kube get service postgres -o 'jsonpath={.metadata.labels.dispatch-loadtest/run}') ||
-      die "copy: kubectl could not read the run label of Service postgres in $NS"
+    service_run=$(kube get service "${P}postgres" -o 'jsonpath={.metadata.labels.dispatch-loadtest/run}') ||
+      die "copy: kubectl could not read the run label of Service ${P}postgres in $NS"
     lock=$(kube_lock_get)
     lock_run=$(jq -r '.data.run // ""' <<<"$lock")
     for v in "$service_run" "$lock_run"; do
       [[ $v =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
-        die "copy: Service postgres's run label ('$service_run') and the lock $LOCK's run id ('$lock_run') in $NS must each be a run id"
+        die "copy: Service ${P}postgres's run label ('$service_run') and the lock $LOCK's run id ('$lock_run') in $NS must each be a run id"
     done
     # shellcheck disable=SC2016 # $f is the runner's sh variable
-    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"' -service-run '"$service_run"' -lock-run '"$lock_run"
+    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS${P:+ -pg-service ${P}postgres}"' -service-run '"$service_run"' -lock-run '"$lock_run"
     COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod, Service run label $service_run, lock run $lock_run"
   fi
 }
@@ -6676,13 +6690,13 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
     (setting($env; "DISPATCH_ROLES") | if . != "api,rooms" then "DISPATCH_ROLES is \(if . == "" then "unset" else . end), not api,rooms" else empty end),
     (if $run.database == null then
        [$env[] | select(.name == "DATABASE_URL") | .valueFrom.secretKeyRef | "\(.name)/\(.key)"] | join(" and ")
-       | if . != "dispatch-credentials/RANK_DATABASE_URL" then "DATABASE_URL is \(.), not dispatch-credentials/RANK_DATABASE_URL" else empty end
+       | if . != $run.secrets[0] + "/RANK_DATABASE_URL" then "DATABASE_URL is \(.), not \($run.secrets[0])/RANK_DATABASE_URL" else empty end
      elif {host: setting($env; "DSN_HOST"), port: setting($env; "DSN_PORT")} != $run.database
        or ([$server.args[]? | select(contains(" dbname=\($db) "))] | length) != 1 then "its database is not \($db) on the run\u0027s server"
      else empty end),
     ($env[] | .name as $name | .value // "" | match("([a-z][a-z0-9+.-]*)://([^/?#, ]+)"; "gi") | select(.captures[0].string != "gs")
        | .captures[1].string | host | . as $host
-       | select(endswith("." + $svc) or endswith(".\($svc).cluster.local") or any($aliases[].hostnames[]; . == $host) | not)
+       | select(startswith($run.prefix) and (endswith("." + $svc) or endswith(".\($svc).cluster.local")) or any($aliases[].hostnames[]; . == $host) | not)
        | "\($name) names the host \($host), which is outside the run"),
     ($pod.hostAliases[]? | select(.ip | IN($run.sign_in_ip, $run.embed_ip, $run.file_store_ip) | not)
        | "its host alias of \(.hostnames | join(" and ")) leads to \(.ip), which is no stand-in of the run"),
@@ -6700,7 +6714,7 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
 
 dispatch_rank_check() {
   local run deployment said
-  run=$(state '{namespace, image: .images.dispatch, sign_in_ip: .sign_in_issuer_ip, embed_ip: .stub_embed_ip, file_store_ip,
+  run=$(state '{namespace, prefix: "'"$P"'", image: .images.dispatch, sign_in_ip: .sign_in_issuer_ip, embed_ip: .stub_embed_ip, file_store_ip,
     database: (if .database == "cloudsql" then {host: .cloudsql.host, port: "\(.cloudsql.port)"} else null end),
     secrets: ((["dispatch-credentials", "listener-credentials", "stub-file-store-account", "stub-legion-tokens"] | map("'"$P"'" + .))
       + (if .database == "cloudsql" then [.cloudsql.login_secret] else [] end))}') ||
@@ -6919,7 +6933,7 @@ check_dispatch_identity() {
   principal=$(kube get deployment "${P}dispatch-listener" -o 'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="ENVOY_DISPATCH_PRINCIPAL")].value}') ||
     die "reading dispatch-listener's ENVOY_DISPATCH_PRINCIPAL (kubectl get deployment ${P}dispatch-listener) failed"
   [ -n "$principal" ] ||
-    die "dispatch-listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment dispatch-listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/dispatch-listener.yaml sets it to Dispatch's principal"
+    die "dispatch-listener names no ENVOY_DISPATCH_PRINCIPAL (kubectl -n $NS get deployment ${P}dispatch-listener), so it takes a send's source dispatch from no one: it refuses every send Dispatch makes, and Dispatch sends no direct message through its send route (a message to a session no store of the listener knows still goes, as Dispatch publishes it itself). manifests/dispatch-listener.yaml sets it to Dispatch's principal"
   pod=$(find_pod dispatch) && [ -n "$pod" ] || die "found no running Dispatch pod to check Dispatch's identity at dispatch-listener from"
   while :; do
     ran=1
@@ -7396,7 +7410,7 @@ stored_order_psql() {
   shift 3
   args=(-c "set statement_timeout = '${seconds}s'")
   for sql in "$@"; do args+=(-c "$sql"); done
-  kube_for "$seconds" exec postgres-0 -c postgres -- psql -X -q -U dispatch -d "$db" -v ON_ERROR_STOP=1 "${args[@]}" \
+  kube_for "$seconds" exec "${P}postgres-0" -c postgres -- psql -X -q -U dispatch -d "$db" -v ON_ERROR_STOP=1 "${args[@]}" \
     </dev/null >"$out" 2>"$out.err" || rc=$?
   ((rc != 0)) || rm -f -- "$out.err"
   return "$rc"
@@ -8689,7 +8703,7 @@ write_copy_meta() {
   dpod=$(running_pod "$COPY_PODS" dispatch)
   [ -n "$dpod" ] || die "no running Dispatch pod for the copy meta"
   cpu_d=$(cpu_model "$dpod" envoy-dispatch)
-  cpu_p=$(cpu_model postgres-0 postgres)
+  cpu_p=$(cpu_model "${P}postgres-0" postgres)
   pods=$(jq -c '[.items[] | select(.metadata.deletionTimestamp == null)
     | {pod: .metadata.name, node: .spec.nodeName, containers: [.spec.containers[] | {name, image, resources}]}]' <<<"$COPY_PODS")
   jq --arg version "$version" --arg sha "$sha" --arg cpu_d "$cpu_d" --arg cpu_p "$cpu_p" --slurpfile pods <(printf '%s' "$pods") \
@@ -9012,13 +9026,13 @@ resize_postgres() {
   state_set '.postgres = $tier + {volume: .postgres.volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
   stop_copy
   apply_manifest postgres.yaml
-  kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}postgres" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
     die "the Postgres StatefulSet did not roll out within $((POD_WAIT_SECONDS / 60)) min"
-  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=condition=Ready pod/postgres-0 --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
-    die "postgres-0 was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=condition=Ready "pod/${P}postgres-0" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+    die "${P}postgres-0 was not ready within $((POD_WAIT_SECONDS / 60)) min"
   want="$((cpu * 100000)) 100000"
-  got=$(kube_read exec postgres-0 -c postgres -- cat /sys/fs/cgroup/cpu.max) || die "reading postgres-0's cpu.max failed"
-  [ "$got" = "$want" ] || die "postgres-0's cpu.max reads '$got', not '$want'"
+  got=$(kube_read exec "${P}postgres-0" -c postgres -- cat /sys/fs/cgroup/cpu.max) || die "reading ${P}postgres-0's cpu.max failed"
+  [ "$got" = "$want" ] || die "${P}postgres-0's cpu.max reads '$got', not '$want'"
   pg_as_production
   save_pg_settings "$RUN_DIR/postgres-settings.txt"
   note "Postgres at $(state .postgres.tier): cpu.max $got; SHOW ALL in $RUN_DIR/postgres-settings.txt"
@@ -9211,12 +9225,12 @@ replay_prepare_run() {
   state_set '.made_up_template = $t' --arg t "$REPLAY_TEMPLATE"
   psql_write postgres 'create database dispatch' >/dev/null || die "create database dispatch failed"
   t0=$EPOCHREALTIME
-  note "streaming the seed dump (sha256 $dump_sha) into postgres-0:$REPLAY_POD_DUMP"
+  note "streaming the seed dump (sha256 $dump_sha) into ${P}postgres-0:$REPLAY_POD_DUMP"
   # shellcheck disable=SC2016 # expanded by the pod's sh
   cat -- "${seed_parts[@]}" | postgres_exec -t 3600 -i sh -c 'cat >"$1"' sh "$REPLAY_POD_DUMP" ||
     die "streaming the seed dump into the Postgres pod failed"
   local got
-  got=$(kube_for 900 exec postgres-0 -c postgres -- sha256sum "$REPLAY_POD_DUMP" | cut -d' ' -f1)
+  got=$(kube_for 900 exec "${P}postgres-0" -c postgres -- sha256sum "$REPLAY_POD_DUMP" | cut -d' ' -f1)
   [ "$got" = "$dump_sha" ] || die "the dump in the Postgres pod has sha256 '$got', not the manifest's $dump_sha"
   s_stream=$(elapsed_since "$t0")
   t0=$EPOCHREALTIME
@@ -9685,7 +9699,6 @@ cloudsql_opts() {
       for f in db-host db-port db-instance db-login-secret prod-address instance-prefix db-empty; do
         [ -z "${OPT[$f]:-}" ] || die "up: --$f is only for --database cloudsql"
       done
-      [ -z "$RUN_NAME" ] || die "up: a run with a name of its own (LOADTEST_RUN_NAME $RUN_NAME) takes --database cloudsql"
       return 0
       ;;
     cloudsql)
@@ -9902,7 +9915,7 @@ up_run() {
 
   [ -z "${UP_CHECK_ONLY:-}" ] || return 0
   local claims=() hub_pod
-  [ "$DATABASE" = cloudsql ] || claims+=("data-postgres-0 ${pg_volume%Gi}")
+  [ "$DATABASE" = cloudsql ] || claims+=("${P}data-${P}postgres-0 ${pg_volume%Gi}")
   for hub_pod in "${HUB_PODS[@]}"; do claims+=("${P}nats-js-$P$hub_pod $HUB_CLAIM_GI"); done
   claims_fit up "$sc" "$HUB_CLAIM_WHY" "${claims[@]}"
 
@@ -10032,7 +10045,7 @@ up_run() {
   apply_dispatch
   apply_runner
   if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
-  [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}postgres" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
   bus_ready
   kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}nats-box" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "nats-box was not ready within $((POD_WAIT_SECONDS / 60)) min"
   kube_for $((POD_WAIT_SECONDS + 60)) wait --for=jsonpath='{.status.ready}'=1 "job/${P}runner" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the runner Job's pod was not ready within $((POD_WAIT_SECONDS / 60)) min"
@@ -10091,7 +10104,7 @@ nats_manifest_images() {
 print_resources() {
   local jp='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"\t"}{.name}{": requests "}{.resources.requests}{", limits "}{.resources.limits}{end}{"\n"}{end}'
   [ "$(state '.database // "incluster"')" = cloudsql ] ||
-    printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
+    printf '%s\tdata volume (claim %s on %s): %s\n' "${P}postgres-0" "${P}data-${P}postgres-0" "$(state .storage_class)" "$(state .postgres.volume)"
   state '"listener\trequests and limits: cpu \(.listener_cpu), memory \(.listener_memory); dispatch-listener: cpu \(.dispatch_listener_cpu), memory \(.dispatch_listener_memory)"'
   printf '$ kubectl -n %s get pod -l %s=%s -o jsonpath='"'"'%s'"'"'\n' "$NS" "$RUN_LABEL" "$RUN" "$jp"
   kube get pod -l "$RUN_LABEL=$RUN" -o jsonpath="$jp" || die "kubectl could not read the copy's pods"
@@ -10592,9 +10605,10 @@ replay_mix_check_opts() {
   fi
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do
     [[ $change =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
+      [[ $change =~ ^move\ (0|1)(\.[0-9]+)?\ GET\ /[A-Za-z0-9_{}/.-]+\ -\>\ GET\ /[A-Za-z0-9_{}/.=\&?-]+\ without=[a-z_]+(,[a-z_]+)*$ ]] ||
       [[ $change =~ ^redraw\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ max-(bytes|issues)=[1-9][0-9]*$ ]] ||
       mix_change_one_project "$change" ||
-      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
   done
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     positive_number "${OPT[merges-per-day]}" || die "$cmd: --merges-per-day '${OPT[merges-per-day]}' is not a number above 0"
@@ -11650,15 +11664,15 @@ replay_disturbed_pods() {
 
 replay_layout_json() {
   local name=$1 dir=$2 pod
-  # shellcheck disable=SC2016 # $n, $s, $d, $p, $seen, $servers and $claim are jq's variables
+  # shellcheck disable=SC2016 # $n, $s, $d, $p, $seen, $servers, $claim and $stopped are jq's variables
   for pod in $REPLAY_LOG_SEEN; do printf '%s\t%s\n' "$pod" "${REPLAY_POD_DEPLOYMENT[$pod]:-}"; done |
-    deployments_jq '. as $s | {layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas, cpu, memory, pools}],
+    deployments_jq '. as $s | {layout: (.layout // "all"), deployments: [deployments[] | {name, roles, replicas: (if .name == $stopped then 0 else .replicas end), cpu, memory, pools}],
         version_pass: ("DISPATCH_VERSION_PASS" as $n | if (.settings_table // []) | index($n) then {value: "off", set: true}
           else {value: null, set: false, why: "the build lists no \($n) in its settings table"} end)}
       | .deployments as $d | . + {pods: [$seen | split("\n")[] | select(. != "") | split("\t") | {pod: .[0], deployment: .[1]} as $p | $p + {roles: ([$d[] | select(.name == $p.deployment) | .roles][0] // [])}],
         bus: {image: $s.images.nats, servers: $servers, claim_gib: ($s.hub_claim_gi // $claim), storage_class: $s.storage_class},
         listeners: [($s.listeners // ["listener"])[] | {name: ., image: (if . == "listener" then $s.images.listener else $s.images.dispatch end)}]}' \
-      --rawfile seen /dev/stdin --argjson servers "${#HUB_PODS[@]}" --argjson claim "$HUB_CLAIM_DEFAULT_GI" >"$dir/layout.json"
+      --rawfile seen /dev/stdin --argjson servers "${#HUB_PODS[@]}" --argjson claim "$HUB_CLAIM_DEFAULT_GI" --arg stopped "${REPLAY_NO_WORKER:+$DISPATCH_WORKER}" >"$dir/layout.json"
 }
 
 replay_listing() {
@@ -11666,10 +11680,10 @@ replay_listing() {
   listing=$(kube_read get deployments,pods -l "$RUN_LABEL=$RUN" -L "$DEPLOYMENT_LABEL,$API_LABEL" -o wide 2>&1) ||
     listing="kubectl get deployments,pods failed: $listing"
   note "replay-mix $1: the copy's Deployments and pods at the window's start:"$'\n'"$listing"
-  slices=$(kube_read get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch \
+  slices=$(kube_read get endpointslices.discovery.k8s.io -l "kubernetes.io/service-name=${P}dispatch" \
     -o 'custom-columns=SLICE:.metadata.name,POD:.endpoints[*].targetRef.name,READY:.endpoints[*].conditions.ready' 2>&1) ||
     slices="the Service's endpoints were not read: $slices"
-  note "replay-mix $1: the endpoints of Service dispatch at the window's start:"$'\n'"$slices"
+  note "replay-mix $1: the endpoints of Service ${P}dispatch at the window's start:"$'\n'"$slices"
 }
 
 replay_collect() {
@@ -11840,9 +11854,9 @@ exit 1'
 pg_log_at() {
   local pod file
   pod=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=postgres" -o json |
-    jq -er '[.items[] | select(.metadata.name == "postgres-0") | .metadata.uid as $uid | .status.containerStatuses[]?
+    jq -er --arg pod "${P}postgres-0" '[.items[] | select(.metadata.name == $pod) | .metadata.uid as $uid | .status.containerStatuses[]?
       | select(.name == "postgres") | .restartCount | numbers | "\($uid) \(.)"][0]') || return 1
-  file=$(kube_read exec postgres-0 -c postgres -- sh -c "$PG_LOG_END_SCRIPT" pg-log-end "$PG_LOG_FILE") || return 1
+  file=$(kube_read exec "${P}postgres-0" -c postgres -- sh -c "$PG_LOG_END_SCRIPT" pg-log-end "$PG_LOG_FILE") || return 1
   [[ "$pod $file" =~ ^[^\ ]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || return 1
   printf '%s %s\n' "$pod" "$file"
 }
@@ -11861,29 +11875,29 @@ pg_log_read() {
   rm -f -- "$file"
   PG_LOG_WHY=""
   if [ -z "$from" ]; then
-    PG_LOG_WHY="where postgres-0's log ended at the stage's start was not read"
+    PG_LOG_WHY="where ${P}postgres-0's log ended at the stage's start was not read"
     return 1
   fi
   if ! to=$(pg_log_at); then
-    PG_LOG_WHY="where postgres-0's log ended at the stage's end was not read"
+    PG_LOG_WHY="where ${P}postgres-0's log ended at the stage's end was not read"
     return 1
   fi
   read -r uid restarts inode start <<<"$from"
   read -r uid_now restarts_now inode_now end <<<"$to"
   if [ "$uid_now" != "$uid" ]; then
-    PG_LOG_WHY="postgres-0 was replaced during the stage, and its log went with the first pod"
+    PG_LOG_WHY="${P}postgres-0 was replaced during the stage, and its log went with the first pod"
   elif [ "$restarts_now" != "$restarts" ]; then
-    PG_LOG_WHY="postgres-0 restarted during the stage (restartCount $restarts to $restarts_now), so its log may lack what the first container had not written"
+    PG_LOG_WHY="${P}postgres-0 restarted during the stage (restartCount $restarts to $restarts_now), so its log may lack what the first container had not written"
   elif [ "$inode_now" != "$inode" ] || ((end < start)); then
-    PG_LOG_WHY="postgres-0's log was replaced or cut during the stage"
+    PG_LOG_WHY="${P}postgres-0's log was replaced or cut during the stage"
   fi
   [ -z "$PG_LOG_WHY" ] || return 1
   # shellcheck disable=SC2016 # expanded by the Postgres pod's sh
-  if ! sum=$(kube_read exec postgres-0 -c postgres -- sh -c 'tail -c "+$(($2 + 1))" "$1" | head -c "$3" | sha256sum' pg-log-sum "$PG_LOG_FILE" "$start" "$((end - start))") ||
+  if ! sum=$(kube_read exec "${P}postgres-0" -c postgres -- sh -c 'tail -c "+$(($2 + 1))" "$1" | head -c "$3" | sha256sum' pg-log-sum "$PG_LOG_FILE" "$start" "$((end - start))") ||
     ! postgres_exec -t "$PG_LOG_READ_SECONDS" sh -c 'tail -c "+$(($2 + 1))" "$1" | head -c "$3" | gzip -6' pg-log-read "$PG_LOG_FILE" "$start" "$((end - start))" >"$file" ||
     [ "$(gzip -dc -- "$file" 2>/dev/null | sha256sum)" != "$sum" ]; then
     rm -f -- "$file"
-    PG_LOG_WHY="the stage's $((end - start)) bytes of postgres-0's log did not come back whole"
+    PG_LOG_WHY="the stage's $((end - start)) bytes of ${P}postgres-0's log did not come back whole"
     return 1
   fi
 }
@@ -12109,12 +12123,12 @@ outbox_watch_round() {
 
 outbox_age_row() {
   local out
-  if out=$(kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -qAt \
+  if out=$(kube_read exec "${P}postgres-0" -c postgres -- "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -qAt \
     -c "set statement_timeout = '${OUTBOX_AGE_SECONDS}s'" -c "$OUTBOX_AGE_SQL" 2>&1) && [[ $out =~ ^([0-9]+)\|([0-9]+)$ ]]; then
-    printf '{"at":%s,"pod":"postgres-0","oldest_unsent_seconds":%s,"sent":null,"events_updated":%s,"windows":{}}\n' "$1" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    printf '{"at":%s,"pod":"%s","oldest_unsent_seconds":%s,"sent":null,"events_updated":%s,"windows":{}}\n' "$1" "${P}postgres-0" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   else
     [ -z "$SOURCE_DATA" ] || out="class $(failure_class <<<"$out")"
-    jq -cn --argjson at "$1" --arg e "$out" '{at: $at, pod: "postgres-0", error: ($e | .[-300:])}'
+    jq -cn --argjson at "$1" --arg p "${P}postgres-0" --arg e "$out" '{at: $at, pod: $p, error: ($e | .[-300:])}'
   fi
 }
 
@@ -12441,6 +12455,8 @@ replay_mix_run() {
   copy_source=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') ||
     die "replay-mix: reading the copy's source from $COPY_DIR/copy.json in the runner failed; nothing was started"
   REPLAY_COPY_SOURCE=$copy_source
+  [ -z "$REPLAY_NO_WORKER" ] || [ "$copy_source" != seed ] ||
+    die "replay-mix $name: run $RUN's copy is of a seed, whose window reads the worker's attribution pass, so --worker-replicas 0 is not for it; nothing was started"
   if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$fake_latency" ]; }; then
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
@@ -12513,12 +12529,16 @@ replay_mix_run() {
   stub_embed_resolves "replay-mix $name"
   pg_settings_check
   replay_outbox_healthz "$name" "$dir"
-  outbox_watch_start "$name" "$dir"
+  [ -n "$REPLAY_NO_WORKER" ] || outbox_watch_start "$name" "$dir"
   file_store_rewrite "$name"
   replay_tree_fill_wait "$name" "$dir" "$duration"
   stub_legion_start "$name" "$rate"
   [ -z "$fake_latency" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$phase_mix" "$phase_hour" "$copy_source"
+  if [ -n "$REPLAY_NO_WORKER" ]; then
+    note "replay-mix $name: --worker-replicas 0: scaling $DISPATCH_WORKER to 0 before the load, so no worker runs in this window"
+    scale_to "$DISPATCH_WORKER" 0
+  fi
 
   replay_mix_hooks "$name"
   if [ -n "$REPLAY_GRAPHS_WARM" ]; then
@@ -12575,6 +12595,7 @@ replay_mix_run() {
 
   endpoints "replay-mix-$name"
   local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox warmup_end=() window_end=() full_minute_s=0 neighbour=()
+  [ -z "$REPLAY_NO_WORKER" ] || step_parts=${step_parts%,outbox}
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || {
     warmup_end+=(-warmup-from-file "/work/steps/$name/$NEIGHBOUR_FROM_FILE") full_minute_s=$FULL_MINUTE_SECONDS
@@ -12667,7 +12688,7 @@ replay_mix_run() {
   sleep "$drain"
   replay_pod_clocks_stop "$name" "$dir"
   db_readings_wait "$name" "$dir"
-  outbox_watch_stop "$name" "$dir"
+  [ -n "$REPLAY_NO_WORKER" ] || outbox_watch_stop "$name" "$dir"
 
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
@@ -12891,9 +12912,24 @@ cmd_down() {
   if [ -n "$lock_run" ] && [ "$lock_run" != "$run" ]; then
     note "down: the lock names run $lock_run, not $run; it stays, and only run $run's objects go"
   fi
+  [ "$lock_run" = "$run" ] || run_prefix_find "$run"
   why=$(held_copy_stays "${OPT[discard-copy]:-}") || exit 1
   [ -z "$why" ] || die "down: nothing was removed: $why"
   down_run
+}
+
+run_prefix_find() {
+  local got name
+  got=$(kube get configmaps,secrets -l "$RUN_LABEL=$1" -o name) || die "$CMD: kubectl could not read which name the parts of run $1 carry; nothing was removed"
+  P=""
+  while IFS= read -r name; do
+    name=${name#*/}
+    case $name in
+      *-dispatch-loadtest-lock) P=${name%dispatch-loadtest-lock} ;;
+      *-loadtest-run-state) P=${name%loadtest-run-state} ;;
+    esac
+  done <<<"$got"
+  LOCK=${P}dispatch-loadtest-lock RUN_STATE_SECRET=${P}loadtest-run-state
 }
 
 end_run_ids() {
@@ -12906,18 +12942,18 @@ end_run_ids() {
   for name in dispatch-loadtest-lock nats-config oidc-issuer stub-chat-cert stub-file-store-cert stub-identity-cert stub-embed-cert stub-merge-window-sample github-fake-graphql-costs; do
     names+=("configmap/$1-$name")
   done
-  for name in dispatch-credentials listener-credentials stub-file-store-account stub-legion-tokens nats-box-contexts; do
+  for name in dispatch-credentials listener-credentials postgres-credentials loadtest-run-state stub-file-store-account stub-legion-tokens nats-box-contexts; do
     names+=("secret/$1-$name")
   done
   for name in dispatch dispatch-listener listener nats-box oidc-issuer dispatch-fill dispatch-m1 dispatch-rank github-fake stub-merge-window; do
     names+=("deployment/$1-$name")
   done
-  for name in dispatch dispatch-listener listener nats nats-headless oidc-issuer storage stub-chat stub-broker stub-identity stub-legion stub-embed stub-merge-window github-fake dispatch-fill dispatch-m1 dispatch-rank dispatch-pods; do
+  for name in dispatch dispatch-listener listener postgres nats nats-headless oidc-issuer storage stub-chat stub-broker stub-identity stub-legion stub-embed stub-merge-window github-fake dispatch-fill dispatch-m1 dispatch-rank dispatch-pods; do
     names+=("service/$1-$name")
   done
   for name in runner restore migrate-probe; do names+=("job/$1-$name"); done
   for name in dispatch dispatch-rank; do names+=("job/migrate-$1-$name"); done
-  names+=("statefulset/$1-nats" "persistentvolumeclaim/$1-nats-js-$1-nats-0"
+  names+=("statefulset/$1-postgres" "persistentvolumeclaim/$1-data-$1-postgres-0" "statefulset/$1-nats" "persistentvolumeclaim/$1-nats-js-$1-nats-0"
     "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2")
   got=$(kube get "${names[@]}" --ignore-not-found -o json) || return 1
   jq -rs --arg l "$RUN_LABEL" '[.[] | if .kind == "List" then .items[] else . end | .metadata.labels[$l] // empty] | unique | .[]' <<<"$got"
@@ -12926,6 +12962,10 @@ end_run_ids() {
 end_run_allowed() {
   local job=$1 run=$2 pod=$1- lock holder why
   lock=$(kube_lock_get) || exit 1
+  if [ "$(jq -r '.data.run // ""' <<<"${lock:-null}")" != "$run" ]; then
+    run_prefix_find "$run"
+    lock=$(kube_lock_get) || exit 1
+  fi
   # shellcheck disable=SC2016 # $r is jq's variable
   holder=$(jq -r --arg r "$run" 'select(.data.run == $r) | .data."holder-pod" // ""' <<<"${lock:-null}") || die "end-run: reading the lock's holder failed; nothing was deleted"
   [ -z "$holder" ] || [[ $holder =~ ^"${pod:0:58}"[a-z0-9]{5}$ ]] ||
@@ -12965,7 +13005,6 @@ cmd_end_run() {
   [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && ((${#job} <= (${#run} > 0 ? 63 : RUN_NAME_MAX))) ||
     die "end-run: --job <job> is required: the run-job Job, made with --own-names or holding the run of --run, whose copy is deleted at --at; '$job' is no such name"
   [ -z "$run" ] || valid run "$run" || die "end-run: --run '$run' is not a run id cluster.sh makes"
-  [ -n "$run" ] || [ -z "${OPT[discard-copy]:-}" ] || die "end-run: --discard-copy goes with --run: no other run's end would keep a copy"
   valid rfc3339 "$at" && end=$(date -u -d "$at" +%s) ||
     die "end-run: --at <time> is required, as RFC 3339: the fixed time at which the run is deleted; '$at' is no such time"
   note "end-run: deletes what is left of $job's run at $at; ends sooner once the Job has ended and nothing of its run is left"
@@ -12978,7 +13017,12 @@ cmd_end_run() {
     fi
     end_run_nap "$((left < END_RUN_POLL_SECONDS ? left : END_RUN_POLL_SECONDS))"
   done
-  [ -z "$run" ] || end_run_allowed "$job" "$run"
+  ids=$run
+  [ -n "$run" ] || ids=$(end_run_ids "$job" "") || die "end-run: reading what is left of $job's run failed"
+  for id in $ids; do
+    valid run "$id" || die "end-run: $job's copy carries the run id '$id', which is not one cluster.sh makes; nothing of it was deleted"
+    end_run_allowed "$job" "$id"
+  done
   leader=$(end_run_leader "$job") || die "end-run: reading the Job $job failed"
   if [ "$leader" = running ]; then
     note "end-run: $job still runs at $at; deleting it first, since it would make its parts again"

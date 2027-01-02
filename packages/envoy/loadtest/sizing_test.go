@@ -576,6 +576,26 @@ func TestARoleWhosePoolWaitsWereNotReadHasAnUnmeasuredLine(t *testing.T) {
 	}
 }
 
+// TestADeploymentThatRanNoPodIsNamedAndReadAsNothing: a window with the worker at 0 gives the worker's
+// row no measured number, and one reason in place of a missing scrape's.
+func TestADeploymentThatRanNoPodIsNamedAndReadAsNothing(t *testing.T) {
+	t.Parallel()
+	out, err := sizingReadingsOf(t.TempDir(), &stepLayout{Layout: layoutSplit, Deployments: []layoutDeployment{
+		{Name: "dispatch-worker", Roles: []string{"worker"}, CPU: "9", Memory: "47Gi"},
+	}}, nil, winStart, winStart.Add(20*time.Minute), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Roles) != 1 {
+		t.Fatalf("the sizing holds %d roles, want the worker's row", len(out.Roles))
+	}
+	worker := out.Roles[0]
+	const why = "no pod of this Deployment ran in this window"
+	if worker.AcquireUnmeasured != why || !slices.Equal(worker.Gaps, []string{why}) || worker.CPUCoresP95 != nil || worker.MemoryBytesMax != nil || len(worker.Pools) != 0 {
+		t.Errorf("a worker that did not run reads as %+v, want no number and the reason %q alone", worker, why)
+	}
+}
+
 func TestSizingKeepsPoolsReadableWithoutInventingAPeakOfOpenConnections(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

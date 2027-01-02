@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -784,5 +787,152 @@ func TestAnEventALaterTransactionWroteIsOwedToTheSocketsOpenThen(t *testing.T) {
 	want := []effectsMissedEvent{{EventID: 502, Type: "ask.edited", Write: "POST /api/v1/artifacts/{id}/approval-requests", SocketsOwed: 2, SocketsGot: 1}}
 	if got := mr.framesOf(commits, frames[:3], 2); got.Missed != 1 || !reflect.DeepEqual(got.MissedEvents, want) {
 		t.Errorf("without 502's frame at socket 2, frames %+v, want that one miss: %+v", got, want)
+	}
+}
+
+func failedRequestsWritten(t *testing.T, f *failedRequests) (head string, all []byte) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := f.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	all, err := os.ReadFile(filepath.Join(dir, failedRequestsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := bytes.Cut(all, []byte{'\n'})
+	return string(line), all
+}
+
+// The requests that the judge counts as failed each leave a line with the pod that answered, and no line holds the
+// text of a search.
+func TestEachFailedRequestOfTheWindowLeavesALine(t *testing.T) {
+	t.Parallel()
+	const pod = "dispatch-5d9c-7x9kq"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Dispatch-Process", pod)
+		status, code := http.StatusOK, ""
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ED-503"), r.URL.Path == "/api/v1/search":
+			status, code = http.StatusServiceUnavailable, "DATABASE_BUSY"
+		case strings.HasSuffix(r.URL.Path, "/ED-404"):
+			status, code = http.StatusNotFound, "NOT_FOUND"
+		case strings.HasSuffix(r.URL.Path, "/ED-304"):
+			status = http.StatusNotModified
+		case r.URL.Path == "/api/v2/rum/forward":
+			status, code = http.StatusServiceUnavailable, "RUM_DISABLED"
+		}
+		w.WriteHeader(status)
+		if code != "" {
+			_, _ = fmt.Fprintf(w, `{"error":"refused","code":%q}`, code)
+		}
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "", 1)
+	defer a.client.CloseIdleConnections()
+
+	issue := &mixEntry{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Route: "/api/v2/issues/{key}", source: &mixRoute{}}
+	search := &mixEntry{Name: "GET /api/v1/search", Method: http.MethodGet, Route: "/api/v1/search", source: &mixRoute{}}
+	rum := &mixEntry{Name: "POST /api/v2/rum/forward", Method: http.MethodPost, Route: "/api/v2/rum/forward", source: &mixRoute{}}
+	mr := newMixRun(&mixSetup{entries: []*mixEntry{issue, search, rum}}, newLogger("test", io.Discard))
+	load := &requestLoad{recs: newCollector[reqRec](8)}
+	before := time.Now()
+	for _, sent := range []struct {
+		entry *mixEntry
+		api   *api
+		path  string
+		in    bool
+	}{
+		{issue, a, "/api/v2/issues/ED-503", false},
+		{issue, a, "/api/v2/issues/ED-503?exclude=artifacts", true},
+		{search, a, "/api/v1/search?keywords_only=true&project=ED&q=merger", true},
+		{issue, refusedTestDial(), "/api/v2/issues/ED-7", true},
+		{issue, a, "/api/v2/issues/ED-200", true},
+		{issue, a, "/api/v2/issues/ED-304", true},
+		{issue, a, "/api/v2/issues/ED-404", true},
+		{rum, a, "/api/v2/rum/forward", true},
+	} {
+		mr.send(t.Context(), sent.api, mixRequest{entry: sent.entry, method: sent.entry.Method, path: sent.path}, sent.in, load)
+	}
+
+	head, all := failedRequestsWritten(t, &mr.failed)
+	if !strings.HasPrefix(head, "# requests of the window that failed: 3, lines kept: 3, dropped: 0;") {
+		t.Errorf("the file's first line is %q, want 3 failed requests, all kept", head)
+	}
+	r := csv.NewReader(bytes.NewReader(all))
+	r.Comma, r.Comment = '\t', '#'
+	rows, err := r.ReadAll()
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("the file holds %d rows: %v", len(rows), err)
+	}
+	for i, row := range rows[1:] {
+		at, err := time.Parse(time.RFC3339Nano, row[0])
+		if took, tookErr := strconv.ParseFloat(row[6], 64); err != nil || at.Before(before.Truncate(0)) || at.After(time.Now()) || tookErr != nil || took < 0 {
+			t.Errorf("line %d was sent at %q and took %q ms", i, row[0], row[6])
+		}
+		row[0], row[6] = "", ""
+	}
+	want := [][]string{
+		{"sent_at", "method", "route", "address", "status", "error", "took_ms", "pod"},
+		{"", "GET", "/api/v2/issues/{key}", "/api/v2/issues/ED-503?exclude=artifacts", "503", "DATABASE_BUSY", "", pod},
+		{"", "GET", "/api/v1/search", "/api/v1/search?keywords_only=true&project=ED&q=", "503", "DATABASE_BUSY", "", pod},
+		{"", "GET", "/api/v2/issues/{key}", "/api/v2/issues/ED-7", "0", connectRefused, "", ""},
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("the failed requests are\n%q\nwant\n%q", rows, want)
+	}
+}
+
+func TestTheFailedRequestsFileSaysHowManyLinesItDropped(t *testing.T) {
+	t.Parallel()
+	e := &mixEntry{Method: http.MethodGet, Route: "/api/v2/issues/{key}"}
+	for name, c := range map[string]struct {
+		address   string
+		add, kept int
+	}{
+		"lines": {"/api/v2/issues/ED-1", failedRequestsMost + 3, failedRequestsMost},
+		"bytes": {"/" + strings.Repeat("a", failedRequestsMostBytes/4), 7, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var f failedRequests
+			for range c.add {
+				f.add(e, c.address, "", 1, reqRec{status: http.StatusBadGateway})
+			}
+			head, all := failedRequestsWritten(t, &f)
+			lines := bytes.Count(all, []byte{'\n'}) - 2
+			want := fmt.Sprintf("# requests of the window that failed: %d, lines kept: %d, dropped: %d;", c.add, c.kept, c.add-c.kept)
+			if !strings.HasPrefix(head, want) || lines != c.kept {
+				t.Errorf("the file holds %d lines under %q, want %d under %q", lines, head, c.kept, want)
+			}
+		})
+	}
+}
+
+func TestAnAddressKeepsEachQueryValueButATexts(t *testing.T) {
+	t.Parallel()
+	check := func(mount, name, value string, text bool) {
+		pair := name + "=" + value
+		want := "/?" + pair
+		if text {
+			want = "/?" + name + "="
+		}
+		if got := addressWithoutText(mount, "/?"+pair); got != want {
+			t.Errorf("%s: the address %q is recorded as %q, want %q", mount, "/?"+pair, got, want)
+		}
+	}
+	for mount, q := range mixReadQueries {
+		for _, query := range []string{q.Query, q.Browser} {
+			for pair := range strings.SplitSeq(query, "&") {
+				if name, value, valued := strings.Cut(pair, "="); valued {
+					check(mount, name, value, value == string(drawWords))
+				}
+			}
+		}
+	}
+	for mount, read := range mixItemReads {
+		for name := range read.dry {
+			check(mount, name, "1", false)
+		}
 	}
 }

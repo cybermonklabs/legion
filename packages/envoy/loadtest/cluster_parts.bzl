@@ -108,6 +108,7 @@ CLUSTER_TEST_PARTS = [
     "tenfold-unindexed",
     "take-over-postgres",
     "tenfold-snapshot",
+    "named-tenfold",
     "tenfold-copy-record",
     "tenfold-reuse",
     "tenfold-github-fake",
