@@ -70,6 +70,7 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     run the command again. Without a note, a run takes it out once it is older than 30 minutes.
     A server that shows a wrong message where another shows the right one gets the entry
     ` + wrongEntry + `<server>. Only a person takes that one out, once the server is repaired.
+    None gets one while it can hold the last copy of another note's message. Repair no other server.
   --freeze-ends is the end of the freeze that keeps the hub's machines from restarting, in RFC 3339.
     Without one, turns start only between 08:00Z and 01:30Z.
   Exit codes: 0 no note counts any more; 1 a note stays, or a failure; 2 usage.
@@ -313,7 +314,7 @@ func (c *check) run(ctx context.Context) error {
 		of := slices.DeleteFunc(slices.Clone(counted), func(n note) bool { return !s.mayHold(n.stream()) })
 		switch {
 		case len(of) != 0:
-			failed = errors.Join(failed, c.settle(ctx, turns, s, of))
+			failed = errors.Join(failed, c.settle(ctx, turns, s, of, isKnown))
 		case isKnown:
 			failed = errors.Join(failed, c.withoutNote(ctx, s))
 		}
@@ -322,8 +323,8 @@ func (c *check) run(ctx context.Context) error {
 }
 
 // mayStart refuses turns for notes on a set that has not the servers for a check, on a cluster of which one
-// server alone is named, on a server that stands alone under three names, on a hub whose log stands on a
-// server without a name here, and outside the permitted hours.
+// server alone is named, on a server that stands alone under three names, where the operator named the servers
+// and the log stands on another one, and outside the permitted hours.
 func (c *check) mayStart(notes []note) error {
 	for _, n := range notes {
 		s, err := c.hub.of(n.stream())
@@ -344,8 +345,9 @@ func (c *check) mayStart(notes []note) error {
 	if err != nil {
 		return err
 	}
-	if missing := slices.DeleteFunc(slices.Clone(c.told.logHolders), func(holder string) bool { return slices.Contains(log.servers, holder) }); len(missing) != 0 {
-		return fmt.Errorf("every note stays: the log also stands on %s, and the command was told of %s alone", strings.Join(missing, ", "), strings.Join(log.servers, ", "))
+	missing := slices.DeleteFunc(slices.Clone(c.told.logHolders), func(holder string) bool { return slices.Contains(log.servers, holder) })
+	if log.record.client == nil && len(missing) != 0 {
+		return fmt.Errorf("every note stays: the log also stands on %s, and the command was told of %s alone, so correct the names in --servers, or bring back the server that is away", strings.Join(missing, ", "), strings.Join(log.servers, ", "))
 	}
 	if !c.atAnyHour && !turnsFit(c.now(), c.freezeEnds) {
 		return errors.New("every note stays: turns of the lead start only between 08:00Z and 01:30Z, or earlier than 30 minutes before the end of a freeze that --freeze-ends names")
@@ -404,8 +406,9 @@ func (c *check) withoutNote(ctx context.Context, s *side) error {
 // settle lets the servers of s lead each noted store in turn, and ends the notes that they prove. The
 // command's entry goes before the notes do, so that an interruption between the two leaves a note, for
 // which the next run asks the servers again. The servers found wrong are named only after the last turn on
-// s, since an entry keeps its server from the lead of every store there.
-func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error {
+// s, since an entry keeps its server from the lead of every store there. isKnown says whether the command
+// knows every note of the hub.
+func (c *check) settle(ctx, turns context.Context, s *side, notes []note, isKnown bool) error {
 	if err := s.record.begin(turns, ownEntryAt(c.now(), c.freezeEnds)); err != nil {
 		return fmt.Errorf("every note of these servers stays, and no lead moved: %w", err)
 	}
@@ -418,11 +421,14 @@ func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error 
 		if err := c.turns(turns, s, stream, of); err != nil {
 			unsettled = errors.Join(unsettled, err)
 		}
-		if turns.Err() != nil {
-			return fmt.Errorf("the run ended before its last turn: every note of these servers stays, so run the command again: %w", s.record.left(cmp.Or(unsettled, turns.Err())))
+		if ended := turns.Err(); ended != nil {
+			if !errors.Is(unsettled, ended) {
+				unsettled = errors.Join(unsettled, ended)
+			}
+			return fmt.Errorf("the run ended before its last turn: every note of these servers stays, so run the command again: %w", s.record.left(unsettled))
 		}
 	}
-	wrong, unnamed := wrongServers(notes, s.servers, c.now())
+	wrong, unnamed := wrongServers(notes, isKnown, s.servers, c.now())
 	if unsettled == nil && len(unnamed) != 0 {
 		unsettled = fmt.Errorf("a wrong message showed at %s, and no server is known to be better, or it alone can have another noted message", strings.Join(unnamed, ", "))
 	}

@@ -139,8 +139,15 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 			for i, server := range hubNames {
 				log.answers[server], mail.answers[server] = c.log[i], c.mail[i]
 			}
-			wrong, unnamed := wrongServers([]note{log, mail}, hubNames, now)
+			wrong, unnamed := wrongServers([]note{log, mail}, true, hubNames, now)
 			require.Equal(t, c.wrong, wrong)
+			require.Equal(t, c.unnamed, unnamed)
+
+			for _, entry := range c.wrong {
+				c.unnamed = append(c.unnamed, entry.Server)
+			}
+			wrong, unnamed = wrongServers([]note{log, mail}, false, hubNames, now)
+			require.Empty(t, wrong, "a server was named although it can hold the last message of a note that nobody could read")
 			require.Equal(t, c.unnamed, unnamed)
 		})
 	}
