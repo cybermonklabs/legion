@@ -386,6 +386,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestOnlyAPipeIsOpenedAsTheContainersLog"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestP0BoundCommands"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestP0BoundCommands"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestPaneHostAnswersEachOp"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestWorkerShimHostAnswersEachOp"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestPaneHostEndsItsGroupAtItsRequestsDeadline"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline"]]
+//packages/daemon/cmd/legion:legion_test	go	["TestPaneHostEndsItsGroupWhenItsInputCloses"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestParseTreePullManagedUser"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestPassThroughCommandsParseNoFlags"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestPassThroughCommandsParseNoFlags"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestPauseCommands"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestPauseCommands"]]
@@ -597,9 +600,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWithGitHubUseHTTPPathAddsToGitsConfiguration"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestWithGitHubUseHTTPPathAddsToGitsConfiguration"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimBridgesTheChildAndExitsWithItsStatus"]	300	-
-//packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimHostAnswersEachOp"]	300	["//packages/daemon/cmd/legion:legion_test_shard_8","go",["TestWorkerShimHostAnswersEachOp"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestWorkerShimHostEndsItsGroupWhenItsInputCloses"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimRefusesBeforeDialOrSpawn"]	300	["//packages/daemon/cmd/legion:legion_test_shard_12","go",["TestWorkerShimRefusesBeforeDialOrSpawn"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestWorkerShimRepairsOnceAfterAShimKilledMidBuild"]	300	["//packages/daemon/cmd/legion:legion_test","go",["TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild"]]
@@ -15051,7 +15051,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestSpecWriteAGatedStepsEventCarriesTheStoredSetting"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestSpecWriteAGatedStepsEventCarriesTheStoredSetting"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex"]]
-//packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheDefaultRepositoryIsADeploymentWrite"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheDefaultRepositoryIsADeploymentWrite"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]]
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestTheInFlightIndexHoldsTheStatusesInFlight"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestTheInFlightIndexHoldsTheStatusesInFlight"]]
@@ -15202,7 +15201,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner"]]
-//packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractDispatchDecidesNoSecretRequest"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractDispatchDecidesNoSecretRequest"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed"]]
 //packages/envoy/internal/dispatch/api/tests/requests:requests_test	go	["TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed"]]
@@ -15907,7 +15905,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheBackfillLeavesEveryIndexedKindComplete"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackfillLeavesEveryIndexedKindComplete"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheBestTextLeadsAmongNamesThatScoreAlike"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheBestTextLeadsAmongNamesThatScoreAlike"]]
-//packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheKeywordTableHoldsEachVersionOfEachItem"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestTheKindsReadTheConditionOnce"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheKindsReadTheConditionOnce"]]
 //packages/envoy/internal/dispatch/api/tests/search:search_test	go	["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]]
@@ -16260,22 +16257,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/cievents:cievents_test	go	["TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock"]	300	-
 //packages/envoy/internal/dispatch/cievents:cievents_test	go	["TestTwoDifferentCompletedDeliveriesOfOneRunLeaveItUnresolved"]	300	-
 //packages/envoy/internal/dispatch/cievents:cievents_test	go	["TestTwoHandlersOnOneKindEachApplyOnce"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestABrokerAnswerKeepsItsRetryAfter"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestARefusalKeepsTheBrokersRetryAfter"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestDecisionsSendBearerPathAndTheApproverDispatchNames"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestDismissSendsBearerPathAndTheApprover"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestGrantsSendsBearerAndApproverQuery"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestMachineLookupSendsBearerAndPath"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestPendingSendsBearerApproverAndBothStates"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestRevokeByApproverSendsBearerPathAndTheApprover"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestRevokeSignInSendsBearerPathAndThePerson"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestSignInsSendsBearerAndPersonQuery"]	300	-
-//packages/envoy/internal/dispatch/cipher:cipher_test	go	["TestTransportFailureIsNotATypedError"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestABucketThatKeepsRecordsForEverStampsARecordUntilInfinityAndAHeadWithNoneForSevenDays"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestACIReconcileGivesUpAParentsHeadWithoutReadingIt"]	300	-
 //packages/envoy/internal/dispatch/cireconcile:cireconcile_test	go	["TestACachedRetirementRetryKeepsARecreatedBucketsRequest"]	300	-
