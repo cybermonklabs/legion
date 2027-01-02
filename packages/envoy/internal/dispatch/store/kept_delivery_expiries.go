@@ -18,7 +18,9 @@ import (
 
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
 
-const KeptAttemptQueuedSQL = `d.comment_id = k.post_id and d.target = 'role:' || k.role and d.envelope_id = k.envelope_id
+const KeptAttemptQueuedSQL = `d.comment_id = k.post_id and d.envelope_id = k.envelope_id
+	and (d.target = 'role:' || k.role or k.role like '` + keptDeliveryRoleDigestPrefix + `%' and left(d.target, 5) = 'role:'
+		and k.role = '` + keptDeliveryRoleDigestPrefix + `' || encode(sha256(convert_to(substr(d.target, 6), 'UTF8')), 'hex'))
 	and d.state = 'queued' and d.session_id is null and d.reply_id is null`
 
 type KeptDeliveryCopy struct {

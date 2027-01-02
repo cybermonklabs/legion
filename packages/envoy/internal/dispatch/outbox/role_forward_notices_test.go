@@ -418,48 +418,59 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 
 func TestTheForwardPruneLeavesTheRecordOfAnAttemptStillQueued(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
-		t.Run(kind.post, func(t *testing.T) {
-			ctx := context.Background()
-			role := "kept-forward-prune-" + kind.post
-			const holder = "ses_kept_forward_prune_holder"
-			rig := newRoleRig(t)
-			seedIssue(t, rig.database, "T-1", nil)
-			waiting, forwarded := seedRolePost(t, rig.database, kind.post, role), seedRolePost(t, rig.database, kind.post, role)
-			waitingCopy, forwardedCopy := keepDelivery(t, rig, role, waiting), keepDelivery(t, rig, role, forwarded)
-			queued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, waitingCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-			carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, forwardedCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-			seedRoleAttempts(t, rig.database, waiting, role, queued)
-			seedRoleAttempts(t, rig.database, forwarded, role, carried)
-			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-			forward(t, rig.client, role, holder, forwardedCopy)
-			passExpiries(t, outbox)
-			if got, want := roleAttempts(t, rig.database, forwarded), []roleAttempt{deliveredAttempt(carried, holder)}; !slices.Equal(got, want) {
-				t.Fatalf("after its forward notice %s %s's attempts are %+v, want %+v", forwarded.Kind, forwarded.ID, got, want)
+		for _, digest := range []bool{false, true} {
+			name := kind.post
+			if digest {
+				name += ", the record stands under the role's digest"
 			}
-			copied := store.KeptDeliveryCopy{EnvelopeID: queued.envelope, Role: role, PostKind: waiting.Kind, PostID: waiting.ID}
-			if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
-				return store.RecordKeptDeliveryForward(ctx, tx, copied, holder)
-			}); err != nil {
-				t.Fatalf("record the forward of the copy whose attempt stays queued: %v", err)
-			}
-			both := map[string]string{queued.envelope: holder, carried.envelope: holder}
-			if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 0 {
-				t.Fatalf("the prune within the retention deleted %d forward records, %v; want none", pruned, err)
-			}
-			if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, both) {
-				t.Fatalf("the forward records within the retention are %v, want %v", got, both)
-			}
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				role := "kept-forward-prune-" + kind.post
+				const holder = "ses_kept_forward_prune_holder"
+				rig := newRoleRig(t)
+				seedIssue(t, rig.database, "T-1", nil)
+				waiting, forwarded := seedRolePost(t, rig.database, kind.post, role), seedRolePost(t, rig.database, kind.post, role)
+				waitingCopy, forwardedCopy := keepDelivery(t, rig, role, waiting), keepDelivery(t, rig, role, forwarded)
+				queued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, waitingCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				carried := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, forwardedCopy).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
+				seedRoleAttempts(t, rig.database, waiting, role, queued)
+				seedRoleAttempts(t, rig.database, forwarded, role, carried)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				forward(t, rig.client, role, holder, forwardedCopy)
+				passExpiries(t, outbox)
+				if got, want := roleAttempts(t, rig.database, forwarded), []roleAttempt{deliveredAttempt(carried, holder)}; !slices.Equal(got, want) {
+					t.Fatalf("after its forward notice %s %s's attempts are %+v, want %+v", forwarded.Kind, forwarded.ID, got, want)
+				}
+				copied := store.KeptDeliveryCopy{EnvelopeID: queued.envelope, Role: role, PostKind: waiting.Kind, PostID: waiting.ID}
+				if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+					return store.RecordKeptDeliveryForward(ctx, tx, copied, holder)
+				}); err != nil {
+					t.Fatalf("record the forward of the copy whose attempt stays queued: %v", err)
+				}
+				if digest {
+					if _, err := rig.database.Pool.Exec(ctx, `update kept_delivery_forwards set role = $2 where envelope_id = $1`, queued.envelope, roleDigest(role)); err != nil {
+						t.Fatalf("record the forward of the copy whose attempt stays queued under the role's digest: %v", err)
+					}
+				}
+				both := map[string]string{queued.envelope: holder, carried.envelope: holder}
+				if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 0 {
+					t.Fatalf("the prune within the retention deleted %d forward records, %v; want none", pruned, err)
+				}
+				if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, both) {
+					t.Fatalf("the forward records within the retention are %v, want %v", got, both)
+				}
 
-			if _, err := rig.database.Pool.Exec(ctx, `update kept_delivery_forwards set recorded_at = recorded_at - interval '74 hours'`); err != nil {
-				t.Fatalf("move the forward records past their retention: %v", err)
-			}
-			if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 1 {
-				t.Fatalf("the prune past the retention deleted %d forward records, %v; want the one whose attempt was settled", pruned, err)
-			}
-			if got, want := forwardRecords(t, rig.database), map[string]string{queued.envelope: holder}; !reflect.DeepEqual(got, want) {
-				t.Errorf("the forward records past their retention are %v, want the one whose attempt is still queued, %v", got, want)
-			}
-		})
+				if _, err := rig.database.Pool.Exec(ctx, `update kept_delivery_forwards set recorded_at = recorded_at - interval '74 hours'`); err != nil {
+					t.Fatalf("move the forward records past their retention: %v", err)
+				}
+				if pruned, err := deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance); err != nil || pruned != 1 {
+					t.Fatalf("the prune past the retention deleted %d forward records, %v; want the one whose attempt was settled", pruned, err)
+				}
+				if got, want := forwardRecords(t, rig.database), map[string]string{queued.envelope: holder}; !reflect.DeepEqual(got, want) {
+					t.Errorf("the forward records past their retention are %v, want the one whose attempt is still queued, %v", got, want)
+				}
+			})
+		}
 	}
 }
 

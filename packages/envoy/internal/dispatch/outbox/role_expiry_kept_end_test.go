@@ -29,12 +29,14 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 		forward        bool
 		cause, keepFor string
 		failure        string
+		digest         bool
 	}{
-		{"the base's record carries forward_unconfirmed", true, "", "", model.KeptDeliveryFailure(role, 0, true, "", "")},
-		{"the base's record carries no forward_unconfirmed", false, "", "", model.KeptDeliveryFailure(role, 0, false, "", "")},
-		{"the record names the copy's cause and keep time", false, listenerwire.KeptExpiryCauseExpired, "1h0m0s", hourEndedFailure(role)},
+		{"the base's record carries forward_unconfirmed", true, "", "", model.KeptDeliveryFailure(role, 0, true, "", ""), false},
+		{"the base's record carries no forward_unconfirmed", false, "", "", model.KeptDeliveryFailure(role, 0, false, "", ""), false},
+		{"the record names the copy's cause and keep time", false, listenerwire.KeptExpiryCauseExpired, "1h0m0s", hourEndedFailure(role), false},
 		{"the record names the role service's keep time", false, listenerwire.KeptExpiryCauseExpired, model.RoleServiceKeepFor.String(),
-			model.KeptDeliveryFailureBy(model.DeferredByRoleService, role, 0, false, listenerwire.KeptExpiryCauseExpired, "")},
+			model.KeptDeliveryFailureBy(model.DeferredByRoleService, role, 0, false, listenerwire.KeptExpiryCauseExpired, ""), false},
+		{"the record stands under the role's digest", false, listenerwire.KeptExpiryCauseExpired, "1h0m0s", hourEndedFailure(role), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)
@@ -45,9 +47,13 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 				state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, queued)
+			recorded := role
+			if tc.digest {
+				recorded = roleDigest(role)
+			}
 			if _, err := rig.database.Pool.Exec(context.Background(), `
 				insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, keep_for)
-				values ($1, $2, 'comment', $3, $4, nullif($5, ''), nullif($6, ''))`, queued.envelope, role, post.ID, tc.forward, tc.cause, tc.keepFor); err != nil {
+				values ($1, $2, 'comment', $3, $4, nullif($5, ''), nullif($6, ''))`, queued.envelope, recorded, post.ID, tc.forward, tc.cause, tc.keepFor); err != nil {
 				t.Fatalf("record the copy's end as the base's pass does: %v", err)
 			}
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
@@ -57,7 +63,7 @@ func TestReleaseOneSettlesAKeptCopysEndTheBaseRecorded(t *testing.T) {
 			passExpiries(t, outbox)
 
 			checkKeptDeliverySettledWith(t, rig, subscription, post, role, []roleAttempt{expiredAttemptWith(queued, tc.failure)}, []roleAttempt{queued}, tc.failure)
-			want := []keptDeliveryExpiryRow{{envelope: queued.envelope, role: role, kind: listenerwire.DispatchPostComment, post: post.ID, forward: tc.forward, cause: tc.cause}}
+			want := []keptDeliveryExpiryRow{{envelope: queued.envelope, role: recorded, kind: listenerwire.DispatchPostComment, post: post.ID, forward: tc.forward, cause: tc.cause}}
 			if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 				t.Fatalf("the records of kept deliveries' ends are %+v, want %+v, kept for the prune", got, want)
 			}
