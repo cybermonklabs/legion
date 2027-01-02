@@ -1206,10 +1206,10 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 	const role claim.Role = "checker"
 	const model, session = "test-provider/model", "ses-old"
 	for _, tc := range []struct {
-		name                                  string
-		refusals                              int
-		plan, resume, applied                 bool
-		servedType, queuedType, answeredModel string
+		name                                                string
+		refusals                                            int
+		plan, resume, applied                               bool
+		servedType, queuedType, recordedType, answeredModel string
 	}{
 		{name: "repository role first start", resume: true, servedType: "testing", answeredModel: model},
 		{name: "repository role retries after refusal", refusals: 1, resume: true, servedType: "testing", answeredModel: model},
@@ -1221,6 +1221,9 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 		{name: "plan role retries without historical type", plan: true, refusals: 1, resume: true, queuedType: "testing", answeredModel: model},
 		{name: "plan role retries with historical type", plan: true, refusals: 1, resume: true, servedType: "testing", answeredModel: model},
 		{name: "plan role with incompatible historical type", plan: true, servedType: "implementation", answeredModel: model},
+		{name: "repository role whose session recorded another type", recordedType: "implementation", servedType: "testing", answeredModel: model},
+		{name: "plan role whose session recorded another type keeps it as for every task", plan: true, resume: true,
+			recordedType: "implementation", servedType: "implementation", answeredModel: model},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task := dispatch.WorkflowTask{ID: "build", Role: string(role), Repository: pacedLaunchRepo}
@@ -1239,7 +1242,7 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 				Token: p.worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue, Role: role, Pending: &p.queued,
 				State: supervise.StateQueued, Generation: 1, Session: session, SessionFile: "/sessions/old.jsonl",
 				AnsweredModel: tc.answeredModel,
-				SessionRun:    supervise.SessionRun{WorkerModel: tc.answeredModel, Backend: runtime.BackendOmp, Role: role},
+				SessionRun:    supervise.SessionRun{WorkerModel: tc.answeredModel, Backend: runtime.BackendOmp, Role: role, RoleType: tc.recordedType},
 			}
 			if tc.applied {
 				held.Generation = 3
@@ -1329,13 +1332,10 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		{name: "proven historical testing type", retained: []string{"testing"}, answered: model, reuse: true},
 		{name: "the repository type changed", retained: []string{"implementation"}, answered: model},
 		{name: "two historical types, one of them another", retained: []string{"testing", "implementation"}, answered: model},
-		{name: "the recorded type outranks the archive", recorded: "implementation", retained: []string{"testing"}, answered: model},
 		{name: "the worker model changed", retained: []string{"testing"}, answered: "test-provider/old-model"},
 		{name: "matching restored plan role", retained: []string{"testing"}, answered: model, reuse: true, planDefined: true},
 		{name: "restored plan role without historical type keeps its session", answered: model, reuse: true, planDefined: true},
 		{name: "different restored plan role", retained: []string{"implementation"}, answered: model, planDefined: true},
-		{name: "plan role whose session recorded another type keeps it as for every task", recorded: "implementation",
-			retained: []string{"implementation"}, answered: model, reuse: true, planDefined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selected := launch
@@ -1347,13 +1347,6 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 			reason, roleType, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, tc.retained)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if tc.planDefined {
-				again, _, err := taskSessionMismatch(t.Context(), builder, worker, role, selected, tc.answered, nil)
-				if err != nil || tc.recorded != "" && again != reason {
-					t.Fatalf("a session that recorded its type answers %q for the imported task and %q for the next one (%v), want one answer",
-						reason, again, err)
-				}
 			}
 			if tc.reuse {
 				wantType := "testing"
