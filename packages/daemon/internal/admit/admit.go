@@ -230,7 +230,7 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
-			open: snapshot.Open, canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), rereadsAsked: rereadsAsked}
+			open: snapshot.Open, canResumeInSlot: snapshot.Open && snapshot.Labeled && dispatch.ActiveStatus(snapshot.Status), rereadsAsked: rereadsAsked}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
 }
