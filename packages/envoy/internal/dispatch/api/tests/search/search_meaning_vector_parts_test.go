@@ -151,6 +151,17 @@ func vectorPartsRun(t *testing.T, tx pgx.Tx, item explaintest.Statement) (bool, 
 	return flag, ids
 }
 
+func vectorPartsLocked(t *testing.T, tx pgx.Tx) []string {
+	t.Helper()
+	var locked []string
+	if err := tx.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+		from pg_locks l join pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and starts_with(c.relname, 'meaning_vectors_p_')`).Scan(&locked); err != nil {
+		t.Fatalf("read the partitions the transaction locked: %v", err)
+	}
+	return locked
+}
+
 // TestVectorGraphGate checks a walk's gate and its graph check (meaningGraphCurrentSQL) across a
 // concurrent graph swap. TestCachedVectorWalkDoesNotReadANewGraph checks the actual walk with a
 // reused connection.
@@ -387,7 +398,9 @@ select ` + searchkit.MeaningVectorGraphsGateForTest + `, array(select id from pr
 // a walk of a project with no graph answers its gate closed and hands up nothing; the exact read of
 // VLKA answers the same windows; and the candidate statement, reading each kept walk row's full
 // vector by key, keeps the window nearer by the full vector over the one nearer by the prefix the
-// walk ordered by.
+// walk ordered by. That statement locks no partition but those of the projects its walk rows name:
+// VLKB's alone here, and none for a queue whose rows were all read exactly, which names no project.
+// Walk rows with null for their projects read nothing, so null never stands for every project.
 func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
@@ -429,14 +442,43 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
 	}
 
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer},
+		[]*searchkit.MeaningVectorArmKindForTest{arm}, nil, time.Now().Add(time.Minute), vectorPartsModel)
+	searchkit.MeaningQueueSetVectorForTest(q, ctx, apitest.QueryVector())
+	if err := searchkit.MeaningQueueRecordForTest(q,
+		searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: searchkit.MeaningExactItemForTest, Arm: arm, Project: "VLKA"}),
+		*searchkit.NewMeaningItemAnswerForTest(searchkit.MeaningItemAnswerFieldsForTest{Flag: true, Rows: `[
+			{"meaning_id": "near", "meaning_owner": "near", "meaning_project": "VLKA", "meaning_distance": 0.01},
+			{"meaning_id": "far", "meaning_owner": "far", "meaning_project": "VLKA", "meaning_distance": 0.2}]`})); err != nil {
+		t.Fatalf("record the exact read's rows: %v", err)
+	}
+	searchkit.MeaningQueueMergeForTest(q)
+	merged := searchkit.MeaningQueueSharedForTest(q)[0]
+	statement := searchkit.MeaningQueueStatementForTest(q, merged)
+	tx := vectorPartsTx(t, db)
+	_, got := vectorPartsRun(t, tx, explaintest.Statement{SQL: searchkit.MeaningItemStatementSqlForTest(&statement),
+		Args: searchkit.MeaningQueueItemArgumentsForTest(q, statement, merged)})
+	if locked := vectorPartsLocked(t, tx); !slices.Equal(got, []string{"near", "far"}) || len(locked) != 0 {
+		t.Errorf("the candidate statement of rows all read exactly kept %v and locked %v, want near then far and no partition", got, locked)
+	}
+
 	limit := *searchkit.SearchWindowLimitForTest()
 	*searchkit.SearchWindowLimitForTest() = "limit 1"
 	testcleanup.Add(t, func() { *searchkit.SearchWindowLimitForTest() = limit })
-	candidates := vectorPartsItem(t, arm, searchkit.MeaningCandidatesItemForTest, vectorPartsModel,
-		[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, []string{"VLKB"},
-		[]string{}, []string{}, []string{}, []float64{})
-	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates); !slices.Equal(got, []string{"narrow"}) {
+	candidates := func(projects []string) explaintest.Statement {
+		return vectorPartsItem(t, arm, searchkit.MeaningCandidatesItemForTest, vectorPartsModel,
+			[]string{"VLKB", "VLKB"}, []string{"wide", "narrow"}, []string{"wide", "narrow"}, projects,
+			[]string{}, []string{}, []string{}, []float64{})
+	}
+	tx = vectorPartsTx(t, db)
+	if _, got := vectorPartsRun(t, tx, candidates([]string{"VLKB"})); !slices.Equal(got, []string{"narrow"}) {
 		t.Errorf("the rerank kept %v, want narrow, the nearer window by the full vector", got)
+	}
+	if locked := vectorPartsLocked(t, tx); len(locked) == 0 || slices.ContainsFunc(locked, func(name string) bool { return !strings.HasPrefix(name, "meaning_vectors_p_vlkb") }) {
+		t.Errorf("the candidate statement of VLKB's walk rows locked %v, want VLKB's partition and its indexes alone", locked)
+	}
+	if _, got := vectorPartsRun(t, vectorPartsTx(t, db), candidates(nil)); len(got) != 0 {
+		t.Errorf("walk rows with null for their projects kept %v, want nothing", got)
 	}
 }
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The statement with which a search ranks the candidates of its meaning half locks only the
+  partitions of `meaning_vectors` that it reads. Where a kind's candidates all came from projects
+  read exactly, with no graph walked, it locked every partition and every index of the table, and
+  planned over each of them, though it reads none.
+time: 2027-01-02T12:35:00Z
+custom:
+  Issue: INFRA-7302
