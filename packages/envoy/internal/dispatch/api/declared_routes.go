@@ -16,7 +16,7 @@ type MountedRoute struct {
 // DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
 // that Dispatch mounts beside them, once, in the patterns' order.
 func DeclaredRoutes(routes []core.Route) []MountedRoute {
-	return mountedRoutes(composedRoutes(routes, nil))
+	return mountedRoutes(composedRoutes(routes))
 }
 
 func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
