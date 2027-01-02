@@ -190,6 +190,7 @@ test("the reads the skills name are answered from the addresses a recording hold
     current: true,
     edited_at: null,
     kind: "answer",
+    labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
@@ -203,10 +204,7 @@ test("the reads the skills name are answered from the addresses a recording hold
   });
   const held = `project=DEMO&until=${cut}&through_token=no&limit=50&offset=0`;
   await using server = await standIn([
-    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", {
-      ...issue,
-      labels: ["Help", "infra"],
-    }),
+    capturedAnswer("/api/v1/issues/DEMO-1?referenced_by_count=none", issue),
     capturedAnswer("/api/v1/artifacts/art-1/reviews", [review, { ...review, id: "rev-1" }]),
     capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([answered])),
     capturedAnswer(`/api/v1/me/answers?${held}`, recorded([answered])),
@@ -219,10 +217,9 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  const labeled = { ...answered, labels: ["Help", "infra"] };
-  expect(await body("/api/v2/me/answers")).toEqual(page([labeled]));
+  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
   for (const [name, row] of [
-    ["answers", labeled],
+    ["answers", answered],
     ["reviews", listedReview],
   ] as const) {
     expect(
@@ -231,7 +228,7 @@ test("the reads the skills name are answered from the addresses a recording hold
   }
 });
 
-test("answers use each recorded issue's own labels and leave document-only answers unlabeled", async () => {
+test("a recorded row without labels is refused, unless it stands in no issue", async () => {
   const answer = {
     ask_id: "ask-1",
     ask_kind: "decision",
@@ -240,47 +237,82 @@ test("answers use each recorded issue's own labels and leave document-only answe
     current: true,
     edited_at: null,
     kind: "answer",
+    question: "Ship it?",
+    ref: "dispatch://DEMO-1/ask/ask-1",
+  };
+  const thread = {
+    kind: "comment",
+    priority_from: null,
+    ref: "dispatch://DEMO-1/comment/com-1",
+    reply: { author: owner, created_at: at, first_line: "Yes.", id: "com-2", kind: "comment" },
+    resolved_priority: null,
+    subject: "Ship it?",
+    thread_id: "com-1",
+    unread: false,
+    unread_count: 0,
+  };
+  const inIssue = { issue: { key: "DEMO-1", title: "Issue DEMO-1" } };
+  const inDocument = { document: { name: "Guide", project: "DEMO", slug: "guide" } };
+  const notRecorded = { issue: { key: "DEMO-2", title: "Issue DEMO-2" } };
+  const labels = ["dispatch"];
+  const read = async (address: string, recordedAt: string, rows: readonly unknown[]) => {
+    await using server = await standIn([
+      capturedAnswer("/api/v1/issues/DEMO-1", issue),
+      capturedAnswer(recordedAt, { as_of: at, rows, total: rows.length }),
+    ]);
+    return await server.get(address);
+  };
+  const refused = { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } };
+  for (const [address, recordedAt, rowIn] of [
+    ["/api/v2/me/answers", "/api/v1/me/answers", (held: object) => ({ ...answer, owner: held })],
+    ["/api/v2/me/threads", "/api/v1/me/replies", (held: object) => ({ ...thread, ...held })],
+  ] as const) {
+    expect(
+      await read(address, recordedAt, [
+        { ...rowIn(inIssue), labels },
+        { ...rowIn(notRecorded), labels: [] },
+        rowIn(inDocument),
+      ])
+    ).toMatchObject({ status: 200, body: { items: [{ labels }, { labels: [] }, { labels: [] }] } });
+    for (const row of [
+      rowIn(inIssue),
+      rowIn(notRecorded),
+      { ...rowIn(inDocument), ...inIssue, owner: inDocument },
+      null,
+    ]) {
+      expect(await read(address, recordedAt, [row])).toMatchObject(refused);
+    }
+  }
+  const ofAnIssuesDocument = { ...answer, owner: inDocument, root: "DEMO-1" };
+  expect(
+    await read("/api/v2/me/answers", "/api/v1/me/answers", [ofAnIssuesDocument])
+  ).toMatchObject(refused);
+});
+
+test("an answer keeps its recorded labels when the issue has different labels", async () => {
+  const answer = {
+    ask_id: "ask-1",
+    ask_kind: "decision",
+    ask_state: "answered",
+    at,
+    current: true,
+    edited_at: null,
+    kind: "answer",
+    labels: ["Priority"],
     owner: { issue: { key: issue.key, title: issue.title } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
   };
-  const document = { project: "DEMO", slug: "guide", name: "Guide" };
-  const standalone = {
-    ...answer,
-    ask_id: "ask-2",
-    owner: { document },
-    ref: "dispatch://DEMO/artifact/guide/ask/ask-2",
-  };
-  const attached = {
-    ...answer,
-    ask_id: "ask-3",
-    owner: { document, issue: { key: "DEMO-2", title: "Two" } },
-  };
-  const rows = [answer, standalone, attached];
-  const capture = capturedAnswer("/api/v1/me/answers?limit=50&offset=0", {
-    rows,
-    total: 3,
-    limit: 50,
-    offset: 0,
-  });
-  const source = capturedAnswer("/api/v1/issues/DEMO-1", { ...issue, labels: ["Priority"] });
-  await using partial = await standIn([capture, source]);
-  expect(await partial.get("/api/v2/me/answers")).toMatchObject({
-    status: 404,
-    body: { code: "REBUILD_NOT_CAPTURED" },
-  });
-  await using complete = await standIn([
-    capture,
-    source,
-    capturedAnswer("/api/v1/issues/DEMO-2", { ...issue, key: "DEMO-2", labels: ["Help"] }),
+  await using server = await standIn([
+    capturedAnswer("/api/v1/issues/DEMO-1", { ...issue, labels: ["Help"] }),
+    capturedAnswer("/api/v1/me/answers?limit=50&offset=0", {
+      rows: [answer],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    }),
   ]);
-  expect((await complete.get("/api/v2/me/answers")).body).toEqual(
-    page([
-      { ...answer, labels: ["Priority"] },
-      { ...standalone, labels: [] },
-      { ...attached, labels: ["Help"] },
-    ])
-  );
+  expect((await server.get("/api/v2/me/answers")).body).toEqual(page([answer]));
 });
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {

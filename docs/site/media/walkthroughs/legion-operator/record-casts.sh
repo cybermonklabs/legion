@@ -176,6 +176,7 @@ model_port=$(report_port "$evidence/logs/model.log" 'model listening port=')
 check=plugin
 (cd "$root" && nice -n 19 bun install --frozen-lockfile >/dev/null)
 profile=legion-docs-casts-$$
+bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-dispatch --profile "$profile" --home "$omp_home" --dest "$work/pi-dispatch" >/dev/null
 bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" >/dev/null
 bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" >/dev/null
 agent_dir=$omp_home/.omp/profiles/$profile/agent

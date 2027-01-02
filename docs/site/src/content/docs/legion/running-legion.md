@@ -723,8 +723,9 @@ Dispatch read them, delete the files, then install every App from
 
 ## The worker image
 
-Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
-(`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
+Every agent runs from `ghcr.io/cybermonklabs/legion-worker`. The image includes Oh My Pi,
+`@sjawhar/pi-dispatch`, `@sjawhar/pi-envoy`, `@sjawhar/pi-legion`, the `legion` CLI,
+a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
 gcloud, bq and gke-gcloud-auth-plugin, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
 the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
@@ -1804,16 +1805,16 @@ The daemon holds a lock on its state directory until it exits. Stop and restart 
 through a local control socket; if it does not answer, the commands signal no process. To stop a
 daemon from the previous release, use its supervisor once.
 
-The `legion` and `legiond` binaries the daemon runs and the worker image must come from the same
-commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, and
-Legion's two Oh My Pi plugins at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, so you can
-take all four from the image you pinned:
+Use the same commit for the daemon binaries and the worker image. Copy `legion`, `legiond`
+and all three Oh My Pi plugins from the pinned image into an empty directory. Keep the plugin
+directories together so that `pi-envoy` can find the `dispatch` command in `pi-dispatch`.
 
 ```sh
 image=ghcr.io/cybermonklabs/legion-worker@sha256:<digest>
 id=$(docker create --platform linux/amd64 "$image")
 docker cp "$id:/opt/legion/bin/legion" ./legion
 docker cp "$id:/opt/legion/bin/legiond" ./legiond
+docker cp "$id:/opt/legion/pi-dispatch" ./pi-dispatch
 docker cp "$id:/opt/legion/pi-envoy" ./pi-envoy
 docker cp "$id:/opt/legion/pi-legion" ./pi-legion
 docker rm "$id"
@@ -1913,10 +1914,17 @@ The controller runs in your terminal as an interactive Oh My Pi session. It read
 its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/controller.yaml.example` is
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
-1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
-   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
-   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
-   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+1. Put `legion` and `legiond` from the daemon's release in one directory. `legion controller start`
+   runs the `legiond` beside `legion`. Install Oh My Pi. From the directory where you copied the
+   plugins, install them in the controller's Oh My Pi profile in this order.
+
+   ```sh
+   omp plugin install ./pi-dispatch &&
+     omp plugin install ./pi-envoy &&
+     omp plugin install ./pi-legion
+   ```
+
+   Set `omp_invocation` or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -1940,10 +1948,10 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 ## Upgrade
 
-1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
-   `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
-   beside `legion`.
+1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)). Copy
+   `legion`, `legiond`, `pi-dispatch`, `pi-envoy` and `pi-legion` from that image. For a controller
+   you run yourself, install all three plugins in the order shown above. Keep `legiond` beside
+   `legion` so that `legion start`, `legion config check` and `legion controller start` can run it.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
    `legion config check --config legion.yaml`.
 
