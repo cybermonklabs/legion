@@ -444,4 +444,11 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v2/session-moves/assign":                                                                                 "the one service that moves sessions alone; every person and every other session is refused",
 	"POST /api/v2/session-moves/consume":                                                                                "the one service that moves sessions alone; every person and every other session is refused",
 	"PUT /api/v2/settings/delivery":                                                                                     "a setting of the server, as the call wrote it, no project's row",
+	"PUT /api/internal/issues/{key}/plan":                                                                               "the proven daemon of the issue's project, or of the team that holds its plan task; every person and every other session is refused",
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end":                                                  "the project's proven daemon alone; every person and every other session is refused",
+	"PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution":                                             "the proven daemon of the team that took the task alone; every person and every other session is refused",
+	"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle":                                               "the project's proven daemon alone; every person and every other session is refused",
+	"POST /api/internal/issues/{key}/tasks/{task}/hand-back":                                                            "the proven daemon of the team that took the task alone; every person and every other session is refused",
+	"POST /api/internal/issues/{key}/tasks/{task}/release":                                                              "a person's release of one task of the visible issue, whose answer is that release alone; the data holds no task of a visible issue",
+	"POST /api/internal/issues/{key}/waits/{id}/end":                                                                    "the session that the wait holds, proven by its own credential; every person and every other session is refused",
 }

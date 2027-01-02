@@ -96,6 +96,34 @@ type TaskHandback struct {
 	BindingID string `json:"binding_id" required:"true"`
 }
 
+// The states of TaskReleaseInput.
+const (
+	TaskClosed = "closed"
+	TaskOpened = "open"
+)
+
+// TaskReleaseInput closes a task, or opens a closed one for a fresh take under the same release. A close
+// of a held task names its team run and attempt. An open of one names its team run and each launch that
+// has ended. Each of them leaves these out for a task that no team took.
+type TaskReleaseInput struct {
+	State            string      `json:"state" required:"true" enum:"closed,open"`
+	TeamRun          string      `json:"team_run,omitempty"`
+	Attempt          string      `json:"attempt,omitempty" doc:"The attempt that a close ends."`
+	ReleaseID        string      `json:"release_id,omitempty" doc:"The id of the release. A daemon can name it in the close, so that it can repeat the close. An open names the one that stands."`
+	Ended            []LaunchEnd `json:"ended,omitempty" doc:"The launches that have ended, which an open proves. Empty where the release has none."`
+	VerifiedTeamStop bool        `json:"verified_team_stop,omitempty" doc:"A signed-in person states that the daemon of the team and the processes of the task have stopped."`
+}
+
+// TaskHandBackInput gives a held task back open, for a team that stopped before the one launch that it
+// reserved has started.
+type TaskHandBackInput struct {
+	TeamRun   string `json:"team_run,omitempty" doc:"The run of the team that holds the task."`
+	Attempt   string `json:"attempt,omitempty" doc:"The attempt that the team holds."`
+	Launch    int64  `json:"launch,omitempty" doc:"The number of the one launch that the team reserved."`
+	BindingID string `json:"binding_id,omitempty" doc:"The binding of that launch."`
+	ReleaseID string `json:"release_id,omitempty" doc:"The id of the release, which a repeat names again."`
+}
+
 // TaskRelease names the close, and while closed, the launches the caller must stop.
 type TaskRelease struct {
 	Task              string      `json:"task"`
@@ -123,7 +151,7 @@ type TaskLaunchQuery struct {
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
 	Eligible bool           `json:"eligible"`
-	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof." doc:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.

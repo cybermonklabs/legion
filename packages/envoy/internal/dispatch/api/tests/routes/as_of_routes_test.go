@@ -112,7 +112,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// decode 400 INVALID_QUERY, and its handler never runs. An operation that Huma reads refuses both
+// behind its layers, where the tour sends them (TestV2RouteTour, unknown-keys), so here its layers
+// give its handler no cut. Every row of kind answers runs its handler
 // once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
 // runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
@@ -150,7 +152,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
-	walked, refused, undeclared, answered := 0, 0, 0, 0
+	walked, refused, undeclared, humaReads, answered := 0, 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
@@ -162,6 +164,15 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
+		if route.HumaReads && !testserver.RowAnswersAsOf(route) {
+			if slices.ContainsFunc(recorder.Runs, func(cut string) bool { return cut != "" }) {
+				t.Errorf("%s declares no as_of, and a request with as_of ran its handler under the cuts %q, want no cut", name, recorder.Runs)
+			}
+			humaReads++
+			visits.Add(route)
+			walked++
+			continue
+		}
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
 			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
@@ -223,8 +234,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	if walked == 0 || walked != len(rows) || len(table) != mounted {
 		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
 	}
-	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
-		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
+	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d leave it to Huma, %d ran their handler under the cut",
+		walked, refused, contracts.DispatchAsOfNotServed, undeclared, humaReads, answered)
 }
 
 // TestAnAnswersRowRefusesAMalformedOrFutureAsOf sends an answers row's own chain (routeHandler),

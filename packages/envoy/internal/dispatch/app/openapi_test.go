@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -162,16 +163,42 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 				}
 			}
 		}
+		shared := schemasOfOperations(before, after)
 		for name, schema := range before.Components.Schemas {
-			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
+			if now := after.Components.Schemas[name]; !shared[name] && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
-			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+			differences := slices.DeleteFunc(routing.ClientShapeDiff(schema, after.Components.Schemas[name]), func(difference string) bool {
+				return shared[name] && strings.HasPrefix(difference, "/properties/"+routing.RecipientsMember+": absent against ")
+			})
+			if len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}
 	}
+}
+
+var schemaReference = regexp.MustCompile(`"#/components/schemas/([^"]+)"`)
+
+func schemasOfOperations(rows, joined statedDocument) map[string]bool {
+	named := map[string]bool{}
+	var follow func(json.RawMessage)
+	follow = func(stated json.RawMessage) {
+		for _, reference := range schemaReference.FindAllSubmatch(stated, -1) {
+			if name := string(reference[1]); !named[name] {
+				named[name] = true
+				follow(joined.Components.Schemas[name])
+			}
+		}
+	}
+	for path, methods := range joined.Paths {
+		for method, operation := range methods {
+			if rows.Paths[path][method] == nil {
+				follow(operation)
+			}
+		}
+	}
+	return named
 }
 
 func sameJSON(t *testing.T, a, b json.RawMessage) bool {

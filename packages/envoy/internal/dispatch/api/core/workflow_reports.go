@@ -35,7 +35,7 @@ func RunReportTargetNaming(r *http.Request, receipt string) (RunReportTarget, er
 func RunReportUUID(name, value string) (string, error) {
 	id, err := uuid.Parse(value)
 	if err != nil || id == uuid.Nil {
-		return "", Errorf(apicode.RunReportInput, "%s must be a nonzero UUID", name)
+		return "", apicode.RefuseInput(name, apicode.RunReportInput, "%s must be a nonzero UUID", name)
 	}
 	return id.String(), nil
 }

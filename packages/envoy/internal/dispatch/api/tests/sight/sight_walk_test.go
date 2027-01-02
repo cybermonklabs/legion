@@ -284,7 +284,7 @@ func (w *sightWalk) readMilestone() {
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}",
-		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
+		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}", "/api/internal/issues/{key}/runs/{run}/launches/{number}"}, route.Pattern)
 }
 
 func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
@@ -386,8 +386,8 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			workflowRowsHere++
 		}
 	}
-	if runReportRows != 4 {
-		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt, and the internal read of a receipt", runReportRows)
+	if runReportRows != 5 {
+		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt, and the internal reads of a launch and of a receipt", runReportRows)
 	}
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)
