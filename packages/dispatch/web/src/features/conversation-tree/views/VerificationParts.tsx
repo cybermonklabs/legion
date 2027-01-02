@@ -38,10 +38,10 @@ function StateMark({
   readonly words: string;
 } & DataPart): ReactNode {
   return (
-    <span className={`inline-flex items-center gap-1 ${tone}`} {...part}>
+    <span className={`inline-flex items-baseline gap-1 ${tone}`} {...part}>
       <svg
         aria-hidden
-        className="size-3 shrink-0"
+        className="size-3 shrink-0 self-center"
         data-glyph={glyph}
         fill="none"
         stroke="currentColor"
