@@ -16,8 +16,8 @@ const oldWithin = 3 * time.Second
 var ErrElsewhere = errors.New("chains: another replica reads the old mail")
 
 // Old is the reader of old copies. Each function ends with its context, which leaves it three seconds: the reader holds a
-// question for up to 2.35, and the rest is for the two ways. Entry and Entries say Nowhere only where all three servers
-// have answered one question, and NoAnswer while one of them is silent. Entries asks for all of wanted in one question
+// question for up to 2.35, and the rest is for the two ways. Entry and Entries say Nowhere only where every server that
+// keeps the mailboxes has answered one question, and NoAnswer while one of them is silent. Entries asks for all of wanted in one question
 // and answers in their order.
 type Old interface {
 	Run(ctx context.Context, q Question) (OldRun, error)

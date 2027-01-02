@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On a hub with one NATS server, Envoy's read service, `envoy-catchup`, says of old mail that is gone that it
+  is lost. It answered `unavailable` or told the session to ask again, and counted `reader_silent`, since it
+  waited for the word of three servers.
+time: 2027-01-02T09:45:00Z
+custom:
+  Issue: INFRA-10180

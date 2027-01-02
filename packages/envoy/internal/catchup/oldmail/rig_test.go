@@ -67,7 +67,7 @@ type fake struct {
 func newFake(t testing.TB, last uint64) *fake {
 	return &fake{
 		t: t, names: all, lacks: map[string][]uint64{}, spoiled: map[string][]uint64{}, jumps: map[uint64]uint64{}, leader: "a", since: time.Now(), next: 1, delivered: 40,
-		at: stores.Identity{Name: mailNow, Info: bus.StreamInfo{ID: "mail-a", State: jetstream.StreamState{Msgs: last, FirstSeq: 1, LastSeq: last}}}, room: 1000 * CopyBytes,
+		at: stores.Identity{Name: mailNow, Info: bus.StreamInfo{ID: "mail-a", Config: jetstream.StreamConfig{Replicas: len(all)}, State: jetstream.StreamState{Msgs: last, FirstSeq: 1, LastSeq: last}}}, room: 1000 * CopyBytes,
 	}
 }
 

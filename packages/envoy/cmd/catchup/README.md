@@ -414,7 +414,7 @@ Four duties have one holder at a time among the replicas. Its word stands in the
 
 A replica reads a copy by its number at the leader of `ENVOY_MAILBOXES`, but not one with more than 100,000 newer ones behind it, nor one that this leader lacks or cannot read.
 Nor does it give out by itself the mail of a session that lacks more than 256 copies, however recent they are, since fan-out's row names only the newest copy and at most 255 before it.
-All of these come through the consumer `catchup-old-mail` of that stream, which any of its three servers can lead.
+All of these come through the consumer `catchup-old-mail` of that stream, which each server with a copy of the stream can lead.
 The topology step makes it (`topology.CatchupOldMail`), and the service never does.
 
 The consumer has one place in the stream, so one replica reads for all: the one that holds the duty `backlog`.
@@ -432,12 +432,12 @@ A `mail` that has a copy to give is not handed on. A loss or a copy given again 
 Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
 A `refuse` of an old copy is not handed on either. A replica that does not read old mail answers it with `unavailable`, and the session asks again until its call reaches the one that reads.
 
-A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
+A copy counts as lost at once where each server that keeps the mailboxes has led the consumer and shown that it lacks the copy: three servers as a rule, and one where the stream has one copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
 The session then hears of the loss, and the service goes on asking for the copy when that session asks for mail, at most once a minute, until its 72 hours are over.
 Meanwhile one heartbeat of the session about every 10 minutes is answered with `given_again`. The session then asks for its mail, also where it gets no other. Not all sessions hear this in the same minute.
 If a server brings it back, the session gets it after all, marked as given again.
-Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once all three servers have shown that none has it to read, or once its 72 hours are over.
+Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once each of these servers has shown that it has none to read, or once its 72 hours are over.
 
 While the consumer is missing or gives no answer, all other mail goes on, old mail waits, and the case is `reader_silent`.
 
@@ -540,10 +540,16 @@ A store that stays too slow for 90 seconds therefore counts as a break: every ab
 It writes on the version that it read, and where another replica was faster it reads again after 5 seconds.
 It finds no break itself. It writes when the last record was stored, and the reader compares that with the time at which the server stored the new one, so a late write cannot hide a break.
 
+## The copies of the records
+
+The program takes `envoy_session_records` with three copies, and with one copy where a single NATS server stands alone.
+In a cluster it refuses one copy, since the store would then go away, or come back older, with one of the servers.
+So a ready replica proves three copies only in a cluster.
+
 ## Observations
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
-- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, while the build of a NATS server is refused or cannot be read, while `envoy_session_records` has other settings than `topology.SessionRecords`, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, while the build of a NATS server is refused or cannot be read, while `envoy_session_records` has [other settings](#the-copies-of-the-records) than `topology.SessionRecords`, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
   Both answer within a second whatever the servers do. While a login tries a server that hangs, the NATS client gives no answer about its connection for seconds, so after half a second the page says "waits for a NATS server that does not answer": `/healthz` with 200, `/readyz` with 503.
 - `GET /metrics`: Prometheus text.
 
@@ -579,7 +585,7 @@ The cases are:
 | `list_number_too_high` | A program named a list number more than a million above every number that Envoy knows |
 | `number_went_back` | A store shows a lower number than one that was seen before |
 | `build_refused` | The build of a NATS server is refused or cannot be read |
-| `store_settings` | `envoy_session_records` has other settings than `topology.SessionRecords` |
+| `store_settings` | `envoy_session_records` has [other settings](#the-copies-of-the-records) than `topology.SessionRecords` |
 | `move_unknown` | The record of a session's move says "unknown", or is missing although the list or the sign-in names a move |
 | `replaced_unread` | A session that another one replaced cannot be read, so a heartbeat of the newer one calls the mail unknown |
 | `left_out_stays` | A session has replaced more than 1,000 others, and the handover of one beyond the newest 1,000 could not be ended. The mail of that one still comes to it |

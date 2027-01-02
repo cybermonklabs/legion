@@ -23,7 +23,7 @@ const (
 // Found is what a question for one number has shown. Below is a number below the first one of the store, and Absent one
 // of which the leader says again and again that nothing stands there, since a leader that has just taken over can lack
 // for a moment a number that the servers have. Neither proves that a copy is lost. Nowhere does: one question has heard
-// from all three servers that they lack the copy. Unread is the same proof of one that is damaged: no server has it to
+// from every server that keeps the mailboxes that it lacks the copy. Unread is the same proof of one that is damaged: no server has it to
 // read. One and Late have both only from Old.
 type Found string
 

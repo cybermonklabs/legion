@@ -36,13 +36,15 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 }
 
 // StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds. Created is
-// when the store was made, and At when the server answered, by the server's clock.
+// when the store was made, and At when the server answered, by the server's clock. Cluster is the name
+// of the cluster that the server belongs to, and empty for a server that stands alone.
 type StreamInfo struct {
 	ID      string
 	Config  jetstream.StreamConfig
 	State   jetstream.StreamState
 	Created time.Time
 	At      time.Time
+	Cluster string
 }
 
 // Ends is the reading in the form that OldEnd judges.
@@ -349,10 +351,11 @@ type leaderAnswer struct {
 	Config  jetstream.StreamConfig
 	Created time.Time
 	At      time.Time
+	Cluster string
 }
 
 func (a leaderAnswer) StreamInfo() StreamInfo {
-	return StreamInfo{ID: a.Config.Metadata[StreamIDMetadataKey], Config: a.Config, State: a.State, Created: a.Created, At: a.At}
+	return StreamInfo{ID: a.Config.Metadata[StreamIDMetadataKey], Config: a.Config, State: a.State, Created: a.Created, At: a.At, Cluster: a.Cluster}
 }
 
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
@@ -375,7 +378,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
 	}
-	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config, Created: page.Created, At: page.At}, nil
+	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config, Created: page.Created, At: page.At, Cluster: page.Cluster.Name}, nil
 }
 
 func storedKey(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {

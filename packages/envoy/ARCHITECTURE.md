@@ -339,7 +339,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A copy counts at the second look that finds it, and its age stands still until the next look, since another replica may have heard that it is handled.
   A look reads one copy at the leader whatever its age, for its time alone: the mail that waits for the reader of old copies has to show too.
 
-- The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
+- The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which each server with a copy of the mailboxes can lead.
   Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and only one that has been told how much memory it may use takes that duty.
   Every other one hands a call that needs old mail on to it, by a subject that only the answering login may publish and hear and with the rights of the session's own call in it.
   The replica that reads judges the call as if the session had asked it, and sends the page to the session itself.
@@ -356,7 +356,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A server answers at once behind the last copy that it has, and says that it has none only when the time of the pull is over: 0.3 seconds for a number, and 2 for a stretch.
   So a question asks each server from its lowest number up, the first answer without a copy ends that server's turn, and what it has shown before that still counts.
   A question ends 0.3 seconds before its asker goes, so that what it has found by then still reaches the session.
-  A copy is lost without a wait where all three servers have shown that; where one has not been asked it waits for ten minutes.
+  A copy is lost without a wait where as many servers as the mailboxes have copies have shown that; where one has not been asked it waits for ten minutes.
   A number that was told as missing is asked for once a minute at most, and only when its session asks for mail: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
   A heartbeat asks no server for it, but while such a number can still come, its answer says `given_again` about once in ten minutes, so that a session without new mail asks for it too.
   Which heartbeat that is follows from the session's id and the clock: each replica names the same one, no store keeps anything for it, and the sessions take turns.

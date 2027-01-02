@@ -184,7 +184,9 @@ Size an explicit cap for all the stores a member hosts, their current retained b
 The AWS hub gives the in-memory JetStream store a one-byte budget so its streams use the file store.
 Set `streamMaxBytes` on the listener to bound the notification stream.
 Give the hub the same `streamMaxBytes` to validate that bound against its per-member file-store limit.
-Set `syncAlways` only on a single-server hub.
+Set `syncAlways` only on a single-server hub, and do so there.
+Without it that one server syncs its files to disk every two minutes, so a failure of its machine can lose up to two minutes of writes that it had confirmed.
+A session can then get mail again that it had confirmed.
 The pinned NATS server does not support that setting safely in a cluster.
 The NATS data filesystem is protected against deletion and enrolled in AWS Backup.
 Before tearing down a disposable stack, verify the exact filesystem and backup resources it owns.

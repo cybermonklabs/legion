@@ -44,7 +44,7 @@ func TestRecordsDeclarationAcceptsTheLargestSessionValue(t *testing.T) {
 	require.NoError(t, err)
 	var config jetstream.StreamConfig
 	require.NoError(t, json.Unmarshal(body, &config))
-	require.NoError(t, checkRecordsSettings(config))
+	require.NoError(t, checkRecordsSettings(bus.StreamInfo{Config: config, Cluster: "example"}))
 	for _, n := range []int{344_064, 344_065} {
 		value := make([]byte, n)
 		err := checkRecordSize("session.ses_a", value)
@@ -64,17 +64,49 @@ func TestAResizedRecordsStoreStillKeepsItsSafetySettings(t *testing.T) {
 	var config jetstream.StreamConfig
 	require.NoError(t, json.Unmarshal(body, &config))
 	config.MaxBytes *= 2
-	require.NoError(t, checkRecordsSettings(config))
+	check := func() error { return checkRecordsSettings(bus.StreamInfo{Config: config}) }
+	require.NoError(t, check())
 	config.Replicas = 2
-	require.ErrorIs(t, checkRecordsSettings(config), ErrRecordsSettings)
+	require.ErrorIs(t, check(), ErrRecordsSettings)
 	config.Replicas = 3
 	config.Discard = jetstream.DiscardOld
-	require.ErrorIs(t, checkRecordsSettings(config), ErrRecordsSettings)
+	require.ErrorIs(t, check(), ErrRecordsSettings)
 }
 
 func TestTheRecordsOfAHubWithOneServerAreReadAndWritten(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	s := oneCopyOfTheRecords(t, url)
+	body := []byte(`{"v":1}`)
+	at, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.NoError(t, err)
+	wrote, err := s.WriteRecord(testnats.Context(t), 5*time.Second, at, body, false)
+	require.NoError(t, err)
+	require.Equal(t, WriteOutcome{Attempt: Stored, Operation: Stored}, wrote.WriteOutcome)
+	first, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.NoError(t, err)
+	require.Equal(t, body, first.Value.Data)
+	changed := []byte(`{"v":1,"changed":true}`)
+	wrote, err = s.WriteRecord(testnats.Context(t), 5*time.Second, first, changed, false)
+	require.NoError(t, err)
+	require.Equal(t, Stored, wrote.Attempt)
+	wrote, err = s.WriteRecord(testnats.Context(t), 5*time.Second, first, []byte(`{"v":1,"late":true}`), false)
+	require.NoError(t, err)
+	require.Equal(t, NotStored, wrote.Attempt, "the server refuses a revision that no longer stands")
+	got, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.NoError(t, err)
+	require.Equal(t, changed, got.Value.Data)
+}
+
+func TestOneCopyOfTheRecordsInAClusterIsRefused(t *testing.T) {
+	t.Parallel()
+	s := oneCopyOfTheRecords(t, testnats.StartCluster(t, 3).Servers[0].URL())
+	_, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.ErrorIs(t, err, ErrRecordsSettings, "the store would go with one of three servers")
+}
+
+func oneCopyOfTheRecords(t *testing.T, url string) *Store {
+	t.Helper()
 	conn := testnats.Connect(t, url, nats.ReconnectBufSize(-1))
 	config := topology.SessionRecords().Config()
 	config.Replicas = 1
@@ -82,19 +114,7 @@ func TestTheRecordsOfAHubWithOneServerAreReadAndWritten(t *testing.T) {
 	testnats.CreateStreamOn(t, conn, config)
 	s, err := New(oneSet(conn), NewPlaces(), SignIn, new(bus.LeaderAsks))
 	require.NoError(t, err)
-
-	body := []byte(`{"v":1}`)
-	at, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
-	require.NoError(t, err)
-	wrote, err := s.WriteRecord(testnats.Context(t), 5*time.Second, at, body, false)
-	require.NoError(t, err)
-	require.Equal(t, WriteOutcome{Attempt: Stored, Operation: Stored}, wrote.WriteOutcome)
-	wrote, err = s.WriteRecord(testnats.Context(t), 5*time.Second, at, []byte(`{"v":1,"late":true}`), false)
-	require.NoError(t, err)
-	require.NotEqual(t, Stored, wrote.Attempt, "the second write names a revision that no longer stands")
-	got, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
-	require.NoError(t, err)
-	require.Equal(t, body, got.Value.Data)
+	return s
 }
 
 func TestRepairedSettingsDoNotStayRefusedFromACachedSnapshot(t *testing.T) {
