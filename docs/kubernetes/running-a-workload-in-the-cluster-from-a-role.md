@@ -106,6 +106,10 @@ spec:
   ports:
     - { port: 5432, targetPort: 5432 }
 EOF
+for _ in $(seq 150); do
+  [ -n "$(kubectl get pod -l batch.kubernetes.io/controller-uid="$uid" -o name)" ] && break
+  sleep 2
+done
 kubectl wait --for=condition=Ready pod -l batch.kubernetes.io/controller-uid="$uid" --timeout=300s
 ```
 
@@ -113,6 +117,7 @@ The Service's selector is the Job's UID and name, from the answer of the create.
 The daemon writes the `tcp` rule only for a Service that selects a Job of the issue by both.
 The name in the selector keeps the Service on the pods of the Job that the Service is named for: the API server gives each pod of a Job the label `batch.kubernetes.io/job-name` with the Job's name.
 The owner reference makes the Service go when the Job goes.
+The loop waits until the Job's pod exists, because `kubectl wait` fails when no pod matches yet.
 The database's password is in `$password`.
 
 ## Reach the Service

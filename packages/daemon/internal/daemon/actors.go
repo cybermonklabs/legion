@@ -36,8 +36,7 @@ const actorWorkloadsKey = "runtime.actors.workloads"
 const actorReplayBound = time.Minute
 
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
-// each launcher's actor token, what every role's start is told, and the client of the workloads
-// cluster when runtime.actors.workloads names one.
+// each launcher's actor token and what every role's start is told.
 type actorReads struct {
 	block     *config.Actors
 	verifier  *actortoken.Verifier
