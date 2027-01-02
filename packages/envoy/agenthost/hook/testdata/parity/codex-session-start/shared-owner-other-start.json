@@ -31,7 +31,8 @@
     "standby-pending"
   ],
   "ignore": [
-    "plugin/dist/codex-hook.js"
+    "plugin/dist/codex-hook.js",
+    "bin/bun"
   ],
   "normalize": [
     {
@@ -54,7 +55,10 @@
     ],
     "setup": "[ -d \"${REPO}/packages\" ] && { mkdir -p ${ROOT}/plugin/dist && bun build --target=bun --outfile=${ROOT}/plugin/dist/codex-hook.js ${REPO}/packages/claude-envoy/hooks/codex-hook.ts >/dev/null 2>&1; } || true\nmkdir -p ${ROOT}/pd/codex-servers/${PPID} && printf '%s' '{\"pid\":${PPID},\"started\":\"1\"}' > ${ROOT}/pd/codex-servers/${PPID}/1.json"
   },
-  "note": "codex-no-proc.test.ts:286: an owner entry whose start differs is not alive, so the standby starts",
+  "codex": {
+    "fakeBun": true
+  },
+  "note": "codex-no-proc.test.ts:286: an owner entry whose start differs is not alive, so the standby starts. On replay a fake bun (the test binary, linked as ${ROOT}/bin/bun) writes standby-seen.json as the stub does under the real bun",
   "recorded": {
     "stdout": "",
     "stderr": "",

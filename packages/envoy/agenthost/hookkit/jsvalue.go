@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -69,7 +70,7 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 			_, err := decoder.Token()
 			return array, err
 		}
-		var object Object
+		var object objectBuilder
 		for decoder.More() {
 			keyToken, err := decoder.Token()
 			if err != nil {
@@ -80,7 +81,7 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			object = object.set(key, value)
+			object.set(key, value)
 		}
 		_, err := decoder.Token()
 		return object.sorted(), err
@@ -95,31 +96,44 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 	}
 }
 
-func (o Object) set(key string, value any) Object {
-	for i := range o {
-		if o[i].Key == key {
-			o[i].Value = value
-			return o
-		}
-	}
-	return append(o, Field{key, value})
+type objectBuilder struct {
+	fields Object
+	at     map[string]int
 }
 
+func (b *objectBuilder) set(key string, value any) {
+	if i, seen := b.at[key]; seen {
+		b.fields[i].Value = value
+		return
+	}
+	if b.at == nil {
+		b.at = map[string]int{}
+	}
+	b.at[key] = len(b.fields)
+	b.fields = append(b.fields, Field{key, value})
+}
+
+func (b *objectBuilder) sorted() Object { return b.fields.sorted() }
+
 func (o Object) sorted() Object {
-	if o == nil {
-		return Object{}
+	indexes := Object{}
+	names := make(Object, 0, len(o))
+	for _, field := range o {
+		if isArrayIndex(field.Key) {
+			indexes = append(indexes, field)
+		} else {
+			names = append(names, field)
+		}
 	}
-	keys := make([]string, len(o))
-	for i, field := range o {
-		keys[i] = field.Key
+	if len(indexes) == 0 {
+		return names
 	}
-	sortJSKeys(keys)
-	out := make(Object, 0, len(o))
-	for _, key := range keys {
-		value, _ := o.Get(key)
-		out = append(out, Field{key, value})
-	}
-	return out
+	sort.SliceStable(indexes, func(i, j int) bool {
+		a, _ := strconv.ParseUint(indexes[i].Key, 10, 32)
+		b, _ := strconv.ParseUint(indexes[j].Key, 10, 32)
+		return a < b
+	})
+	return append(indexes, names...)
 }
 
 // JSONStringify is JSON.stringify(value) for a value decoded from JSON, and "undefined" for a value
@@ -246,10 +260,4 @@ func writeJS(out *strings.Builder, value any, indent, prefix string) {
 	}
 }
 
-func sortStrings(keys []string) {
-	for i := 1; i < len(keys); i++ {
-		for j := i; j > 0 && keys[j-1] > keys[j]; j-- {
-			keys[j-1], keys[j] = keys[j], keys[j-1]
-		}
-	}
-}
+func sortStrings(keys []string) { sort.Strings(keys) }

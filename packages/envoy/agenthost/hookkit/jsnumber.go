@@ -86,9 +86,9 @@ func StringToNumber(s string) float64 {
 // ObjectOf is Object.fromEntries(fields): a later field of a key sets its value in the first one's
 // place, and the keys take JavaScript's order.
 func ObjectOf(fields ...Field) Object {
-	var object Object
+	var object objectBuilder
 	for _, field := range fields {
-		object = object.set(field.Key, field.Value)
+		object.set(field.Key, field.Value)
 	}
 	return object.sorted()
 }

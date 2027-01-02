@@ -198,17 +198,44 @@ func exportJjSessionAttribution(ctx context.Context, run *Run, session, stateDir
 		pair = append(pair, jjTrailer{"Legion-Role", pane.role})
 	}
 	contents := templatesTable(pair, pane.email) + scopeTable(pair, pane.issueKey, pane.repository)
-	if err := os.MkdirAll(stateDir, 0o777); err != nil {
+	if !writeJjOverlay(stateDir, overlay, contents) {
+		run.overlayEnv("JJ_CONFIG", base)
 		return "", false
+	}
+	chain := base + ":" + overlay
+	run.overlayEnv("JJ_CONFIG", chain)
+	return chain, true
+}
+
+func writeJjOverlay(stateDir, overlay, contents string) bool {
+	if err := os.MkdirAll(stateDir, 0o777); err != nil {
+		return false
 	}
 	temporary := overlay + "." + strconv.Itoa(os.Getpid()) + ".tmp"
 	if err := os.WriteFile(temporary, []byte(contents), 0o666); err != nil {
-		return "", false
+		return false
 	}
-	if err := os.Rename(temporary, overlay); err != nil {
-		return "", false
+	return os.Rename(temporary, overlay) == nil
+}
+
+func (p *Process) overlayEnv(name, value string) {
+	lookup, environ := p.Lookup, p.Environ
+	p.Lookup = func(key string) (string, bool) {
+		if key == name {
+			return value, true
+		}
+		return lookup(key)
 	}
-	return base + ":" + overlay, true
+	p.Environ = func() []string {
+		prefix := name + "="
+		var kept []string
+		for _, entry := range environ() {
+			if !strings.HasPrefix(entry, prefix) {
+				kept = append(kept, entry)
+			}
+		}
+		return append(kept, prefix+value)
+	}
 }
 
 func userConfigChain(ctx context.Context, run *Run, timeout time.Duration) string {
