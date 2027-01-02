@@ -534,7 +534,7 @@ func TestALongListOfExcerptsIsRecordedInPartsThatStand(t *testing.T) {
 	mentions := refs.NewReader(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, "artifact", document, testOrigins).Mentions(markdown)
 	excerpts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), mentions, testOrigins)
 	record := func() (excerptRecordOutcome, error) {
-		return service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, pmdoc.ServedSchema())
+		return service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, DocumentStamp{}, pmdoc.ServedSchema())
 	}
 	requireWritten := func(what string, want int, fresh bool) {
 		t.Helper()

@@ -155,7 +155,7 @@ var waitingIndexSteps = []waitingIndexStep{
 			excerpts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), located, testOrigins)
 			return indexStepScene{
 				run: func(ctx context.Context) (bool, error) {
-					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, pmdoc.ServedSchema())
+					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, DocumentStamp{}, pmdoc.ServedSchema())
 					return outcome == excerptRecorded, err
 				},
 				change: writeNextVersion(document),
