@@ -407,6 +407,28 @@ func TestMinuteFailuresCountsEachRequestInTheMinuteItBegan(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("minutes:\n got %+v\nwant %+v", got, want)
 	}
+
+	const read = http.MethodGet + " /api/v1/issues"
+	timed, err := json.Marshal(minuteFailuresOf(ws, ws.Add(2*time.Minute), []reqRec{
+		{route: read, at: at(time.Second), status: 200, latency: 10 * time.Millisecond},
+		{route: read, at: at(2 * time.Second), status: 304, latency: 30 * time.Millisecond},
+		{route: read, at: at(3 * time.Second), status: 503, latency: 400 * time.Millisecond},
+		{route: read, at: at(4 * time.Second), transport: true, latency: 500 * time.Millisecond},
+		{route: http.MethodPost + " /api/v1/issues", at: at(5 * time.Second), status: 200, latency: 600 * time.Millisecond},
+		{route: http.MethodPost + " /api/v1/issues", at: at(65 * time.Second), status: 200, latency: 600 * time.Millisecond},
+	}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var minutes []struct {
+		Reads *stat `json:"reads_ms"`
+	}
+	if err := json.Unmarshal(timed, &minutes); err != nil {
+		t.Fatal(err)
+	}
+	if len(minutes) != 2 || minutes[0].Reads == nil || minutes[0].Reads.N != 2 || minutes[0].Reads.P50 != 10 || minutes[0].Reads.Max != 30 || minutes[1].Reads != nil {
+		t.Errorf("the minutes give %s, want the times of the first one's two reads that got an answer, and none of a write or a failed read", timed)
+	}
 }
 
 func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {

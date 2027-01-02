@@ -149,6 +149,32 @@ grep -qF 'the load ran' "$dir/steps/failover/failover/failover-run.log" || fail 
 pass "failover makes the instance regional when asked, clones it before the load, drives the load through the Auth Proxy with each web server's own address, runs the tool's failover when loadgen asks and gives it the tool's line of the operation, puts the result, both journals and the logs in the Job's log, prints the result, and deletes the clone alone"
 }
 
+part_failover_control() {
+
+local run_inst control=${cloudsql_prefix}kept-m1-c4d5e6 bad i
+local -a failover_args args flags
+failover_setup failover-control
+for ((i = 0; i < ${#failover_args[@]}; i++)); do [ "${failover_args[i]}" != --earlier-part ] || break; done
+args=("${failover_args[@]:0:i}" "${failover_args[@]:i+4}")
+for bad in "|--earlier-part PART or --earlier-instance NAME is required" "--earlier-instance $control --earlier-part $part|takes no --earlier-part beside --earlier-instance" \
+  "--earlier-instance $control --delete-after $da|takes no --delete-after beside --earlier-instance" "--earlier-instance $control --keep-earlier|takes no --keep-earlier beside --earlier-instance" \
+  "--earlier-instance $run_inst|--earlier-instance $run_inst is the instance that fails over" "--earlier-instance main-db|'main-db' is not a scratch instance's name"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster "${args[@]}" ${flags[@]+"${flags[@]}"}
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "failover took '${bad%%|*}' for its control: $(cat "$tmp/out")"
+done
+[ ! -s "$fake/scratch-sql-calls" ] || fail "a refused failover ran the tool: $(cat "$fake/scratch-sql-calls")"
+
+FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${args[@]}" --earlier-instance "$control"
+((RC == 0)) || fail "failover with a standing control exited $RC: $(tail -n 40 "$tmp/out")"
+[ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|set $run_inst --insights|start $control|failover $run_inst" ] ||
+  fail "failover cloned its instance beside the standing control, or did more to the control than start it: $(scratch_verbs)"
+[[ $(grep '^replay-mix-failover ' "$fake/runner-starts") == *" -earlier-instance $control "* ]] || fail "loadgen failover is not given the standing control: $(grep '^replay-mix-failover ' "$fake/runner-starts")"
+[ "$(sed 's|//[^@]*@|//LOGIN@|' "$fake/failover-logins" | paste -sd' ')" = "direct postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require earlier postgres://LOGIN@10.9.8.11:5432/dispatch?sslmode=require" ] ||
+  fail "the control's login does not name the standing instance's address: $(sed 's|//[^@]*@|//LOGIN@|' "$fake/failover-logins")"
+pass "failover takes a standing instance as its control in place of a clone, starts it and never deletes it; it refuses the clone's flags beside it, its own instance and a name off the scratch prefix"
+}
+
 part_failover_schedule() {
 
 local run_inst started own load path=/work/steps/failover/schedule/${replay_schedule_file##*/}

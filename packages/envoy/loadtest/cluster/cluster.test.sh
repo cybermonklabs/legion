@@ -2839,12 +2839,13 @@ case $verb in
             exit 1
           fi
         fi
-        # FAKE_RC_HOLD='JOBS|FILE|TEXT': no runner job whose name matches JOBS has an exit status before FILE holds TEXT, or in 300 reads.
+        # FAKE_RC_HOLD='JOBS|FILE|TEXT': no runner job whose name matches JOBS has an exit status before FILE holds TEXT, or in 300 reads,
+        # which count from the stop on where FAKE_TERM_ON asks for one; until then each pauses, so that the held wait leaves the rest its time.
         if [ -n "${FAKE_RC_HOLD:-}" ]; then
           IFS='|' read -r hold_jobs hold_file hold_text <<<"$FAKE_RC_HOLD"
           # shellcheck disable=SC2053 # a pattern
           if [[ $rc_job == $hold_jobs ]] && ! grep -qF -- "$hold_text" "$hold_file" && (($(cat "$FAKE_DIR/rc-held" 2>/dev/null | wc -l) < 300)); then
-            echo "$rc_job" >>"$FAKE_DIR/rc-held"
+            if [ -n "${FAKE_TERM_ON:-}" ] && [ ! -e "$FAKE_DIR/term-sent" ]; then sleep 0.2; else echo "$rc_job" >>"$FAKE_DIR/rc-held"; fi
             exit 1
           fi
         fi
@@ -3088,9 +3089,9 @@ case $verb in
         insights='{"queryInsightsEnabled": false, "queryPlansPerMinute": null, "recordClientAddress": null}'
         [ ! -e "$FAKE_DIR/insights.$inst" ] || insights='{"queryInsightsEnabled": true, "queryPlansPerMinute": 0, "recordClientAddress": false}'
         insights=$(jq -cn --argjson i "$insights" --argjson f "${FAKE_INSIGHTS:-null}" '$i + $f')
-        # prepare's 1x clone (PART ending in -m1) answers an address of its own.
+        # prepare's 1x clone (PART ending in -m1), made or started, answers an address of its own.
         addr=${FAKE_SCRATCH_ADDRESS:-10.9.8.7}
-        [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
+        [[ "${sq[0]} ${sq[2]:-}" != "clone "*-m1 && "${sq[0]} ${sq[1]}" != "start "*-m1-* ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
           --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --argjson insights "$insights" --arg gone "$gone" --argjson held "$held" --arg av "$available" '{name: $n,
@@ -12794,10 +12795,12 @@ part_prepare_stopped() {
 
 local asked
 prepare_stop_setup "$tmp/root-prepare-stopped"
-FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 15" FAKE_RC_HOLD="*|$tmp/out|no such line" FAKE_TERM_ON='cat /work/logs/copy-rank-make.rc' FAKE_SCRATCH_DELETES_HELD=2 \
+# Held are the waits for copy-rank-make and for the clone's graph build; migrate-warm, which comes before both, ends.
+FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 15" FAKE_RC_HOLD="[!m]*|$tmp/out|no such line" FAKE_TERM_ON='cat /work/logs/copy-rank-make.rc' FAKE_SCRATCH_DELETES_HELD=2 \
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+[ -e "$fake/rc-held" ] || : >"$fake/rc-held"
 ((RC == 143)) && (($(wc -l <"$fake/rc-held") < 150)) ||
-  fail "a stop of prepare's first process alone, as a Job's deadline sends it, did not end its wait for a step that never ends: exit $RC after $(wc -l <"$fake/rc-held") reads: $(tail -n 5 "$tmp/out")"
+  fail "a stop of prepare's first process alone, as a Job's deadline sends it, did not end its wait for a step that never ends: exit $RC, $(wc -l <"$fake/rc-held") reads after the stop: $(tail -n 5 "$tmp/out")"
 both_deleted && ! grep -qF 'STILL COSTS MONEY' "$tmp/out" || fail "a stopped prepare did not delete its copy and its clone, each once: $(scratch_verbs)"
 [ "$(tail -n 4 "$fake/scratch-sql-events" | cut -d' ' -f1 | paste -sd' ')" = "create create delete delete" ] ||
   fail "a stopped prepare waited for one delete before it asked for the other: $(cat "$fake/scratch-sql-events")"

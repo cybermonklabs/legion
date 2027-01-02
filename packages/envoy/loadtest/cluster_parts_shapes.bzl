@@ -157,6 +157,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "sql-proxy-calibrate",
     "failover-refusals",
     "failover-run",
+    "failover-control",
     "failover-schedule",
     "failover-failed",
     "failover-not-judged",
