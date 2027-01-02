@@ -1,8 +1,8 @@
-Four faults, each planted alone in `internal/roleservice/server`, run `20270102T110719Z-8d8d09279790-b84e`. Each one compiled, and in each run more than 50 calls were served before the set stopped. 1 and 2 are the check's own control, 3 and 4 test what INFRA-7055's architect had asked for.
+Four faults, each planted alone in `internal/roleservice/server`, run `20270102T110719Z-8d8d09279790-b84e`. Each one compiled, and in each run more than 50 calls were served before the set stopped. 1 and 2 are the check's own control, 3 and 4 test the [condition](dispatch://INFRA-8535/comment/fd12d055-9095-485f-9aed-e6836d6cbab0) of INFRA-7055's architect.
 
 1. **After one failed try to reach the lost new servers, the service never tries again:** both parts of `TestTheNewServersStop` fail. In the minute after the return the service serves 0 calls. `TestTodaysServersStop` passes.
 2. **The same for today's servers:** `TestTodaysServersStop` fails, also with 0 calls in that minute. `TestTheNewServersStop` passes.
 3. **After a loss, the service answers `unavailable` to every send of the daemon to the role:** both tests fail. In that minute 0 messages of the daemon are accepted, although 629 or more of the session are.
 4. **The same for the sends of the session:** both tests fail. 0 messages of the session are accepted, although 653 or more of the daemon are.
 
-No fault here gives the role to two sessions or loses a kept message.
+None of these faults is made to give the role to two sessions or to lose a kept message. So this record doesn't show that the test would catch either one.
