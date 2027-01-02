@@ -35,7 +35,7 @@ Each of its five checks, and `checkout-dispatch` where the run builds the checko
 `LIVE_RIG_LISTENER` is `pinned`, the default, or `checkout`, and `LIVE_RIG_DISPATCH` is unset or `checkout`; `prerequisites` refuses any other value with exit 2.
 With either set to `checkout`, `prerequisites` also reads the checkout's revision, `HEAD` of `root`, or `LIVE_RIG_SOURCE_REVISION` for a source copy that holds no `.git`, and refuses with exit 2 a revision that is not a full commit.
 With `LIVE_RIG_LISTENER=checkout`, the check `checkout-listener` takes the place of `pinned-listener`: it builds `./cmd/listener` of the checkout's `packages/envoy` (`live_rig_checkout_envoy`), or takes `LIVE_RIG_PREBUILT/envoy-listener`, and writes the revision and the binary's Go build information to `listener.txt`.
-It still fetches the pinned grants commit and renders `grants.json` from it, and the driver, which gets `LIVE_RIG_LISTENER=checkout`, starts that binary as its listener.
+The grants still come from the pinned grants commit, or from `LIVE_RIG_PREBUILT/grants.json`, and the driver, which gets `LIVE_RIG_LISTENER=checkout`, starts the checkout's binary as its listener.
 With `LIVE_RIG_DISPATCH=checkout`, the check `checkout-dispatch` runs after it: it builds the checkout's `./cmd/dispatch` with `-tags testhooks`, or takes `LIVE_RIG_PREBUILT/dispatch`, and writes the same information to `dispatch.txt`.
 The driver gets that binary as `LEGION_E2E_RIG_DISPATCH_BINARY`, starts it as the scratch Dispatch server of each test that asks for one, and writes its log to `dispatch.log` in the evidence directory.
 In a checkout that holds `.git`, and for a prebuilt binary, each of the two checks fails when the binary's `vcs.revision` is not the checkout's revision.
