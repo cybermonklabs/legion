@@ -58,7 +58,7 @@ func seedQueueRows(t *testing.T, database *Store) {
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ('@a1', 'CORE-1', '@alice', 'Which?', '@d1', 'q1')`))
 }
 
-func inQueueTx(t *testing.T, database *Store, queues []string, before string, run func(pgx.Tx)) {
+func inQueueTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -68,7 +68,7 @@ func inQueueTx(t *testing.T, database *Store, queues []string, before string, ru
 	if before != "" {
 		queueExec(t, tx, before)
 	}
-	for _, statement := range deleteEach(queues) {
+	for _, statement := range deleteEach(queueTables) {
 		queueExec(t, tx, statement)
 	}
 	run(tx)
@@ -123,7 +123,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	seedQueueRows(t, database)
 	for _, test := range queueWrites {
 		t.Run(test.name, func(t *testing.T) {
-			inQueueTx(t, database, queueTables, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
 				queueRequest(t, tx)
 				queueExec(t, tx, test.write)
@@ -135,7 +135,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 					t.Errorf("the write stores %q, want %q", stored, test.stored)
 				}
 			})
-			inQueueTx(t, database, queueTables, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
 				queueExec(t, tx, "alter function public."+test.function+" security invoker")
 				queueRequest(t, tx)

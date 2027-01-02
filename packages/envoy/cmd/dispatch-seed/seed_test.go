@@ -900,9 +900,9 @@ const documentSearchOwed = `
 
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	var blocks, items, excerpts, documentSearchRows, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+		Scan(&blocks, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
@@ -919,7 +919,6 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		value int
 	}{
 		{"documents owed a block index", blocks},
-		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},

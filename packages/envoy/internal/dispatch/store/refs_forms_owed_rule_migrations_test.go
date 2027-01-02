@@ -24,6 +24,11 @@ var queuesNoBuildDrains = []string{
 
 var queuesOfTheReleaseBefore = []string{"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed"}
 
+func inEarlierQueueTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
+	t.Helper()
+	inQueueTx(t, database, strings.Join(append([]string{before}, deleteEach(queuesOfTheReleaseBefore)...), ";\n"), run)
+}
+
 func storedQueueRows(stored string, queues ...string) []string {
 	var rows []string
 	for entry := range strings.FieldsSeq(stored) {
@@ -86,7 +91,7 @@ func TestTheFormsQueueOwesWhatAWriteOwedInTheGrammarQueues(t *testing.T) {
 	} {
 		stored := map[*Store]string{}
 		for _, database := range []*Store{earlier, current} {
-			inQueueTx(t, database, queuesOfTheReleaseBefore, test.before, func(tx pgx.Tx) {
+			inEarlierQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				queueExec(t, tx, test.write)
 				stored[database] = queueRows(t, tx, queuesOfTheReleaseBefore)
 			})
@@ -208,7 +213,7 @@ func TestTheScopesLeaveTheFormsQueueAfterARollback(t *testing.T) {
 	down := readMigrationText(t, "20270101050001_refs_scopes_owe_both_queues.down.sql")
 	execFixture(t, t.Context(), database, "roll back", down)
 	const write = `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`
-	inQueueTx(t, database, queuesOfTheReleaseBefore, "", func(tx pgx.Tx) {
+	inEarlierQueueTx(t, database, "", func(tx pgx.Tx) {
 		queueExec(t, tx, write)
 		if stored := queueRows(t, tx, queuesOfTheReleaseBefore); stored != "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1" {
 			t.Errorf("after the rollback a version stores %q, want its scope in refs_grammar_owed alone", stored)

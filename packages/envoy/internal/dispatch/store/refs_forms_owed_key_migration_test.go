@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	refsFormsOweByAnyKey         = 20270104050000
-	refsFormsOwedKeyHoldsTheRule = 20270104050001
+	refsFormsOweByAnyKey         = 20270102040000
+	refsFormsOwedKeyHoldsTheRule = 20270102040001
 )
 
 func TestAWriteOwesItsTextBesideTheRowOfALaterRule(t *testing.T) {
@@ -22,7 +22,7 @@ func TestAWriteOwesItsTextBesideTheRowOfALaterRule(t *testing.T) {
 	check := func(when, want string) {
 		t.Helper()
 		for _, test := range queueWrites {
-			inQueueTx(t, database, queueTables, test.before, func(tx pgx.Tx) {
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				for entry := range strings.FieldsSeq(test.stored) {
 					kind, id, _ := strings.Cut(strings.TrimPrefix(entry, "forms:"), ":")
 					queueExec(t, tx, `insert into refs_forms_owed (kind, id, rule) values ('`+kind+`', '@`+id+`', 2)`)

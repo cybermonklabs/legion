@@ -1,6 +1,6 @@
 -- Each function that owes a text in refs_forms_owed names no columns of its key, so the next migration can
 -- put the rule into that key. refs_grammar_owe_version and refs_grammar_owe_ask_scope owe a document's scope,
--- and the thread of an ask that moved, in refs_forms_owed alone. 20270104050002 drops refs_grammar_owed.
+-- and the thread of an ask that moved, in refs_forms_owed alone. 20270102040002 drops refs_grammar_owed.
 create or replace function public.document_blocks_owe_asks_added() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
