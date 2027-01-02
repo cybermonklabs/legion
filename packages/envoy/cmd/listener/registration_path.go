@@ -126,7 +126,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
-	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
+	plan, leftOut := planWithoutLeftOut(body.SessionID, plan, hold.hides)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
 		!slices.Equal(plan.LeftOut, kept.registered.plan.LeftOut) || !slices.EqualFunc(leftOut, kept.registered.leftOut, filterLeftOut.equal) {
 		return registeredSession{}, nil, nil
