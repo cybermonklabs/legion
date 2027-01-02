@@ -4948,20 +4948,20 @@ func TestClickWhileTheDatabaseFails(t *testing.T) {
 	r.phase = "the database fails once the wait has read the newer switch"
 	shown := 0
 	for round, one := range []struct {
-		mode   int32
-		name   string
-		moment time.Duration
-		down   time.Duration
-	}{{doorShut, "shut", 150, 1500}, {doorShut, "shut", 250, 2500}, {doorShut, "shut", 200, 1000}, {doorShut, "shut", 300, 3500}, {doorSilent, "silent", 200, 23000}, {doorSilent, "silent", 250, 3000}} {
+		mode int32
+		name string
+		down time.Duration
+	}{{doorShut, "shut", 1500}, {doorShut, "shut", 2500}, {doorShut, "shut", 1000}, {doorShut, "shut", 3500}, {doorSilent, "silent", 23000}, {doorSilent, "silent", 3000}} {
 		first := r.presses(clickOwner, clickP, private)
 		before := r.newSwitch("fails", clickP, last)
-		time.Sleep(time.Duration(1500+round*170) * time.Millisecond)
+		time.Sleep(time.Duration(1200+round*100) * time.Millisecond)
+		r.refuseTheListsWrites(true)
 		answer, call, _ := r.put(clickAdmin, clickP, "public")
-		time.Sleep(one.moment * time.Millisecond)
 		second := r.presses(clickOwner, clickP, private)
-		r.line("fails", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for %d ms, and private again", round, one.moment), call, clickAnswer(answer))
+		r.line("fails", answer.status == http.StatusOK, fmt.Sprintf("round %d: public for a moment that the list does not show, and private again", round), call, clickAnswer(answer))
 		last = r.newSwitch("fails", clickP, before)
 		again := time.Now()
+		r.refuseTheListsWrites(false)
 		_, early := first.within(1200 * time.Millisecond)
 		if early {
 			r.say("INFO", "fails", fmt.Sprintf("round %d: both waits met the public moment, so this round shows nothing", round), "the first press", clickAnswer(first.answer))
@@ -5002,7 +5002,7 @@ func TestClickWhileTheDatabaseFails(t *testing.T) {
 	eighth := r.presses(clickOwner, clickP, private)
 	before := r.newSwitch("settled", clickP, last)
 	r.refuseTheListsWrites(true)
-	time.Sleep(time.Until(eighth.began.Add(8 * time.Second)))
+	time.Sleep(time.Until(eighth.began.Add(8400 * time.Millisecond)))
 	_, over = eighth.within(time.Millisecond)
 	if over {
 		r.say("INFO", "settled", "the press was answered before second 8, so the switch at second 8 shows nothing", "the press", clickAnswer(eighth.answer))
@@ -5028,34 +5028,103 @@ func TestClickWhileTheDatabaseFails(t *testing.T) {
 	back("settled")
 
 	r.phase = "somebody goes on switching the project"
-	for round, pace := range []time.Duration{2600, 1900} {
+	seen := 0
+	for round := range 3 {
 		first := r.presses(clickOwner, clickP, private)
 		last = r.newSwitch("endless", clickP, last)
+		r.refuseTheListsWrites(true)
 		stop, done := make(chan struct{}), make(chan int)
 		go func() {
-			times := 0
-			for {
+			for times := 0; ; times++ {
 				select {
 				case <-stop:
 					done <- times
 					return
-				case <-time.After(pace * time.Millisecond):
+				case <-time.After(time.Until(first.began.Add(time.Duration(2*times)*time.Second + 1450*time.Millisecond))):
 				}
 				r.put(clickAdmin, clickP, "public")
-				time.Sleep(100 * time.Millisecond)
 				next := r.sends(clickOwner, http.MethodPut, "/api/v2/projects/"+clickP+"/access", private.body(), "")
 				go func() { <-next }()
-				times++
 			}
 		}()
 		_, ended := first.within(45 * time.Second)
 		close(stop)
 		times := <-done
+		r.refuseTheListsWrites(false)
 		took := first.at.Sub(first.began)
-		r.line("endless", ended && took <= 25*time.Second, fmt.Sprintf("round %d, a switch each %d ms: the first press is answered by second 25", round, pace), "the first press", fmt.Sprintf("after %v and %d switches: %s", took.Round(10*time.Millisecond), times, clickAnswer(first.answer)))
+		said := fmt.Sprintf("after %v and %d switches: %s", took.Round(10*time.Millisecond), times, clickAnswer(first.answer))
+		if ended && first.answer.status == http.StatusOK && strings.Contains(string(first.answer.body), `"visibility":"public"`) {
+			r.say("INFO", "endless", fmt.Sprintf("round %d: the wait met a public moment, so this round shows nothing", round), "the first press", said)
+		} else {
+			seen++
+			r.line("endless", first.answer.status != http.StatusOK, fmt.Sprintf("round %d: nothing confirmed, so no 200", round), "the first press", said)
+		}
+		r.line("endless", ended && took <= 25*time.Second, fmt.Sprintf("round %d, a switch each 2 s: the first press is answered by second 25", round), "the first press", said)
 		time.Sleep(time.Second)
 		last = r.newSwitch("endless", clickP, last)
 		back("endless")
 	}
+	r.line("endless", seen > 0, "the case was there", "", strconv.Itoa(seen)+" of 3 rounds")
+	last = r.theListLosesTheKey(last, back)
 	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
+}
+
+// theListLosesTheKey takes the project's key out of Envoy's list and lets it come back while the wait's own reads fail,
+// and the list's do not: the wait alone reads project_privacy_acks. The listeners need their 3 seconds from the key's return.
+func (r *clickRig) theListLosesTheKey(last int64, back func(string)) int64 {
+	t := r.t
+	t.Helper()
+	r.phase = "the list loses the key and gets it back while the wait cannot read"
+	conn, err := pgx.Connect(t.Context(), r.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	bucket, err := r.js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 3 {
+		press := r.presses(clickOwner, clickP, anyChange{visibility: "private"})
+		last = r.newSwitch("loses", clickP, last)
+		ack := r.confirms(r.process, anyStore, clickP, last, "held")
+		r.line("loses", ack.status == http.StatusOK, fmt.Sprintf("round %d: the store confirms at once", round), "", clickAnswer(ack))
+		r.awaitEntry(true)
+		time.Sleep(time.Duration(1100+round*200) * time.Millisecond)
+		tx, err := conn.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), "lock table project_privacy_acks in access exclusive mode"); err != nil {
+			t.Fatal(err)
+		}
+		deleted := 0
+		for began := time.Now(); time.Since(began) < 2800*time.Millisecond; time.Sleep(2 * time.Millisecond) {
+			if err := bucket.Delete(clickP); err == nil {
+				deleted++
+			}
+		}
+		gone := time.Now()
+		var returned time.Time
+		for returned.IsZero() && time.Since(gone) < 6*time.Second {
+			if entry, err := bucket.Get(clickP); err == nil && clickListedEntry(string(entry.Value())) {
+				returned = entry.Created()
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, over := press.within(time.Millisecond)
+		r.line("loses", !over && !returned.IsZero(), fmt.Sprintf("round %d: the press still waits when the key is back", round), "NATS", fmt.Sprintf("%d deletions; back %v after the last one and %v after the press; answered already: %v", deleted, returned.Sub(gone).Round(10*time.Millisecond), returned.Sub(press.began).Round(10*time.Millisecond), over))
+		time.Sleep(1500 * time.Millisecond)
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		answer, ended := press.within(25 * time.Second)
+		since := press.at.Sub(returned)
+		said := fmt.Sprintf("answered %v after the key came back, %v after the press: %s", since.Round(10*time.Millisecond), press.at.Sub(press.began).Round(10*time.Millisecond), clickAnswer(answer))
+		r.line("loses", ended && (answer.status != http.StatusOK || since >= 3*time.Second), fmt.Sprintf("round %d: no 200 before the listeners had 3 seconds with the key that came back", round), "the press", said)
+		r.line("loses", ended && answer.status == http.StatusOK, fmt.Sprintf("round %d: and then it is told private", round), "the press", said)
+		back("loses")
+	}
+	return last
 }
