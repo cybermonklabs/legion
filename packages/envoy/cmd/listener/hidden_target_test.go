@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -1337,7 +1338,8 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 		_, state := sessions.Lookup(privIntruder)
 		return state != session.Gone
 	})
-	h.deps.sessions, h.deps.handoff.sessions, h.deps.clock = sessions, sessions, clock.Real()
+	fake := clocktest.New(time.Now())
+	h.deps.sessions, h.deps.handoff.sessions, h.deps.clock, h.deps.handoff.clock = sessions, sessions, fake, fake
 	h.rebuildRoutes()
 	h.answerProbes(t, shownHiddenAgent)
 	path := "/v1/registry/" + shownHiddenAgent + "?include=unresponsive"
@@ -1345,13 +1347,20 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 		t.Fatalf("control: the lookup by a caller no rule holds answers %d %s, want 200 unresponsive", control.Code, control.Body.String())
 	}
 	h.agentReadsUnanswered(t, shownHiddenAgent)
+	const slow = 1900 * time.Millisecond
 	release := make(chan struct{})
+	land := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(land)
 	sessionRelay.HoldNext(release)
-	held := time.AfterFunc(1900*time.Millisecond, func() { close(release) })
-	t.Cleanup(func() { held.Stop() })
-	started := time.Now()
-	if got := h.callDispatch(t, http.MethodGet, path, ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
-		t.Errorf("the lookup by a caller no rule holds, with a slow session read and an agent read that does not answer, answers %d %s after %s, want 200 unresponsive inside the %s budget",
-			got.Code, got.Body.String(), time.Since(started), listenerSendRequestBudget)
+	answered := serveInBackground(h.identity, h.identityRequest(t, listenerListedSubject, http.MethodGet, path, ""))
+	testwait.Until(t, "the lookup to read the session's entry", func() (int, bool) {
+		sent := sessionRelay.Sent()
+		return sent, sent > 0
+	})
+	fake.Advance(slow)
+	land()
+	if got := testwait.Receive(t, "the lookup's answer, though its agent read gets none", answered); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"state":"unresponsive"`) {
+		t.Errorf("the lookup by a caller no rule holds, with a session read of %s and an agent read that does not answer, answers %d %s, want 200 unresponsive inside the %s budget",
+			slow, got.Code, got.Body.String(), listenerSendRequestBudget)
 	}
 }
