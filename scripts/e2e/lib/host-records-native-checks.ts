@@ -50,6 +50,17 @@ export interface NativeSession {
   readonly clear: (goesOn: () => void) => Promise<ClearedConversation>;
   /** On a host that runs the clear only as the turn ends, the old conversation can take the message in that moment. */
   readonly oldMayTakeIt: boolean;
+  /** What a person and the operator can do around Claude Code's terminal. */
+  readonly terminal?: {
+    /** Types a command that changes the conversation while no turn runs. The session is the new one from then on. */
+    readonly goesTo: (command: string) => Promise<{ readonly session: string; readonly source: string }>;
+    /** Whether the plugin's own note says which conversation this one came from. */
+    readonly isNoted: (session: string) => boolean;
+    /** The pod's watch registers the session at the broker. */
+    readonly registers: (session: string) => Promise<number>;
+    /** The plugin's server stands still until the answer is called, so what Envoy has for the session stays there. */
+    readonly silencesTheServer: () => () => void;
+  };
   /** Starts the program again in the conversation that the person left at the clear. */
   readonly resumeLeft?: () => Promise<void>;
   /** The host's own lines that its program holds and the conversation does not show yet. */

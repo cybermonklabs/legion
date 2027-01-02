@@ -3910,6 +3910,10 @@ export async function sessionNamedAtTheClear(dir: string, known: readonly string
   throw new Refusal("Claude Code named no session after the /clear");
 }
 
+/** Claude Code's own word on each start of a session, in order. */
+export const sessionStartsOf = (dir: string): readonly Json[] =>
+  (existsSync(join(dir, SWITCHES)) ? jsonl(readFileSync(join(dir, SWITCHES), "utf8")) : []).filter(({ hook_event_name }) => hook_event_name === "SessionStart");
+
 /** Claude Code's own word on each start and each end of a session goes into a file of `dir`. */
 export const sessionEndsOf = (dir: string): readonly Json[] =>
   (existsSync(join(dir, SWITCHES)) ? jsonl(readFileSync(join(dir, SWITCHES), "utf8")) : []).filter(({ hook_event_name }) => hook_event_name === "SessionEnd").map(({ reason, session_id }) => ({ reason, session_id }));

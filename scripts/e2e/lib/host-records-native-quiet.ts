@@ -5,8 +5,6 @@ import { type Json, Refusal, until } from "./host-records-runtime";
 
 const MESSAGES = 6;
 const LINES = 12;
-/** Claude Code keeps the eight newest messages that wait for its next request as notes of its own, and they stay in the conversation that the person leaves. The host keeps the older ones. */
-const NEWER = 8;
 
 interface Long {
   readonly from: string;
@@ -47,21 +45,20 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   let recordsBefore: readonly number[] = all.map(() => 0);
   let goesOn = await session.heldTurn();
   let fresh: string;
+  // Claude Code keeps each message that the plugin gives it in a turn as a note of its own, and the note stays in the conversation that the person leaves.
+  // So there the plugin's server stands still until the new conversation is there, and the six wait in Envoy alone.
+  const serverGoesOn = session.terminal?.silencesTheServer();
   try {
     for (const { from, text } of all) {
       ids.push(String((await relay.agent(old, text)).event_id));
       await inTheMailbox(stores, from);
-    }
-    for (let number = 0; session.oldMayTakeIt === true && number < NEWER; number += 1) {
-      const newer = marker(`newer-${number + 1}`);
-      await relay.agent(old, newer);
-      await inTheMailbox(stores, newer);
     }
     await waitsUnread(session, stores, last);
     for (const { from } of all) if ((await rowsWith(session, old, from)) > 0 || session.requests(from) > 0) throw new Refusal("The old conversation took a message before the clear, so the new one does not handle it");
     fresh = (await session.clear(goesOn)).session;
   } finally {
     goesOn();
+    serverGoesOn?.();
   }
   const took = await Promise.all(all.map(({ from }) => rowsWith(session, old, from)));
   if (took.some((count) => count > 0)) throw new Refusal(`The old conversation took some of the six as its turn ended, so the new one does not handle them all: ${JSON.stringify(took)}`);

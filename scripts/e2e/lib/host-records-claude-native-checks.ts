@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { reportsItsSessions, serversOf, sessionEndsOf, sessionNamedAtTheClear } from "./host-records-claude-early-end";
+import { reportsItsSessions, serversOf, sessionEndsOf, sessionNamedAtTheClear, sessionStartsOf } from "./host-records-claude-early-end";
 import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
-import { diesInTheClear } from "./host-records-native-death";
+import { diesInTheClear, goesBackToTheLeft } from "./host-records-native-death";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
@@ -168,6 +168,34 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       await cleared.start(true, undefined, false);
       return { servers, namedAfterMs, cameByItself: false, rowsAtTheDeath, registeredAt: await registers };
     },
+    terminal: {
+      goesTo: async (command) => {
+        const known = sessionStartsOf(host.dir).length;
+        await host.prompt(command);
+        const start = await until(`Claude Code to run ${command}`, () => sessionStartsOf(host.dir)[known], 60_000).catch((error: unknown) => {
+          throw new Refusal(`Claude Code opened no conversation at ${command}: ${String(error).slice(0, 600)}`);
+        });
+        const session = String(start.session_id);
+        const open = session === host.id ? host : clears.find(({ id }) => id === session);
+        if (open === undefined) {
+          const opened = scenarios.host(join(host.dir, clears.length === 0 ? "after-clear" : `after-clear-${clears.length + 1}`), true, session, undefined, host.root);
+          opened.pluginData = host.pluginData;
+          clears.push(opened);
+        }
+        now = of(session);
+        return { session, source: String(start.source) };
+      },
+      isNoted: (session) => [...new Bun.Glob(`**/roles/${session}.left`).scanSync({ cwd: host.root, dot: true })].length > 0,
+      registers: (session) => registersForThePodOf(rig.realServices!, host, session),
+      silencesTheServer: () => {
+        const servers = serversOf(host).map(({ pid }) => pid);
+        if (servers.length === 0) throw new Refusal("The session has no server of the plugin");
+        for (const pid of servers) process.kill(pid, "SIGSTOP");
+        return () => {
+          for (const pid of servers.splice(0)) process.kill(pid, "SIGCONT");
+        };
+      },
+    },
     resumeLeft: async () => {
       now = host;
       await host.start(true, undefined, false);
@@ -195,3 +223,4 @@ export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
 export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
+export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir));
