@@ -20,6 +20,7 @@
 ["TestAWriteChangesTheTagOfTheReadThatShowsIt"]	300
 ["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300
 ["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300
+["TestAgentStreamHistoryWritesNothingToPostgres"]	300
 ["TestAnAnswerThatCarriesItsOwnETagKeepsIt"]	300
 ["TestAnAnswersRowRefusesAMalformedOrFutureAsOf"]	300
 ["TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange"]	300
@@ -29,6 +30,7 @@
 ["TestEachLayersRefusalIsAmongItsOperationsCodes"]	300
 ["TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers"]	300
 ["TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion"]	300
+["TestEveryGETThatWritesMakesItsWrite"]	300
 ["TestEveryPathKeyedBehaviourHoldsOnV2"]	300
 ["TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken"]	300
 ["TestEveryRowThatDoesNotAnswerAsOfRefusesIt"]	300

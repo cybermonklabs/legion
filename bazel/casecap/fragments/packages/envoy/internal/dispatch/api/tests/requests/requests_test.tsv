@@ -88,7 +88,6 @@
 ["TestActorAuthenticationRules"]	300
 ["TestAgentPutsDeliverySettingsWithItsActor"]	300
 ["TestAgentStreamClosesOnceItsViewerNoLongerResolves"]	300
-["TestAgentStreamHistoryWritesNothingToPostgres"]	300
 ["TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut"]	300
 ["TestAnAnchorRefreshCarriesTheCutBody"]	300
 ["TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut"]	300
@@ -148,11 +147,9 @@
 ["TestEventLogRefusesAnInvalidQuery"]	300
 ["TestEventLogRefusesAnUnauthenticatedCallerAsTheLiveSocketDoes"]	300
 ["TestEventPayloadsAreServedAsStoredForEveryEventKind"]	300
-["TestEveryGETThatWritesMakesItsWrite"]	300
 ["TestEveryKeyedAnswerNamesItsKey"]	300
 ["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300
 ["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300
-["TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
