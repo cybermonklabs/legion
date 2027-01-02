@@ -41,6 +41,7 @@ const (
 
 type recipientWorld struct {
 	*testserver.SightFixture
+	envoy      *envoytest.Envoy
 	roles      *apitest.HeldRoles
 	statements *apitest.PoolStatements
 }
@@ -54,6 +55,7 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	for _, session := range []string{agentOfHidden, agentOfSeen} {
 		listener.Follow(session, "notifications.dispatch.issue.>")
 	}
+	w.envoy = listener
 	listener.AnswerEachRole(w.roleHolder)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {

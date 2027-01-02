@@ -283,8 +283,8 @@ func TestAReadForAHandoverTellsNoOtherAgentWhetherTheRoleIsHeld(t *testing.T) {
 }
 
 // TestAPostReachesTheAgentThatItsWriterMayNotSee writes, as an outsider, to an agent of the hidden project: a message, an answer in its
-// conversation, a mention, a direct message, and a message to and a mention of a role that the agent holds. Each reaches the agent: the
-// listener answers each send with an envelope that names the session it was for.
+// conversation, a mention, a direct message, and a message to and a mention of a role that the agent holds. Each reaches the agent: what
+// Envoy took last went to its session, under the envelope that the delivery records.
 func TestAPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
 	t.Parallel()
 	w := newRecipientWorld(t)
@@ -316,8 +316,9 @@ func TestAPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
 			where `+row.kind+`_id = $1::uuid and attempt = 1`, post).Scan(&session, &envelope); err != nil {
 			t.Fatalf("read the delivery of %s: %v", row.name, err)
 		}
-		if session != agentOfHidden || envelope != "envelope-for-"+agentOfHidden {
-			t.Errorf("%s reached %q with the envelope %q, want %s", row.name, session, envelope, agentOfHidden)
+		sends := w.envoy.SendsTo(agentOfHidden)
+		if session != agentOfHidden || len(sends) == 0 || envelope != sends[len(sends)-1].EventID {
+			t.Errorf("%s reached %q with the envelope %q, want %s and the last of %+v", row.name, session, envelope, agentOfHidden, sends)
 		}
 	}
 }
