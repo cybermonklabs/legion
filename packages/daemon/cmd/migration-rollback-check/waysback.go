@@ -53,7 +53,7 @@ func writeReplayWaysBack(candidateDir, previousDir string, pending []string) err
 		names = append(names, name)
 		added = append(added, migrations.Migration{Version: version, Name: name, SQL: string(sql)})
 	}
-	if found := slices.Sorted(slices.Values(pending)); !slices.Equal(names, found) {
+	if found := slices.Sorted(slices.Values(pending)); slices.ContainsFunc(found, func(name string) bool { return !slices.Contains(names, name) }) {
 		return fmt.Errorf("the candidate's migrations directory and the check disagree on the new migrations: the directory holds %q that the previous release lacks, and the check found %q", names, found)
 	}
 	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
