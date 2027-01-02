@@ -426,6 +426,7 @@ func TestARoomIsChargedForAWaitingPartWhenItArrives(t *testing.T) {
 				}
 				return size
 			}
+			r.service.reviseRoomCharge(t.Context(), r.room)
 			charged, stored := chargeOf(r.service, r.room), storedBytes()
 			predecessor := typedPredecessor(t, r, 1001, "First.")
 			answered := len(page.statuses)
@@ -434,8 +435,12 @@ func TestARoomIsChargedForAWaitingPartWhenItArrives(t *testing.T) {
 			awaitStoredMessage(t, r)
 			waitForLandedAppends(t, r.service, r.room)
 			took := storedBytes() - stored
-			if got := chargeOf(r.service, r.room) - charged; took < 9000 || got != took*roomHeapPerStoredByte {
-				t.Fatalf("the room is charged %d more for the %d bytes the message stored, want %d, as after a reload", got, took, took*roomHeapPerStoredByte)
+			if got := chargeOf(r.service, r.room) - charged; took < 9000 || got < took*heapPerCharacter {
+				t.Fatalf("the room is charged %d more for the %d bytes the message stored, want at least %d", got, took, took*heapPerCharacter)
+			}
+			r.service.reviseRoomCharge(t.Context(), r.room)
+			if charge, want := chargeOf(r.service, r.room), loadedCharge(t, r.service, r.room); !chargedAs(charge, want) {
+				t.Fatalf("the room is charged %d once its rows are read again, want %d, as after a reload", charge, want)
 			}
 		})
 	}

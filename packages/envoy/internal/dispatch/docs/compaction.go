@@ -251,7 +251,7 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 				parts = append(parts, waiting.update)
 			}
 			if folded.state, err = mergeUpdates(parts); err != nil {
-				return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
+				return fmt.Errorf("%w: keep the waiting parts of compacted document updates: %w", ErrDocumentUnloadable, err)
 			}
 			if _, _, err := cutRanges(folded.state, clockRangesOf(withoutRanges(waiting.ranges(), folded.repeated))); err != nil {
 				return fmt.Errorf("%w: read the document back with its waiting parts: %w", ErrDocumentUnloadable, err)

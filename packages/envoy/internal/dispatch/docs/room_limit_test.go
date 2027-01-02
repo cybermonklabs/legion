@@ -1066,7 +1066,7 @@ func TestAWriteThatPassesTheLimitClosesAnUnusedDocument(t *testing.T) {
 	t.Parallel()
 	service, server := newTestServiceInstance(t, storetest.Open(t))
 	service.srv.RoomIdleTimeout = time.Hour
-	ids := denseDocuments(t, service, 2, 2)
+	ids := headingDocuments(t, service, 64, 2, 2)
 	page := connectWriter(t, server.URL, ids[0], "alice")
 	openWithNoPage(t, service, ids[1])
 	if _, err := page.Send(limitParagraph(strings.Repeat("a", int(service.roomSlots.limit/heapPerCharacter)))); err != nil {
