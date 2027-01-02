@@ -27,7 +27,7 @@ func (g *GateOpenHeads) forIssue(ctx context.Context, s *core.Server, issue stri
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	return delivery.MergeBotClaimedHeads(ctx, s.Deps.Store.Pool, g.Repo, issue, g.Number, broadOpen)
+	return delivery.MergeBotClaimedHeads(ctx, s.StoreOf(ctx).Pool, g.Repo, issue, g.Number, broadOpen)
 }
 
 func (g *GateOpenHeads) Heads(ctx context.Context, s *core.Server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
@@ -48,7 +48,7 @@ func (c *ComparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.Deps.Attributor.HeadsAttributedTo(ctx, c.server.Deps.Store.Pool, issueKey, c.Answers, nil, nil)
+	heads, err := c.server.Deps.Attributor.HeadsAttributedTo(ctx, c.server.StoreOf(ctx).Pool, issueKey, c.Answers, nil, nil)
 	if err == nil && c.gateHeads != nil {
 		heads, err = c.gateHeads.Heads(ctx, c.server, issueKey, heads)
 	}

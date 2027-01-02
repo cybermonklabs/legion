@@ -110,7 +110,7 @@ func headAttributedQuery() string {
 // not answer for a check above it by its attribution (issues' Server.readThroughPullRequests).
 func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, issueKey, sha string) (bool, error) {
 	var found bool
-	if err := pool.QueryRow(ctx, a.headQuery, issueKey, sha).Scan(&found); err != nil {
+	if err := (headsOwner{pool}).QueryRow(ctx, a.headQuery, issueKey, sha).Scan(&found); err != nil {
 		return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issueKey, sha, err)
 	}
 	return found, nil

@@ -87,7 +87,7 @@ func (s *Server) readOpeningImport(ctx context.Context, repository *string, open
 		}
 	}
 	if kind == "pull_request" {
-		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, opening.Repository, opening.Number, s.Clock().Now())
+		pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.StoreOf(ctx).Pool, s.Deps.GitHub, opening.Repository, opening.Number, s.Clock().Now())
 		if err != nil || !strings.EqualFold(opening.Repository, pull.VerifiedHeadRepository) {
 			return
 		}
