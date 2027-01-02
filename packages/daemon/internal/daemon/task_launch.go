@@ -632,15 +632,27 @@ func taskAgentIdentity(key string) string {
 // names a slot of the pod's own.
 func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
 	contributors := make(map[string]bool)
+	walked := make(map[string]bool)
 	var collect func(string, bool)
 	collect = func(id string, directlyAttested bool) {
 		input, found := taskAttemptOf(snapshot, id)
-		if !found || contributors[input.TaskKey] {
+		if !found || contributors[input.TaskKey] || !directlyAttested && walked[id] {
 			return
+		}
+		if !directlyAttested {
+			walked[id] = true
 		}
 		d := input.Definition
 		_, produced := taskCheckedWorkLaunch(input)
-		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges) {
+			return
+		}
+		if !directlyAttested && !produced {
+			for _, edge := range input.Inputs {
+				if edge.Attests {
+					collect(edge.Attempt, false)
+				}
+			}
 			return
 		}
 		contributors[input.TaskKey] = true
@@ -656,13 +668,36 @@ func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatc
 	if len(contributors) == 0 {
 		return false
 	}
+	issue := cmp.Or(check.TeamIssue, snapshot.Issue)
 	return slices.ContainsFunc(snapshot.Attempts, func(input dispatch.WorkflowAttempt) bool {
-		if !contributors[input.TaskKey] || input.Report == nil {
+		if !contributors[input.TaskKey] || input.Report == nil || input.TeamProject != check.TeamProject || cmp.Or(input.TeamIssue, snapshot.Issue) != issue {
 			return false
 		}
 		launch, produced := taskCheckedWorkLaunch(input)
-		return produced && launch != nil && taskAgentIdentity(launch.Agent) == agent
+		return produced && launch != nil && sameTaskAgent(launch.Agent, agent, issue)
 	})
+}
+
+func sameTaskAgent(first, second, issue string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	firstProject, firstIssue, firstAgent, firstClaim := cutTaskAgentToken(first)
+	secondProject, secondIssue, secondAgent, secondClaim := cutTaskAgentToken(second)
+	if firstClaim && firstIssue != issue || secondClaim && secondIssue != issue || firstClaim && secondClaim && firstProject != secondProject {
+		return false
+	}
+	return taskAgentIdentity(cmp.Or(firstAgent, first)) == taskAgentIdentity(cmp.Or(secondAgent, second))
+}
+
+func cutTaskAgentToken(agent string) (project, issue, name string, ok bool) {
+	token := claim.Token(agent)
+	if project, ok = token.Project(); !ok {
+		return "", "", "", false
+	}
+	issue, _ = token.IssueKey()
+	slot, _ := token.Slot()
+	return project, issue, string(slot), true
 }
 
 func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLaunch, bool) {
