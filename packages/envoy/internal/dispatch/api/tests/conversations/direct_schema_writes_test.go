@@ -31,7 +31,7 @@ func TestADirectMessageAnInstallOvertakesIsValidatedAgainBeforeItStoresAnything(
 		t.Fatalf("message response=%d %s, want the installed schema's body refusal", response.Code, response.Body.String())
 	}
 	var messages, after int
-	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from messages where issue_key = $1), (select count(*) from events)`, issue.Key).Scan(&messages, &after); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select (select count(*) from comments where issue_key = $1), (select count(*) from events)`, issue.Key).Scan(&messages, &after); err != nil {
 		t.Fatal(err)
 	}
 	if messages != 0 || after != before {
@@ -55,9 +55,9 @@ func TestADirectMessageTwoInstallsOvertakeIsStoredOnce(t *testing.T) {
 	}
 	var messages, matching, events int
 	if err := database.Pool.QueryRow(context.Background(), `select
-		(select count(*) from messages where issue_key = $1),
-		(select count(*) from messages where issue_key = $1 and body = $2),
-		(select count(*) from events where issue_key = $1 and type = 'message.created')`, issue.Key, body).Scan(&messages, &matching, &events); err != nil {
+		(select count(*) from comments where issue_key = $1),
+		(select count(*) from comments where issue_key = $1 and body = $2),
+		(select count(*) from events where issue_key = $1 and type = 'comment.created')`, issue.Key, body).Scan(&messages, &matching, &events); err != nil {
 		t.Fatal(err)
 	}
 	if messages != 1 || matching != 1 || events != 1 {

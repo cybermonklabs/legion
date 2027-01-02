@@ -98,7 +98,7 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   return view.dom;
 }
 
-function body(surface: "margin-comment-body" | "conversation-message" | "ask-card-question") {
+function body(surface: "margin-comment-body" | "ask-card-question") {
   return (markdown: string): HTMLElement =>
     renderWithQueries(
       <MarkdownBody
@@ -124,7 +124,6 @@ const SURFACES: readonly Surface[] = [
     name: "a past version's picture view",
   },
   { draw: body("margin-comment-body"), editor: false, inert: false, name: "a comment" },
-  { draw: body("conversation-message"), editor: false, inert: false, name: "a message" },
   { draw: body("ask-card-question"), editor: false, inert: false, name: "an ask" },
   {
     draw: (markdown) =>

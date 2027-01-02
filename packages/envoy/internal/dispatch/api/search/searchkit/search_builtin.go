@@ -88,7 +88,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 	if len(lists) == 0 {
 		return "", false
 	}
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		lists = append(lists, searchBuiltinProjectedComments(projects, p))
 	}
 	if !missing.Has(searchBM25NewestIndex) {

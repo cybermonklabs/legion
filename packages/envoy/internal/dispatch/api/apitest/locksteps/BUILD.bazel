@@ -23,7 +23,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
-        "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/going",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/docs",

@@ -160,6 +160,20 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	return nil
 }
 
+func copyMovedPosts(ctx context.Context, database *store.Store) error {
+	done, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{})
+	if err != nil || done {
+		return err
+	}
+	if _, err := docs.DrainCopiedBlockTexts(ctx, database.Pool); err != nil {
+		return err
+	}
+	if _, err := database.FileMovedPosts(ctx); err != nil {
+		return err
+	}
+	return store.MarkMovedPostsCopyDone(ctx, database.Pool)
+}
+
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {
 	boot, err := resolveBootConfig(env)
 	if err != nil {

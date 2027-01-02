@@ -124,14 +124,15 @@ Check the starting revision before generating the package.
 				if refusedAttempt == "" {
 					return false
 				}
-				var messages, targets []string
+				var notices, targets []string
 				err := database.QueryRow(t.Context(), `
-					select coalesce(array_agg(m.id::text), '{}'), coalesce(array_agg(m.target), '{}') from messages m
-					where m.issue_key = $1 and m.body = $2`, r.key, missingAssignment).Scan(&messages, &targets)
+					select coalesce(array_agg(c.id::text), '{}'), coalesce(array_agg(m.target), '{}')
+					from comments c join comment_mentions m on m.comment_id = c.id
+					where c.issue_key = $1 and c.body = $2`, r.key, missingAssignment).Scan(&notices, &targets)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(messages) == 0 {
+				if len(notices) == 0 {
 					return false
 				}
 				if !slices.Equal(targets, []string{"session:" + architect}) || view.Plan == nil ||
@@ -144,7 +145,7 @@ Check the starting revision before generating the package.
 				}) {
 					t.Fatalf("the refusal bound a process session or report for the unchecked task: %+v", attempt)
 				}
-				noticeID = messages[0]
+				noticeID = notices[0]
 				return true
 			})
 			status, body := direct(http.MethodGet, "/api/v2/messages/"+noticeID, nil)

@@ -299,6 +299,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
   },
   {
+    method: "agentComment",
+    route: "POST /api/v2/agents/{session_id}/comments",
+    call: (client) => client.agentComment("session-2", { body: "Hello", delivery: "aside" }),
+  },
+  {
     method: "messageReply",
     route: "POST /api/v1/messages/{id}/reply",
     call: (client) =>
@@ -338,7 +343,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "docEdit",
-    route: "POST /api/v1/artifacts/{id}/edits",
+    route: "POST /api/v2/artifacts/{id}/edits",
     call: (client) =>
       client.docEdit("doc-1", { ops: [{ op: "insert", markdown: "More.", after: "end" }], actor }),
   },

@@ -42,6 +42,29 @@ test("a panel landing above the reader leaves their words where they were", () =
   }
 });
 
+for (const [where, blocks] of [
+  ["inside it", 40],
+  ["below it", 10],
+] as const) {
+  test(`a body that grows above a reader ${where} by parts of a pixel, batch after batch, keeps their words on a page that scrolls by whole ones`, () => {
+    const page = pageOf(blocks, 0);
+    page.landOnWholePixels();
+    page.scrollTo(1_250);
+    const release = keepTheReadersPlace(page.drawn);
+    try {
+      for (let batch = 0; batch < 8; batch += 1) {
+        page.grow(3, 10.625);
+        page.resized();
+        hear(new Event("scroll"));
+      }
+
+      expect(page.scrollY()).toBe(1_335);
+    } finally {
+      release();
+    }
+  });
+}
+
 test("a panel landing below the reader moves nothing", () => {
   const page = pageOf(40, 0);
   page.scrollTo(1_250);

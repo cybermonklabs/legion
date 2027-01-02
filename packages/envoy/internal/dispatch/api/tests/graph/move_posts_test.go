@@ -73,8 +73,12 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	rig.write("move the question first under the requirement", "alice", moveOp(question, requirement, "after", requirement))
 	rig.wantOrder("the question placed first", requirement, question, above)
 
-	rig.write("move the question under the message", "alice", moveOp(question, source))
+	rig.write("move the question under the message", "alice", moveOp(question, strings.Replace(source, "/comment/", "/message/", 1)))
 	rig.wantOrder("the question stands under the message", source, requirement, question)
+	if placed := currentPartOf(t, rig.database, graphstore.KindAsk, addressedNode(question).ID); !slices.Equal(
+		placed, []placedUnder{{Kind: graphstore.KindComment, ID: addressedNode(source).ID}}) {
+		t.Errorf("moved to a message's address the ask stands under %v, want the comment %s", placed, source)
+	}
 
 	rig.write("move the question back under the issue", "alice", moveOp(question, issue))
 	rig.wantOrder("the question is a root again", issue, source, question)
@@ -93,8 +97,7 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 
 // A root comment takes a new place by the same op, by any writer the route admits. Its replies
 // stand under it wherever it goes, and the move writes nothing to the columns that hold its
-// thread. Under a message it is refused. A root
-// written with no under already stands under the issue, so a move there without after keeps it.
+// thread. A root written with no under already stands under the issue, so a move there without after keeps it.
 func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
@@ -133,7 +136,6 @@ func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 		t.Errorf("the move gave the root comment the thread columns %v, want none", got)
 	}
 	for _, under := range []struct{ name, under, code string }{
-		{"a message", rig.source(), "UNDER_INPUT"},
 		{"a comment of another issue", elsewhere, "UNDER_INPUT"},
 		{"a requirement of another issue", apitest.DecodeBody[nodeOperationsAnswer](t, otherRequirement).Nodes[0].Address, "UNDER_INPUT"},
 		{"no address", "dispatch://nowhere", "UNDER_INPUT"},

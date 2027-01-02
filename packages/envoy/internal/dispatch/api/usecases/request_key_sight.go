@@ -58,6 +58,7 @@ var keptAnswers = map[string]keptAnswer{
 	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 	"POST /issues/{key}/check-in/reminders":     keptReminder,
 
+	"POST /agents/{session_id}/comments":       keptNoProject,
 	"POST /agents/{session_id}/interrupts":     keptAgent,
 	"POST /agents/{session_id}/messages":       keptNoProject,
 	"POST /broadcasts":                         keptBroadcast,

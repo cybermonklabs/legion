@@ -43,16 +43,15 @@ import { addressNames } from "../refs/agent-registry";
 import { AppDialog } from "../shell/AppDialog";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { quoteInto } from "../threads/quote-reply";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
-import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
+import { CommentTurn, type IssueDocumentAddress } from "./ConversationCards";
 import {
   type ConversationActions,
   type ConversationTurnProps,
   DrawnTurns,
   type TurnShared,
 } from "./ConversationTurns";
-import { issueComposerKey, type ReplyTarget, replyParentOf } from "./composer-model";
+import { issueComposerKey, type ReplyTarget, repliedThread, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
@@ -128,17 +127,12 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-  const messagesKey = ["issue-messages", issueKey];
-  const messages = useQuery({
-    queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
   const handoffsKey = ["handoffs", issueKey];
   const handoffs = useQuery({
     queryKey: handoffsKey,
     queryFn: () => api.listHandoffs(issueKey),
   });
-  const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
+  const loading = ![asks, comments, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   const unreadBoundary = useQuery({
@@ -151,17 +145,13 @@ export const ConversationTab = memo(function ConversationTab({
       buildConversations({
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, handoffs.data, messages.data]
+    [asks.data, commentRows, handoffs.data]
   );
   const listed = useMemo(
-    () =>
-      messages.data === undefined || comments.data === undefined || hasNextPage
-        ? undefined
-        : listedReplies(messages.data, commentRows),
-    [commentRows, comments.data, hasNextPage, messages.data]
+    () => (comments.data === undefined || hasNextPage ? undefined : listedReplies(commentRows)),
+    [commentRows, comments.data, hasNextPage]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -201,10 +191,9 @@ export const ConversationTab = memo(function ConversationTab({
       focusConversation(focusItemId, {
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
+    [asks.data, commentRows, focusItemId, handoffs.data]
   );
   const revealed = useRef<{ issueKey: string; ids: ReadonlySet<string> } | undefined>(undefined);
   const reached = useMemo(
@@ -276,10 +265,11 @@ export const ConversationTab = memo(function ConversationTab({
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
-  const threadComposerLeft = useFocusHandOff(() => {
+  const threadComposerLeft = useFocusHandOff((left) => {
     if (threadSheet === null) return undefined;
-    const reply = firstFocusableIn(threadSheet, (control) =>
-      control.hasAttribute("data-comment-reply")
+    const reply = firstFocusableIn(
+      threadSheet,
+      (control) => control.dataset.commentReply === left.dataset.commentComposer
     );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
@@ -296,12 +286,10 @@ export const ConversationTab = memo(function ConversationTab({
     setReplyTo(reply);
     return reply.id === target.id;
   };
-  const quoteMessage: QuoteReply = (target, blocks) => {
-    if (beginReply(target)) quoteInto(sendKey, blocks);
-  };
   const phoneReplyTargetsThread =
     phoneThread !== undefined &&
-    phone.replyTo?.id === phoneThread.root.id &&
+    phone.replyTo !== null &&
+    repliedThread(phone.replyTo) === phoneThread.root.id &&
     phone.parked === undefined;
   let parkedNotice: ReactNode;
   if (phone.parked !== undefined && phone.replyTo !== null) {
@@ -330,7 +318,6 @@ export const ConversationTab = memo(function ConversationTab({
   const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
     useFailedReadLine("questions", asksKey, asks),
-    useFailedReadLine("messages", messagesKey, messages),
     useFailedReadLine("handoffs", handoffsKey, handoffs),
   ].filter((failure) => failure !== null);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
@@ -353,13 +340,12 @@ export const ConversationTab = memo(function ConversationTab({
   });
   const deliveryTargets = useMemo(
     () =>
-      addressNames([
-        ...(messages.data ?? []).map((read) => read.message.target),
-        ...commentRows.flatMap((comment) =>
+      addressNames(
+        commentRows.flatMap((comment) =>
           (comment.deliveries ?? []).map((delivery) => delivery.target)
-        ),
-      ]),
-    [commentRows, messages.data]
+        )
+      ),
+    [commentRows]
   );
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
@@ -429,7 +415,6 @@ export const ConversationTab = memo(function ConversationTab({
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
-    quote: quoteMessage,
     reply: beginReply,
     retryCommentAction: commentActions.retryItem,
     setEditing,
@@ -443,10 +428,9 @@ export const ConversationTab = memo(function ConversationTab({
     (): ConversationActions => ({
       commentAction: (id, kind) => actionsNow.current.commentAction(id, kind),
       openPhoneThread: (rootId) => actionsNow.current.openPhoneThread(rootId),
-      phoneReply: (target) => actionsNow.current.phoneReply(target),
+      phoneReply: (target, start) => actionsNow.current.phoneReply(target, start),
       pin: (id) => actionsNow.current.pin(id),
-      quote: (target, blocks) => actionsNow.current.quote(target, blocks),
-      reply: (target) => actionsNow.current.reply(target),
+      reply: (target, start) => actionsNow.current.reply(target, start),
       retryCommentAction: () => actionsNow.current.retryCommentAction(),
       setEditing: (rootId, id) => actionsNow.current.setEditing(rootId, id),
       setThreadOpen: (rootId, open) => actionsNow.current.setThreadOpen(rootId, open),
@@ -478,7 +462,7 @@ export const ConversationTab = memo(function ConversationTab({
       hideReplyComposer:
         comment !== undefined &&
         footerReply?.parentKind === "comment" &&
-        footerReply.id === comment.root.id,
+        repliedThread(footerReply) === comment.root.id,
       isPhoneViewport,
       issueKey,
       item,
@@ -528,7 +512,7 @@ export const ConversationTab = memo(function ConversationTab({
               owner={{ issueKey, kind: "issue" }}
               quoteVisible={visible && phoneThread === undefined}
               replyKept={!documentQuote.active && replyKept}
-              replyParent={replyParentOf(footerReply, commentRows, messages.data ?? [])}
+              replyParent={replyParentOf(footerReply, commentRows)}
               replyTo={footerReply}
             />
           </div>
@@ -646,13 +630,14 @@ export const ConversationTab = memo(function ConversationTab({
               )}
               {phone.replyTo === null ? null : (
                 <div
+                  data-comment-composer={phone.replyFrom}
                   hidden={!phoneReplyTargetsThread}
                   ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}
                 >
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
-                    frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    frame={`relative z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}
@@ -670,7 +655,7 @@ export const ConversationTab = memo(function ConversationTab({
                     }}
                     owner={{ issueKey, kind: "issue" }}
                     replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                    replyParent={replyParentOf(phone.replyTo, commentRows)}
                     replyTo={phone.replyTo}
                   />
                 </div>
