@@ -148,7 +148,7 @@ The steps, by check:
 
   `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/` (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
   `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ../../dispatch/internal/github/`, both packages whole;
-  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
+  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ../../dispatch/internal/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
   `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
@@ -157,7 +157,7 @@ The steps, by check:
 - `c-github-account`
 
   `go-store` and `go-github`, as above;
-  `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
+  `go-githuboauth`, `go test -tags testhooks -count=1 -v ../../dispatch/internal/githuboauth/`;
   `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
   `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
   `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names

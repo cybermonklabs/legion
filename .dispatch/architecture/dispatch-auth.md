@@ -5,5 +5,5 @@ depends_on:
   dispatch-text: build
   envoy: build
   envoy-listener: build
-paths: [packages/envoy/internal/dispatch/auth]
+paths: [dispatch/internal/auth]
 ---

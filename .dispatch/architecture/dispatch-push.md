@@ -10,9 +10,9 @@ depends_on:
   envoy: build
   weborigin: build
 paths:
-  - packages/envoy/internal/dispatch/push
-  - packages/envoy/internal/dispatch/push/pushstore
-  - packages/envoy/internal/dispatch/push/webpush
-  - packages/envoy/internal/dispatch/push/webpush/webpushtest
+  - dispatch/internal/push
+  - dispatch/internal/push/pushstore
+  - dispatch/internal/push/webpush
+  - dispatch/internal/push/webpush/webpushtest
   - packages/envoy/cmd/dispatch/boot_config_push.go
 ---

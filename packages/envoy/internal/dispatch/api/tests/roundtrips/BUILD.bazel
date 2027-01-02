@@ -28,6 +28,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/displaymodel",
+        "//dispatch/internal/texttrees",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -39,7 +41,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/model",
@@ -49,7 +50,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
-        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",

@@ -14,7 +14,7 @@ depends_on:
   envoy-listener: build
   weborigin: build
 paths:
-  - packages/envoy/internal/dispatch/identity
+  - dispatch/internal/identity
   - dispatch/internal/cipher
   - packages/envoy/internal/dispatch/model/identity_model.go
   - packages/envoy/internal/dispatch/api/apicode/identity_codes.go

@@ -287,8 +287,8 @@ exports_files(
         "docker/legion-testpg",
     ],
     visibility = [
+        "//dispatch/internal/testlimits:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
-        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
     ],
 )
 

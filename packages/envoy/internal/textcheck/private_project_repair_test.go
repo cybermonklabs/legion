@@ -34,7 +34,7 @@ func TestOnlyThePassRestoresAPrivateProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"../dispatch/privateprojects/privateprojects.go"}; !slices.Equal(callers, want) {
+	if want := []string{"../../../../dispatch/internal/privateprojects/privateprojects.go"}; !slices.Equal(callers, want) {
 		t.Errorf("of %d files, %v name access.RestorePrivate, want %v alone: a person's switch is access.SetVisibility, whose conditions the repair does not take", read, callers, want)
 	}
 }

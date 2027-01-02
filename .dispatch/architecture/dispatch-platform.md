@@ -38,11 +38,11 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/accesslog
-  - packages/envoy/internal/dispatch/httpanswer
+  - dispatch/internal/httpanswer
   - packages/envoy/internal/dispatch/processes
   - packages/envoy/internal/dispatch/readiness
-  - packages/envoy/internal/dispatch/startup
-  - packages/envoy/internal/dispatch/files
+  - dispatch/internal/startup
+  - dispatch/internal/files
   - dispatch/internal/config
   - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
@@ -56,16 +56,16 @@ paths:
   - packages/envoy/internal/dispatch/platform/resource
   - packages/envoy/internal/dispatch/platform/serverlog
   - dispatch/internal/horizontest
-  - packages/envoy/internal/dispatch/pgchannels
-  - packages/envoy/internal/dispatch/testlimits
-  - packages/envoy/internal/dispatch/safedeletehooks
-  - packages/envoy/internal/dispatch/webcaps
-  - packages/envoy/internal/dispatch/specgraph
-  - packages/envoy/internal/dispatch/specreport
+  - dispatch/internal/pgchannels
+  - dispatch/internal/testlimits
+  - dispatch/internal/safedeletehooks
+  - dispatch/internal/webcaps
+  - dispatch/internal/specgraph
+  - dispatch/internal/specreport
   - packages/envoy/internal/dispatch/api/apicode
   - dispatch/internal/api/indexretirement
   - dispatch/internal/api/continuation
-  - packages/envoy/internal/dispatch/apirefusal
+  - dispatch/internal/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/cmd/dispatch-grant

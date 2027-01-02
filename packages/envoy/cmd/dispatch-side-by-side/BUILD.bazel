@@ -31,9 +31,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//dispatch/internal/api/continuation",
+        "//dispatch/internal/sidebyside",
+        "//dispatch/internal/sidebyside/comparison",
         "//packages/envoy/cipherclient",
-        "//packages/envoy/internal/dispatch/sidebyside",
-        "//packages/envoy/internal/dispatch/sidebyside/comparison",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -84,9 +84,9 @@ go_test(
     ],  # keep
     deps = [
         "//dispatch/internal/api/continuation",
-        "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/sidebyside",
-        "//packages/envoy/internal/dispatch/sidebyside/comparison",
+        "//dispatch/internal/auth",
+        "//dispatch/internal/sidebyside",
+        "//dispatch/internal/sidebyside/comparison",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testwait",

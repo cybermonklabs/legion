@@ -113,9 +113,11 @@ func (p *deliveryRankProof) resolveBase(rev string) string {
 			rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+main)...)
 		}
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
-		const reader = "packages/envoy/internal/dispatch/deliveryrank"
-		if exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil {
-			history := rankRun(t, p.root, "git", "rev-list", "--first-parent", "--reverse", main, "--", reader)
+		readers := []string{"packages/envoy/internal/dispatch/deliveryrank", "dispatch/internal/deliveryrank"}
+		if slices.ContainsFunc(readers, func(reader string) bool {
+			return exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader).Run() == nil
+		}) {
+			history := rankRun(t, p.root, append([]string{"git", "rev-list", "--first-parent", "--reverse", main, "--"}, readers...)...)
 			added, _, _ := strings.Cut(history, "\n")
 			if added == "" {
 				t.Fatal("main has no first-parent history for the delivery rank reader")

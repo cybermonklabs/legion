@@ -128,7 +128,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Output` returns standard output alone and refuses a command whose `Stdout` or `Stderr` is set; a failure names the command and carries both streams.
   It is a public, standard-library-only package, so `packages/daemon` imports it through its existing replacement of `../envoy`.
   The file-backed exception is `countedCommand` in `packages/envoy/internal/dispatch/pmdoc/counted_work_test.go`, which keeps stdout and stderr in separate files: its wait ends when go exits even while a process go started still holds those descriptors, where pipes keep a wait open until the last holder closes them.
-  The deliberate timeout fixture `packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/child/child_test.go` keeps its own go command because the command's timeout behavior is its subject.
+  The deliberate timeout fixture `dispatch/internal/specgraph/testdata/gotest/cases/child/child_test.go` keeps its own go command because the command's timeout behavior is its subject.
   This rule covers tests and test helpers, not production programs, standalone developer tools or the repository's other Go modules.
 
 - An in-test `go build` in `packages/envoy` goes through `internal/cmdtest`: `Build`, `BuildStamped`, or `BuildCommand` for a build that needs a directory, a target, flags or an environment of its own.

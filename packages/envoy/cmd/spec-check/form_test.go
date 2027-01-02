@@ -152,7 +152,7 @@ func notPrinted(n int, got, want, difference string) string {
 }
 
 func TestNotPrintedSaysWhatToWrite(t *testing.T) {
-	approved := filepath.Join("..", "..", "internal", "dispatch", "specgraph", "testdata", "compare", "one-of-four", "approved.json")
+	approved := filepath.Join("..", "..", "..", "..", "dispatch", "internal", "specgraph", "testdata", "compare", "one-of-four", "approved.json")
 	content, err := os.ReadFile(approved)
 	if err != nil {
 		t.Fatal(err)

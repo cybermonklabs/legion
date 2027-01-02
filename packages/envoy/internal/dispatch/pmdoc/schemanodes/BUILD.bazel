@@ -43,6 +43,7 @@ go_test(
     embed = [":schemanodes"],
     services = ["postgres_dispatch"],
     deps = [
+        "//dispatch/internal/texttrees",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -50,7 +51,6 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",

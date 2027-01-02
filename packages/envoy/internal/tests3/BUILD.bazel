@@ -10,7 +10,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/dispatch/files/filestest",
+        "//dispatch/internal/files/filestest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/testexec",

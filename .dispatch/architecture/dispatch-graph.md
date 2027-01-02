@@ -28,11 +28,11 @@ paths:
   - packages/envoy/internal/dispatch/graphstore
   - packages/envoy/checks/graph-kinds
   - packages/envoy/internal/dispatch/graphcensus
-  - packages/envoy/internal/dispatch/prioritystore
+  - dispatch/internal/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
-  - packages/envoy/internal/dispatch/treelocks
+  - dispatch/internal/treelocks
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
-  - packages/envoy/internal/dispatch/decisionread
+  - dispatch/internal/decisionread
   - packages/envoy/internal/dispatch/model/graph_model.go
   - packages/envoy/internal/dispatch/api/apicode/graph_codes.go
   - packages/envoy/internal/dispatch/api/apicode/graph_conditions.go
