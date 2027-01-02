@@ -458,7 +458,7 @@ claude-envoy is the same design for Claude Code.
   In a task subagent and on a host without tags, the plugin gives back each card that has no line and no running save and was handed while the journal's newest `reset_boundary` entry was not the clear's, so Envoy delivers it again, and a card handed after that entry stays;
   a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, as can a card whose send Oh My Pi takes into its new queue only after the clear, and nothing is lost.
   On a host without tags, a card handed before that entry whose send Oh My Pi accepts only after the clear is given back once Oh My Pi accepts it, if it has no line then, and a card whose relay has closed frees its room then.
-  A card given back at a clear starts no turn while admission is closed.
+  A card given back at a clear starts no turn while admission is closed, and it waits in its place, before the cards that came after it.
 
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
   A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.

@@ -588,10 +588,10 @@ export class UnwrittenFrames {
         card.claim.release();
         return;
       }
-      const admits = this.#host.admitsTurns?.() !== false;
-      if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") return;
       const waiting = { ...card, handed: undefined };
       this.#awaitWrite(waiting);
+      const admits = this.#host.admitsTurns?.() !== false;
+      if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") return;
       if (eventBudget(waiting) === undefined) this.#hand(waiting);
     } catch (error) {
       this.#host.handBackFailed(card.identity, error);

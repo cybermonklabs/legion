@@ -2868,6 +2868,32 @@ describe("the room that Envoy cards take in a context", () => {
     expect(frames.waiting()).toBe(0);
   });
 
+  test("a card a context clear gives back while admission is closed keeps its place before a later card", async () => {
+    const { frames, state, handed } = harness();
+    const first = githubOf(1);
+    const second = githubOf(2);
+    const firstClaim = notingClaim();
+    const sending = Promise.withResolvers<void>();
+    let sends = 0;
+    state.rejectHand = (identity) =>
+      identity === first && sends++ === 0 ? sending.promise : undefined;
+    frames.sendCard("s1", "a".repeat(CARD_MAX), "aside", first, firstClaim.claim);
+    frames.sendCard("s1", "b".repeat(CARD_MAX), "aside", second, notingClaim().claim);
+    state.admits = false;
+    state.lines = [RESET];
+    frames.contextCleared("s1");
+    sending.resolve();
+    await settled();
+    expect(handed).toEqual([]);
+
+    state.admits = true;
+    frames.handBackWithdrawn();
+
+    expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1", "gh-2"]);
+    expect(bytesOf(handed[0]?.content)).toBe(CARD_MAX);
+    expect(firstClaim.became).toEqual([]);
+  });
+
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",
     async (deliverAs) => {
