@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/gateway/relay.go
++++ b/packages/daemon/internal/agentsession/gateway/relay.go
+@@ -40,6 +40,6 @@ func (c *conn) admit(in *event.Input, sid uuid.UUID, actor event.Actor, origin *
+ 		return invalidParams("a message answered in Dispatch needs its delivery attempt, 1 or more; got %d", attempt)
+ 	}
+ 	grant := *origin
+-	in.AnswerOrigin, in.AnswerAttempt, in.DeliveryID = &grant, attempt, event.AnswerDeliveryID(grant)
++	in.AnswerOrigin, in.AnswerAttempt = &grant, attempt
+ 	return nil
+ }

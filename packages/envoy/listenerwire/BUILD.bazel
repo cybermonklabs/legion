@@ -74,3 +74,9 @@ filegroup(
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["testdata/answer_keys.json"],
+    visibility = ["//packages/daemon/internal/agentsession/driver:__pkg__"],
+)

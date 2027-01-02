@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/relay.go
++++ b/packages/daemon/internal/agentsession/gateway/relay.go
+@@ -27,7 +27,7 @@ func (c *conn) admit(in *event.Input, sid uuid.UUID, actor event.Actor, origin *
+ 	if origin == nil {
+ 		return nil
+ 	}
+-	if !relayed {
++	if !relayed && actor.Kind == "" {
+ 		return actorRefusal(sid.String(), legionacp.ErrForbidden, fmt.Sprintf("%s may not attach an answer origin; only the relay may", actor))
+ 	}
+ 	if !origin.Valid() {

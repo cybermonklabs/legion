@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/message_turn.go
++++ b/packages/daemon/internal/agentsession/driver/message_turn.go
+@@ -143,7 +143,7 @@ const messageOnly = "A message is not a work assignment: a turn that a message o
+ // (tools.Tool.MessageTurn); every other call, and every call in the workspace, is refused here,
+ // before the driver starts it or sends it anywhere.
+ func (s *session) messageRefusal(plan event.ToolPlanned) string {
+-	if s.turnKind() != event.TurnMessage {
++	if s.turnKind() != event.TurnMessage || plan.Name != "" {
+ 		return ""
+ 	}
+ 	switch plan.Name {
