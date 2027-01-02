@@ -52,8 +52,8 @@ var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60
 // The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
 
-// DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
-// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// DefaultIntrospectionLimit bounds routes declaring readsTokensBack or readsForTheHubsLogin,
+// independently of DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
 // A request spends once before caller verification, even with a forged token.
 // The burst is eight seconds of refill. The rate covers one and a half times the projected
 // per-process demand when 21,700 live tokens are checked once every six seconds across two
@@ -267,7 +267,7 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
 	limiter := s.accountLimiter
-	if needs == readsTokensBack {
+	if needs == readsTokensBack || needs == readsForTheHubsLogin {
 		limiter = s.introspectionLimiter
 	}
 	if limiter.AllowAt(s.address(r), time.Now()) {

@@ -149,7 +149,8 @@ type Deps struct {
 	// edge-listener classes, and the approval and sign-in routes per source address.
 	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
-	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// IntrospectionLimit bounds routes declaring readsTokensBack or readsForTheHubsLogin per source
+	// address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
@@ -225,6 +226,9 @@ type Deps struct {
 	// NATSEnds is the operator's route that ends a pod or a Google account's tokens, on every route and at the
 	// NATS hub. Every Deps mounts it, and NATSHold's operator is its one caller.
 	NATSEnds NATSEnds
+	// NATSLogin is what the login of the NATS hub that runs outside the broker asks about a token. POST
+	// /v1/nats/login/introspect is mounted only when it is set.
+	NATSLogin *NATSLogin
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -409,6 +413,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
+		if deps.NATSLogin == nil && route.Pattern == natsLoginIntrospectPath {
+			continue
+		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
 			continue
 		}
@@ -468,8 +475,8 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
-// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// declaring readsTokensBack or readsForTheHubsLogin spends DefaultIntrospectionLimit, and the other
+// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
 // past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.

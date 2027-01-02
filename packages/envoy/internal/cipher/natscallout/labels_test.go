@@ -276,6 +276,31 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 	require.Empty(t, labelled(list, label("credential", "machine-login-1")), "the label was made from the id in lower case")
 }
 
+func TestAMachinesConnectionNamesThePersonBehindIt(t *testing.T) {
+	t.Parallel()
+	const person = "some.person@example.com"
+	label := newLabel(t, labelKey(0))
+	for _, row := range []struct {
+		name            string
+		person, service string
+		behind          string
+		want            []string
+	}{
+		{"a machine's session held for a person", "", "example-fleet", "Some.Person@example.com", []string{label("service", "example-fleet"), label("person", person)}},
+		{"a machine's session held for nobody", "", "example-fleet", "", []string{label("service", "example-fleet")}},
+		{"a person's own session", person, "", person, []string{label("person", person)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := signInOf(t, "ses_a", func(answer *oauthwire.Introspection) {
+				answer.Person, answer.Service, answer.HoldPerson = row.person, row.service, row.behind
+			})
+			admitted, err := Decide(t.Context(), Deps{Introspect: introspector(s), Label: readLabel(label)}, nil, s.request(t, "nonce"))
+			require.NoError(t, err)
+			require.ElementsMatch(t, append(row.want, label("token", "Request-of-ses_a")), admitted.Labels)
+		})
+	}
+}
+
 func TestAPersonHasAnotherLabelInAnotherDatabase(t *testing.T) {
 	t.Parallel()
 	const person = "some.person@example.com"
