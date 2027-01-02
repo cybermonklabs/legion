@@ -196,6 +196,31 @@ test("the words a person types right after Open in panel go to the panel's box, 
   }
 });
 
+test("after each hand-off to the panel, the next bar that closes gives the focus back to the page's field it opened from", async () => {
+  const shell = openShell({ bar: false });
+  try {
+    for (const round of [1, 2]) {
+      await openBarFromThePageField(shell);
+      await typeInBar(shell, QUESTION);
+      await shell.user.keyboard("{Enter}");
+      await flush();
+      await shell.user.keyboard(`and who holds it ${round}`);
+      expect(panelBox().value, `the panel's box after hand-off ${round}`).toEndWith(
+        `and who holds it ${round}`
+      );
+      expect(pageField().value).toBe("");
+      await openBarFromThePageField(shell);
+      await shell.user.keyboard("{Escape}");
+      await flush();
+      expect(document.activeElement, `the focus after the bar that follows hand-off ${round}`).toBe(
+        pageField()
+      );
+    }
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Keep at the side moves the bar's open conversation to the panel and stops no run", async () => {
   const shell = openShell();
   try {
