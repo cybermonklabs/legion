@@ -31,6 +31,9 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 // made the stop, zero where the caller does not know it (see record.StopInput.BySeq). actor names
 // who made the stop (record.StopInput.Actor).
 func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool, seq int64, actor string, nativeWorkers ...claim.Token) error {
+	if stop, ok := ctx.Value(dispatchStopKey{}).(dispatchStop); ok && stop.source == issue.Key {
+		holds, seq, actor = true, stop.seq, stop.actor
+	}
 	if !holds || !stopsWork(status) {
 		return e.leave(ctx, tx, issue, status, by, nativeWorkers...)
 	}
@@ -980,8 +983,16 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 	if err != nil {
 		return nil, err
 	}
+	stop, walked := ctx.Value(dispatchStopKey{}).(dispatchStop)
+	operator := false
+	if walked {
+		operator, err = record.OperatorHoldsTree(ctx, e.store, tx, root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, member := range members {
-		if member.Key != root.Key && member.Readmitted() != nil {
+		if member.Key != root.Key && (member.Readmitted() != nil || walked && (operator || !stop.members[member.Key])) {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
@@ -1106,22 +1117,17 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 	return false, nil
 }
 
-// fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
-// it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
-// so a replay of this stop after the issue's own todo does not take it again. It also answers the
-// issues whose claim already stood, and those that joined the tree after the stop (stopJoinedKeys).
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
-	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
-	fenced := stopJoinedKeys(ctx, in.Issue)
+	fenced := map[string]bool{}
 	for _, issue := range reached {
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !won {
+		if !won || !stopNeedsRelease(ctx, issue) {
 			fenced[issue.Key] = true
-		} else if stopNeedsRelease(ctx, issue) {
+		} else {
 			open = append(open, issue)
 		}
 	}
@@ -1230,25 +1236,30 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 			}
 		}
 	}
-	root, reached := issue, []record.Issue(nil)
+	root := issue
+	var reached []record.Issue
+	var trees []treeStop
+	var below []string
+	var err error
 	if !in.Alone {
-		var err error
-		if root, reached, err = e.openStopMembers(ctx, tx, issue); err != nil {
+		if stop, ok := ctx.Value(dispatchStopKey{}).(dispatchStop); ok && stop.source == in.Issue {
+			root, reached, trees, below, err = e.dispatchStopTrees(ctx, tx, issue, in, stop.targets)
+		} else {
+			var roots []record.Issue
+			root, reached, err = e.openStopMembers(ctx, tx, issue)
+			if err == nil {
+				roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+			}
+			if err == nil {
+				roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
+				trees, below, err = e.treeStops(ctx, tx, roots, in)
+			}
+		}
+		if err != nil {
 			return nil, nil, err
 		}
 	}
 	members, fenced, err := e.fenceStops(ctx, tx, in, reached)
-	if err != nil {
-		return nil, nil, err
-	}
-	var roots []record.Issue
-	if !in.Alone {
-		if roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key); err != nil {
-			return nil, nil, err
-		}
-	}
-	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
-	trees, below, err := e.treeStops(ctx, tx, roots, in)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1280,11 +1291,76 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.By)
 }
 
+func (e *Engine) dispatchStopTrees(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput, targets []string) (record.Issue, []record.Issue, []treeStop, []string, error) {
+	rows, err := record.LocalStopTargets(ctx, e.store, tx, issue.Project, issue.Key, targets)
+	if err != nil {
+		return record.Issue{}, nil, nil, nil, err
+	}
+	root := issue
+	var local []record.Issue
+	var trees []treeStop
+	var marked []string
+	var fenced map[string]bool
+	index := map[string]int{}
+	for _, row := range rows {
+		if row.Key == issue.Key || row.Readmitted() != nil {
+			continue
+		}
+		if row.Tree == issue.Tree {
+			local = append(local, row)
+			continue
+		}
+		won, err := e.fenceStop(ctx, tx, row.Key, in)
+		if err != nil {
+			return record.Issue{}, nil, nil, nil, err
+		}
+		if !won || !stopNeedsRelease(ctx, row) {
+			if fenced == nil {
+				fenced = map[string]bool{}
+			}
+			fenced[row.Key] = true
+			continue
+		}
+		i, found := index[row.Tree]
+		if !found {
+			base, err := e.store.Issue(ctx, tx, row.Tree)
+			if err != nil {
+				return record.Issue{}, nil, nil, nil, err
+			}
+			tree := treeStop{root: row}
+			if base != nil {
+				tree.root = *base
+			}
+			i = len(trees)
+			index[row.Tree] = i
+			trees = append(trees, tree)
+		}
+		if row.Key == row.Tree {
+			trees[i].reached = true
+		} else {
+			trees[i].members = append(trees[i].members, row)
+		}
+		marked = append(marked, row.Key)
+	}
+	if len(local) > 0 && issue.Key != issue.Tree {
+		base, err := e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return record.Issue{}, nil, nil, nil, err
+		}
+		if base != nil {
+			root = *base
+		}
+	}
+	for i := range trees {
+		trees[i].fenced = fenced
+	}
+	return root, local, trees, marked, nil
+}
+
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
 // there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
 // into its tree only on a won claim: a lost one means this stop already reached that tree.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
-	roots = stopLeavesJoined(ctx, in.Issue, roots)
 	reaches, err := e.walkReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err

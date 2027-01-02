@@ -196,6 +196,65 @@ func TestADelayedRootStopLeavesAMemberThatJoinedItsTreeAfterItRunning(t *testing
 	}
 }
 
+func TestAParentStopUsesDispatchWhenBothChildrenChangedTrees(t *testing.T) {
+	t.Parallel()
+	for _, recovered := range []bool{false, true} {
+		name := "delivered event"
+		if recovered {
+			name = "restart without an event"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newGCRig(t, gcLocal, gcShapes[0], gcParent, "")
+			r.runningMember(sjsJoined, gcUnrelated, "Y9")
+			r.runningMember(sjsLater, gcParent, "Y8")
+			r.runningMember(sjsSelfHeld, gcParent, "Y7")
+			var heldRun int64
+			if err := r.pool.QueryRow(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+				values ('LEGION', $1, now(), 'admission') returning id`, sjsSelfHeld).Scan(&heldRun); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(t.Context(), `update issues set stopped_by = key where key = $1`, sjsSelfHeld); err != nil {
+				t.Fatal(err)
+			}
+			r.board.reparent(sjsJoined, gcStopped)
+			r.board.reparent(sjsLater, gcUnrelated)
+			if recovered {
+				r.halt()
+				r.start()
+				r.queue.work.dispatch = sjsBoard{r.board}
+				r.board.mu.Lock()
+				root := r.board.issues[gcParent]
+				root.status = "backlog"
+				root.seq++
+				r.board.mu.Unlock()
+				r.read(intake.IssueHint{Issue: gcParent, Reload: true})
+			} else {
+				r.board.setStatus(gcParent, "backlog")
+				move := r.board.store(gcParent, "issue.updated", gcPerson, map[string]any{
+					"key": gcParent, "title": gcParent, "status": "backlog", "rank": "T",
+					"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"},
+				})
+				r.read(move)
+			}
+			if ends := r.sessionEnds(sjsJoined, 0); ends != 1 {
+				t.Errorf("end-session requests for the child moved into Dispatch's subtree: got %d, want 1", ends)
+			}
+			for _, key := range []string{sjsLater, gcUnrelated} {
+				if ends := r.sessionEnds(key, 0); ends != 0 {
+					t.Errorf("end-session requests for %s outside Dispatch's subtree: got %d, want 0", key, ends)
+				}
+			}
+			var stillOpen bool
+			if err := r.pool.QueryRow(t.Context(), `select ended_at is null from flow_runs where id = $1`, heldRun).Scan(&stillOpen); err != nil || !stillOpen {
+				t.Errorf("the earlier stop's flow run %d no longer stands open: %v", heldRun, err)
+			}
+			if ends := r.sessionEnds(sjsSelfHeld, 0); ends != 0 {
+				t.Errorf("end-session requests added by the parent for the previously held child: got %d, want 0", ends)
+			}
+		})
+	}
+}
+
 func (r *gcRig) runLingerClose(root string, retrosEnded *time.Time) time.Time {
 	r.t.Helper()
 	var row record.OutboxRow
