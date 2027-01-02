@@ -748,7 +748,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil, convert); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1
