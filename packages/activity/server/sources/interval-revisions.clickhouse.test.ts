@@ -107,11 +107,15 @@ test.skipIf(!binary)(
       [
         [
           "hosts",
-          array(Array.from({ length: sessions }, (_, n) => `host-${String(n % hosts).padStart(2, "0")}`)),
+          array(
+            Array.from({ length: sessions }, (_, n) => `host-${String(n % hosts).padStart(2, "0")}`)
+          ),
         ],
         [
           "sessions",
-          array(Array.from({ length: sessions }, (_, n) => `session-${String(n).padStart(8, "0")}`)),
+          array(
+            Array.from({ length: sessions }, (_, n) => `session-${String(n).padStart(8, "0")}`)
+          ),
         ],
         ["observedAt", String(observedAt)],
       ]

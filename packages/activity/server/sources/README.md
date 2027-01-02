@@ -59,7 +59,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
   `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
-  The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
+  The certification and recovery reads therefore name the session batches in one CTE that they read once.
+  The recovery reads join it to the named hosts' loads.
+  The certification read joins it only to the loads of those batches, by the loads' (host, batch) key, and reads the session batch rows to join by the same key.
+  Both conditions sit on the join, so ClickHouse builds one set of the member batches for both, and the join's right side does not grow with the loads history when ClickHouse keeps the join order as written.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.

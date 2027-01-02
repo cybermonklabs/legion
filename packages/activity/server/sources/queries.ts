@@ -155,6 +155,11 @@ function compactions(members: string, sessions: string) {
 
 // The classifier's cuts select candidates, not the live input rows it reads. A
 // later or unproven write means the retained result cannot certify this observation.
+// The join takes only the member batches' rows from both tables, by their (host, batch) key, so
+// its right side does not grow with the loads history when the store keeps the join order as
+// written. Both conditions sit on the join, where the store builds one set for them; a condition
+// inside either side would read the hosts' batches again for a set of its own. The left side
+// also holds other sessions of those batches, which no selected state row joins.
 function intervalRevisions(selected: string, scanned = "") {
   return `WITH
     (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
