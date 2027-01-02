@@ -79,6 +79,16 @@ func createdObjects(sql string) (around string, names []string, texts map[string
 	}
 }
 
+func stampedRelations(classes RowSecurityList) []string {
+	var names []string
+	for name, table := range classes {
+		if table.installed() && len(table.CustomKeyColumns) == 0 {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func joinedObjects(classes, lockedByGoing RowSecurityList) ([]string, map[string]string, error) {
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
