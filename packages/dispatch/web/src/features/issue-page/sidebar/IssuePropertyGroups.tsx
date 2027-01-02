@@ -118,7 +118,7 @@ export function IssuePropertyGroups({
             fold={folds.fold("review")}
             issue={issue}
             reading={reading && folds.isOpen("review")}
-            settled={titlesSettled}
+            settled
           />
         </div>
       ) : null}
