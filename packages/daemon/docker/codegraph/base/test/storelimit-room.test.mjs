@@ -90,7 +90,10 @@ test("R7's free-space test counts both raw copies of a download: room for one co
   const C = built(e, dir, {}, commits[0]);
   const raw = await pad(e, C, 10 * MiB);
   const compressed = (await newest(e)).database.size;
-  assert.ok(compressed < raw, `CONTROL: the compressed object (${compressed}) is smaller than raw (${raw})`);
+  assert.ok(
+    compressed < raw,
+    `CONTROL: the compressed object (${compressed}) is smaller than raw (${raw})`
+  );
   // R7: the raw bytes that the step writes (once into the store, once into the checkout) plus the reserve.
   const stepBytes = 2 * raw + reserve;
   const oneCopy = storeOf("one-copy");

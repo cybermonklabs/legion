@@ -102,9 +102,13 @@ test("store-state --json prints, per repository, the counted bytes, the limit an
     assert.equal(stuck.code, 1, stuck.stdout);
     assert.equal(stuck.json.state, "partial");
     assert.deepEqual(
-      stuck.json.failed.map((f) => [f.repo, f.repositoryId]),
-      [[REPO, ID]],
-      "a repository it could not read is named, not left out"
+      stuck.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+      [[REPO, ID, "lock-timeout"]],
+      "a repository it could not read is named, not left out, with a stable reason"
+    );
+    assert.ok(
+      !stuck.stdout.includes(`${store}/`),
+      `the output names no path in the store (the log rule): ${stuck.stdout}`
     );
   } finally {
     locker.child.kill("SIGTERM");

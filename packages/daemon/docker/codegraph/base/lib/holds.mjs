@@ -47,10 +47,14 @@ export async function lockFile(file, { shared = false, wait = true, waitSeconds 
   };
 }
 
-// Runs fn while this process holds the exclusive lock on file.
+// Runs fn while this process holds the exclusive lock on file. A wait that runs out throws an error with the code
+// lock-timeout.
 export async function withLockFile(file, fn, { waitSeconds = 900 } = {}) {
   const lock = await lockFile(file, { waitSeconds });
-  if (!lock) throw new Error(`could not lock ${file} within ${waitSeconds}s`);
+  if (!lock)
+    throw Object.assign(new Error(`could not lock ${file} within ${waitSeconds}s`), {
+      code: "lock-timeout",
+    });
   try {
     return await fn();
   } finally {

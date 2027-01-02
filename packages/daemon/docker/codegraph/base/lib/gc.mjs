@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
 import { collectRepository, storeRepositories, storeRoot, storeState } from "./podstore.mjs";
+import { errorReason } from "./reason.mjs";
 
 export const INTERVAL_MS = 30 * 60 * 1000;
 const SLICE_MS = 5000;
@@ -66,7 +67,7 @@ export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash 
         await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds, engineHash })
       );
     } catch (error) {
-      failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
+      failed.push({ repo, repositoryId, error: errorReason(error) });
     }
   return {
     state: failed.length > 0 ? "partial" : "ok",
@@ -90,7 +91,7 @@ export async function loopPass({
     try {
       hookResults.push({ ok: true, result: await hook({ root, env }) });
     } catch (error) {
-      hookResults.push({ ok: false, error: String(error?.message ?? error) });
+      hookResults.push({ ok: false, error: errorReason(error) });
     }
   }
   return {
@@ -189,7 +190,7 @@ async function runLoop(env) {
       };
       state.lastError = null;
     } catch (error) {
-      state.lastError = String(error?.message ?? error);
+      state.lastError = errorReason(error);
     }
     state.passes++;
     state.lastRunAt = new Date().toISOString();
