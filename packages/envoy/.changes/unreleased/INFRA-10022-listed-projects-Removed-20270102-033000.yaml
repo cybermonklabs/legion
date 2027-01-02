@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The table `route_roster_session_projects` is gone, and with it the trigger `projects_made_private_reached` on `projects` and its function `record_project_made_private`. Nothing has read or written them since `legion-envoy-v98.1.0`, which is older than the rollback floor.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10022

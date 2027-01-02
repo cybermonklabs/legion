@@ -22,13 +22,11 @@ func TestARequestNeitherReadsNorWritesWhereSessionsWorked(t *testing.T) {
 	database := seedAccess(t)
 	requests := storetest.Request(t, database)
 	ctx := store.WithViewer(t.Context(), store.Viewer{Person: carol, Sees: []string{"PRIV", "PUB"}, Open: true})
-	for table, column := range map[string]string{
-		"session_projects": "session_id", "session_reached_projects": "session_id", "route_roster_session_projects": "projects",
-	} {
+	for _, table := range []string{"session_projects", "session_reached_projects"} {
 		for _, statement := range []string{
 			`select from ` + table,
-			`insert into ` + table + ` (` + column + `) values (null)`,
-			`update ` + table + ` set ` + column + ` = null`,
+			`insert into ` + table + ` (session_id) values (null)`,
+			`update ` + table + ` set session_id = null`,
 			`delete from ` + table,
 		} {
 			if _, err := requests.Pool.Exec(ctx, statement); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
