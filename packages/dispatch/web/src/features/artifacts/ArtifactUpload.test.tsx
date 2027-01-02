@@ -217,11 +217,11 @@ test.each([
     const last = Promise.withResolvers<never>();
     const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
       (_owner, _input, bounds) => {
-        bounds?.sent?.({ method: "POST", path: "/api/v2/issues/CORE-1/artifacts" });
+        bounds?.sent?.({ method: "POST", path: "/api/v2/artifacts?issue=CORE-1" });
         return uploadArtifact.mock.calls.length > lost
           ? last.promise
           : Promise.reject(
-              new NetworkError("/api/v2/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+              new NetworkError("/api/v2/artifacts?issue=CORE-1", new TypeError("Failed to fetch"))
             );
       }
     );

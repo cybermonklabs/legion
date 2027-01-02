@@ -1689,7 +1689,7 @@ test("API client uploads inline artifact content as JSON and files as multipart"
   );
 
   const [inline, multipart] = stub.requests;
-  expect(inline?.path).toBe("/api/v2/issues/CORE-1/artifacts");
+  expect(inline?.path).toBe("/api/v2/artifacts?issue=CORE-1");
   expect(inline?.init?.method).toBe("POST");
   expect(JSON.parse(String(inline?.init?.body))).toEqual({
     content: "# Spec\n",
@@ -2152,7 +2152,7 @@ test("API client sends inline artifacts as JSON", async () => {
   );
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v2/issues/CORE-1/artifacts"],
+    ["POST", "/api/v2/artifacts?issue=CORE-1"],
   ]);
   expect(headersBesideThePages(stub.requests[0]?.init)).toEqual([
     ["Idempotency-Key", "upload-1"],
@@ -2190,9 +2190,9 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   const readsAsks: [string, string][] = [["Dispatch-Asks", "1"], ...readsNoAsks];
   expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
-    ["/api/v2/issues/CORE-1/artifacts?include_deleted=true&slug=spec", readsNoAsks],
+    ["/api/v2/artifacts?issue=CORE-1&include_deleted=true&slug=spec", readsNoAsks],
     ["/api/v2/artifacts/id-of-spec?include=text", readsAsks],
-    ["/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=guide-md", readsNoAsks],
+    ["/api/v2/artifacts?project=CORE&issue=none&include_deleted=true&slug=guide-md", readsNoAsks],
     ["/api/v2/artifacts/id-of-guide-md?include=text", readsAsks],
     ["/api/v2/artifacts/artifact-1", readsNoAsks],
   ]);
@@ -2217,7 +2217,7 @@ function answerNamed(rows: readonly ReturnType<typeof namedRow>[]) {
     return Response.json(
       pathname.startsWith("/api/v2/artifacts/")
         ? rows.find(({ id }) => pathname.endsWith(`/${id}`))
-        : { items: rows, limit: 50, offset: 0, total: rows.length }
+        : { items: rows, next: null, total: rows.length }
     );
   });
 }
@@ -2247,7 +2247,7 @@ test("a named document's text is read past another one the name can mean that is
     if (path.startsWith(`/api/v2/artifacts/${named.id}?`)) return Response.json(named);
     return path.includes("include=")
       ? Response.json({ code: "DOC_SCHEMA", error: "outside the Proof schema" }, { status: 409 })
-      : Response.json({ items: rows, limit: 50, offset: 0, total: rows.length });
+      : Response.json({ items: rows, next: null, total: rows.length });
   });
   const api = createApiClient(stub.fetch);
 
@@ -2312,8 +2312,7 @@ test("a project's document is the row at its name among the documents that no is
   const stub = stubFetch(({ path }) =>
     Response.json({
       items: path.includes("slug=design-notes") ? [namedRow("design-notes", "Design notes")] : [],
-      limit: 50,
-      offset: 0,
+      next: null,
       total: 1,
     })
   );
@@ -2329,8 +2328,8 @@ test("a project's document is the row at its name among the documents that no is
     status: 404,
   });
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=design-notes",
-    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=plan",
+    "/api/v2/artifacts?project=CORE&issue=none&include_deleted=true&slug=design-notes",
+    "/api/v2/artifacts?project=CORE&issue=none&include_deleted=true&slug=plan",
   ]);
 });
 
@@ -2459,7 +2458,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["POST", "/api/v2/projects/CORE/artifacts"],
+    ["POST", "/api/v2/artifacts?project=CORE"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
@@ -2483,8 +2482,8 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v2/issues/CORE-1/artifacts"],
-    ["GET", "/api/v2/issues/CORE-1/artifacts?include_deleted=true&slug=launch+notes"],
+    ["GET", "/api/v2/artifacts?issue=CORE-1"],
+    ["GET", "/api/v2/artifacts?issue=CORE-1&include_deleted=true&slug=launch+notes"],
     ["DELETE", "/api/v2/artifacts/artifact-1"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).get("Idempotency-Key")).toBe("delete-1");
@@ -2553,7 +2552,7 @@ test("API client fails a read of blocks when one lacks its id, token or referenc
 
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const shot = { id: "shot", kind: "image", name: "shot.png", slug: "shot-png" };
-  const stub = stubFetch(() => Response.json({ items: [shot], limit: 50, offset: 0, total: 1 }));
+  const stub = stubFetch(() => Response.json({ items: [shot], next: null, total: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.uploadArtifact(
@@ -2564,8 +2563,8 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(await api.getAgentArtifact("ses/1", "shot-png")).toMatchObject(shot);
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["POST", "/api/v2/agents/ses%2F1/artifacts"],
-    ["GET", "/api/v2/agents/ses%2F1/artifacts?slug=shot-png"],
+    ["POST", "/api/v2/artifacts?agent=ses%2F1"],
+    ["GET", "/api/v2/artifacts?agent=ses%2F1&slug=shot-png"],
   ]);
 });
 
@@ -3015,13 +3014,13 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/comments/comment-1/deliveries"],
     ["POST", "/api/v2/agents/planner-session/comments"],
     ["GET", "/api/v2/agents/planner-session/comments"],
-    ["GET", "/api/v2/issues/CORE-1/artifacts"],
+    ["GET", "/api/v2/artifacts?issue=CORE-1"],
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
     ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
     ["POST", "/api/v2/agents/planner-session/interrupts"],
-    ["POST", "/api/v2/issues/CORE-1/artifacts"],
+    ["POST", "/api/v2/artifacts?issue=CORE-1"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],

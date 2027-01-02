@@ -3477,7 +3477,7 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
     truncated: false,
   });
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/artifacts?issue=CORE-1", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -3895,16 +3895,16 @@ test("IssuePage opens a document that the issue's list leaves out, by its slug",
   const byId = spyOn(api, "getArtifactWithVersions").mockResolvedValue(retired);
   const asked: string[] = [];
   answerRequests(
-    http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
+    http.get("/api/v2/artifacts", ({ request }) => {
       asked.push(new URL(request.url).search);
-      return Response.json({ items: [documentRow(retired)], limit: 50, offset: 0, total: 1 });
+      return Response.json(listedRows(retired));
     })
   );
   const view = renderIssuePage("/issues/CORE-1/artifacts/notes-md");
 
   try {
     await screen.findByRole("heading", { name: "notes.md" });
-    expect(asked).toEqual(["?include_deleted=true&slug=notes-md"]);
+    expect(asked).toEqual(["?issue=CORE-1&include_deleted=true&slug=notes-md"]);
     expect(byId.mock.calls[0]).toEqual(["artifact-notes"]);
   } finally {
     view.unmount();

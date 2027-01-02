@@ -8,7 +8,7 @@ import type {
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
-import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, ListOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
@@ -477,7 +477,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
   }
 });
 
-const FACE_READ = "/api/v2/agents/ses-1/artifacts?slug=face-png";
+const FACE_READ = "/api/v2/artifacts?agent=ses-1&slug=face-png";
 
 function faceBytes(number: number): string {
   return `/api/v2/artifacts/artifact-face/versions/${number}`;
@@ -1192,7 +1192,7 @@ function issueSummaryRead(key: string): string {
 }
 
 function documentSummaryRead(slug: string): string {
-  return `/api/v2/projects/CORE/artifacts?include_deleted=true&issue=none&slug=${slug}`;
+  return `/api/v2/artifacts?include_deleted=true&issue=none&project=CORE&slug=${slug}`;
 }
 
 function namesRead(address: string): string {
@@ -1378,7 +1378,7 @@ test("the names reads of a page's deleted documents go in one request, though th
 test("a link's document and an agent's file are the row at their slug in the list that the joined read answers", async () => {
   const retired = namedRow({ id: "doc-old", name: "Runbook.md", retired: true, slug: "runbook" });
   const namesake = namedRow({ id: "doc-new", name: "runbook", slug: "runbook-2" });
-  const lists: { readonly [read: string]: PageOfArtifactV2 } = {
+  const lists: { readonly [read: string]: ListOfArtifactV2 } = {
     [documentSummaryRead("runbook")]: pageOfRows(namesake, retired),
     [documentSummaryRead("gone")]: pageOfRows(),
     [FACE_READ]: pageOfRows(face(2)),

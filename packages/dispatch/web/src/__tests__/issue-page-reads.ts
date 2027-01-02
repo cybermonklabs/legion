@@ -56,7 +56,7 @@ export function answerIssuePageReads(
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
-    http.get("/api/v2/issues/:key/artifacts", () => Response.json(listedRows())),
+    http.get("/api/v2/artifacts", () => Response.json(listedRows())),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],

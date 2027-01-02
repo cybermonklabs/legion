@@ -1,17 +1,20 @@
-import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { type ArtifactOwner, api } from "./client";
-import { wholeList } from "./whole-list";
+import { sameRead } from "./read-purpose";
 
-const wholeArtifactList = wholeList<PageOfArtifactV2, ArtifactV2>({
-  keyOf: ({ id }) => id,
-  limit: 200,
-  rowsJoinAtEnd: true,
-  rowsOf: ({ items }) => items,
-});
+const LARGEST_PAGE = 200;
 
 /** Every document and file that the owner holds, oldest first. */
 export async function allArtifacts(owner: ArtifactOwner): Promise<ArtifactV2[]> {
-  const { rows } = await wholeArtifactList((page) => api.listArtifacts(owner, page));
+  const same = sameRead();
+  const first = await api.listArtifacts(owner, { limit: LARGEST_PAGE });
+  const rows = [...first.items];
+  for (let { next } = first; next !== null; ) {
+    const address = next;
+    const page = await same(() => api.nextArtifacts(address));
+    rows.push(...page.items);
+    next = page.next;
+  }
   return rows;
 }

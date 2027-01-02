@@ -7,7 +7,7 @@ import type {
   IssueReferenceSummaryDocument,
   ReferenceQuestions,
 } from "@legion/contracts";
-import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, ListOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type FetchStatus,
   type QueryClient,
@@ -216,18 +216,18 @@ export const issueSummaryQuery = (key: string | undefined) =>
 const rowAt =
   (slug: string | undefined, owner: string | undefined) =>
   (list: unknown): ArtifactV2 =>
-    documentAt((list as PageOfArtifactV2).items ?? [], slug ?? "", owner ?? "");
+    documentAt((list as ListOfArtifactV2).items, slug ?? "", owner ?? "");
 
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
     queryFn: () => api.getProjectArtifact(project ?? "", slug ?? ""),
     ...singleRead(
-      "/api/v2/projects/{key}/artifacts",
-      { key: project },
+      "/api/v2/artifacts",
+      {},
       // Without its deleted documents the list answers no row for one, and the card would say that
       // it was never there.
-      { include_deleted: "true", issue: "none", slug },
+      { include_deleted: "true", issue: "none", project, slug },
       { row: rowAt(slug, project) }
     ),
     staleTime: Number.POSITIVE_INFINITY,
@@ -239,9 +239,9 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
     queryKey: ["agent-artifacts", session, slug],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
     ...singleRead(
-      "/api/v2/agents/{session_id}/artifacts",
-      { session_id: session },
-      { slug },
+      "/api/v2/artifacts",
+      {},
+      { agent: session, slug },
       { row: rowAt(slug, session), unannounced: true }
     ),
   });

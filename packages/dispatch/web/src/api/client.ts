@@ -79,6 +79,7 @@ import type {
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
+  ListOfArtifactV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
@@ -603,9 +604,17 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 type IssueOrProject = { issue: string } | { project: string };
 
-type ArtifactFilters = Omit<Query<"/api/v2/projects/{key}/artifacts", "get">, "issue">;
+type ArtifactFilters = Omit<
+  Query<"/api/v2/artifacts", "get">,
+  "agent" | "ids" | "issue" | "page_token" | "project"
+>;
 
 export type ArtifactOwner = IssueOrProject | { session: string };
+
+function ownerQuery(owner: ArtifactOwner) {
+  if ("issue" in owner) return { issue: owner.issue };
+  return "project" in owner ? { project: owner.project } : { agent: owner.session };
+}
 
 export type CreateArtifactReviewInput = Body<
   "/api/v1/artifacts/{id}/versions/{number}/reviews",
@@ -970,7 +979,7 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
 
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
-): Body<"/api/v2/issues/{key}/artifacts", "post"> | FormData {
+): Body<"/api/v2/artifacts", "post"> | FormData {
   if (input.file === undefined) {
     return {
       actor: input.actor,
@@ -2450,23 +2459,17 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  /** The one place that knows the address of the list that holds an owner's documents and files. */
   listArtifacts(owner: ArtifactOwner, filters: ArtifactFilters) {
-    if ("issue" in owner) {
-      return this.read("/api/v2/issues/{key}/artifacts", { key: owner.issue }, filters);
-    }
-    if ("project" in owner) {
-      return this.read(
-        "/api/v2/projects/{key}/artifacts",
-        { key: owner.project },
-        { issue: "none", ...filters }
-      );
-    }
     return this.read(
-      "/api/v2/agents/{session_id}/artifacts",
-      { session_id: owner.session },
-      filters
+      "/api/v2/artifacts",
+      {},
+      { ...ownerQuery(owner), ...("project" in owner ? { issue: "none" } : {}), ...filters }
     );
+  }
+
+  /** The page that a list of artifacts names as its `next`. */
+  nextArtifacts(next: string) {
+    return this.json<ListOfArtifactV2>(next);
   }
 
   /** The row alone. The list answers each document that the name can mean, and with texts asked
@@ -2492,17 +2495,9 @@ export class DispatchApiClient {
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
-    const body = artifactUploadBody(input);
-    if ("issue" in owner) {
-      return this.post("/api/v2/issues/{key}/artifacts", { key: owner.issue }, body, bounds);
-    }
-    if ("project" in owner) {
-      return this.post("/api/v2/projects/{key}/artifacts", { key: owner.project }, body, bounds);
-    }
-    return this.post(
-      "/api/v2/agents/{session_id}/artifacts",
-      { session_id: owner.session },
-      body,
+    const request = writeRequest("post", "/api/v2/artifacts", {}, artifactUploadBody(input));
+    return this.send(
+      { ...request, path: routeUrl("/api/v2/artifacts", {}, ownerQuery(owner)) },
       bounds
     );
   }

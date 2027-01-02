@@ -84,9 +84,7 @@ const shellHandlers: RequestHandler[] = [
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
-  http.get("/api/v2/:owners/:key/artifacts", () =>
-    Response.json({ items: [], limit: 50, offset: 0, total: 0 })
-  ),
+  http.get("/api/v2/artifacts", () => Response.json(pageOfRows())),
   http.get("/api/v2/priorities", () =>
     Response.json(
       prioritiesAnswer([], {
@@ -111,8 +109,7 @@ const SINGLE_READS = [
   "v1/reference-targets",
   "v1/references",
   "v1/references/questions",
-  "v2/agents/*/artifacts",
-  "v2/projects/*/artifacts",
+  "v2/artifacts",
 ] as const;
 
 interface SingleRead {
@@ -165,10 +162,14 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
       }
       case "v1/projects/*/architecture":
         return api.getArchitecture(second);
-      case "v2/agents/*/artifacts":
-        return pageOfRows(await api.getAgentArtifact(second, slug));
-      case "v2/projects/*/artifacts":
-        return pageOfRows(await api.getProjectArtifact(second, slug));
+      case "v2/artifacts": {
+        const session = query.get("agent");
+        return pageOfRows(
+          await (session === null
+            ? api.getProjectArtifact(query.get("project") ?? "", slug)
+            : api.getAgentArtifact(session, slug))
+        );
+      }
     }
   };
   try {

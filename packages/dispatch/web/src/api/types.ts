@@ -262,7 +262,6 @@ export type {
   IssueTimeline,
   LauncherCredentialResp,
   Member,
-  PageOfArtifactV2,
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
