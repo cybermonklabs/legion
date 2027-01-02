@@ -145,9 +145,6 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 	fix, round := w.ciRepairRound(slot, source)
 	if fix == "" {
 		kept := w.keptResult(slot, source)
-		if !source.Current && !kept {
-			return nil
-		}
 		task := w.PlanTask(slot.ID)
 		if task == nil || task.TaskKey() != slot.Key {
 			return nil
