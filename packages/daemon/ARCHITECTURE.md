@@ -775,6 +775,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
@@ -988,6 +992,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
+
+- A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
+  So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, the file's own directory included, after the rename where it writes the file; a restore with a claim syncs none, since that launch confirms each record against the session database.
+  The root is the role's `XDG_STATE_HOME` where that is absolute, is not `/` and holds `CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`; a restore that makes the root or directories above it also syncs the directory that holds each directory that it made, `/` included.
+  Where the keeper keeps the session in the session database, such a launch whose `CLAUDE_CONFIG_DIR` is `/` is refused, and so is a file that is not below the root; a directory that the restore cannot open or sync fails the start.
+  Where the root or a directory above it was already there, the directory that holds it is not synced, even where an earlier start made it and failed before its syncs.
+  The launcher takes no lock on the path: the rename and the last sync reach the file's directory through one walk of the path, and every other sync looks its directory up by path again.
+  A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails after the removal leaves the list removed.
+  It syncs a kept file's directories, not its bytes: its own restores sync the bytes that they write, and the host-record writer syncs the records that it reads, and each append, before it confirms them.
 
 - The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.

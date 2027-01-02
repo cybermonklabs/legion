@@ -836,7 +836,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 
 	t.Run("the cut falls strictly inside the chain", func(t *testing.T) {
-		target := testserver.WithAsOf(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)
+		target := testserver.WithAsOf(t, "/api/v2/artifacts/"+world.chain.id+"?include=text", world.cut)
 		answer := rig.get(t, target, false)
 		markdown, ok := deltaVersionMarkdown(answer)
 		if !ok || markdown != *world.chain.version(t, deltaChainAtTheCut).text || strings.Contains(markdown, deltaLaterWord) {
