@@ -66,7 +66,7 @@ var (
 func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 	t.Helper()
 	var definition string
-	if err := connection.QueryRow(t.Context(), `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
+	if err := connection.QueryRow(t.Context(), `select pg_get_viewdef('public.graph_ties'::regclass)`).Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
 	var found statements.Kinds
@@ -74,7 +74,7 @@ func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 	for i, arm := range betweenArms.Split(strings.TrimSuffix(definition, ";"), -1) {
 		described, err := connection.Prepare(t.Context(), "", arm)
 		if err != nil {
-			t.Fatalf("describe arm %d of graph_edges: %v\n%s", i+1, err, arm)
+			t.Fatalf("describe arm %d of graph_ties: %v\n%s", i+1, err, arm)
 		}
 		fixed := map[string]string{}
 		for _, match := range fixedKind.FindAllStringSubmatch(arm, -1) {
@@ -103,7 +103,7 @@ func kindsOfTheView(t *testing.T, connection *pgx.Conn) []string {
 					from = []string{"kind"}
 				}
 				if !slices.Contains(kindstest.Tables.Links, table) || !slices.Contains(from, name) {
-					problems = append(problems, fmt.Sprintf("arm %d of graph_edges takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, field.Name, column, arm))
+					problems = append(problems, fmt.Sprintf("arm %d of graph_ties takes its %s from %s, and no test reads the kinds there: give one fixed word, or a kind of a table of kindstest.Tables\n%s", i+1, field.Name, column, arm))
 				}
 			}
 		}
@@ -125,11 +125,11 @@ func TestEveryKindOfTheViewSaysWhatItIs(t *testing.T) {
 		{"a fixed word with a statement", `'part_of'`, `issues i`, ""},
 		{"a new fixed word", `'carries'`, `issues i`, "link/carries has no line"},
 		{"a word of a condition", `case when i.key like 'A%' then 'carries' else 'part_of' end`, `issues i`, "takes its kind from no column"},
-		{"a kind that is read", `r.kind`, `issues i join refs r on true`, ""},
-		{"a kind that is read through a subquery", `r.kind`, `issues i join (select kind from refs offset 0) r on true`, ""},
+		{"a kind that is read", `r.kind`, `issues i join graph_tuples r on true`, ""},
+		{"a kind that is read through a subquery", `r.kind`, `issues i join (select kind from graph_tuples offset 0) r on true`, ""},
 		{"a kind of a table that is not read", `m.kind`, `issues i join user_threads m on true`, "takes its kind from user_threads.kind"},
-		{"the kind of an end in the place of the kind of a link", `r.to_kind`, `issues i join refs r on true`, "takes its kind from refs.to_kind"},
-		{"a column that is no kind", `r.from_id`, `issues i join refs r on true`, "takes its kind from refs.from_id"},
+		{"the kind of an end in the place of the kind of a link", `r.to_kind`, `issues i join graph_tuples r on true`, "takes its kind from graph_tuples.to_kind"},
+		{"a column that is no kind", `r.from_id`, `issues i join graph_tuples r on true`, "takes its kind from graph_tuples.from_id"},
 		{"a new word in an arm of two selects", `'part_of'`, `issues i union select 'issue', i.key, 'carries', 'issue', i.key, i.created_at, null, null from issues i`, "link/carries has no line"},
 	} {
 		tx, err := connection.Begin(t.Context())
@@ -138,7 +138,7 @@ func TestEveryKindOfTheViewSaysWhatItIs(t *testing.T) {
 		}
 		if _, err := tx.Exec(t.Context(), `
 			do $do$ begin
-				execute 'create or replace view graph_edges as ' || rtrim(pg_get_viewdef('public.graph_edges'::regclass), ';') || $arm$
+				execute 'create or replace view graph_ties as ' || rtrim(pg_get_viewdef('public.graph_ties'::regclass), ';') || $arm$
 					union all select 'issue', i.key, `+row.kind+`, 'issue', i.key, i.created_at, null::bigint, null::text from `+row.from+`$arm$;
 			end $do$`); err != nil {
 			t.Fatalf("%s: %v", row.name, err)
