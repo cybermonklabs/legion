@@ -5,6 +5,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -98,6 +99,13 @@ var GateReviews = GateArtifactsTerms + `
 // present and at a cut.
 var GateOpenAsks = GateArtifactsTerms + OpenApprovalAsksFor(gateDocumentTextIDs)
 var GateOpenAsksAtCut = GateArtifactsTerms + OpenApprovalAsksAtCutFor(gateDocumentTextIDs)
+
+// GateSpecFacts reads, for the spec document of each gate issue, its id, the issue's spec digest and
+// whether the issue holds a settled criterion: the spec facts applyApprovals takes.
+var GateSpecFacts = GateArtifactsTerms + `
+	select d.id::text, ` + specquery.DigestSQL(`d.key`) + `, ` + specquery.SettledCriterionSQL(`d.key`) + `
+	from gate_artifacts d where d.kind = 'doc' and d.is_primary
+`
 
 // GateVersions reads each selected document's latest version number and whether it is
 // retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is

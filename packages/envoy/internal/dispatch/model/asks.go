@@ -82,12 +82,15 @@ type AskApproval struct {
 	Documents        []AskApprovalDocument `json:"documents"`
 }
 
-// AskApprovalDocument is one document an approval request names.
+// AskApprovalDocument is one document an approval request names. SpecDigest, on the entry of an
+// issue's spec document, is the issue's spec digest when the request was made or last made again:
+// the digest the request hands the human, which an approval by its answer is given for.
 type AskApprovalDocument struct {
 	ArtifactID       string `json:"artifact_id"`
 	Name             string `json:"name"`
 	Version          int    `json:"version"`
 	RequestedVersion int    `json:"requested_version"`
+	SpecDigest       string `json:"spec_digest,omitempty"`
 }
 
 // MarshalJSON writes the approval with its four lead fields taken from Documents[0], whatever

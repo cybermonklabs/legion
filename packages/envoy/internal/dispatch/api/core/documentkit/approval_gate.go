@@ -45,7 +45,7 @@ func QueueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
-	facts := core.QueueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut)
+	facts := core.QueueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut, inboxsql.GateSpecFacts)
 	collect := func(rows pgx.Rows) error {
 		inputs := make(map[string]*GateInput, len(keys))
 		for rows.Next() {

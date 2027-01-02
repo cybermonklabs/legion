@@ -69,7 +69,9 @@ var RoleDocumentSlugs = map[string]string{
 // ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
-// ArtifactApproval.Seq, and the review list does not carry it.
+// ArtifactApproval.Seq, and the review list does not carry it. SpecDigest is the spec digest of
+// the issue that an approval of its spec document was given for, nil where the approval named
+// none; the review list does not carry it either.
 type ArtifactReview struct {
 	ID                  string    `json:"id"`
 	ArtifactID          string    `json:"artifact_id"`
@@ -85,6 +87,7 @@ type ArtifactReview struct {
 	ContentSHA256       *string   `json:"content_sha256"`
 	ContentSHA256Source *string   `json:"content_sha256_source"`
 	EventSeq            *int64    `json:"-"`
+	SpecDigest          *string   `json:"-"`
 }
 
 // ReferencesPublishedEventPayload records a late index's publication position separately from

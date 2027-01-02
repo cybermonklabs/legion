@@ -432,7 +432,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		// A parent's approval carried keeps the parent that gave it, which the standing approval read checks.
-		return queueReview(logger, b, broker, artifact, version.Number, "approved", kind, actor, &reason, askID, &carries, review.ParentIssueKey, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, version.Number, "approved", kind, actor, &reason, askID, &carries, review.ParentIssueKey, review.SpecDigest, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -448,6 +448,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		Reason:         &reason,
 		AskID:          askID,
 		ParentIssueKey: review.ParentIssueKey,
+		SpecDigest:     review.SpecDigest,
 	})
 }
 

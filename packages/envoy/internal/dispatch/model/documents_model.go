@@ -28,8 +28,9 @@ func RoleOfDocumentSlug(slug string) string {
 // ArtifactApproval is a document's approval state as of its latest version:
 // draft (never reviewed or requested), awaiting (an approval ask is open),
 // approved (approved at the latest version), stale (approved at an older
-// version, or approved before the document was retired, whose retirement
-// superseded the approval), or changes_requested (the latest review asks for changes). An
+// version, approved before the document was retired, whose retirement
+// superseded the approval, or, for an issue's spec document, approved for a spec
+// digest the issue no longer holds), or changes_requested (the latest review asks for changes). An
 // awaiting approval carries its request's WaitingOn: agent once a version moved
 // the request past the one its agent handed to the human, or a reply left it with
 // the agent; human otherwise (the ask reads' waiting_on). Seq is the latest
@@ -38,7 +39,8 @@ func RoleOfDocumentSlug(slug string) string {
 // a rollout or a rollback, so a missing Seq does not prove an older review: the
 // owner's row lock orders its events as they commit, so Seq places the review
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
-// Seq, says which version the review covers.
+// Seq, says which version the review covers. SpecDigest, on an issue's spec document
+// alone, is the issue's spec digest now: the digest an approval of the document sends.
 type ArtifactApproval struct {
 	State               string                `json:"state"`
 	LatestVersion       int                   `json:"latest_version"`
@@ -55,6 +57,7 @@ type ArtifactApproval struct {
 	Kind                string                `json:"kind,omitempty"`
 	CarriesVersion      *int                  `json:"carries_version"`
 	Documents           []AskApprovalDocument `json:"documents,omitempty"`
+	SpecDigest          *string               `json:"spec_digest,omitempty"`
 	DocumentsUnknown    bool                  `json:"-"`
 }
 
