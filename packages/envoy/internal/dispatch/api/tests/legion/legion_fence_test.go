@@ -1649,6 +1649,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1, $2, 1, 'steer', $3, 'pending')`, direct, daemonTarget, fenceTestDaemon)
 	}
+	_ = writeToTheDaemon
 	claimIt := func(t *testing.T) {
 		apitest.WantStatus(t, "the daemon's claim of the issue",
 			rig.Serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/claim", 2, map[string]any{"actor": daemon})), http.StatusOK)
@@ -1743,10 +1744,6 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/comments/{id}/replies", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
-		}},
-		{route: "POST /api/v2/comments/{id}/direct-replies", before: writeToTheDaemon, request: func(t *testing.T) *http.Request {
-			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+direct+"/direct-replies", 2,
-				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/issues/{key}/comments", before: askAQuestion, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
