@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "doctext.go",
         "gocopy.go",
+        "other_writer.go",
         "parts.go",
         "same_document.go",
         "stored.go",

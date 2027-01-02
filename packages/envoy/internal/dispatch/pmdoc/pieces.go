@@ -199,17 +199,14 @@ func (form PieceForm) readRefused(markdown string, outside *outsideFootnotes, re
 	}
 	read.Open = form.reachesPast(root, unclosed)
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
-	read.Broken = sourceText{markdown: markdown, root: root, source: source[rest:], rest: rest, stored: at}.brokenBlocks()
-	if !form.Stored {
-		return
-	}
-	read.Links = definesLink(root)
 	addresses := 0
 	for node := root; node != nil && addresses <= MaxDocumentBytes; node = nextInTree(root, node) {
 		addresses += copiedAddress(node)
 	}
+	var blocks []*Node
+	var starts []int
 	if front != nil {
-		read.Blocks, read.Starts = append(read.Blocks, front), append(read.Starts, mark)
+		blocks, starts = append(blocks, front), append(starts, mark)
 	}
 	kept := readableText{source: source[rest:], labels: outside.with(footnoteLabels(root)), listsOnly: addresses > MaxDocumentBytes}
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
@@ -218,8 +215,12 @@ func (form PieceForm) readRefused(markdown string, outside *outsideFootnotes, re
 			if start >= 0 {
 				start = at(start)
 			}
-			read.Blocks, read.Starts = append(read.Blocks, readable.node), append(read.Starts, start)
+			blocks, starts = append(blocks, readable.node), append(starts, start)
 		}
+	}
+	read.Broken = sourceText{markdown: markdown, root: root, source: source[rest:], rest: rest, stored: at}.brokenBlocks()
+	if form.Stored {
+		read.Blocks, read.Starts, read.Links = blocks, starts, definesLink(root)
 	}
 }
 
@@ -279,6 +280,15 @@ func (r readableText) blocks(block ast.Node) []readableNode {
 	shell := &Node{Type: blockType(block)}
 	switch block := block.(type) {
 	case *ast.List:
+	case *ast.Blockquote:
+		if r.listsOnly || len(inside) == 0 {
+			return inside
+		}
+	case *extensionast.Footnote:
+		if r.listsOnly || len(inside) == 0 {
+			return inside
+		}
+		shell.Attrs.Core = FootnoteAttrs{Label: Some(decodeMarkdownText(block.Ref))}
 	case *ast.ListItem:
 		attrs := tightListItemCore
 		if checkbox := taskCheckbox(block); checkbox != nil {
@@ -358,6 +368,7 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		writing.Offsets[index].From -= from
 		writing.Offsets[index].To -= from
 	}
+	writing.Offsets = withUnwritten(doc, writing.Offsets)
 	counts, err := form.readBack(doc, markdown)
 	writing.Elements, writing.Nodes, writing.Cells = counts.elements, counts.nodes, counts.cells
 	writing.Same, writing.Refused = err == nil, err
@@ -387,6 +398,44 @@ func (form PieceForm) readBack(doc *Node, markdown string) (textCounts, error) {
 		return counts, fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
 	}
 	return counts, nil
+}
+
+func unwrittenParagraphs(doc *Node) map[*Node]*Node {
+	if holdsOnlyAnEmptyParagraph(doc) {
+		return map[*Node]*Node{doc.Children[0]: nil}
+	}
+	followers := map[*Node]*Node{}
+	Walk(doc, func(node *Node) bool {
+		if node.Type == "list_item" && opensWithUnwrittenParagraph(node) {
+			followers[node.Children[0]] = node.Children[1]
+		}
+		return true
+	})
+	return followers
+}
+
+func withUnwritten(doc *Node, offsets []BlockOffset) []BlockOffset {
+	before := map[string]*Node{}
+	for paragraph, follower := range unwrittenParagraphs(doc) {
+		switch {
+		case paragraph.ID() == "":
+		case follower == nil:
+			return []BlockOffset{{ID: paragraph.ID(), Type: paragraph.Type}}
+		default:
+			before[follower.ID()] = paragraph
+		}
+	}
+	if len(before) == 0 {
+		return offsets
+	}
+	all := make([]BlockOffset, 0, len(offsets)+len(before))
+	for _, offset := range offsets {
+		if paragraph := before[offset.ID]; paragraph != nil {
+			all = append(all, BlockOffset{ID: paragraph.ID(), Type: paragraph.Type, From: offset.From, To: offset.From})
+		}
+		all = append(all, offset)
+	}
+	return all
 }
 
 // UnderPaths is a copy of blocks in which each block without an id has its path for one, with a slash

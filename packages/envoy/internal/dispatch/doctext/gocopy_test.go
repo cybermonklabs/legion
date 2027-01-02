@@ -191,7 +191,10 @@ func TestTheGoCopyWritesAsPmdoc(t *testing.T) {
 				t.Fatal(err)
 			}
 			writing := writeOne(t, codec, doctext.Run{Blocks: doc.Children, Place: doctext.Whole})
-			if writing.Refused != nil || !writing.Same || writing.Markdown != want || !reflect.DeepEqual(writing.Offsets, offsets) {
+			placed := slices.DeleteFunc(writing.Offsets, func(offset pmdoc.BlockOffset) bool {
+				return offset.From == offset.To && !slices.ContainsFunc(offsets, func(written pmdoc.BlockOffset) bool { return written.ID == offset.ID })
+			})
+			if writing.Refused != nil || !writing.Same || writing.Markdown != want || len(placed) != len(offsets) || len(placed) > 0 && !reflect.DeepEqual(placed, offsets) {
 				t.Fatalf("written as %q, same %t, refused %v, offsets %+v; want %q, %+v", writing.Markdown, writing.Same, writing.Refused, writing.Offsets, want, offsets)
 			}
 			for index, start := range writing.Starts {
@@ -338,6 +341,31 @@ func TestANewBlockComesBackWithoutAnID(t *testing.T) {
 			case row.written != "" && (read.Written == nil || read.Written.Markdown != row.written || !read.Written.Same):
 				t.Errorf("%s, source %d: written as %+v, want %q", row.name, source, read.Written, row.written)
 			}
+		}
+	}
+}
+
+func TestAnEmptyParagraphHasTheSamePlaceReadAndWritten(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{"", "  - \tx", "- # a\n- \n", "- ***\n", "1. - x\n", "> - ```\n>   x\n>   ```\n", "- - # a\n", "> \n"} {
+		written := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole, WriteBack: true}).Written
+		if written == nil || !written.Same {
+			t.Errorf("%q: written back as %+v", markdown, written)
+			continue
+		}
+		var placed, read []string
+		for _, offset := range written.Offsets {
+			if offset.Type == "paragraph" && offset.From == offset.To {
+				placed = append(placed, fmt.Sprint(offset.ID, " at ", offset.From))
+			}
+		}
+		for _, block := range readOne(t, doctext.Go(), doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}).Source {
+			if block.Type == "paragraph" && block.From == block.To {
+				read = append(read, fmt.Sprint("/", block.Path, " at ", max(block.From, 0)))
+			}
+		}
+		if len(read) == 0 || !slices.Equal(placed, read) {
+			t.Errorf("%q is written as %q with empty paragraphs %q, and read with %q", markdown, written.Markdown, placed, read)
 		}
 	}
 }
@@ -560,6 +588,10 @@ func TestAPieceReadsItsReferencesAsItsDocumentDoes(t *testing.T) {
 			if block.Path = strconv.Itoa(index); nested {
 				block.Path += "." + below
 			}
+			if block.From >= 0 {
+				block.From -= len(row.before)
+				block.To -= len(row.before)
+			}
 			if block.Typed != nil {
 				typed := *block.Typed
 				typed.From -= len(row.before)
@@ -594,7 +626,11 @@ func TestARefusedStoredPieceKeepsWhatCanBeRead(t *testing.T) {
 	}{
 		{name: "the blocks of a typed block", markdown: ":::unknown{#b1}\nfirst\n\nsecond\n:::\n", types: "paragraph paragraph", starts: []int{16, 23}},
 		{name: "a list with HTML in it", markdown: "Text\n\n- [x] a\n\n  <div>\n", types: "paragraph bullet_list", starts: []int{0, 6}, tasks: 1},
-		{name: "a link definition in a quote", markdown: "> See [a].\n>\n> [a]: https://example.com\n", types: "paragraph", starts: []int{2}, links: true},
+		{name: "a link definition in a quote", markdown: "> See [a].\n>\n> [a]: https://example.com\n", types: "blockquote", starts: []int{0}, links: true},
+		{name: "a link definition that opens a quote", markdown: "> [a]: https://example.com\n>\n> See [a].\n", types: "blockquote", starts: []int{0}, links: true},
+		{name: "HTML in a quote with a task", markdown: "> <div>\n>\n> - [x] a\n", types: "blockquote", starts: []int{0}, tasks: 1},
+		{name: "a quote of HTML alone", markdown: "Text\n\n> <div>\n", types: "paragraph", starts: []int{0}},
+		{name: "a link definition in a footnote", markdown: "[^1]: See [a].\n\n    [a]: https://example.com\n", types: "footnote_definition", starts: []int{0}, links: true},
 		{name: "a few links with a long address", markdown: long + "- [ ] [a]\n", types: "paragraph bullet_list", starts: []int{len(long) - len("Text [a].\n\n"), len(long)}, links: true, tasks: 1},
 		{name: "more of them than a document holds", markdown: long + strings.Repeat("- [ ] [a]\n", 200), types: "bullet_list", starts: []int{len(long)}, links: true, tasks: 200},
 	} {
