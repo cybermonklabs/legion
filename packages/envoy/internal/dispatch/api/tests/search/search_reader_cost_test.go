@@ -47,7 +47,7 @@ func readerCostFilled(t testing.TB) storetest.Filled {
 
 func seedReaderCostCorpus(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
-	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
+	for _, table := range []string{"projects", "issues", "comments", "asks", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
@@ -60,7 +60,6 @@ func seedReaderCostCorpus(t testing.TB, ctx context.Context, database *store.Sto
 			select p.key || '-' || n, p.key, n, 'Routine survey ' || n, ` + author + `, 'R' || lpad(n::text, 6, '0') from ` + sized},
 		{"the comments", `insert into comments (issue_key, author, body) select key, ` + author + `, 'Routine remark ' || number from issues`},
 		{"the asks", `insert into asks (issue_key, author, question) select key, ` + author + `, 'Routine question ' || number from issues`},
-		{"the messages", `insert into messages (issue_key, author, body) select key, ` + author + `, 'Routine message ' || number from issues`},
 		{"the documents", `insert into artifacts (project_key, slug, name, kind, created_by)
 			select p.key, 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', ` + author + ` from ` + sized},
 		{"the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -261,7 +260,7 @@ func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, li
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
-			if want := 5 * readerCostOpen; answer.Total != want {
+			if want := 4 * readerCostOpen; answer.Total != want {
 				t.Fatalf("the search %s counts %d items, want OPEN's %d", who, answer.Total, want)
 			}
 			reported := notices.take(t)

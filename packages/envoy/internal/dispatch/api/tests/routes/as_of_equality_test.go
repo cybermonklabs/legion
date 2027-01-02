@@ -30,8 +30,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The parts of TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen are the check t-routes:
-// each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+const equalityGroups = 4
+
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it are the check
+// t-routes, each on every fourth route: each route of kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of three callers: alice, bob and a token with no person. Every
 // read at the cut is made first, once the world has settled and the event horizon has reached it;
 // the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -68,50 +70,28 @@ import (
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 //
-// The check runs with the meaning vector arms off and on, and each arm in asOfParts parts, each a
-// top-level test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen<Arm>Part<N> with a world
-// of its own: a part reads the rows (AsOfEqualityRows, then MadeUpAsOfRow) whose index is its number
-// less one, modulo asOfParts, and the part that reads the first row also reads it with the untied
-// caller. On one test each arm read every row one after another for more than 45 seconds on four
-// CPUs.
-func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart(t *testing.T, table []core.ApiRouteForTest, arms bool, part int) {
-	t.Helper()
-	if part < 1 || part > asOfParts {
-		t.Fatalf("the as_of check has no part %d: want a part from 1 to %d", part, asOfParts)
+// Two of the four tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
+// that never searched: each test makes one search before its reads at the cut. The first test also
+// fails for a composed route of the class that has no row.
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, group int) {
+	var equal []testserver.AsOfRow
+	groups := map[string]int{}
+	for index, row := range append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow) {
+		groups[row.Route] = index % equalityGroups
+		if groups[row.Route] == group {
+			equal = append(equal, row)
+		}
 	}
-	inPart := func(rowIndex int) bool { return rowIndex%asOfParts == part-1 }
-	searches := false
-	for rowIndex, row := range testserver.AsOfEqualityRows {
-		searches = searches || inPart(rowIndex) && apitest.AsOfSearchRoutes[row.Route]
+	answers := func(route core.ApiRouteForTest) bool {
+		return testserver.RowAnswersAsOf(route) && groups[apptest.RouteName(route)] == group
 	}
-	testserver.WithMeaningVectorArm(t, arms, searches, func(t *testing.T, options testserver.TestServerOptions) {
-		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options, inPart)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, equal, answers, options)
 	})
 }
 
-// asOfParts is the count of parts of each arm of the as_of check
-// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThenPart). A part test added or removed in
-// route_inventory_test.go needs the count changed with it.
-const asOfParts = 3
-
-// asOfPartVisits is the class of the routes a part of the as_of check must visit: each route that
-// answers as of a cut (testserver.RowAnswersAsOf) and that a row of the part names, or that no row
-// names at all, so that a route with no row is missed in every part.
-func asOfPartVisits(rows []testserver.AsOfRow, inPart func(rowIndex int) bool) func(core.ApiRouteForTest) bool {
-	named, ofPart := map[string]bool{}, map[string]bool{}
-	for rowIndex, row := range rows {
-		named[row.Route] = true
-		ofPart[row.Route] = ofPart[row.Route] || inPart(rowIndex)
-	}
-	return func(route core.ApiRouteForTest) bool {
-		name := apptest.RouteName(route)
-		return testserver.RowAnswersAsOf(route) && (ofPart[name] || !named[name])
-	}
-}
-
-func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, options testserver.TestServerOptions, inPart func(rowIndex int) bool) {
-	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
-	visits := apptest.VisitsOfEntries(t, true, asOfPartVisits(rows, inPart))
+func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, equal []testserver.AsOfRow, answers func(core.ApiRouteForTest) bool, options testserver.TestServerOptions) {
+	visits := apptest.VisitsOfEntries(t, true, answers)
 	options.Register = apptest.RegisterModules
 	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
@@ -127,20 +107,19 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	for _, route := range core.RoutesAndEntries(table) {
 		routes[apptest.RouteName(route)] = route
 	}
-	reads := make([][]apitest.AsOfRead, len(rows))
-	for index, row := range rows {
+	reads := make([][]apitest.AsOfRead, len(equal))
+	for index, row := range equal {
 		reads[index] = row.ReadsAt(t, table, world)
 	}
 	rig.Settle(t)
+	search := "/api/v1/search?keywords_only=true&q=" + apitest.AsOfSearchWord
+	if answer := rig.Read(t, callers[author], search, false); answer.Status != http.StatusOK {
+		t.Fatalf("%s: status %d, want 200: %s", search, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+	}
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
-	partRows := 0
-	for rowIndex, row := range rows {
-		if !inPart(rowIndex) {
-			continue
-		}
-		partRows++
+	for rowIndex, row := range equal {
 		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range callers {
 				answer := rig.Read(t, caller, read.Target, false)
@@ -166,8 +145,8 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	}
 	searchBeforeWrites := map[readKey]recordedRead{}
 	searchCallers := append(slices.Clone(callers), cutCaller)
-	for rowIndex, row := range rows {
-		if !inPart(rowIndex) || !apitest.AsOfSearchRoutes[row.Route] {
+	for rowIndex, row := range equal {
+		if !apitest.AsOfSearchRoutes[row.Route] {
 			continue
 		}
 		for readIndex, read := range reads[rowIndex] {
@@ -189,30 +168,25 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
-	if inPart(0) {
-		untied := rig.UntiedCaller(t)
-		first := testserver.AsOfEqualityRows[0].Reads(world)[0]
-		rig.Statements.Take()
-		if answer := rig.Read(t, untied, testserver.WithAsOf(t, first.Target, cut), true); answer.Status != http.StatusOK {
-			t.Fatalf("%s as %s, %s: status %d, want 200: %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
-		}
-		statements := rig.Statements.Take()
-		if !slices.ContainsFunc(statements, func(statement string) bool {
-			return strings.Contains(strings.ToLower(statement), "insert into session_owners")
-		}) {
-			t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", testserver.AsOfEqualityRows[0].Route, untied.Name, len(statements))
-		}
-		if problems := asOfReadWrites(statements); len(problems) > 0 {
-			t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
-		}
+	untied := rig.UntiedCaller(t)
+	first := equal[0].Reads(world)[0]
+	rig.Statements.Take()
+	if answer := rig.Read(t, untied, testserver.WithAsOf(t, first.Target, cut), true); answer.Status != http.StatusOK {
+		t.Fatalf("%s as %s, %s: status %d, want 200: %s", equal[0].Route, untied.Name, first.Target, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+	}
+	statements := rig.Statements.Take()
+	if !slices.ContainsFunc(statements, func(statement string) bool {
+		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
+	}) {
+		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", equal[0].Route, untied.Name, len(statements))
+	}
+	if problems := asOfReadWrites(statements); len(problems) > 0 {
+		t.Errorf("%s as %s, %s:\n  %s", equal[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
-		cut, partRows, len(callers), world.Hidden, apitest.BrokerTestPerson)
+		cut, len(equal), len(callers), world.Hidden, apitest.BrokerTestPerson)
 
-	for rowIndex, row := range rows {
-		if !inPart(rowIndex) {
-			continue
-		}
+	for rowIndex, row := range equal {
 		t.Run(row.Route, func(t *testing.T) {
 			moved := false
 			for readIndex, read := range reads[rowIndex] {
