@@ -148,10 +148,10 @@ const secondRepairPull = 71
 
 type repairMergers struct {
 	testserver.TaskSettlementFixture
-	teller      *delivery.MergeBotTeller
-	implementer string
-	works       map[string]string
-	mergers     map[string]string
+	teller       *delivery.MergeBotTeller
+	implementers map[string]string
+	works        map[string]string
+	mergers      map[string]string
 }
 
 func newRepairMergers(t *testing.T) repairMergers {
@@ -169,7 +169,7 @@ func newRepairMergers(t *testing.T) repairMergers {
 		number int
 		head   string
 	}
-	pulls := map[string]pullAt{"first": {apitest.SettlementPull, apitest.TaskWorkflowHead}, "second": {secondRepairPull, apitest.LifecycleNextHead}}
+	pulls := map[string]pullAt{"first": {apitest.SettlementPull, apitest.TaskWorkflowHead}, "second": {secondRepairPull, apitest.TaskWorkflowHead}}
 	for _, pull := range pulls {
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull.number, pull.head, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull.number)
@@ -188,13 +188,15 @@ func newRepairMergers(t *testing.T) repairMergers {
 		}), http.StatusOK)
 		return binding
 	}
-	implementer, reviewer := f.Worker(t, "session-implementer"), f.Worker(t, "session-reviewer")
+	reviewer := f.Worker(t, "session-reviewer")
 	c := repairMergers{TaskSettlementFixture: f, teller: delivery.NewMergeBotTeller(*api.ServerDepsForTest(f.Served)),
-		implementer: implementer.Token, works: map[string]string{}, mergers: map[string]string{}}
+		implementers: map[string]string{}, works: map[string]string{}, mergers: map[string]string{}}
 	for _, task := range []string{"first", "second"} {
+		implementer := f.Worker(t, "session-implementer-"+task)
 		work := f.Take(t, task, f.Team)
 		f.ReportFor(t, work, launch(work, implementer, task), implementer,
 			report.Facts{Summary: "Work is ready", Commit: pulls[task].head, Body: "{}"})
+		c.implementers[task] = implementer.Token
 		check := f.Take(t, task+"-review", f.Team)
 		f.ReportFor(t, check, launch(check, reviewer, task), reviewer,
 			report.Facts{Summary: "Independent review", Verdict: "pass", Commit: pulls[task].head, Body: "{}"})
@@ -226,7 +228,7 @@ func TestMergeBotTellsTheMergerOfThePullRequestThatFailedOnce(t *testing.T) {
 	merger := c.mergers["second"]
 	holdIssueRole(t, c.Database, c.Issue.Key, "merger", merger)
 	holdIssueRole(t, c.Database, c.Issue.Key, "merger", c.mergers["first"])
-	left := recordRepairStaging(t, c.Database, mergebot.ModeLand, apitest.SettlementRepo, secondRepairPull, apitest.LifecycleNextHead, c.Issue.Key, mergebot.LeftOwnFailure)
+	left := recordRepairStaging(t, c.Database, mergebot.ModeLand, apitest.SettlementRepo, secondRepairPull, apitest.TaskWorkflowHead, c.Issue.Key, mergebot.LeftOwnFailure)
 	tellOnce(t, c.teller, left, true)
 	comment, body := tellComment(t, c.Database, left)
 	if !strings.Contains(body, ".\nStaging commit: "+repairStagingCommit+"\nRun: ") || !strings.Contains(body, "\nReason: ") {
@@ -284,6 +286,14 @@ func TestMergeBotTellsTheReporterWhereThePullRequestsMergerCannotTakeIt(t *testi
 	t.Parallel()
 	c := newRepairMergers(t)
 	merger := c.mergers["second"]
+	tell := func(number int, want ...repairDelivery) {
+		t.Helper()
+		left := recordRepairStaging(t, c.Database, mergebot.ModeLand, apitest.SettlementRepo, number, apitest.TaskWorkflowHead, c.Issue.Key, mergebot.LeftOwnFailure)
+		_, deliveries := tellRepairCase(t, c.TaskSettlementFixture, c.teller, left)
+		requireRepairDeliveries(t, deliveries, want...)
+	}
+	tell(apitest.SettlementPull, repairDelivery{"session:" + c.implementers["first"], "steer"})
+	tell(secondRepairPull, repairDelivery{"session:" + c.implementers["second"], "steer"})
 	holdIssueRole(t, c.Database, c.Issue.Key, "merger", c.mergers["first"])
 	if _, err := c.Database.Pool.Exec(t.Context(), `
 		with project as (
@@ -296,19 +306,17 @@ func TestMergeBotTellsTheReporterWhereThePullRequestsMergerCannotTakeIt(t *testi
 	}
 	check := func(want ...repairDelivery) {
 		t.Helper()
-		left := recordRepairStaging(t, c.Database, mergebot.ModeLand, apitest.SettlementRepo, secondRepairPull, apitest.LifecycleNextHead, c.Issue.Key, mergebot.LeftOwnFailure)
-		_, deliveries := tellRepairCase(t, c.TaskSettlementFixture, c.teller, left)
-		requireRepairDeliveries(t, deliveries, want...)
+		tell(secondRepairPull, want...)
 	}
-	check(repairDelivery{"session:" + c.implementer, "steer"})
+	check(repairDelivery{"session:" + c.implementers["second"], "steer"})
 	if _, err := c.Database.Pool.Exec(t.Context(), `update issue_role_session_holders set daemon_proven = true
 		where issue_key = $1 and role = 'merger' and session = $2`, c.Issue.Key, merger); err != nil {
 		t.Fatal(err)
 	}
 	check(repairDelivery{"session:" + merger, "steer"})
 	endLaunches(t, c.Database, c.Issue.Key, "", merger)
-	check(repairDelivery{"session:" + c.implementer, "steer"})
-	endLaunches(t, c.Database, c.Issue.Key, c.works["second"], c.implementer)
+	check(repairDelivery{"session:" + c.implementers["second"], "steer"})
+	endLaunches(t, c.Database, c.Issue.Key, c.works["second"], c.implementers["second"])
 	check()
 }
 
@@ -399,6 +407,10 @@ func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
 	t.Parallel()
 	teller, database, left := newTellerCase(t, mergebot.ModeLand)
 	left.Reason = mergebot.LeftOwnFailure
+	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_stagings set started_mode = 'land'
+		where repo = $1 and id = $2 and ended_mode = 'land'`, left.Repo, left.Staging); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		with opened as (
 			insert into events (issue_key, seq, type, actor, payload, notify)
@@ -408,8 +420,20 @@ func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
 		update issues i set last_seq = opened.seq from opened where i.key = opened.issue_key`, left.IssueKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflowstore.ReadTaskWorkflow(t.Context(), database.Pool, left.IssueKey); err == nil || !strings.Contains(err.Error(), "opening_github_reference") {
-		t.Fatalf("control: reading the irrelevant workflow facts returned %v, want an invalid opening reference", err)
+	launched, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launched.Exec(t.Context(), `
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ($1, gen_random_uuid(), 1, 'work', 'step', 1, 1, 'session-work', gen_random_uuid())`, left.IssueKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workflowstore.ReadPullAgents(t.Context(), launched, left.IssueKey, left.Repo, left.Number, left.Head); err == nil || !strings.Contains(err.Error(), "opening_github_reference") {
+		t.Fatalf("control: with a live launch, reading the pull request's agents returned %v, want an invalid opening reference", err)
+	}
+	if err := launched.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	tellOnce(t, teller, left, true)
 	comment, body := tellComment(t, database, left)
@@ -523,15 +547,16 @@ func TestMergeBotTellsNoSessionOfAStagingOutsideLandMode(t *testing.T) {
 	f, teller, _ := newReporterCase(t)
 	for _, tc := range []struct {
 		name, group, started, ended string
-		repairs                     bool
+		repairs, stage              bool
 	}{
-		{"land", mergebot.ModeLand, mergebot.ModeLand, mergebot.ModeLand, true},
-		{"stage", mergebot.ModeStage, mergebot.ModeStage, mergebot.ModeStage, false},
-		{"started_in_stage", mergebot.ModeLand, mergebot.ModeStage, mergebot.ModeLand, false},
-		{"ended_in_stage", mergebot.ModeLand, mergebot.ModeLand, mergebot.ModeStage, false},
+		{"land", mergebot.ModeLand, mergebot.ModeLand, mergebot.ModeLand, true, false},
+		{"stage", mergebot.ModeStage, mergebot.ModeStage, mergebot.ModeStage, false, true},
+		{"started_in_stage", mergebot.ModeLand, mergebot.ModeStage, mergebot.ModeLand, false, true},
+		{"ended_in_stage", mergebot.ModeLand, mergebot.ModeLand, mergebot.ModeStage, false, true},
+		{"modes_unrecorded", mergebot.ModeLand, "", "", false, false},
 	} {
 		left := recordRepairStaging(t, f.Database, tc.group, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, mergebot.LeftOwnFailure)
-		if _, err := f.Database.Pool.Exec(t.Context(), `update merge_bot_stagings set started_mode = $3, ended_mode = $4
+		if _, err := f.Database.Pool.Exec(t.Context(), `update merge_bot_stagings set started_mode = nullif($3, ''), ended_mode = nullif($4, '')
 			where repo = $1 and id = $2`, left.Repo, left.Staging, tc.started, tc.ended); err != nil {
 			t.Fatal(err)
 		}
@@ -540,7 +565,7 @@ func TestMergeBotTellsNoSessionOfAStagingOutsideLandMode(t *testing.T) {
 		if tc.repairs {
 			want = append(want, repairDelivery{"session:session-work", "steer"})
 		}
-		if strings.Contains(body, "The merge bot is in stage mode:") != (tc.group == mergebot.ModeStage) ||
+		if strings.Contains(body, "The merge bot is in stage mode:") != tc.stage ||
 			strings.Contains(body, "For session session-work") != tc.repairs || !slices.Equal(deliveries, want) {
 			t.Errorf("%s: the comment's deliveries = %+v, want %+v; its body misstates the mode or its recipient:\n%s", tc.name, deliveries, want, body)
 		}
