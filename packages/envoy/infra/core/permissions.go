@@ -84,7 +84,7 @@ func (u User) heldGrant() (Permissions, bool) {
 	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
 	switch u.Kind {
 	case KindSession:
-		return u.withDenies(natsgrant.HeldSession()), true
+		return u.withDenies(heldSession(u)), true
 	case KindDaemon:
 		return u.withDenies(natsgrant.HeldDaemon()), true
 	case KindPermissions:
@@ -115,6 +115,18 @@ func union(first, second []string) []string {
 		}
 	}
 	return all
+}
+
+func heldSession(u User) natsgrant.Permissions {
+	held, full := natsgrant.HeldSession(), natsgrant.SessionPattern()
+	kept := slices.DeleteFunc(slices.Clone(u.Publish.Allow), func(entry string) bool {
+		return slices.Contains(full.Publish, entry) && !slices.Contains(held.Publish, entry)
+	})
+	if len(kept) == 0 {
+		kept = []string{natsgrant.HeldNoPublish}
+	}
+	held.Publish, held.Subscribe = kept, slices.Clone(u.Subscribe.Allow)
+	return held
 }
 
 func (a Authorization) withHeldGrants() (Authorization, error) {

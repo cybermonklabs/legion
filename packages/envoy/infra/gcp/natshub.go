@@ -141,11 +141,28 @@ func (a *HubListenerAlarmsArgs) Annotate(annotator infer.Annotator) {
 }
 
 type SessionUserArgs struct {
-	Name string `pulumi:"name"`
-	NKey string `pulumi:"nkey"`
+	Name  string                `pulumi:"name"`
+	NKey  string                `pulumi:"nkey"`
+	Allow *SessionUserAllowArgs `pulumi:"allow,optional"`
 }
 
-func (u *SessionUserArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SessionUser") }
+func (u *SessionUserArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SessionUser")
+	a.Describe(&u.Allow, "The session user's publish and subscribe allow lists, in place of those of its grant. "+
+		"Its denies stay those the hub builds for it. Unset, the session user keeps its grant's allow lists.")
+}
+
+// SessionUserAllowArgs holds the allow lists that replace those of the session user's grant.
+type SessionUserAllowArgs struct {
+	Publish   []string `pulumi:"publish"`
+	Subscribe []string `pulumi:"subscribe"`
+}
+
+func (a *SessionUserAllowArgs) Annotate(annotator infer.Annotator) {
+	annotator.SetToken("gcp", "SessionUserAllow")
+	annotator.Describe(&a.Publish, "The subjects the session user may publish, at least one.")
+	annotator.Describe(&a.Subscribe, "The subjects the session user may subscribe to, at least one.")
+}
 
 type NatsHub struct {
 	pulumi.ResourceState
@@ -459,6 +476,9 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 	}
 	if session != nil {
 		inputs.Session = &core.User{Name: session.Name, NKey: session.NKey}
+		if session.Allow != nil {
+			inputs.SessionAllow = &core.SessionAllow{Publish: session.Allow.Publish, Subscribe: session.Allow.Subscribe}
+		}
 	}
 	if protected != nil {
 		inputs.ProtectedConsumers = &core.HubUserInventory{Projects: protected.Projects, ListenerMachineIDs: protected.ListenerMachineIDs}

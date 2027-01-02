@@ -35,11 +35,13 @@ type HubUserInventory struct {
 }
 
 // HubAuthorization builds static grants before the component adds its transport settings.
-// Names spells, in the component's own schema, the inputs that a refusal names.
+// Names spells, in the component's own schema, the inputs that a refusal names. SessionAllow, with a
+// Session, replaces the allow lists of the session user's grant.
 type HubAuthorization struct {
 	Users              []HubUser
 	Listener           *HubListenerUser
 	Session            *User
+	SessionAllow       *SessionAllow
 	Callout            *AuthCallout
 	NoAuthUser         string
 	PrivateProjects    bool
@@ -47,6 +49,14 @@ type HubAuthorization struct {
 	ProtectedConsumers *HubUserInventory
 	AllowPendingUsers  bool
 	Names              HubInputNames
+}
+
+// SessionAllow is the session user's publish and subscribe allow lists in place of those of its
+// grant (SessionPermissions). The grant's denies stay as the hub builds them from its own allow
+// lists, so a change of SessionAllow alone leaves the render's deny digest (DenyRenderDigestOf) as
+// it was.
+type SessionAllow struct {
+	Publish, Subscribe []string
 }
 
 // HubInputNames spells the inputs that Build's refusals name where a component's schema differs
@@ -134,8 +144,12 @@ func (args HubAuthorization) Build() (Authorization, error) {
 		if session.NKey == "" {
 			return Authorization{}, InputErrorf("sessionUser", "sessionUser.nkey is required")
 		}
-		user := User{Name: session.Name, NKey: session.NKey, Label: "sessionUser", Kind: KindSession}
-		auth.Users = append(auth.Users, topologyUser(user, "", false, protected))
+		user := topologyUser(User{Name: session.Name, NKey: session.NKey, Label: "sessionUser", Kind: KindSession}, "", false, protected)
+		if allow := args.SessionAllow; allow != nil {
+			user.Publish = &Rules{Allow: slices.Clone(allow.Publish), Deny: user.Publish.Deny}
+			user.Subscribe = &Rules{Allow: slices.Clone(allow.Subscribe), Deny: user.Subscribe.Deny}
+		}
+		auth.Users = append(auth.Users, user)
 		auth.NoAuthUser = session.Name
 	}
 	listenerPath := ""

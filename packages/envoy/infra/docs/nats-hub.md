@@ -188,7 +188,7 @@ and `instanceGroup`, the group's name.
 | `network` | created | The name or self link of the VPC network the VM and the firewall rule are in. Unset, the hub creates one, which has no firewall rule but the hub's. The VM has an external address and takes the network's rules for all its instances, so on a network whose firewall admits SSH from anywhere, as the default network's `default-allow-ssh` does, its sshd is reachable from the internet: see [The VM's external address](#the-vms-external-address). May come from another resource or stack. |
 | `subnetwork` | unset | The VM's subnetwork, for a network with custom subnetworks: one in `zone`'s region. Only with `network`. May come from another resource or stack. |
 | `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. Set `alarms` to enable [the VM listener's log alarms](#the-vm-listeners-log-alarms). See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
-| `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
+| `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`; and `allow`, optional, whose `publish` and `subscribe` lists replace that grant's two allow lists. See [The hub's users](#the-hubs-users). |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. `gcp:ClusteredNatsHub` takes one user more, the one that its `privateProjectsDaemon` names. See [The auth service](#the-auth-service) and [The daemons' shared login](#the-daemons-shared-login). |
 
@@ -430,7 +430,12 @@ credential becomes that user, and one that presents a key the server does not kn
 Without `sessionUser`, no user stands for a client presenting no credential, so the server refuses
 every client without the seed of one of its users. Give `sessionUser.nkey` a public key whose seed
 nobody keeps (`nk -gen user -pubout`, keeping only the `U…` line): no client presents it, and a
-client holding its seed would only be the same session user. The rendered file, headed
+client holding its seed would only be the same session user. With `sessionUser.allow`, its
+`publish` and `subscribe` lists stand in the session user's entry in place of the two allow lists
+of `SessionPermissions()`, each as given. The entry keeps the denies the hub builds for
+`SessionPermissions()`, and the key and `noAuthUser` stay as they were, so a change of `allow`
+alone changes no deny and no key. The hub refuses an empty list, which nats-server would read as
+every subject. The rendered file, headed
 `# Rendered by envoy-infra. Public keys only.`, is `/etc/nats/nats-server.conf` on the VM; the
 VM's metadata holds it in the clear.
 
@@ -2685,7 +2690,8 @@ The session user is the exception. nats-server 2.15.4 refuses a whole reload tha
 session user's public key into the hub pods' annotation `envoy-infra.sjawhar.dev/no-auth-user`
 (absent without a session user): adding, removing or changing the session user changes the pod
 template, and the StatefulSet replaces its pods one at a time, each server restarting on its own
-claim while the other two serve. Without `authCallout`, any other users change leaves the pod
+claim while the other two serve. A change of `sessionUser.allow` alone is a change of an allow: it
+leaves the session user's key, and so that annotation, as it was. Without `authCallout`, any other users change leaves the pod
 template as it was, unless it adds or drops a deny (the deny digest, below); while `authCallout`
 is set, a users change that adds, removes or rekeys a user rolls the pods too (the callout, below),
 and only a change of an allow, or of the name of a user with no deny, which is only a comment
@@ -2984,6 +2990,7 @@ A login that moves to another account of this layout needs a new name of the lay
 `heldRender: true` renders the held render, which the writer hold applies for a hold's length: each static writer with no stop path of its own holds a held grant, which makes no JetStream request and acknowledges nothing.
 
 - The session user holds `natsgrant.HeldSession()`, the session grant without its `_INBOX.>` publish.
+  With `sessionUser.allow`, it holds that input's lists in place of the grant's allow lists, with the entries the held render cuts from the grant's publish cut from them too (`_ENVOY_HELD.none` alone if nothing is left), and `natsgrant.HeldSession()`'s denies.
 
 - A `daemon` user holds `natsgrant.HeldDaemon()`: it publishes only `_ENVOY_HELD.none`, a subject nothing uses, and keeps its subscribe.
 
