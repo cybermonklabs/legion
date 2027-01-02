@@ -141,9 +141,6 @@ func (r *relayingIntents) take(intent model.DeliveryIntent) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, held := r.ids[intent.ID]; held {
-		return false
-	}
 	if r.ids == nil {
 		r.ids = map[string]model.DeliveryIntent{}
 	}
