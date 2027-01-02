@@ -148,7 +148,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
 	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
 
-	reflect.TypeOf(model.Version{}):                     "Version",
 	reflect.TypeOf(model.ArtifactBlock{}):               "ArtifactBlock",
 	reflect.TypeOf(model.ArtifactApproval{}):            "ArtifactApproval",
 	reflect.TypeOf(model.Event{}):                       "Event",
