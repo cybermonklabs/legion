@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,19 +16,25 @@ import (
 
 // Chain is what the policy layer knows of a request beside its parameters and its body. An input
 // embeds it, and Huma fills it in its resolver step.
-type Chain struct{ request *Request }
+type Chain struct {
+	request *Request
+	address url.URL
+}
 
 func (chain *Chain) Resolve(ctx huma.Context) []error {
 	request, ok := RequestOf(ctx.Context())
 	if !ok {
 		return []error{errors.New("the request reached Huma with no request value")}
 	}
-	chain.request = request
+	chain.request, chain.address = request, ctx.URL()
 	return nil
 }
 
 // Callers resolves the request's caller.
 func (chain *Chain) Callers() Callers { return chain.request.Callers }
+
+// Address is the address that the request was sent to.
+func (chain *Chain) Address() *url.URL { return &chain.address }
 
 // Header is a header of the request that the document states for no route of its own, such as
 // Dispatch-Trees. One that it does state is a field of the input.
