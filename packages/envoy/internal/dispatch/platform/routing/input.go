@@ -405,7 +405,10 @@ func (shape inputShape) namesItsPage() error {
 	case typ.Kind() != reflect.String:
 		return fmt.Errorf("its sort is a %s, and an order has a name", typ)
 	}
-	if !defaults {
+	switch {
+	case !defaults && sort.field.Tag.Get("required") == "true":
+		return nil
+	case !defaults:
 		return errors.New("its sort has no default, which is the order of a request that names none")
 	}
 	if !slices.Contains(strings.Split(sort.field.Tag.Get("enum"), ","), fallback) {
