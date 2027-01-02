@@ -115,3 +115,34 @@ func TestWithNoItemsFileAReadOfReferencesNamesAnItemOfTheCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestAReadOfANodesLinksNamesNoKindsInTheNodeView(t *testing.T) {
+	t.Parallel()
+	for form, want := range map[string]bool{"view=node": false, mixPlainForm: true} {
+		doc := referencesMix()
+		doc.Routes[0].ReadForms = &mixReadForms{Forms: []mixFormShare{{Form: form, Share: 1}}}
+		s, err := planMixSetup(itemsOptions(nil), doc, "", copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 3}}}, "", dryMixPools(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths, _ := requestsOf(t, newMixDrawer(s, []string{traceSession}, 1, nil), referencesTestMount, 3000)
+		ofIssues := 0
+		for _, path := range paths {
+			_, rawQuery, _ := strings.Cut(path, "?")
+			query, err := url.ParseQuery(rawQuery)
+			if err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if to := strings.TrimPrefix(query.Get("to"), "dispatch://"); to == "" || strings.Contains(to, "/") {
+				continue
+			}
+			ofIssues++
+			if named := query.Has("kind"); named != want || (query.Get("view") == "node") == want {
+				t.Fatalf("in the form %q the replay sends %s, which names kinds: %t, want %t", form, path, named, want)
+			}
+		}
+		if ofIssues == 0 {
+			t.Errorf("in the form %q the replay read no issue's links", form)
+		}
+	}
+}
