@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "tooldecl_test",
+    srcs = [
+        "routes_test.go",
+        "specs_test.go",
+    ],
+    deps = [
+        "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/toolspec",
+    ],
+)

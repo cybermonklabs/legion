@@ -1,0 +1,21 @@
+package tools
+
+func dispatchSendToAgent() Declaration {
+	return Declaration{
+		Tool: "dispatch_send_to_agent",
+		Commands: []Command{
+			{Path: []string{"comment", "create"}, Targets: []string{"--session", "--delivery"}, Examples: []string{"dispatch comment create --session build-agent-27 --delivery aside --body 'The replica check finished.'"}},
+			{Path: []string{"comment", "reply"}, Operands: []Operand{{Name: "ID", Binding: "in_reply_to", Required: true}}, Targets: []string{"--delivery"}, Examples: []string{"dispatch comment reply cf893806-5b3c-4e3a-98d2-2c78443dd280 --delivery btw --body 'The report includes all replicas.'"}},
+		},
+		Steps: []Step{
+			{
+				Name:   "create-agent-message",
+				Role:   Main,
+				Route:  Route{Method: "POST", Path: "/api/v2/agents/{session_id}/messages", Document: Public, BodyMembers: []string{"body", "delivery", "in_reply_to"}},
+				Final:  []Route{{Method: "POST", Path: "/api/v2/comments", Document: Public, BodyMembers: []string{"body", "delivery", "reply_to", "agent"}}},
+				Writes: true,
+			},
+		},
+		Right: RightPerson,
+	}
+}

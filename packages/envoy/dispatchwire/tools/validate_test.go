@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// valid returns a small catalogue that Validate accepts: two tools, one of which shares its path
-// with the other through a target flag, with a read step, a write step built from it and a guard.
 func valid() []Declaration {
 	return []Declaration{
 		{
@@ -58,7 +56,6 @@ func TestValidateAcceptsAValidCatalogue(t *testing.T) {
 	}
 }
 
-// Each case plants one fault in a copy of the valid catalogue. Validate must name it.
 func TestValidateNamesEachPlantedFault(t *testing.T) {
 	cases := []struct {
 		name  string

@@ -49,10 +49,12 @@ const (
 // holds the routes of INFRA-2946's route table, version 23, that take the place of Route, declared as
 // the step's alternative: one route, or more where the table gives the act to several; it is empty
 // when Route is already final. The client sends them only after a change moves the step to them.
-// Writes is true for a write. Condition says in words when the step runs, and is empty for a step
-// that always runs. BuiltFrom names the earlier read step whose answer builds this step's request;
-// when that answer changed since the first run, the step does not run and the command stops with
-// conflict.
+// Writes is true for a request that changes what the server holds; the write mode, the keys and the
+// guards apply to it, so its route takes a key (the Idempotency-Key header). A computation that
+// writes nothing, such as a related search, is no write. Condition says in words when the step
+// runs, and is empty for a step that always runs. BuiltFrom names the earlier read step whose answer
+// builds this step's request; when that answer changed since the first run, the step does not run
+// and the command stops with conflict.
 type Step struct {
 	Name      string  `json:"name"`
 	Role      Role    `json:"role"`

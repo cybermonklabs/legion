@@ -146,20 +146,34 @@ var rootVerbs = map[string][]string{
 	"cipher":   {"run"},
 }
 
-func validatePath(cmd *cobra.Command) error {
-	path := pathOf(cmd)
-	if len(path) == 1 && (slices.Contains(rootVerbs[cmd.Root().Name()], path[0]) ||
-		cmd.Root().Name() == "legion-vcs") {
+// CheckPath returns nil when path, the words of a command after the program's name, has the shape
+// of a command path: a grouping noun and a verb with an optional namespace before them, or one of
+// the program's root verbs alone. No word before the verb is itself a verb.
+func CheckPath(program string, path []string) error {
+	if len(path) == 1 && (slices.Contains(rootVerbs[program], path[0]) || program == "legion-vcs") {
 		return nil
 	}
-	if cmd.Root().Name() == "cipher" && slices.Equal(path, []string{"ci", "run"}) {
+	if program == "cipher" && slices.Equal(path, []string{"ci", "run"}) {
 		return nil
 	}
+	name := strings.Join(append([]string{program}, path...), " ")
 	if len(path) < 2 || len(path) > 3 || !slices.Contains(verbs, path[len(path)-1]) {
-		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", cmd.CommandPath())
+		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", name)
+	}
+	for _, word := range path[:len(path)-1] {
+		if slices.Contains(verbs, word) {
+			return fmt.Errorf("%s: %s must be a fixed grouping noun", name, word)
+		}
+	}
+	return nil
+}
+
+func validatePath(cmd *cobra.Command) error {
+	if err := CheckPath(cmd.Root().Name(), pathOf(cmd)); err != nil {
+		return err
 	}
 	for parent := cmd.Parent(); parent.HasParent(); parent = parent.Parent() {
-		if parent.Use != parent.Name() || slices.Contains(verbs, parent.Name()) {
+		if parent.Use != parent.Name() {
 			return fmt.Errorf("%s: %s must be a fixed grouping noun", cmd.CommandPath(), parent.Name())
 		}
 	}
