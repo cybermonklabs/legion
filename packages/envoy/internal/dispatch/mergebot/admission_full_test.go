@@ -66,12 +66,26 @@ func fullServiceRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, mergebot.
 	return r, tester, s
 }
 
-func (r *stagingRig) ageBuildCreation(t *testing.T, s mergebot.Staging, age string) {
+func buildJobsOf(t *testing.T, r *stagingRig, s mergebot.Staging, role string) []string {
+	t.Helper()
+	var jobs []string
+	for _, e := range buildEventsOf(t, r, s, 1) {
+		if e.Kind == mergebot.BuildJobIntent && e.Role == role {
+			jobs = append(jobs, e.Job)
+		}
+	}
+	if len(jobs) == 0 {
+		t.Fatalf("the push has no %s Job intent", role)
+	}
+	return jobs
+}
+
+func (r *stagingRig) ageBuildCreations(t *testing.T, s mergebot.Staging, age string, jobs []string) {
 	t.Helper()
 	tag, err := r.p.Exec(t.Context(), `update merge_bot_build_journal set payload=jsonb_set(payload,'{At}',to_jsonb(now()-$2::interval))
-		where repo=$1 and staging=$3 and push=1 and kind=$4`, stagingRepo, age, s.ID, mergebot.BuildJobCreated)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("age the plan Job's creation by %s: %d rows, %v", age, tag.RowsAffected(), err)
+		where repo=$1 and staging=$3 and push=1 and kind=$4 and job=any($5)`, stagingRepo, age, s.ID, mergebot.BuildJobCreated, jobs)
+	if err != nil || tag.RowsAffected() != int64(len(jobs)) {
+		t.Fatalf("age the creation of Jobs %v by %s: %d rows, %v", jobs, age, tag.RowsAffected(), err)
 	}
 }
 
@@ -114,14 +128,15 @@ func memberComments(t *testing.T, r *stagingRig, id uuid.UUID) map[int]memberCom
 // no second push, no member marked as failed, and the infrastructure wait of 30 minutes for each
 // member, in which no staging starts again. The staging's reason and each member's comment say that
 // the build service is full, and the bot logs mergebot.BuildServiceFullMessage at ERROR once. A Job
-// admitted 61 minutes after its creation is as late. Where the end does not commit, the next pass,
-// in a new process, ends the staging from the journal's result in the same way. The controls: a Job
-// that was admitted and then failed, and a Job lost for another reason, still run again, with no
-// such line or word.
+// admitted 61 minutes after its creation is as late, and so is a part Job after the plan Job was
+// admitted, whose staging EndStalledStaging refuses to end (the control of that row). Where the end
+// does not commit, the next pass, in a new process, ends the staging from the journal's result in
+// the same way. The controls: a Job that was admitted and then failed, and a Job lost for another
+// reason, still run again, with no such line or word.
 func TestAJobNotAdmittedWithinItsLimitEndsItsStagingAtOnce(t *testing.T) {
 	t.Parallel()
 	notAdmitted := func(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, s mergebot.Staging) *mergebot.BuildTester {
-		r.ageBuildCreation(t, s, "61 minutes")
+		r.ageBuildCreations(t, s, "61 minutes", buildJobsOf(t, r, s, mergebot.BuildRolePlan))
 		return mergebot.RestartBuildTesterForTest(t, tester)
 	}
 	for _, tc := range []struct {
@@ -132,8 +147,20 @@ func TestAJobNotAdmittedWithinItsLimitEndsItsStagingAtOnce(t *testing.T) {
 	}{
 		{name: "not_admitted_within_60_minutes", lose: notAdmitted, full: true},
 		{name: "admitted_61_minutes_after_its_creation", full: true, lose: func(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, s mergebot.Staging) *mergebot.BuildTester {
-			r.ageBuildCreation(t, s, "61 minutes")
+			r.ageBuildCreations(t, s, "61 minutes", buildJobsOf(t, r, s, mergebot.BuildRolePlan))
 			mergebot.AdmitBuildPlanForTest(t, tester, s)
+			return mergebot.RestartBuildTesterForTest(t, tester)
+		}},
+		{name: "part_not_admitted_after_the_plan_was_admitted", full: true, lose: func(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, s mergebot.Staging) *mergebot.BuildTester {
+			parts := mergebot.StartBuildPartsForTest(t, tester, s)
+			r.ageBuildCreations(t, s, "61 minutes", parts)
+			if !slices.ContainsFunc(buildEventsOf(t, r, s, 1), func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobAdmitted }) {
+				t.Fatal("the plan Job's admission was not recorded")
+			}
+			got := r.first(t)
+			if ended, err := r.s.EndStalledStaging(t.Context(), stagingRepo, got.ID, got.Progress(), "a stalled end", mergebot.ModeStage, nil); ended || err != nil {
+				t.Fatalf("control: EndStalledStaging = %t, %v for a push whose plan Job started; want a refusal", ended, err)
+			}
 			return mergebot.RestartBuildTesterForTest(t, tester)
 		}},
 		{name: "end_refused_once_then_read_from_the_journal", lose: notAdmitted, full: true, retry: true},
