@@ -144,17 +144,17 @@ func (c Config) roleStateHomes() string {
 	return RoleStateHomeRoot
 }
 
-const (
-	reconnectDelay = time.Second
-	reconnectCap   = 30 * time.Second
-)
+const reconnectDelay = time.Second
+
+// ReconnectCap is the longest pause of a launcher before it dials the daemon again.
+const ReconnectCap = 30 * time.Second
 
 func reconnectPause(n int) time.Duration {
 	pause := reconnectDelay
-	for i := 1; i < n && pause < reconnectCap; i++ {
+	for i := 1; i < n && pause < ReconnectCap; i++ {
 		pause *= 2
 	}
-	return min(pause, reconnectCap)
+	return min(pause, ReconnectCap)
 }
 
 const WorkspaceFlag = "workspace"

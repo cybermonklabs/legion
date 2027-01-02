@@ -312,6 +312,8 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	} else if stopped {
 		r.endIf(ctx, r.frozen, loc)
 		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
+	} else if r.lost(pod) {
+		r.endSilentPod(ctx, loc)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)

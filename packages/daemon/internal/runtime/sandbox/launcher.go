@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,8 @@ type launchers struct {
 	leakCheckSetting leakguard.Setting
 	leakCheck        LeakCheckReader
 	leakCheckHop     time.Duration
+	answerWait       time.Duration
+	connectWait      time.Duration
 	beforeStart      func(ctx context.Context, token claim.Token)
 	keptStart        runtime.KeptPodStart
 	memoryKills      memoryKillQueues
@@ -55,7 +58,7 @@ type launchers struct {
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, agentRuns launcherconn.AgentRuns, log *slog.Logger) *launchers {
-	d := &launchers{leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
+	d := &launchers{leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound, answerWait: apiTimeout, connectWait: launcher.ReconnectCap + apiTimeout,
 		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 	d.Launchers = launcherconn.New(agentRuns, d.podReport, log)
 	return d
@@ -85,6 +88,32 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherconn.Ses
 		}
 	}
 	return reader, silent
+}
+
+func (d *launchers) answer(ctx context.Context, loc runtime.Locator) bool {
+	sessions := slices.DeleteFunc(d.Sessions(), func(s *launcherconn.Session) bool { return s.PodUID != loc.Sandbox.PodUID || !s.Ready() })
+	if len(sessions) == 0 {
+		ctx, cancel := context.WithTimeout(ctx, d.connectWait)
+		defer cancel()
+		_, err := d.Await(ctx, loc.Claim, loc.Sandbox.PodUID)
+		return err == nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.answerWait)
+	defer cancel()
+	silent := make(chan bool, len(sessions))
+	for _, session := range sessions {
+		go func() {
+			ask := shimwire.LauncherRefreshGitHub{ID: rand.Text()}
+			_, _, err := d.RequestSession(ctx, session, ask, ask.ID)
+			silent <- errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
+		}()
+	}
+	for range sessions {
+		if !<-silent {
+			return true
+		}
+	}
+	return false
 }
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)

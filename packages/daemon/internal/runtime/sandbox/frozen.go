@@ -153,13 +153,25 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 // endIf ends the pod of loc when the API server too shows it as lost. A launch that holds the pod's turn
 // ends it itself, and the next look at the pod tries again after a failure.
 func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
+	r.endUnless(ctx, func(context.Context) bool { return false }, lost, loc)
+}
+
+func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
+	r.endUnless(ctx, func(ctx context.Context) bool { return r.launchers.answer(ctx, loc) }, r.lost, loc)
+}
+
+func (r *Runtime) endUnless(ctx context.Context, kept func(context.Context) bool, lost func(*corev1.Pod) bool, loc runtime.Locator) {
 	release, free := r.tryLockPod(loc.Sandbox.Name)
 	if !free {
 		return
 	}
 	go func() {
 		defer release()
-		ctx, cancel := call(context.WithoutCancel(ctx))
+		ctx := context.WithoutCancel(ctx)
+		if kept(ctx) {
+			return
+		}
+		ctx, cancel := call(ctx)
 		defer cancel()
 		if err := r.endPodThatIs(ctx, lost, loc); err != nil {
 			r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
