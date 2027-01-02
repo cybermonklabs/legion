@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var updateStoredFormats = flag.Bool("update-stored-formats", false,
@@ -183,7 +184,9 @@ type storedFormatDocument struct {
 
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, TestHooks: true,
+	})
 	apitest.AddVersionFormTable(t, database)
 	apitest.CreateReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
