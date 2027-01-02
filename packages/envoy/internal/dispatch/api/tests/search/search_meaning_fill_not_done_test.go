@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const meaningVectorsFillByItselfMigration = 20270102020000
+const meaningVectorsFillByItselfMigration = 20270102052241
 
 func setMeaningVectorsFill(t *testing.T, database *store.Store, served *api.ServerForTest, done bool) {
 	t.Helper()
@@ -119,6 +119,35 @@ func TestASearchAnswersByWordsAloneUntilTheFillIsDone(t *testing.T) {
 	}
 	if calls, read := w.embedCalls()-before, items.Load(); calls == 0 || read == 0 {
 		t.Errorf("control: with the fill done the server asked for a vector %d times and ran %d meaning items, want both", calls, read)
+	}
+}
+
+// TestASearchThatRunsNoArmReadsNoFillRecord: on a server that finds issues and asks by meaning and leaves documents
+// and comments to their own windows, a search of documents and comments alone runs no arm. So while the fill of
+// meaning_vectors is not done it neither reads the fill record nor answers by its words alone: it is not marked
+// embedder_unavailable. The control is the same search with issues among its kinds, which reads the record and answers
+// by its words alone.
+func TestASearchThatRunsNoArmReadsNoFillRecord(t *testing.T) {
+	t.Parallel()
+	const project = "VNOA"
+	w := buildVectorArmWorld(t, project, testserver.TestServerOptions{})
+	fill := &w.served.MeaningVectorsFill
+	setMeaningVectorsFill(t, w.database, w.served, false)
+	for _, target := range []string{
+		"/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "kind": {"document", "comment"}}.Encode(),
+		"/api/v1/search/results?" + url.Values{"q": {"almanac"}, "kind": {"document", "comment"}, "project": {project}}.Encode(),
+	} {
+		if answer := searchUnindexedKinds(t, w.handler, target); answer.degraded == contracts.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s ran no arm and is marked %q, want no mark for a fill it does not read", target, answer.degraded)
+		}
+		if at := core.FillRecordReadRereadAtForTest(fill).Load(); at != 0 {
+			t.Errorf("%s ran no arm and read the fill record", target)
+		}
+	}
+	control := "/api/v1/search/results?" + url.Values{"q": {"schooner"}, "kind": {"document", "comment", "issue"}}.Encode()
+	requireWordsAlone(t, w, control, map[string][]string{"issue": {w.issue}})
+	if core.FillRecordReadRereadAtForTest(fill).Load() == 0 {
+		t.Errorf("control: %s ran the arm of issues and read no fill record", control)
 	}
 }
 
