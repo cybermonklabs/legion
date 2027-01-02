@@ -52,7 +52,7 @@ func ScanFailOnUnread() ScanOption {
 }
 
 // ScanOnUnread hands unread each key that the scan leaves out because the stream's leader lists it and does
-// not read it.
+// not read it. The scan can still end with an error after that.
 func ScanOnUnread(unread func(key string)) ScanOption {
 	return func(opts *scanOptions) { opts.onUnread = unread }
 }

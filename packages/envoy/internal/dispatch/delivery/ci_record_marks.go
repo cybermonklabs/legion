@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -47,10 +46,10 @@ type recordWatch struct {
 func (w *recordWatch) run(ctx context.Context) {
 	backoff := recordWatchBackoff()
 	wait := backoff.Next()
-	failing, unread := "", map[string]bool{}
+	failing := ""
 	for {
 		changed := w.nats.ConnectionChanged()
-		err := w.watch(ctx, changed, unread)
+		err := w.watch(ctx, changed)
 		if ctx.Err() != nil {
 			return
 		}
@@ -78,7 +77,7 @@ func (w *recordWatch) run(ctx context.Context) {
 
 var errRecordWatchNotConnected = errors.New("the NATS client is not connected")
 
-func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}, unread map[string]bool) error {
+func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error {
 	conn := w.nats.Connection()
 	if conn == nil || !conn.IsConnected() {
 		return errRecordWatchNotConnected
@@ -104,7 +103,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}, unread
 		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
-	seen, err := w.refillRecordFacts(ctx, kv, unread)
+	seen, unread, err := w.refillRecordFacts(ctx, kv)
 	if err != nil {
 		return err
 	}
@@ -113,6 +112,9 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}, unread
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
+	for _, key := range unread {
+		w.tuning.log.Warn("dispatch delivery: the CI record watch goes on without a record that the bucket's leader lists and cannot read", "bucket", kv.Bucket(), "key", key)
+	}
 	forget := time.NewTicker(recordWatchForgetEvery)
 	defer forget.Stop()
 	for {
@@ -223,25 +225,15 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 	return digest
 }
 
-func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue, unread map[string]bool) (recordFacts, error) {
-	seen, left := recordFacts{}, map[string]bool{}
-	_, err := kvwatch.ScanExistingKeysOn(ctx, kv, recordWatchKeys, "the CI records' suites", kvwatch.BackoffScanIdleTimeout, w.tuning.clock, w.tuning.log, func(entry kvwatch.Entry) error {
+func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue) (seen recordFacts, unread []string, err error) {
+	seen = recordFacts{}
+	_, err = kvwatch.ScanExistingKeysOn(ctx, kv, recordWatchKeys, "CI records' suites", kvwatch.BackoffScanIdleTimeout, w.tuning.clock, w.tuning.log, func(entry kvwatch.Entry) error {
 		if st, kept, err := cistore.DecodeState(entry); err == nil && kept {
 			seen.see(entry.Key, st, entry.Created)
 		}
 		return nil
-	}, kvwatch.ScanOnUnread(func(key string) {
-		left[key] = true
-		if !unread[key] {
-			unread[key] = true
-			w.tuning.log.Warn("dispatch delivery: the CI record watch goes on without a record that the bucket's leader lists and cannot read", "bucket", kv.Bucket(), "key", key)
-		}
-	}))
-	if err != nil {
-		return nil, err
-	}
-	maps.DeleteFunc(unread, func(key string, _ bool) bool { return !left[key] })
-	return seen, nil
+	}, kvwatch.ScanOnUnread(func(key string) { unread = append(unread, key) }))
+	return seen, unread, err
 }
 
 func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
