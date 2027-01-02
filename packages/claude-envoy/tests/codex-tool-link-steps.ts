@@ -91,7 +91,11 @@ Bun.plugin({
           if (holdSweep && other) {
             fsSync.writeSync(1, `sweep-held ${path}\n`)
             const { promise, resolve } = Promise.withResolvers<void>()
-            process.once("SIGUSR2", () => resolve())
+            const alive = setInterval(() => undefined, 60_000)
+            process.once("SIGUSR2", () => {
+              clearInterval(alive)
+              resolve()
+            })
             await promise
           }
           await fs.rm(path, options)
