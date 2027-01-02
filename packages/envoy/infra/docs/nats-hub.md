@@ -469,8 +469,9 @@ other's standby rather than deliver for its own machine. The later one is refuse
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
-(`core.DispatchReservedDurables()`): `delivery-events`, `delivery-jobs`, `legion-state-events`,
-`delivery-pull-requests`, `dispatch-ci`, `dispatch-ci-notifications` and `merge-bot-runner-events`,
+(`core.DispatchReservedDurables()`): `delivery-events`, `delivery-authority`, `delivery-jobs`,
+`legion-state-events`, `delivery-pull-requests`, `dispatch-ci`, `dispatch-ci-notifications`
+and `merge-bot-runner-events`,
 so a second one is refused the same way, as `users[3]: dispatchMachineId gives the same durable name as users[2].dispatchMachineId`.
 Dispatch creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` itself and binds the
 `dispatch-ci` that the topology declares on `ENVOY_CI_COPIES`; its grant permits deleting neither.
@@ -3455,7 +3456,11 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-8`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+The `delivery-authority` durable needs the current Dispatch grant.
+Login level 9 denies other login grants its create, delete, pause, reset, pull and acknowledgement calls.
+Static grants use `protectedConsumers` for built-in users and each custom user's `publish.deny` rules.
+
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-9`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.

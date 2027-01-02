@@ -11,7 +11,7 @@ func TestDispatchHubUserCannotClaimAnOccupiedDurable(t *testing.T) {
 	machine := "dispatch-one"
 	user := HubUser{User: User{Name: "dispatch-one", NKey: "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"}, DispatchMachineID: &machine}
 	for _, durable := range []string{
-		"delivery-events", "delivery-jobs", "legion-state-events", "dispatch-ci",
+		"delivery-events", "delivery-authority", "delivery-jobs", "legion-state-events", "dispatch-ci",
 		"dispatch-ci-notifications", "merge-bot-runner-events",
 	} {
 		t.Run(durable, func(t *testing.T) {
