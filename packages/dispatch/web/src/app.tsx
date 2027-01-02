@@ -7,6 +7,7 @@ import {
   type RefObject,
   Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -355,7 +356,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const agentSheetTrigger = useRef<HTMLButtonElement>(null);
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
-  const [issuePageChoice] = useIssuePageChoice();
+  const [storedChoice] = useIssuePageChoice();
+  const issuePageChoice = useDeferredValue(storedChoice);
   const issueRoute = parseIssuePath(location.pathname, location.search);
   const threadsRuledOut = useThreadsRuledOut(location.search);
   const issueFrame =
