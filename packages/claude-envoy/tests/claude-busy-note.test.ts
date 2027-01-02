@@ -1336,7 +1336,7 @@ test("a message that waited for over a minute, and whose line waits for its save
 
   const again = host.server().send(FIRST)
   await until("the mod's answer to the message that comes again", () => host.taken() === 2)
-  expect((await host.server().view()).handOvers).toEqual([])
+  expect(await at.showing(WORDS)).toEqual([])
 
   save.goesOn()
   await line
