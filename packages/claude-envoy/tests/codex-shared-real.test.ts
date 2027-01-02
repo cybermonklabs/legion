@@ -434,8 +434,11 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   }
   homes.push(fixtures)
   if (!trustProject) await checked(["git", "init", "-q", "--template=", cwd], fixtures)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} home written`)
   await checked([binary, "plugin", "marketplace", "add", market], fixtures)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} marketplace added`)
   await checked([binary, "plugin", "add", "codex-envoy@legion-test"], fixtures)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} plugin added`)
   return fixtures
 }
 
@@ -542,6 +545,7 @@ async function daemon(home: Home) {
       LOG_FORMAT: "json",
     },
   })
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} daemon started`)
   const path = controlSocketOf(home.codexHome)
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
@@ -1223,23 +1227,30 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") 
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome(label, codex, true)
   await daemon(home)
-  return body(home)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} hooks trusted`)
+  const ran = await body(home)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} body done`)
+  return ran
 }
 
 async function setup() {
   useRowGuard(setupBound)
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} setup begins`)
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   codexVersion = (await checked([codex, "--version"])).trim()
   if (oldCodex) oldCodexVersion = (await checked([oldCodex, "--version"])).trim()
   sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
   legacyCli = codexVersion === "codex-cli 0.164.0"
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} codex versions read`)
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
+    console.log(`STEP ${(performance.now() / 1000).toFixed(2)} Envoy stack started`)
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
   } catch (error) {
     console.error("CODEX_SHARED_SETUP_FAILED")
     throw error
   }
+  console.log(`STEP ${(performance.now() / 1000).toFixed(2)} Dispatch stack started`)
   client = createEnvoyClient({ baseUrl: envoy.envoyUrl, fetch })
   const nats = await connect({ servers: [envoy.natsUrl], name: peer })
   bus = nats
@@ -2514,6 +2525,7 @@ describe("the Envoy plugin on a real Codex app server", () => {
         )
         try {
           const failed = await settled(what, ran)
+          console.log(`STEP ${(performance.now() / 1000).toFixed(2)} teardown: ${what.slice(0, 60)}`)
           if (failed !== undefined) failures.push(failed)
         } catch (gaveUp) {
           const drops = dropsWaiting()
