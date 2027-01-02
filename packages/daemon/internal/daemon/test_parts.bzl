@@ -291,6 +291,7 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_KEPT_PROPERTY),
+            "-test.parallel=12",
         ],
         deadline = 120,
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
