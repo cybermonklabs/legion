@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {

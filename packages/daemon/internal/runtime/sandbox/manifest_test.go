@@ -3500,9 +3500,6 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 			}
 		})
 	}
-	if start := launcherCommand(l, r); start.ResumeFile != spec.ResumeSessionFile {
-		t.Errorf("the start command resumes %q, want the recorded transcript %s", start.ResumeFile, spec.ResumeSessionFile)
-	}
 	stale := claudeWorkerSpec(t)
 	stale.Generation, stale.BootToken, stale.ResumeSessionFile = 2, "boot-g2", resumeSession
 	if _, err := r.prepare(stale); err == nil || !strings.Contains(err.Error(), resumeSession) {

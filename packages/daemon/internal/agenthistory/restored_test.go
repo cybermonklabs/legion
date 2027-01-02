@@ -2,7 +2,6 @@ package agenthistory
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"

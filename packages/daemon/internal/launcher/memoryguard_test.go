@@ -648,7 +648,7 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 		{treeExecChild, false, false, "what that shell ran"},
 		{treeTesterInit, true, true, "the Oh My Pi role's role-init"},
 		{treeTesterShim, true, true, "the Oh My Pi role's shim"},
-		{treeTesterOmp, true, true, "Oh My Pi, the shim's child"},
+		{treeTesterOmp, true, true, "Oh My Pi, the role-init's child"},
 		{treeTesterRenewer, true, true, "the secrets renewer, the shim's child, which no place in the tree tells from the agent"},
 		{treeTesterHelper, true, false, "an Oh My Pi helper"},
 		{treeTesterEval, false, false, "Oh My Pi's JavaScript eval kernel"},
@@ -779,7 +779,7 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 		protected bool
 		what      string
 	}{
-		{agent, true, "Oh My Pi, the shim's child"},
+		{agent, true, "Oh My Pi, the role-init's child"},
 		{broker, true, "the broker helper the agent started"},
 		{mux, true, "the LSP multiplexer helper the broker started"},
 		{gopls, false, "the language server the multiplexer runs"},
@@ -1428,10 +1428,7 @@ func TestMemoryGuardDropsTheNextOldestWhileTheOldestIsBeingWritten(t *testing.T)
 const (
 	ctlHeld = 1500 + iota
 	ctlHeldChild
-	ctlShim
 	ctlOmp
-	ctlRenewer
-	ctlKeygen
 	ctlBroker
 	ctlMux
 	ctlEval
@@ -1441,7 +1438,6 @@ const (
 	ctlOrphan
 	ctlExec
 	ctlOmpCopy
-	ctlStrayShim
 	ctlFakeHelper
 	ctlRoleInit
 )
@@ -1450,9 +1446,9 @@ const controllerOmp = "/opt/omp/bin/omp"
 
 const controllerSecrets = "/usr/local/bin/agent-secrets"
 
-var controllerEndable = []int{ctlEval, ctlKernel, ctlCommand, ctlCommandHelper, ctlOrphan, ctlExec, ctlOmpCopy, ctlStrayShim, ctlFakeHelper}
+var controllerEndable = []int{ctlEval, ctlKernel, ctlCommand, ctlCommandHelper, ctlOrphan, ctlExec, ctlOmpCopy, ctlFakeHelper}
 
-var ctlOutsideTheRole = []int{guardSelf, ctlHeld, ctlHeldChild, ctlExec, ctlStrayShim}
+var ctlOutsideTheRole = []int{guardSelf, ctlHeld, ctlHeldChild, ctlExec}
 
 func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 	t.Helper()
@@ -1464,10 +1460,7 @@ func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 		{pid: ctlHeld, ppid: launcher, exe: "/usr/local/bin/jj", args: []string{"jj", "workspace", "update-stale"}},
 		{pid: ctlHeldChild, ppid: ctlHeld, exe: "/usr/bin/git", args: []string{"git", "gc", "--auto"}},
 		{pid: ctlRoleInit, ppid: launcher, exe: exe, args: []string{exe, "launcher", RoleInitSubcommand, "--role", "controller"}},
-		{pid: ctlShim, ppid: ctlRoleInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon", "--" + shimwire.AgentSecretsBinFlag, controllerSecrets, "--", controllerOmp}},
-		{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}},
-		{pid: ctlRenewer, ppid: ctlShim, exe: controllerSecrets, args: []string{"agent-secrets", shimwire.AgentSecretsRenew}},
-		{pid: ctlKeygen, ppid: ctlShim, exe: controllerSecrets, args: []string{"agent-secrets", shimwire.AgentSecretsKeygen}},
+		{pid: ctlOmp, ppid: ctlRoleInit, exe: controllerOmp, args: []string{controllerOmp, "acp"}},
 		{pid: ctlBroker, ppid: ctlOmp, exe: controllerOmp, args: []string{controllerOmp, "__omp_worker_daemon_broker"}},
 		{pid: ctlMux, ppid: ctlBroker, exe: controllerOmp, args: []string{controllerOmp, "__omp_worker_lsp_mux"}},
 		{pid: ctlEval, ppid: ctlOmp, exe: controllerOmp, args: []string{controllerOmp, ompEvalKernel}},
@@ -1477,7 +1470,6 @@ func controllerTree(t *testing.T, sizes map[int]uint64) *guardPod {
 		{pid: ctlOrphan, ppid: ctlRoleInit, exe: "/usr/bin/node", args: []string{"node", "dev-server.js"}},
 		{pid: ctlExec, ppid: 0, exe: "/usr/bin/bash", args: []string{"bash"}},
 		{pid: ctlOmpCopy, ppid: ctlOmp, exe: "/home/legion/.cache/omp", args: []string{"omp", "__omp_worker_daemon_broker"}},
-		{pid: ctlStrayShim, ppid: launcher, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon"}},
 		{pid: ctlFakeHelper, ppid: ctlOmp, exe: "/usr/local/bin/bun", args: []string{"bun", "__omp_worker_daemon_broker"}},
 	} {
 		gp.anon = sizes[gp.pid]
@@ -1679,10 +1671,7 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		{guardSelf, true, false, "the launcher"},
 		{ctlHeld, true, false, "the jj the launcher's pid guard holds"},
 		{ctlHeldChild, true, false, "the git under that jj"},
-		{ctlShim, true, true, "the shim, the manager's generation"},
-		{ctlOmp, true, true, "Oh My Pi, the shim's child"},
-		{ctlRenewer, true, true, "the secrets renewer, the shim's child"},
-		{ctlKeygen, true, true, "the secrets keygen, the shim's child"},
+		{ctlOmp, true, true, "Oh My Pi, the role-init's child"},
 		{ctlBroker, true, false, "the daemon broker, a helper Oh My Pi started"},
 		{ctlMux, true, false, "the LSP multiplexer, a helper the broker started"},
 		{ctlEval, false, false, "Oh My Pi's JavaScript eval kernel"},
@@ -1692,7 +1681,6 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 		{ctlOrphan, false, false, "an orphan under PID 1"},
 		{ctlExec, false, false, "a kubectl exec shell"},
 		{ctlOmpCopy, false, false, "a copy of omp with a helper's argument under Oh My Pi"},
-		{ctlStrayShim, false, false, "a worker-shim under PID 1 that is not the manager's generation"},
 		{ctlFakeHelper, false, false, "a helper's argument under another executable"},
 	} {
 		want := memoryguard.Class{Role: "controller", Protected: tc.protected, Session: tc.session}
@@ -1721,8 +1709,8 @@ func TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree(t *t
 func TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest(t *testing.T) {
 	t.Parallel()
 	sizes := map[int]uint64{
-		guardSelf: 2000 * guardMiB, ctlShim: 1950 * guardMiB, ctlOmp: 1900 * guardMiB, ctlRenewer: 1850 * guardMiB,
-		ctlKeygen: 1800 * guardMiB, ctlBroker: 1750 * guardMiB, ctlMux: 1700 * guardMiB, ctlHeld: 1650 * guardMiB,
+		guardSelf: 2000 * guardMiB, ctlOmp: 1900 * guardMiB,
+		ctlBroker: 1750 * guardMiB, ctlMux: 1700 * guardMiB, ctlHeld: 1650 * guardMiB,
 		ctlHeldChild: 1600 * guardMiB,
 	}
 	for i, pid := range controllerEndable {
@@ -1915,7 +1903,7 @@ func TestTheControllersLauncherInAMicroVMRunsTheGuestWatch(t *testing.T) {
 		if got, want := cfg.Classify(table), newPodClassifier("", []*manager{m}, pids, guardSelf).classify(table); !maps.Equal(got, want) {
 			t.Errorf("the guest watch classifies the controller's tree as %v, want the controller's classifier's %v", got, want)
 		}
-		for _, pid := range []int{guardSelf, ctlHeld, ctlHeldChild, ctlShim, ctlOmp, ctlRenewer, ctlKeygen, ctlBroker, ctlMux} {
+		for _, pid := range []int{guardSelf, ctlHeld, ctlHeldChild, ctlOmp, ctlBroker, ctlMux} {
 			if got := pod.score(pid); got != 0 {
 				t.Errorf("pid %d, which the controller's classifier spares, reads oom_score_adj %d after one scan, want the starting 0; the watch's log:\n%s", pid, got, rig.log())
 			}
@@ -2141,7 +2129,7 @@ func TestControllerPodMemoryGuardEndsNothingForARiseThatIsOhMyPisOwn(t *testing.
 	m, log := controllerManager()
 	serveControllerGuard(t, m, &pidGuard{})
 	rig.started()
-	grown := guardProcess{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 3300 * guardMiB}
+	grown := guardProcess{pid: ctlOmp, ppid: ctlRoleInit, exe: controllerOmp, args: []string{controllerOmp, "acp"}, anon: 3300 * guardMiB}
 	pod.add(grown)
 	for _, reading := range []uint64{3500 * guardMiB, 3700 * guardMiB, 3900 * guardMiB} {
 		pod.setAnon(reading)
@@ -3246,7 +3234,7 @@ func TestControllerPodMemoryGuardEndsOneKernelForARiseThatIsOhMyPisOwn(t *testin
 	m, log := controllerManager()
 	serveControllerGuard(t, m, &pidGuard{})
 	rig.started()
-	omp := guardProcess{pid: ctlOmp, ppid: ctlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 2000 * guardMiB}
+	omp := guardProcess{pid: ctlOmp, ppid: ctlRoleInit, exe: controllerOmp, args: []string{controllerOmp, "acp"}, anon: 2000 * guardMiB}
 	grow := func(reading uint64) {
 		omp.anon += 100 * guardMiB
 		pod.add(omp)
@@ -3445,7 +3433,6 @@ func TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings(t *te
 
 const (
 	rolesDirCtlInit = 1680 + iota
-	rolesDirCtlShim
 	rolesDirCtlOmp
 	rolesDirCtlKernel
 	rolesDirCtlCommand
@@ -3459,8 +3446,7 @@ func rolesDirControllerTree(t *testing.T) *guardPod {
 	pod.addLauncher(exe, 0)
 	pod.add(
 		guardProcess{pid: rolesDirCtlInit, ppid: launcher, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "controller"}, anon: 1900 * guardMiB},
-		guardProcess{pid: rolesDirCtlShim, ppid: rolesDirCtlInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon", "--", controllerOmp}, anon: 1800 * guardMiB},
-		guardProcess{pid: rolesDirCtlOmp, ppid: rolesDirCtlShim, exe: controllerOmp, args: []string{controllerOmp, "--mode", "rpc"}, anon: 1700 * guardMiB},
+		guardProcess{pid: rolesDirCtlOmp, ppid: rolesDirCtlInit, exe: controllerOmp, args: []string{controllerOmp, "acp"}, anon: 1700 * guardMiB},
 		guardProcess{pid: rolesDirCtlKernel, ppid: rolesDirCtlOmp, exe: "/usr/bin/python3.13", args: []string{"python3", "-u", "/tmp/omp-python-kernel.py"}, anon: 900 * guardMiB},
 		guardProcess{pid: rolesDirCtlCommand, ppid: rolesDirCtlOmp, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make -j8"}, anon: 800 * guardMiB},
 	)
@@ -3806,7 +3792,7 @@ func TestAMicroVMLauncherRaisesTheAgentsWorkAndKeepsItsOwnProcessesAtTheStarting
 		{launcher, start, "the launcher"},
 		{roleInit, start, "the role-init"},
 		{shim, start, "the shim"},
-		{agent, start, "Oh My Pi, the shim's child"},
+		{agent, start, "Oh My Pi, the role-init's child"},
 		{broker, start, "the broker helper the agent started"},
 		{mux, start, "the LSP multiplexer helper the broker started"},
 	} {

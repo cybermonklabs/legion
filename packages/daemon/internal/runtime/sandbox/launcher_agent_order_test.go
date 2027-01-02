@@ -215,10 +215,6 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	spec := agentOrderSpec(t)
 	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
 	start := launcherCommand(launchOf(t, r, spec), r)
-	if start.ResumeFile != "" || start.ResumeSession != "" || start.AgentExecutable != "" {
-		t.Errorf("the start of a run of the new way resumes %q/%q and names the executable %q, want none of the three",
-			start.ResumeFile, start.ResumeSession, start.AgentExecutable)
-	}
 	if slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
 	}
@@ -383,9 +379,6 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 	if env[ompsessions.StorageVariable] != ompsessions.SQLStorage || env[ompsessions.DSNFileVariable] == "" {
 		t.Errorf("the start keeps its conversation in %q, from the file %q: only in the sessions database does the launcher read it",
 			env[ompsessions.StorageVariable], env[ompsessions.DSNFileVariable])
-	}
-	if start.ResumeFile != "" || start.ResumeSession != "" || start.ResumeSessionID != "" || start.AgentExecutable != "" {
-		t.Errorf("the start names a session of the old way: %+v", start)
 	}
 	if err := start.Validate(); err != nil {
 		t.Errorf("the order was refused: %v", err)

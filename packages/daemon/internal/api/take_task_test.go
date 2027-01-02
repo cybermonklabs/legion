@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestTakeTaskAuthenticatesTheCurrentArchitect(t *testing.T) {

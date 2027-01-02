@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -838,68 +837,6 @@ Review the exact tested joined head.
 	r.inOnePod()
 	if control != "" {
 		t.Fatalf("control %s did not fail its intended assertion", control)
-	}
-}
-
-//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
-func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
-	r, _ := newTypedPlanRig(t)
-	architect := r.token(claim.RoleArchitect)
-	// The architect's own first delivery refuses another while it is pending, and its confirmation is not
-	// the one this test holds.
-	r.worker(claim.RoleArchitect).awaitAlone(1)
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect to end its first turn", func() bool {
-		held := r.d.claim(architect)
-		return held.Pending == nil && !held.InTurn
-	})
-	type heldConfirmation struct {
-		ctx      context.Context
-		delivery string
-	}
-	held := make(chan heldConfirmation, 1)
-	cancelled := make(chan time.Time, 1)
-	release := make(chan struct{})
-	defer close(release)
-	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, eventID string, fact intake.Fact) error {
-		confirmed, ok := fact.(intake.TaskConfirmed)
-		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleArchitect {
-			held <- heldConfirmation{ctx: ctx, delivery: strings.TrimPrefix(eventID, "task-confirmed:"+string(architect)+":")}
-			select {
-			case <-ctx.Done():
-				cancelled <- time.Now()
-			case <-release:
-			}
-		}
-		return nil
-	}})
-	defer restore()
-
-	// Dispatch confirms the launch of a plan's task. The daemon itself confirms only a task of no launch, as
-	// an operator's is.
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(architect)+"/deliver",
-		api.DeliverRequest{Task: "Look at the tree."}, true); status != http.StatusOK {
-		t.Fatalf("deliver the architect an operator's task = %d %s, want 200", status, body)
-	}
-	confirmation := testwait.Receive(t, "the architect's confirmation before its first store read", held)
-	if confirmation.delivery == "" {
-		t.Fatal("the held confirmation names no delivery")
-	}
-	stopBegan := time.Now()
-	r.d.stop()
-	neededNoBudget(t, r.logs.String())
-	if err := confirmation.ctx.Err(); err != context.Canceled {
-		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
-	}
-	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
-	if elapsed, drain := cancelledAt.Sub(stopBegan), drainOf(stopBudget); elapsed < drain {
-		t.Fatalf("the daemon cancelled its held confirmation after %s, before the %s drain deadline", elapsed, drain)
-	}
-	stoppedAt := lastBootStopped(t, r.cfg)
-	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
-		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
-	}
-	if applied, err := r.confirmations.read(architect, confirmation.delivery); applied != 0 || err != nil {
-		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
 	}
 }
 

@@ -194,7 +194,7 @@ func TestTheTmuxBootAsksOhMyPiOnlyWhereARoleRunsOnIt(t *testing.T) {
 	prepared := func(t *testing.T, onClaude []claim.Role, paneUser bool) *plan {
 		t.Helper()
 		cfg := testConfigOn(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
-		cfg.ACPRoles, cfg.WorkerBackends = onClaude, map[claim.Role]runtime.Backend{}
+		cfg.WorkerBackends = map[claim.Role]runtime.Backend{}
 		for _, role := range onClaude {
 			cfg.WorkerBackends[role] = runtime.BackendClaude
 		}

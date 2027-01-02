@@ -24,7 +24,6 @@ func TestEachRootIsWhereOhMyPiKeepsTheProfilesDirectories(t *testing.T) {
 		name, variable string
 		resolve        func(env map[string]string, workDir string) (root, profile string, err error)
 	}{
-		{"ProfileRoot", "XDG_DATA_HOME", ProfileRoot},
 		{"StateRoot", "XDG_STATE_HOME", StateRoot},
 	}
 	for _, testCase := range []struct {

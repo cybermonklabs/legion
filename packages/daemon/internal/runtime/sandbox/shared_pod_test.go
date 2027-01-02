@@ -103,8 +103,8 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 	if got.State != supervise.StateLaunching || got.Generation != 2 || got.Locator == nil || got.Locator.Sandbox.PodUID != relaunched.Sandbox.PodUID {
 		t.Fatalf("the architect after the replacement = %+v, want generation 2 launching in the new pod %s", got, relaunched.Sandbox.PodUID)
 	}
-	if start := lastStart(t, g, rootToken); start.Generation != 2 || start.ResumeFile != resumeSession {
-		t.Fatalf("the architect's last start is generation %d resuming %q, want generation 2 resuming its session", start.Generation, start.ResumeFile)
+	if start := lastStart(t, g, rootToken); start.Generation != 2 {
+		t.Fatalf("the architect's last start is generation %d, want generation 2", start.Generation)
 	}
 	for _, event := range []supervise.Event{
 		supervise.StreamHello{Claim: rootToken, Generation: 2},
@@ -159,8 +159,8 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	if got.State != supervise.StateLaunching || got.Generation != 2 || got.Locator == nil || got.Locator.Sandbox.PodUID != reviewerLoc.Sandbox.PodUID {
 		t.Fatalf("the architect after the daemon replaced its pod = %+v, want generation 2 launching in the new pod %s", got, reviewerLoc.Sandbox.PodUID)
 	}
-	if start := lastStart(t, g, rootToken); start.Generation != 2 || start.ResumeFile != resumeSession {
-		t.Fatalf("the architect's last start is generation %d resuming %q, want generation 2 resuming its session", start.Generation, start.ResumeFile)
+	if start := lastStart(t, g, rootToken); start.Generation != 2 {
+		t.Fatalf("the architect's last start is generation %d, want generation 2", start.Generation)
 	}
 }
 
