@@ -290,12 +290,29 @@ An old place that only triggers keep can go earlier, as the list below says.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
-It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
-It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+It allows that lock to a migration that has an empty file of its name in `testdata/lock_form_migrations.d/`, such as `<version>_<name>.up.sql`, and runs it beside a holder of each table that the migration locks.
+Two pull requests that each add such a file do not conflict.
+`testdata/lock_form_migrations.txt` names the older ones, and a new migration adds no line there.
+It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
+One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with one `lock table … nowait` for all of them, in one mode, and the runner tries again after a refusal.
+No such migration gives a lock back through a savepoint, since the test cannot see what it waits for after that.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
-A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
+A table that the migration drops does not count as busy.
+Such a migration may also drop tables that point to the busy one, because that drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+
+```sql
+set local lock_timeout = '500ms';
+lock table public.<busy> in access exclusive mode;
+lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+```
+
+Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
@@ -395,10 +412,11 @@ So keep the read from the sources for them, with its tests and its time limits.
 A step has begun once its row has a `started_at` that differs from its `done_at`.
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
-In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+The rows of `check_ins`, `embedding_issue_sources`, `project_role_holder_marks` and `search_coverage_issues` have such equal times too: a migration writes the rows of `check_ins` and `project_role_holder_marks`, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+In the first case the migration also ends the table's row there: it sets `started_at` and `done_at` to one time, and inserts the row where there is none.
+A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
-From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+From the merge until the migrations have run, start no fill and let no paused one go on: a fill that is at the table when it goes can empty the row's `done_at` again, and then stops with SQLSTATE 42P01.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
@@ -1078,6 +1096,8 @@ This index does not need the proof below that every earlier process has ended: w
 It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
 It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
 Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
+It lists `events_repo_project` too, which the newest baseline makes and no migration drops, so the index goes only through its entry here.
+No release from the rollback floor on reads that index, so it has no replacement and needs no such proof either.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.

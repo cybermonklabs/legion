@@ -985,8 +985,6 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		map[string]any{"mapping": map[string]any{"repo": "acme/first", "project": "MAPPED", "default": false}}, when(t, "2026-11-12T00:00:00Z"))
 	w.exec(`update projects set default_repo = 'acme/second' where key = 'MAPPED'`)
 
-	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
-		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
 	steps := []string{model.GatedStepCriteria}
 	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
 	w.event(projectOwned("ROWED"), "project.updated", alice,
@@ -1012,7 +1010,7 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		{"2026-11-18T23:59:59.999999Z", "MAPPED", nil, "one microsecond before the migration's applied_at: unknown"},
 		{"2026-11-19T00:00:00Z", "MAPPED", new("acme/second"), "at applied_at with no event after: the present value"},
 		{"2026-11-20T00:00:00Z", "MAPPED", new("acme/second"), "after the migration, no event since: the present value"},
-		{"2026-11-10T00:00:00Z", "ROWED", nil, "a mapping row no event names, before the migration: unknown"},
+		{"2026-11-10T00:00:00Z", "ROWED", nil, "no event names a default, before the migration: unknown"},
 		{"2026-11-19T12:00:00Z", "ROWED", nil, "after the migration, before the project's first event since: the value the migration filled, which no event holds: unknown"},
 		{"2026-11-20T12:00:00Z", "ROWED", new("acme/rowed"), "after a project.updated that changed only the gated steps: that event's default_repo"},
 		{"2026-11-19T12:00:00Z", "MOVED", nil, "after the migration, before the project's first change of its default since: unknown"},

@@ -91,7 +91,6 @@ ci_head_evidence duty | a number for each commit that rises with each new report
 ci_lane_controls event | each switching on and off of the tables that CI events fill
 ci_lane_covers duty | the commits whose CI was read whole after the tables that CI events fill were switched on
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
-ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
@@ -269,10 +268,6 @@ merge_bot_outcomes judgement | how each pull request left GitHub's own merge que
 merge_bot_pull_request_claims observation | the issue that a pull request's body names, as the merge bot reads it | until one table holds the facts of a pull request, then INFRA-10506 deletes it
 merge_bot_queue_reads observation | each recent reading of GitHub's own merge queue, with its pull requests and groups
 merge_bot_run_causes judgement | why a CI run of a merge group failed, and which tests it names
-merge_bot_runner_event_failures duty | how often the merge bot's first runner failed on an event | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_event_positions duty | how far the merge bot's first runner was in Envoy's stream | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that none is applied twice | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until no running build names it, then INFRA-10507 deletes it
 merge_bot_staging_cancels observation | each job of a test commit's CI run that was cancelled or gave no result, kept to count how often that happened
 merge_bot_staging_claims duty | the merge bot's place in building test commits, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_staging_left event | each pull request that left a test commit, or that a group left out because it comes from a fork, and why
@@ -340,7 +335,6 @@ project_privacy_acks duty | the answer of each store to a project's change to pr
 project_privacy_preparations duty | each asked change of a project to private, and how far it is
 project_rank_orders setting | by which rule the issues of a project are put into their delivery order
 project_repository_ids observation | which repository at GitHub a project meant by a name, also when the name is used again
-project_role_holder_marks duty | the projects that had role holders when the table was made, which no build writes or reads now | until a drop that also locks projects, then INFRA-10507 deletes it
 projects node | the projects: name, owner, who may see it, and the next issue number
 pull_request_closes duty | each closing of a pull request that a rule asks for because of its issue's state, and how far it is
 pull_request_commit_read_heads observation | the pull requests that are known only from a reading of one commit, so that nobody trusts whose they are
@@ -381,7 +375,6 @@ refs_result_forms_owed duty | the texts that are read again in case they hold a 
 refs_store_forms_owed duty | the texts that are read again in case they hold a link to a risk, a constraint or a lens | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 related_checks event | each search for items like a new issue, question or decision block, with the words that it used, its time and how many it found
 release_pass_receipts duty | which one-time passes of a release are done, and by which build
-repo_projects setting | which project a repository belonged to, as a person once set it | until a drop that also locks projects, then INFRA-10507 deletes it
 repository_default_branch_read_retries duty | when a repository may next be asked for its default branch
 repository_default_branches observation | the default branch of a repository
 request_invocation_steps link | the repeat keys that the steps of a self-named run of a command got

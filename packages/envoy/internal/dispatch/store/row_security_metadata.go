@@ -44,8 +44,8 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if entry.TargetOnly && !entry.sourceRuled() {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
 	}
-	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
-		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
+	if !entry.sourceRuled() && entry.OfRepository {
+		return RowSecurityMetadata{}, fmt.Errorf("row security: %s belongs to the project of its repository, and no relation records that project", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {
 		return searchRecordMetadata(classes, table), nil

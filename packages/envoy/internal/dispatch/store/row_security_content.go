@@ -91,7 +91,7 @@ var contentRelations = []string{
 	"search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
-	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
+	"project_privacy_preparations", "project_rank_orders",
 	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings",
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",

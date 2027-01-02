@@ -267,6 +267,10 @@ type RowSecurityParent struct {
 //
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
+//
+// OfRepository says that a row belongs to the project of its repository, which no relation records, so the table names no
+// Parents. Three helpers of the tests read empty Parents as a row that names its own project, and so pass over such a table:
+// statesItsOwnKey and storetest's namesItsOwnProject keep its project key, and RowSecurityClosingSQLForTest gives it no stamp.
 type RowSecurityTable struct {
 	GeneratorMarks
 
@@ -275,6 +279,7 @@ type RowSecurityTable struct {
 	OwnerKey                        string
 	Parties                         string
 	Parents                         []RowSecurityParent
+	OfRepository                    bool
 	Owner                           string
 	Writer                          bool
 	WriterWhen                      string
