@@ -443,7 +443,7 @@ func (tour *RouteTour) DirectMessage(t *testing.T) string {
 
 func (tour *RouteTour) broadcast(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "The tour is passing through.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient},
 	}, "alice")
 	if created.Code != http.StatusCreated {

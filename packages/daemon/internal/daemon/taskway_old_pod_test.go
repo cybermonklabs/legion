@@ -71,7 +71,7 @@ func (p *launcherPods) order(spec runtime.SpawnSpec) error {
 		return nil
 	}
 	if !slices.Contains(p.programs, spec.AgentProgram) {
-		return errors.Join(supervise.ErrLaunchWaits, runtime.ErrProgramMissing)
+		return runtime.NoProcessStarted(errors.Join(supervise.ErrLaunchWaits, runtime.ErrProgramMissing))
 	}
 	p.registry.Ordered(spec.Claim, taskway.Run{Generation: spec.Generation, PodUID: p.pod})
 	return nil
@@ -424,7 +424,7 @@ func TestATaskThatReplacesALivingProgramFollowsTheWayOfItsOwnStart(t *testing.T)
 				}
 			}
 			podThatRuns("pod-1", tc.living)
-			if err := r.machine.StartTaskProcess(t.Context(), "", nil); err != nil {
+			if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
 				t.Fatal(err)
 			}
 			r.sayReady(r.token, r.machine)

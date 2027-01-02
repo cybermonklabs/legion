@@ -83,12 +83,14 @@ class ApiDocumentTest(RequiredFixture):
     ]
     schemas = '//packages/pi-legion:bun_test_schemas_at_import'
     checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
+    biome = '//scripts:check_biome_tree_dispatch_web'
     holders = ['//packages/envoy-client:data_test', '//packages/envoy-client:generated_test',
                '//packages/envoy-client:one_rule_away_test', '//packages/envoy-client:srcs_test']
 
     def setUp(self):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
+        self.write('biome_tests', self.biome + '\n')
         self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test',
                       '//packages/pi-legion:typecheck']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
@@ -140,15 +142,15 @@ class ApiDocumentTest(RequiredFixture):
                      'schemas/dispatch-openapi-internal/paths/new.json', 'scripts/gen-api.ts',
                      'scripts/openapi-files.ts'):
             with self.subTest(path=path):
-                self.assertEqual(sorted([*self.readers, self.schemas]),
+                self.assertEqual(sorted([*self.readers, self.schemas, self.biome]),
                                  self.selected(f'{self.contracts}/{path}', '{}', self.packages))
 
     def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
-        self.assertEqual([self.schemas],
+        self.assertEqual(sorted([self.schemas, self.biome]),
                          self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
 
     def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):
-        whole = sorted([*self.readers, self.schemas])
+        whole = sorted([*self.readers, self.schemas, self.biome])
         every = sorted([*whole, self.checkout, *self.holders])
         for change, text, tests in (
             ('the path file is deleted', None, every),
@@ -174,7 +176,7 @@ class ApiDocumentTest(RequiredFixture):
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')
         self.write('packages/pi-legion/BUILD.bazel', f'sh_test(data = ["{self.documents}", "{self.generated}"])')
-        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after]),
+        self.assertEqual(sorted(['//:gazelle_test', *self.tests, after, self.biome]),
                          self.selected(self.route, None, [*self.packages, 'packages/envoy-client']))
 
     def test_a_removed_route_that_no_test_would_notice_fails_selection(self):

@@ -874,6 +874,10 @@ describe("a handled message stays handled while its conversation lasts", () => {
         const inbox = host.relay(1, raw, { storedAt });
         await settlement(host, inbox);
         expect(host.settled(inbox)).toEqual(["done"]);
+        journal.append("message", {
+          message: { role: "assistant", content: [], stopReason: "stop" },
+        });
+        await journal.save();
         const first = await effects(journal);
         expect(first).toMatchObject(once);
 

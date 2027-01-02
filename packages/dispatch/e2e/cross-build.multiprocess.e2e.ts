@@ -29,6 +29,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  e2eAgentToken,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -55,6 +56,7 @@ import {
   pinnedTo,
   processPinCookie,
   responseAttributionHeader,
+  servesThisTree,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -229,7 +231,7 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       const manifest = manifestOf("a");
       const page = { creatable: schemaCreatable(manifest), version: manifest.version };
       const live = await liveDashboardProcesses();
-      // Both fixtures contain only a heading and plain text, which use schema version 1.
+      // Both fixtures contain only headings and plain text, which use schema version 1.
       const documentSince = 1;
       const admission = JSON.stringify({ documentSince, live, page });
       console.log(`A's writable document fixture: ${admission}`);
@@ -624,7 +626,7 @@ testWithAAlone(
     const onA = { process: "a" } as const;
     await createProject({ key: "XBL", name: "Cross build lock" }, onA);
     const issue = await createIssue(
-      { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
+      { project: "XBL", spec: "Written before the lock.\n", title: "A held lock" },
       onA
     );
     const artifactId = issue.primary_artifact_id;
@@ -1553,8 +1555,9 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
     })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
-    const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
-      headers: pinnedTo(process),
+    const path = servesThisTree(process) ? "/api/v2/schema" : "/api/v2/block-schema";
+    const response = await fetch(new URL(path, baseUrl), {
+      headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
     const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {

@@ -152,7 +152,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 	fits := graphstore.AddressFits(p.sessionID)
 	if fits {
 		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
-		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session, nil, nil)
+		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session)
 		if err != nil {
 			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
 		}

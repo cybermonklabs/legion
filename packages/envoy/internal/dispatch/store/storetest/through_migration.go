@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,10 +31,7 @@ func OpenThroughMigration(t testing.TB, version int) *store.Store {
 // code reads it there. What it returns drops the view again, which the migration itself needs.
 func LendView(t testing.TB, database *store.Store, version int, view string) (takeBack func()) {
 	t.Helper()
-	text, err := store.MigrationText(version)
-	if err != nil {
-		t.Fatal(err)
-	}
+	text := migrationText(t, version)
 	exec := func(statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
@@ -48,4 +46,17 @@ func LendView(t testing.TB, database *store.Store, version int, view string) (ta
 	}
 	t.Fatalf("migration %d makes no view %s", version, view)
 	return nil
+}
+
+func migrationText(t testing.TB, version int) string {
+	t.Helper()
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(set, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration carries version %d", version)
+	}
+	return set[at].SQL
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,12 +50,22 @@ func actsOf(t *testing.T, database *Store, ask string) string {
 
 type stoppedMigration struct{ name, write, want string }
 
-func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
+func migrationText(t *testing.T, version int) string {
 	t.Helper()
-	text, err := MigrationText(version)
+	set, err := EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
+	at := slices.IndexFunc(set, func(migration pgmigrate.Migration) bool { return migration.Version == version })
+	if at < 0 {
+		t.Fatalf("no embedded migration carries version %d", version)
+	}
+	return set[at].SQL
+}
+
+func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
+	t.Helper()
+	text := migrationText(t, version)
 	migrating := connectForTest(t, t.Context(), database)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -275,10 +286,7 @@ func TestOneSourceFactsLetAnAnswerBeforeTheLockStand(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsAnswerActCorrected))
 	seedUnstatedAct(t, database)
-	text, err := MigrationText(itemsAnswerActCorrected)
-	if err != nil {
-		t.Fatal(err)
-	}
+	text := migrationText(t, itemsAnswerActCorrected)
 	migrating := connectForTest(t, t.Context(), database)
 	if count := strings.Count(text, lockDiffering); count != 1 {
 		t.Fatalf("the correction locks the questions in %d places, want one", count)

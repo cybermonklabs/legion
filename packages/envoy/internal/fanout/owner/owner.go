@@ -173,6 +173,13 @@ func (p *Process) Run(ctx context.Context) {
 	p.running.Wait()
 }
 
+// IsProven reports whether this process's liveness key stands for the others. Without it the process can own no slice.
+func (p *Process) IsProven() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Now().Before(p.provenUntil)
+}
+
 // Claim is the present claim on the slice. A writer asks for it before each write: it answers false
 // from the moment at which another process could soon find this one gone.
 func (p *Process) Claim(slice int) (state.Owner, bool) {

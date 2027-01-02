@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,11 +15,11 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -135,17 +134,22 @@ type gateTarget struct {
 
 type gateWalk struct {
 	rig     *testserver.PrivateProjectRig
+	table   []core.ApiRouteForTest
 	routes  []core.ApiRouteForTest
 	targets []gateTarget
 }
 
 func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	walk := &gateWalk{rig: rig}
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	walk := &gateWalk{rig: rig, table: append(testserver.ServedRoutes(rig.Served), testserver.MadeUpRoutes()...)}
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return route.Version == version })
+	for _, route := range core.RoutesAndEntries(walk.table) {
 		switch route.Version {
 		case version:
+			if !testserver.MadeUp(route) {
+				visits.Add(route)
+			}
 			walk.routes = append(walk.routes, route)
 		case core.ApiV1, core.ApiV2:
 		default:
@@ -187,14 +191,11 @@ func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, target gateTarget, send func(token string) gateAnswer)) {
 	t.Helper()
 	for _, route := range walk.routes {
-		name := route.Method + " " + route.Pattern
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		chain := testserver.ChainOf(t, walk.rig.Served, walk.table, route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Reached", "yes")
 			w.WriteHeader(http.StatusNoContent)
-		}
-		mux := http.NewServeMux()
-		mux.Handle(name, api.ServerRouteHandlerForTest(walk.rig.Served, route))
-		kind := sweepKind(strings.Replace(route.Pattern, "/api/v2/", "/api/v1/", 1))
+		})
+		kind := sweepKind(route.Pattern)
 		targets := walk.targets
 		if kind == "" {
 			targets = []gateTarget{{name: "no object"}}
@@ -204,12 +205,12 @@ func (walk *gateWalk) each(t *testing.T, visit func(route core.ApiRouteForTest, 
 			if kind != "" {
 				path = sweepPath(path, target.ids[kind])
 			}
-			path = testserver.ReadOnlyProbePath(path)
+			asked := testserver.AtPublicAddress(t, walk.table, route, testserver.ReadOnlyProbePath(path), testserver.RouteProbePayload(route))
 			visit(route, target, func(token string) gateAnswer {
-				request := walk.rig.Caller.Presenting(t, route.Method, path, token, testserver.RouteProbePayload(route))
+				request := walk.rig.Caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
 				request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 				response := httptest.NewRecorder()
-				mux.ServeHTTP(response, request)
+				chain.ServeHTTP(response, request)
 				return gateAnswer{status: response.Code, code: refusalCode(response), reached: response.Header().Get("Reached") != ""}
 			})
 		}

@@ -753,7 +753,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 	listed := map[string][]string{alice: commentIDs(t, aliceCookie, rig.Issue), bob: commentIDs(t, bobCookie, rig.Issue)}
 	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/comments",
 		map[string]any{"body": "A remark she keeps.", "visibility": graphstore.VisibilityAuthor}, alice)
-	apitest.RequireRefusedNaming(t, "alice's comment asked for author", refused, http.StatusBadRequest, "VISIBILITY_NOT_ADMITTED", graphstore.KindComment)
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "VISIBILITY_NOT_ADMITTED", graphstore.KindComment)
 	for login, reads := range map[string]*credentialReads{alice: aliceCookie, bob: bobCookie} {
 		if after := commentIDs(t, reads, rig.Issue); !slices.Equal(after, listed[login]) {
 			t.Errorf("%s's comment list holds %v after the refusal, and held %v", login, after, listed[login])

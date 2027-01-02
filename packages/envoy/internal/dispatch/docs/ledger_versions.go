@@ -78,20 +78,6 @@ func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	l.latest[artifactID] = pending
 }
 
-func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
-	if l.owedAuthors == nil {
-		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
-	}
-	owed := l.owedAuthors[artifactID]
-	if owed == nil {
-		owed = make(map[string]model.Actor, len(authors))
-		l.owedAuthors[artifactID] = owed
-	}
-	for _, author := range authors {
-		mergeAuthor(owed, author.actor)
-	}
-}
-
 func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Stored, authors []model.Actor, summary *string) (model.Version, error) {
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err

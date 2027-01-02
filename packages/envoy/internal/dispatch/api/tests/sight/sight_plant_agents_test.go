@@ -42,11 +42,14 @@ func (p sightPlanter) plantAgents() {
 	p.f.SeenAgent = sightAgentOf(p.t, p.tour, testserver.SightSeenAgentSession, apitest.SightControl, apitest.SightSeen)
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
+		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle,
+		"dir": testserver.SightHiddenAgentFolder, "machine_id": testserver.SightHiddenAgentMachine, "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
 	p.f.Plant("planted90sessiontitle", "the title of the session of the member's agent in HIDDEN", "the listener's session list")
+	p.f.Plant("planted90sessionfolder", "the folder of the member's agent in HIDDEN", "the listener's session list")
+	p.f.Plant("planted90sessionmachine", "the machine of the member's agent in HIDDEN", "the listener's session list")
 	p.keep("session", testserver.SightHiddenAgentSession)
 }
 
@@ -205,10 +208,12 @@ func (p sightPlanter) plantAskedOfHidden() {
 	signs := sightAgentOf(p.t, p.tour, sightAskedSigns, apitest.SightControl, apitest.SightHidden)
 	p.wroteResponse("the first call of the asked agent that signs", p.f.ServeAgent(p.t, signs, http.MethodGet, "/api/v1/whoami", nil, ""), http.StatusOK)
 	title := "An agent that was asked." + p.f.Plant("planted125title", "the title of the session of a hidden agent that the outsider asked", "the listener's session list")
+	p.f.Plant("planted125folder", "the folder of a hidden agent that the outsider asked", "the listener's session list")
+	p.f.Plant("planted125machine", "the machine of a hidden agent that the outsider asked", "the listener's session list")
 	p.tour.Listener.Mu.Lock()
 	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
 		p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-			"session_id": session, "title": title, "dir": "/w/hidden", "machine_id": "m4", "roles": []string{},
+			"session_id": session, "title": title, "dir": "/w/planted125folder", "machine_id": "planted125machine", "roles": []string{},
 			"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 		})
 	}

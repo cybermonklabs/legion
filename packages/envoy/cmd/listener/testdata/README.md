@@ -3,7 +3,9 @@
 ## dispatch-frames.json, dispatch-outbox-frames.json, dispatch-role-sends.json and dispatch-kept-copies
 
 The listener's tests import no package of Dispatch, so the frames, events and requests that Dispatch makes of the listener come from the three files and the directory named above, which Dispatch's own tests write.
-`dispatch-frames.json` holds, as Dispatch's types write them, frames and events, the actors that a test puts in a frame, and one payload of each type of an event's payload, with each member that can name a session filled in; `payload_types` names the type that each type of event has.
+The tests of `internal/beside`, `internal/catchup/copies`, `internal/roleservice/server`, `internal/visible` and `rolescenarios` read `dispatch-frames.json` too.
+It holds, as Dispatch's types write them, frames and events, the actors that a test puts in a frame, and one payload of each type of an event's payload, with each member that can name a session filled in; `payload_types` names the type that each type of event has.
+`fields` names each JSON key of an event and of a message's payload, with its empty value.
 It also holds the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
 `TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types or the client write otherwise.
 That test fills in the envelope of a frame on an event's route itself, with the event's type as its summary and no `in_reply_to`, so a change of what the outbox puts there does not fail it.

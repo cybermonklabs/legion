@@ -240,6 +240,19 @@ rules:
         value: 19
         reason: A ratio of fewer than 20 calls would fire for one that failed. A series that is younger than 5 minutes counts from 0, since its first sample can hold calls from before the first scrape.
 
+  - name: envoy_catchup_reads_failed
+    owner: catchup
+    summary: More than 5 percent of the read calls of 5 minutes were answered unavailable, or no answer reached the session.
+    expr: '(sum(last_over_time(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="read",outcome=~"unavailable|no_known_end|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="read"}[5m]) unless envoy_catchup_calls_total{call="read"} offset 5m or increase(envoy_catchup_calls_total{call="read"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > ${calls}) > ${ratio}'
+    for: 0s
+    params:
+      ratio:
+        value: 0.05
+        reason: A session that hears unavailable or nothing asks again within seconds, so single failures cost nothing. Above 5 percent the log or a store is slow or refuses, the service does not know when its answering login ends, it has no place for the calls, or the server refuses its answers. A search for which no reader was free is no failure.
+      calls:
+        value: 19
+        reason: A ratio of fewer than 20 calls would fire for one that failed. A series that is younger than 5 minutes counts from 0, since its first sample can hold calls from before the first scrape.
+
   - name: envoy_catchup_list_foreign
     owner: catchup
     summary: The log holds a newer list of a session that the read service's copy of the list does not know.
@@ -443,6 +456,16 @@ rules:
         value: 0
         reason: The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect.
 
+  - name: envoy_fanout_hub_unlisted
+    owner: fanout
+    summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+    expr: max by (servers) (envoy_fanout_hub_unlisted) > ${unlisted}
+    for: 1m
+    params:
+      unlisted:
+        value: 0
+        reason: The gauge changes only when fan-out opens its next connections, at most every 10 minutes, so it says what build the servers run and no passing fault.
+
   - name: envoy_fanout_slice_untaken
     owner: fanout
     summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
@@ -456,22 +479,22 @@ rules:
   - name: envoy_fanout_ownership_lost
     owner: fanout
     summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
-    expr: sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}
+    expr: sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}
     for: 0s
     params:
       claims:
         value: 3
-        reason: A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none.
+        reason: A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none. The rounding takes away what increase adds to the true number where its counter starts above 0.
 
   - name: envoy_fanout_stopped
     owner: fanout
     summary: For a minute a slice of fan-out has stood still, and the label cause says why.
-    expr: max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > ${stands}
+    expr: max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > ${stands}
     for: 1m
     params:
       stands:
         value: 0
-        reason: A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves. The gauge shows the cause whether or not new mail comes. A refused build of a server has a rule of its own.
+        reason: A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves. The gauge shows the cause whether or not new mail comes. A refused build of a server has a rule of its own. A slice that changes hands leaves no value for some seconds, so the last value counts for a minute.
 
   - name: envoy_fanout_late
     owner: fanout
@@ -532,7 +555,7 @@ rules:
   - name: envoy_fanout_quiet_copies_held_down
     owner: fanout
     summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.
-    expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > ${copies}'
+    expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit) > ${copies}'
     for: 10m
     params:
       copies:

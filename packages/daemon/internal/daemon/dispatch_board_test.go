@@ -77,6 +77,7 @@ type liveDispatch struct {
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
 	replyHolds        map[string]*liveStatusReplyHold
+	statusAnswers     map[string]liveStatusAnswer
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal
@@ -1957,9 +1958,9 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,
 //     Dispatch's issues.last_seq, is the greatest of the board's own sequence of the issue (lastSeq) and the
 //     sequence of each event it holds of the issue.
-//   - status, labeled, admission, parent and children as readWorkflowIssueFacts (workflow_snapshot_facts.go:17):
+//   - status, labeled, admission, parent and children as legionkit's readWorkflowIssueFacts:
 //     labeled is the Legion label (handed); admission.rank is the board's rank; admission.blocked_by lists the
-//     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is workflowAdmissionEligible;
+//     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is WorkflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
 //   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
 //     published (PUT /api/v2/issues/{key}/plans/{id}).
@@ -2230,7 +2231,7 @@ func (b *liveDispatch) stepAttemptsLocked(key string) []any {
 	return attempts
 }
 
-// stepRecordLocked answers a step record as StepRead.Record does (workflowstore/read.go:64): each text the daemon
+// stepRecordLocked answers a step record as workflowstore's StepRead.Record does: each text the daemon
 // left unwritten is empty, each other field it left unwritten null, and attempt counts the records of its place.
 func (b *liveDispatch) stepRecordLocked(id string, step map[string]any) map[string]any {
 	attempt := 0

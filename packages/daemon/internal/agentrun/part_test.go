@@ -17,7 +17,7 @@ func TestPartOfARowThatAMessageIs(t *testing.T) {
 	if err := kept.SetConversation(journal.Conversation{ID: "c-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kept.BeginTurn(journal.KindWork, "", "", 0, false); err != nil {
+	if _, err := kept.BeginTurn(journal.KindWork, "", "", 0, false, true); err != nil {
 		t.Fatal(err)
 	}
 	two, err := kept.Steer("m-2", "person:ana@example.com", 2, nil)

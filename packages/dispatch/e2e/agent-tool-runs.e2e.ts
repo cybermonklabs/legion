@@ -21,14 +21,20 @@ const COMMANDS = ["lint", "build", "test", "pack"] as const;
 
 const MODEL = "anthropic/claude-opus-5-6";
 
-function ended(at: number, id: string, seq: number, failed = false): AgentStreamFrame {
+function ended(
+  at: number,
+  id: string,
+  seq: number,
+  failed = false,
+  output = `${id} ${failed ? "failed" : "passed"}`
+): AgentStreamFrame {
   return {
     kind: "tool-result",
     result: {
       at,
       endedAt: at,
       isError: failed,
-      output: `${id} ${failed ? "failed" : "passed"}`,
+      output,
       status: failed ? "failed" : "completed",
       toolCallId: id,
       toolName: "bash",
@@ -224,6 +230,190 @@ test("a command a person opened from the keyboard keeps the focus when the next 
     await context.close();
   }
 });
+
+test("a folded run holds its calls' names where the browser's find reaches them, and a match opens the run, which stays open as it grows and folds at a press", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  const now = Date.now();
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: frames(now), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const view = frontLiveView(page);
+    const run = view.locator('[data-message-id="a1"]').getByTestId("agent-tool-run");
+    const line = run.getByTestId("agent-tool-run-header");
+    await expect(line).toHaveText("Ran 3 commands1 failed");
+    const box = run.locator(`[id="${await line.getAttribute("aria-controls")}"]`);
+    await expect(box).toHaveAttribute("hidden", "until-found");
+    await expect(box).toHaveCSS("content-visibility", "hidden");
+    await expect(box).toBeHidden();
+    for (const name of ["Run lint", "Run build", "Run test"]) {
+      await expect(box).toContainText(name);
+    }
+
+    await box.dispatchEvent("beforematch");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(box).not.toHaveAttribute("hidden");
+    const inside = run.getByTestId("agent-tool-call");
+    await expect(inside).toHaveCount(3);
+    await expect(inside.nth(1).getByTestId("agent-tool-header")).toContainText("Run build");
+    await expect(inside.nth(1)).toBeVisible();
+
+    await publishAgentStreamFrame(session.session_id, { ...ended(Date.now(), "pack", 8) });
+    await expect(line).toHaveText("Ran 4 commands1 failed");
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(inside).toHaveCount(4);
+
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(box).toHaveAttribute("hidden", "until-found");
+    await expect(box).toContainText("Run pack");
+    await expect(inside).toHaveCount(0);
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+const TARGET_COMMAND = "make alpha-command-separate-token";
+
+function framesWithTitledCommand(at: number): AgentStreamFrame[] {
+  const target: AgentStreamPart = {
+    argsText: JSON.stringify({ command: TARGET_COMMAND }),
+    kind: "execute",
+    startedAt: at - 48_000,
+    status: "in_progress",
+    title: "Inspect asterfindtarget",
+    toolCallId: "target",
+    toolName: "bash",
+    type: "tool-call",
+    view: { command: TARGET_COMMAND, cwd: "/work/importer", kind: "execute" },
+  };
+  const output = Array.from({ length: 40 }, (_, line) => `tree line ${line + 1}`).join("\n");
+  return [
+    reply(at - 50_000, "a1", 1, [
+      { text: "I look at the tree first.", type: "text" },
+      call(at, "lint", 0),
+      target,
+      call(at, "build", 2),
+      call(at, "test", 3),
+      call(at, "pack", 4),
+    ]),
+    ended(at - 48_000, "lint", 2),
+    ended(at - 47_000, "target", 3, false, output),
+    ended(at - 46_000, "build", 4),
+    ended(at - 45_000, "test", 5),
+    ended(at - 44_000, "pack", 6),
+  ];
+}
+
+function wordsInScrollport(
+  scroller: Locator,
+  words: string
+): Promise<{ bottom: number; portBottom: number; portTop: number; top: number } | null> {
+  return scroller.evaluate(async (port, words) => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const texts = document.createTreeWalker(port, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
+      const at = node.textContent?.indexOf(words) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + words.length);
+      const shown = range.getBoundingClientRect();
+      const portTop = port.getBoundingClientRect().top + port.clientTop;
+      const portBottom = portTop + port.clientHeight;
+      return { bottom: shown.bottom, portBottom, portTop, top: shown.top };
+    }
+    return null;
+  }, words);
+}
+
+for (const width of [1280, 390]) {
+  test(`at ${width} px, Chrome's jump to the command of a titled call in a folded run opens the run and that call, puts the command inside the transcript's scrollport and stops following the live end`, async ({
+    browser,
+  }) => {
+    const session: FakeSession = {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/importer",
+      last_seen: Date.now() - 5_000,
+      machine_id: "importer-host",
+      roles: [],
+      session_id: crypto.randomUUID(),
+      title: "Importer",
+    };
+    await setLiveSessions([session]);
+    await publishAgentStreamFrame(
+      session.session_id,
+      { frames: framesWithTitledCommand(Date.now()), session_id: session.session_id, v: 1 },
+      "replay"
+    );
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 800, width });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+    try {
+      await page.goto(`/agents/${session.session_id}/live`);
+      const run = frontLiveView(page).getByTestId("agent-tool-run");
+      const line = run.getByTestId("agent-tool-run-header");
+      await expect(line).toHaveText("Ran 5 commandsdone");
+      await expect(line).toHaveAttribute("aria-expanded", "false");
+      await expect(run.getByTestId("agent-tool-call")).toHaveCount(0);
+
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Page.navigate", {
+        transitionType: "typed",
+        url: `${page.url()}#:~:text=${TARGET_COMMAND.replaceAll("-", "%2D")}`,
+      });
+      await expect(line).toHaveAttribute("aria-expanded", "true");
+      const target = run
+        .getByTestId("agent-tool-call")
+        .filter({ hasText: "Inspect asterfindtarget" });
+      await expect(target.getByTestId("agent-tool-header")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(target.getByTestId("agent-terminal")).toContainText(TARGET_COMMAND);
+      const thread = frontLiveView(page).getByTestId("agent-thread");
+      await expect
+        .poll(async () => {
+          const at = await wordsInScrollport(thread, TARGET_COMMAND);
+          return at !== null && at.top >= at.portTop && at.bottom <= at.portBottom;
+        }, "the command stands inside the transcript's scrollport")
+        .toBe(true);
+      await expect(
+        frontLiveView(page).getByRole("button", { name: "Jump to latest" })
+      ).toBeVisible();
+      await expect(
+        run
+          .getByTestId("agent-tool-call")
+          .filter({ hasText: "Run lint" })
+          .getByTestId("agent-tool-header")
+      ).toHaveAttribute("aria-expanded", "false");
+      expect(errors, "uncaught errors on the page").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 function framesWithEachFold(at: number): AgentStreamFrame[] {
   const event = (

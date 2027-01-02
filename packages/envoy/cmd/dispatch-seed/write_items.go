@@ -245,7 +245,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 		if ask.State == asks.StateOpen {
 			continue
 		}
-		change := asks.Recorded(ask.State, row.answer, row.resolution)
+		change := asks.Change{State: ask.State, Answer: row.answer, Resolution: row.resolution}
 		change.Who, change.At, change.Event = seedAuthor, ask.CreatedAt, r.askOpenedEventID(row.index)
 		answerers, answerFacts, err := asks.AnswerFacts(ask.ID, change, nil, nil)
 		if err != nil {

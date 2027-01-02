@@ -57,8 +57,8 @@ export async function renderRecipients({
     getIssueSubscribers.mockRejectedValue(subscribers);
     getArtifactSubscribers.mockRejectedValue(subscribers);
   } else {
-    getIssueSubscribers.mockResolvedValue(subscribers);
-    getArtifactSubscribers.mockResolvedValue(subscribers);
+    getIssueSubscribers.mockResolvedValue({ rows: subscribers });
+    getArtifactSubscribers.mockResolvedValue({ rows: subscribers });
   }
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const recipients = (drawn: Partial<AskRecipientsProps>) => {

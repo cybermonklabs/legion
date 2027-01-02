@@ -205,6 +205,66 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
+func TestALookUpOfIssuesByKeyTakesItsViewerFromTheRequest(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	both := []string{
+		rig.Issue(t, apitest.BrokerTestProject, "An issue of one project", nil),
+		rig.Issue(t, apitest.PrivateTestProject, "An issue of another project", nil),
+	}
+	pool, caller := rig.Database.Pool, core.ProjectTie{}
+	refuse := func(ctx context.Context, keys []string) error {
+		return issuekit.RefuseUnseenDependencies(ctx, pool, caller, issuekit.NeedsAddWaits(keys), "")
+	}
+	lookUps := []struct {
+		name string
+		seen func(ctx context.Context, keys []string) ([]string, error)
+	}{
+		{"core.IssuesVisibleTo", func(ctx context.Context, keys []string) ([]string, error) {
+			visible, err := core.IssuesVisibleTo(ctx, pool, caller, keys)
+			return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), err
+		}},
+		{"core.VisibleBlockers", func(ctx context.Context, keys []string) ([]string, error) {
+			return core.VisibleBlockers(ctx, pool, caller, keys)
+		}},
+		{"issuekit.RefuseUnseenDependencies", func(ctx context.Context, keys []string) ([]string, error) {
+			err := refuse(ctx, keys)
+			if _, refused := errors.AsType[*apicode.Refused](err); !refused {
+				return keys, err
+			}
+			return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return refuse(ctx, []string{key}) != nil }), nil
+		}},
+	}
+	for _, viewer := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"no viewer in the context", t.Context(), nil},
+		{"a viewer that is carried and not read", core.WithRequestViewer(t.Context(), model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}), nil},
+		{"the server's own viewer", core.WithHeldViewer(t.Context(), *model.ServerViewer), both},
+		{"a viewer that sees one of two projects", core.WithHeldViewer(t.Context(), model.Viewer{
+			Person: apitest.BrokerTestPerson, Sees: []string{apitest.BrokerTestProject},
+		}), both[:1]},
+	} {
+		for _, lookUp := range lookUps {
+			t.Run(viewer.name+": "+lookUp.name, func(t *testing.T) {
+				if seen, err := lookUp.seen(viewer.ctx, nil); err != nil || len(seen) != 0 {
+					t.Errorf("the look-up of no keys answers %v and the error %v, want neither", seen, err)
+				}
+				seen, err := lookUp.seen(viewer.ctx, both)
+				_, refused := errors.AsType[*apicode.Refused](err)
+				switch {
+				case viewer.want == nil && (err == nil || refused):
+					t.Errorf("the look-up of %v answers %v and the error %v, want an error that is no refusal", both, seen, err)
+				case viewer.want != nil && (err != nil || !slices.Equal(seen, viewer.want)):
+					t.Errorf("the look-up of %v answers %v and the error %v, want %v", both, seen, err, viewer.want)
+				}
+			})
+		}
+	}
+}
+
 const namesAnotherProject = "project " + apitest.BrokerTestProject
 
 type tieOutsideThePrivateProject struct {

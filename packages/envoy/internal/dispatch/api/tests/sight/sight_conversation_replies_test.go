@@ -431,16 +431,12 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 				want.Replies++
 			}
 		}
-		var v1 []summary
-		decode(ask(owner, http.MethodGet, "/api/v1/broadcasts", nil), &v1)
-		var v2 struct {
+		var listed struct {
 			Items []summary `json:"items"`
 		}
-		decode(ask(owner, http.MethodGet, "/api/v2/broadcasts", nil), &v2)
-		for version, listed := range map[string][]summary{"v1": v1, "v2": v2.Items} {
-			if !slices.Contains(listed, want) {
-				t.Errorf("%s, the broadcasts of %s on %s are %+v, want %+v among them", when, owner.login, version, listed, want)
-			}
+		decode(ask(owner, http.MethodGet, "/api/v2/broadcasts", nil), &listed)
+		if !slices.Contains(listed.Items, want) {
+			t.Errorf("%s, the broadcasts of %s are %+v, want %+v among them", when, owner.login, listed.Items, want)
 		}
 	}
 	marked := func(owner *conversationOwner) []string {
