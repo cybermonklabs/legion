@@ -40,7 +40,7 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	if len(cancelled) == 0 {
 		return nil
 	}
-	return w.dropTurnsOf(ctx, snapshot, cancelled, func(launch store.SavedTaskLaunch) bool { return taskLeftPlan(snapshot, launch) })
+	return nil
 }
 
 func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {
