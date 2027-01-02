@@ -11,3 +11,4 @@
 10.1 other_test: TestEachRoleIsToldWhoDecidesAManualCheckAtABaseMerge/implementer proves "The implementer makes no decision for its own merge" in the launch text.
 10.2 other_test: TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain proves Dispatch refuses the implementer's recorded decision (a carry over its own merge of the base), read from its stored attempt and report.
 11 other_test: TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession proves that a result submitted under an agent's session without that agent's own credential records with no role, so the recording role on the new head tells an agent's result from one the harness supplied; the real-agent decision run of the check is a live run that this map does not replay.
+11 gap: the real-agent reading of fault 11 (real agents in replacement mode reject a result the harness supplies) is unproved on main; the proof given is the Dispatch rule that refusal rests on.
