@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/linequery"
 )
 
 var (

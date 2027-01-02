@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/linequery"
 )
 
 func histogramRow(family string, recipients, messages int) string {
