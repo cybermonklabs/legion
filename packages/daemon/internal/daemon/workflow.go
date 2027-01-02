@@ -63,6 +63,7 @@ type workflowRuntime struct {
 	dispatch                                                dispatch.Client
 	taskIssues                                              *taskIssueQueue
 	taskReady                                               chan struct{}
+	outsideTaskFits                                         outsideTaskCapabilityCheck
 	completeReport                                          api.ReportCompleter
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue
@@ -160,6 +161,7 @@ type workflowRuntime struct {
 	followOwed                                              map[string]bool
 	followReadingEvery                                      bool
 	followReading                                           map[string]bool
+	followFresh                                             freshWork
 	recoveringMu                                            sync.Mutex
 	recovering                                              map[string]bool
 	silenced                                                map[string]map[string]bool
@@ -176,6 +178,7 @@ type workflowRuntime struct {
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
+	issueReconcileFresh                                     freshWork
 	issueRepairs                                            atomic.Uint64
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
@@ -339,6 +342,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
+	if pacer != nil {
+		w.admission.UseCapacityAdmission(pacer.BeginAdmission)
+	}
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
@@ -546,26 +552,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 					continue
 				}
 				fact.TodoMoveSeq = moved
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					fact.CancelledCloseSeq = change.CancelledCloseSeq
-					fact.FoldedCloseSeq = change.FoldedCloseSeq
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-						if change.Parks {
-							fact.StatusMoveSeq = change.Seq
-						}
-					}
-					if change.Requester != "" {
-						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
-					}
-					if change.Parks {
-						fact.ParkSeq = change.Seq
-					}
-				}
+				attributeListedChange(&fact, change)
 			}
 		case labelledTriageRoot:
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
@@ -653,6 +640,30 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	return refused, leftOut, nil
 }
 
+func attributeListedChange(fact *intake.DispatchIssue, change *intake.StatusChange) {
+	if change == nil {
+		return
+	}
+	fact.DaemonActor = change.DaemonActor
+	fact.CancelledCloseSeq = change.CancelledCloseSeq
+	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	if change.Actor.Person() {
+		fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+	}
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+		if change.Parks {
+			fact.StatusMoveSeq = change.Seq
+		}
+	}
+	if change.Requester != "" {
+		fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+	}
+	if change.Parks {
+		fact.ParkSeq = change.Seq
+	}
+}
+
 const recoveryMirrorBatchSize = 1024
 
 func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []dispatch.IssueSummary) (int64, error) {
@@ -730,15 +741,17 @@ func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error 
 }
 
 // admitAtBoot is the admission the daemon's start runs: the boot listing, then the discard of a
-// recovery the last run left preparing, each a boot step that tries again on a transient failure
-// and fails the start on any other. The discard is a step of its own so that a moment's failure of
+// recovery the last run left preparing, each a boot step that tries again on a transient failure,
+// the listing also on NO_ROUTE, and fails the start on any other. The discard is a step of its own so that a moment's failure of
 // it does not list Dispatch again, and the start does not go on while it stands: a generation left
 // preparing would stay so for the life of the daemon. The rows of every generation no longer
 // preparing then leave in bounded batches, a published one into the base tables and a discarded
 // one into nothing; a failed batch is owed to the refresher (reclaimRecoveryOrOweIt).
 func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
 	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable)); err != nil {
+		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, func(err error) bool {
+			return dispatch.Unreachable(err) || dispatch.NoRouteAtV2(err)
+		})); err != nil {
 		return err
 	}
 	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,

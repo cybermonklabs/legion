@@ -574,17 +574,17 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const agentMessagesQuery = (sessionId: string) =>
+export const threadMutedQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
+    queryKey: [...myRepliesKey, "thread-muted", threadId],
+    queryFn: async ({ signal }) => (await api.getThreadMark(threadId, signal)).muted === true,
+    staleTime: 0,
   });
 
-export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    enabled: messageId !== undefined,
-    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 export const broadcastQuery = (id: string) =>

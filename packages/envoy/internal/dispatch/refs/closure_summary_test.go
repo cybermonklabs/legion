@@ -52,7 +52,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			node, loads := nodes[lookup]
 			identity, names := named[index][lookup]
 			kinds[row.kind] = kinds[row.kind] || loads
-			if want := (nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project}); names != loads || identity != want {
+			if want := (nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}); names != loads || identity != want {
 				t.Errorf("%s: %v is named %+v (%t) and loads as %+v (%t)", reader.name, lookup, identity, names, want, loads)
 			}
 		}
@@ -106,7 +106,7 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		link(3, "mentions", "issue", "ACME-1", "3 hours"),
 		link(4, "mentions", "issue", "ACME-1", "2 hours"),
 		link(5, "mentions", "issue", "ACME-1", "8 hours"), link(5, "mentions", "artifact", "ACME-1/own", "1 hour"),
-		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "blocks", "artifact", "ACME-1/own", "99 hours"),
+		link(6, "mentions", "issue", "ACME-1", "0 hours"), link(6, "invented_blocks", "artifact", "ACME-1/own", "99 hours"),
 		link(7, "mentions", "issue", "ACME-1", "-1 hours"),
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
@@ -146,6 +146,69 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 	}
 	if _, _, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 5, text.Origins{}); err == nil {
 		t.Errorf("the summary that holds %s answers, though its author does not decode", id(1))
+	}
+}
+
+// TestASummaryHoldsNoMentionFromADirectPost cites an issue from a post of a direct conversation, and
+// the post from a comment of the issue. A direct post counts as no reference of what it names, so
+// Closure, the summary and its pages hold it among the links into the issue for no reader, and they
+// hold a comment of a project document that cites the issue too. The issue's own content names the
+// post, so the post is among the links out of the issue for a reader of the conversation, where seen
+// refuses each node of no project, and is not said to reference the issue.
+func TestASummaryHoldsNoMentionFromADirectPost(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
+		('comment', $1, 'issue', $2, 'mentions'), ('message', $1, 'issue', $2, 'mentions'),
+		('comment', $3, 'issue', $2, 'mentions'), ('comment', $4, 'comment', $1, 'mentions')`,
+		accessDirectMessage, accessIssue, accessPublicDocComment, accessPublicComment); err != nil {
+		t.Fatalf("cite %s from the direct post and from a document's comment, and the post from the issue's comment: %v", accessIssue, err)
+	}
+	hasProject := func(project string) bool { return project != "" }
+	lists := func(links []model.ReferenceLink, id string) bool {
+		return slices.ContainsFunc(links, func(link model.ReferenceLink) bool { return link.Node.ID == id })
+	}
+	holds := func(links []SummaryLink, id string) bool {
+		return slices.ContainsFunc(links, func(link SummaryLink) bool { return link.Node.ID == id })
+	}
+	for _, reader := range []struct {
+		name string
+		who  model.Actor
+		sees bool
+	}{{"the insider alice", accessInsider, true}, {"the outsider bob", accessOutsider, false}} {
+		whole, err := Closure(ctx, database.Pool, reader.who, accessIssue, text.Origins{})
+		if err != nil {
+			t.Fatalf("read the whole lists for %s: %v", reader.name, err)
+		}
+		out, in, err := ClosureSummary(ctx, database.Pool, reader.who, accessIssue, hasProject, 1000, text.Origins{})
+		if err != nil {
+			t.Fatalf("read the summary for %s: %v", reader.name, err)
+		}
+		page, total, err := ClosureMentions(ctx, database.Pool, reader.who, accessIssue, hasProject, true, 0, 1000, text.Origins{})
+		if err != nil {
+			t.Fatalf("read the mentions for %s: %v", reader.name, err)
+		}
+		for id, want := range map[string]bool{accessDirectMessage: false, accessPublicDocComment: true} {
+			if listed, summed, paged := lists(whole.LinkedFrom, id), holds(slices.Concat(in.Deliberate, in.Mentions), id), holds(page, id); listed != want || summed != want || paged != want {
+				t.Errorf("%s: of the links into the issue, the whole list holds the comment %s: %t, the summary: %t, and its page: %t, want %t",
+					reader.name, id, listed, summed, paged, want)
+			}
+		}
+		if in.MentionCount != len(in.Mentions) || total != len(page) {
+			t.Errorf("%s: the summary counts %d of %d mentions and the page %d of %d, want each counted one listed",
+				reader.name, in.MentionCount, len(in.Mentions), total, len(page))
+		}
+		if listed, summed := lists(whole.Links, accessDirectMessage), holds(out.Mentions, accessDirectMessage); listed != reader.sees || summed != reader.sees {
+			t.Errorf("%s: of the links out of the issue, the whole list holds the direct post: %t, and the summary: %t, want %t",
+				reader.name, listed, summed, reader.sees)
+		}
+		for _, link := range out.Mentions {
+			if link.Node.ID == accessDirectMessage && link.AlsoReferences {
+				t.Errorf("%s: the summary says that the direct post the issue names references the issue too", reader.name)
+			}
+		}
 	}
 }
 
@@ -201,8 +264,8 @@ func seedSummaryStates(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('` + summaryRetiredDeleted + `', now(), ` + alice + `, 1),
 			('` + summaryDeleted + `', now(), ` + alice + `, 1)`},
 		{"count a delete a restore undid", `insert into artifact_deletions (artifact_id, delete_count) values ('` + summaryRetiredRestored + `', 1)`},
-		{"index a block of the direct message", `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ('` + accessDirectMessage + `', 'b1', 'message/` + accessDirectMessage + `#b1', 0, 'paragraph', 'sha', 'Block of a direct message', now(), now())`},
+		{"index a block of the direct post", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			values ('` + accessDirectMessage + `', 'b1', 'comment/` + accessDirectMessage + `#b1', 0, 'paragraph', 'sha', 'Block of a direct post', 1, now())`},
 		{"write the comment whose author a test spoils", `insert into comments (id, issue_key, author, body)
 			values ('` + summaryUndecodedComment + `', 'PUB-2', ` + alice + `, 'A comment on PUB-2 that cites PUB-1')`},
 		{"store the gone person, the stale and the fresh lens and the reserved constraint", `insert into graph_nodes
@@ -265,6 +328,6 @@ func summaryCensusRows(t *testing.T, ctx context.Context, q store.Queryer) []lin
 	add(graphstore.KindIssue, "PUB-404")
 	add("supertag", "check")
 	add("attribute", "check/branches")
-	add("future_kind", "anything")
+	add("invented_future_kind", "anything")
 	return rows
 }

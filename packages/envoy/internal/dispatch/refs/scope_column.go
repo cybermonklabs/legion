@@ -36,17 +36,14 @@ func (visible scopeVisibility) and(kind, address string) string {
 
 func askScopeFrom(id string, visible scopeVisibility) string {
 	return `from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
+			cross join lateral (select ` + askScope + ` as id offset 0) scope_key
+			left join artifacts s on s.id = scope_key.id
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
-func messageScopeFrom(id string, visible scopeVisibility) string {
-	return `from messages m ` + messageScopeJoin + `
-			where m.id = ` + id + visible.and("message", `m.id::text`) + visible.and("artifact", `s.ref_key`)
-}
-
 var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope
+		cross join lateral (select ` + commentOwnScope + ` as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id`
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)
@@ -89,7 +86,7 @@ func sourceByKind(kind, id, name string, arm func(scoped string) string) string 
 	for _, scoped := range scopedKinds {
 		arms.WriteString(` when '` + scoped + `' then ` + arm(scoped))
 	}
-	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id) scope_source)`
+	return `(select case scope_source.kind` + arms.String() + ` end` + name + ` from (select ` + kind + ` as kind, ` + id + ` as id offset 0) scope_source)`
 }
 
 func sourceScope(kind string, visible scopeVisibility) string {
@@ -98,11 +95,9 @@ func sourceScope(kind string, visible scopeVisibility) string {
 		return `scope_source.id::text`
 	case "ask":
 		return `(select ` + askScope + `::text ` + askScopeFrom(`scope_source.id`, visible) + `)`
-	case "comment":
+	case "comment", "message":
 		return `(with recursive ` + commentScopeWalk(`scope_source.id`, visible) + `
 		select doc_id::text from resolved)`
-	case "message":
-		return `(select s.id::text ` + messageScopeFrom(`scope_source.id`, visible) + `)`
 	}
 	return `null::text`
 }
@@ -136,7 +131,7 @@ func sourceScope(kind string, visible scopeVisibility) string {
 //     comment up its chain of replies that names one, else the spec of the issue of the thread's
 //     root, the chain walked in one recursive relation (commentScopeWalk). A chain that loops
 //     before a comment of it names a document has none;
-//   - an issue message: its issue's spec, and none for a message on no issue;
+//   - a message: the comment of the same id, by the same scope walk;
 //   - any other kind: null.
 //
 // An ask, a comment or a message the reader may not see has none, as one no row holds has none,
@@ -147,10 +142,10 @@ func sourceScope(kind string, visible scopeVisibility) string {
 // The two must agree on every shape and for every reader (TestScopesOfAgreesWithScopeOf).
 //
 // The column is named text_scope in the read's select list: unnamed, it would take the name of
-// the column its inner select reads (a message's is s.id, so `id`), and a read that orders by a
-// column of its own named id would find two.
+// the column its inner select reads (a document's is scope_source.id, so `id`), and a read that
+// orders by a column of its own named id would find two.
 func ScopeColumn(kind, id, param string) string {
-	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceScope(kind, scopeVisibleAt(param)) + ` as text_scope from (select ` + id + ` as id offset 0) scope_source)`
 }
 
 // ScopeColumnByKind is ScopeColumn for a read whose rows are sources of more than one kind: kind
@@ -160,16 +155,6 @@ func ScopeColumn(kind, id, param string) string {
 func ScopeColumnByKind(kind, id, param string) string {
 	visible := scopeVisibleAt(param)
 	return sourceByKind(kind, id, ` as text_scope`, func(scoped string) string { return sourceScope(scoped, visible) })
-}
-
-// ReplyBlockScopeColumn is the document the text of the block a reply answers resolves against,
-// for the reader whose credential param binds: the scope of the item that holds the block
-// (ScopeColumnByKind), as replyBlockHolder reads it from column, the reply's replies_to_block. A
-// block's text is its holder's, so it resolves where its holder's does. It is null for a reply
-// that names no block.
-func ReplyBlockScopeColumn(column, param string) string {
-	kind, id := replyBlockHolder(column)
-	return ScopeColumnByKind(kind, id, param)
 }
 
 func replyBlockHolder(column string) (kind, id string) {

@@ -59,9 +59,9 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			if s.Deps.GitHubOAuth != nil {
 				provider = s.Deps.GitHubOAuth
 			}
-			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), principal, provider)
+			connection, err = s.Deps.GitHubConnections.Unlink(r.Context(), s.StoreOf(r.Context()).Pool, principal, provider)
 		} else {
-			connection, err = s.Deps.GitHubConnections.Account(r.Context(), principal)
+			connection, err = s.Deps.GitHubConnections.AccountOn(r.Context(), s.StoreOf(r.Context()).Pool, principal)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

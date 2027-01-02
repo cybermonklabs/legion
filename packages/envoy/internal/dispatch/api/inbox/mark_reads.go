@@ -34,6 +34,7 @@ type MarkV2 struct {
 	ReadAt        *string   `json:"read_at,omitempty"`
 	Dismissed     *bool     `json:"dismissed,omitempty"`
 	DismissedAt   *string   `json:"dismissed_at,omitempty"`
+	Muted         *bool     `json:"muted,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
@@ -62,7 +63,9 @@ func defaultMark(kind, id string) MarkV2 {
 		return IssueMark(id, model.UserIssueState{})
 	case "agent":
 		return agentMark(id, UserAgentState{})
-	case "thread", "message":
+	case "thread":
+		return MarkV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
+	case "message":
 		return MarkV2{Kind: kind, ID: id, Dismissed: new(false)}
 	}
 	return MarkV2{Kind: kind, ID: id}
@@ -90,7 +93,7 @@ var pagedMarksOf = map[string]pagedMarks{
 		},
 	},
 	"thread": {
-		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
+		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version, muted",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
@@ -172,10 +175,10 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
-		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.message_id`,
+		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
+		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
+		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.comment_id`,
 	},
 }
 
@@ -232,11 +235,12 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		var readThrough time.Time
 		var dismissedAt *time.Time
 		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		var muted bool
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version, &muted); err != nil {
 			return MarkV2{}, err
 		}
 		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
-		mark.Version = &version
+		mark.Version, mark.Muted = &version, &muted
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {

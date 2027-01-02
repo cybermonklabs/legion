@@ -242,7 +242,11 @@ type sideBySideRecording struct {
 	detail   string
 	pad      *sidebyside.Pad
 	short    []byte
+	form     *sidebyside.PathForm
+	plain    string
 	answered sidebyside.Answer
+	ownWrote []string
+	ownSeen  bool
 	opened   *sidebyside.Request
 	unmade   []sidebyside.UnmadeFor
 
@@ -331,7 +335,9 @@ func (rec *sideBySideRecording) Setup(caller string) {
 	rec.caller, rec.setups, rec.own = caller, 0, false
 }
 
-func (rec *sideBySideRecording) sends(caller string) { rec.caller, rec.own = caller, true }
+func (rec *sideBySideRecording) sends(caller string) {
+	rec.caller, rec.own, rec.ownWrote, rec.ownSeen = caller, true, nil, false
+}
 
 // end records what the drive's Setup wrote through the store after its last request.
 func (rec *sideBySideRecording) End(t *testing.T) {
@@ -422,8 +428,16 @@ func (rec *sideBySideRecording) Handler(next http.Handler, server string) http.H
 		if !rec.own {
 			rec.setups++
 			request.Setup = rec.setups
-		} else if rec.pad != nil {
-			request.Body, request.Pad = rec.short, rec.pad
+		} else {
+			if rec.pad != nil {
+				request.Body, request.Pad = rec.short, rec.pad
+			}
+			if rec.form != nil {
+				if sent := rec.form.Of(rec.plain); sent != request.Target {
+					t.Errorf("%s: %s arrives as %s, want %s, which is how a side writes it", rec.mount, rec.detail, request.Target, sent)
+				}
+				request.Target, request.Form = rec.plain, rec.form
+			}
 		}
 		if proof := header.Get("DPoP"); proof != "" {
 			id, err := proofKeyID(proof)
@@ -487,6 +501,12 @@ func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request)
 	}
 	rec.namer.Wrote(rows)
 	rec.wrote(rows)
+	if rec.own {
+		rec.ownSeen = true
+		for _, row := range rows {
+			rec.ownWrote = append(rec.ownWrote, row.Table)
+		}
+	}
 	request.Writes = request.Writes || slices.ContainsFunc(rows, func(row sidebyside.Change) bool {
 		_, own := sidebyside.ProcessTables[row.Table]
 		return !own
@@ -549,8 +569,11 @@ func (tee *sideBySideTee) Flush() {
 func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWriter }
 
 // callers sends the mount's request as each kind of caller, as the capture does
-// (callerRun.answers): a write's request built afresh after a caller's write spent its target. It
-// answers what each caller was answered.
+// (callerRun.answers): a write's request built afresh after a caller's write spent its target. A
+// write the server refused with a 4xx spends no target when it wrote no row but those of
+// sideBySideRefusalTables: the request's key and proof, which the next request does not repeat, and
+// the queues of the relay and the search index, which a new target does not undo. The next caller
+// then sends to the same target under a new Idempotency-Key. It answers what each caller was answered.
 func (rec *sideBySideRecording) Callers(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, request callerfixture.CallerRequest, kinds []callerfixture.CapturedCaller) map[string]sidebyside.Answer {
 	t.Helper()
 	answers := map[string]sidebyside.Answer{}
@@ -571,13 +594,25 @@ func (rec *sideBySideRecording) Callers(t *testing.T, w *callerfixture.CallerWor
 		sending := kind.Present(t, selected, callerReleaseProof(t, mount, kind, built.Send), built.Target)
 		rec.sends(kind.Id)
 		reply := selected.Send(t, bound, sending)
-		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
+		untouched = !mount.Writes() || rec.leftItsTarget(reply)
 		if mount.Socket {
 			rec.answered = sidebyside.Answer{Status: reply.Status}
 		}
 		answers[kind.Id] = rec.answered
 	}
 	return answers
+}
+
+var sideBySideRefusalTables = []string{"dpop_proofs", "event_delivery_queue", "event_delivery_state", "request_keys", "search_items_queue"}
+
+func (rec *sideBySideRecording) leftItsTarget(reply callerfixture.CallerReply) bool {
+	if callerReplyLeavesItsTarget(reply) {
+		return true
+	}
+	return reply.Status/100 == 4 && rec.ownSeen && !slices.ContainsFunc(rec.ownWrote, func(table string) bool {
+		_, process := sidebyside.ProcessTables[table]
+		return !process && !slices.Contains(sideBySideRefusalTables, table)
+	})
 }
 
 func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerfixture.CallerWorld, steps map[string][]testserver.TourStep, note func(format string, args ...any)) []sidebyside.Unbuilt {
@@ -616,7 +651,7 @@ func recordSessionsWork(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "the work of the tour's sessions", `
 		insert into session_projects (session_id, project_key) select session, $2 from unnest($1::text[]) session`,
-		[]string{apitest.TourRecipient, apitest.InterruptTestSession}, tour.Project(t))
+		[]string{apitest.TourRecipient, apitest.InterruptTestSession, apitest.OtherInterruptTestSession}, tour.Project(t))
 }
 
 func (rec *sideBySideRecording) sendStep(t *testing.T, tour *testserver.RouteTour, step testserver.TourStep) int {

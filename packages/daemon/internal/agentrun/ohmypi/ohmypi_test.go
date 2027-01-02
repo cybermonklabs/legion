@@ -74,6 +74,28 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheSkillsAndTaskAgentsOfARoleInASharedHomeStandInADirectoryOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const own = "/state/agents/a-claim/legion"
+	program, err := ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: environment(t.TempDir(), "/tmp/a7/sessions-url"),
+		RoleText:    "/tmp/a7/role.md",
+		RoleFiles:   own,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, got := program.Skills(); host != "omp" || got != own+"/skills" {
+		t.Errorf("the skills of %s go to %s, want %s/skills", host, got, own)
+	}
+	want := []string{"/opt/omp/bin/omp", "acp", "--approval-mode", "yolo", "--append-system-prompt", "/tmp/a7/role.md",
+		"--extension", own, "--skill", own + "/skills"}
+	if got := program.Command().Argv; !slices.Equal(got, want) {
+		t.Errorf("the command is %q, want %q", got, want)
+	}
+}
+
 // header is the first row of each conversation of Oh My Pi.
 const header = `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}`
 
@@ -81,11 +103,65 @@ func sessionFile(home string) string {
 	return filepath.Join(home, ".omp", "agent", "sessions", "--work--", "2026-12-30T05-36-54-907Z_"+conversation+".jsonl")
 }
 
-// ways are the ways of the launcher to the sessions database: by the URL in the file that the role reads, or by
-// a URL of its own.
-var ways = map[string]func(dsn string) string{
-	"by the role's URL": nil,
-	"by its own URL":    func(dsn string) string { return dsn },
+// ways are the ways of the launcher to the conversation: in the sessions database by the URL in the file that the
+// role reads, there by a URL of its own, or in the file in the home of the role.
+var ways = map[string]func(*testing.T) (*ohmypi.OhMyPi, func(rows ...string)){
+	"by the role's URL": func(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) { return inTheDatabase(t, nil) },
+	"by its own URL": func(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) {
+		return inTheDatabase(t, func(dsn string) string { return dsn })
+	},
+	"in its file": inAFile,
+}
+
+// inAPane is the program of a role whose files the launcher sees.
+func inAPane(home string) (*ohmypi.OhMyPi, error) {
+	return ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: []string{"HOME=" + home, ompsessions.StorageVariable + "=" + ompsessions.FileStorage},
+		Directory:   "/work",
+		SeesFiles:   true,
+	})
+}
+
+// inAFile is inTheDatabase for a conversation in a file, in a home whose directory of Oh My Pi is a symlink.
+func inAFile(t *testing.T) (*ohmypi.OhMyPi, func(rows ...string)) {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(home, ".omp")); err != nil {
+		t.Fatal(err)
+	}
+	program, err := inAPane(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := sessionFile(home)
+	return program, func(rows ...string) {
+		t.Helper()
+		flag := os.O_APPEND
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			rows = append([]string{header}, rows...)
+		}
+		if len(rows) == 0 {
+			return
+		}
+		if rows[0] == header {
+			flag = os.O_TRUNC
+		}
+		err := os.MkdirAll(filepath.Dir(path), 0o700)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, 0o600)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, err = file.WriteString(strings.Join(rows, "\n") + "\n")
+		if err := errors.Join(err, file.Close()); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 // inTheDatabase keeps the conversation in a sessions database, and gives the way to add rows to it. Rows that
@@ -316,11 +392,11 @@ func TestEndingOfATurn(t *testing.T) {
 			want:     journal.Ending{Reason: launcherwire.EndReasonCompleted},
 		},
 	}
-	for way, url := range ways {
+	for way, open := range ways {
 		for name, tc := range cases {
 			t.Run(way+", "+name, func(t *testing.T) {
 				t.Parallel()
-				program, keep := inTheDatabase(t, url)
+				program, keep := open(t)
 				keep(question, earlier, shorter)
 				agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
 				agent.Put(conversation, "an old message")
@@ -386,8 +462,10 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 	}
 }
 
-// Without the flag, Oh My Pi holds back each turn it starts itself until the next prompt.
-func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
+// Without the first flag, Oh My Pi holds back each turn it starts itself until the next prompt. Without the second, it
+// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model. Without
+// the capability of subagents, nobody can read what a subagent said and did.
+func TestOhMyPiIsAskedForItsOwnTurnsItsCallsToOtherAgentsAndItsSubagents(t *testing.T) {
 	t.Parallel()
 	sent, err := json.Marshal(prepare(t).Capabilities())
 	if err != nil {
@@ -396,12 +474,14 @@ func TestOhMyPiIsAskedForTheTurnsItStartsItself(t *testing.T) {
 	var asked struct {
 		Meta struct {
 			Omp struct {
-				AgentTurns bool `json:"agentTurns"`
+				AgentTurns        bool `json:"agentTurns"`
+				AgentMessageCalls bool `json:"agentMessageCalls"`
 			} `json:"omp"`
 		} `json:"_meta"`
+		Subagents *struct{} `json:"subagents"`
 	}
-	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns {
-		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself: %v", sent, err)
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls || asked.Subagents == nil {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself, its calls to other agents and its subagents: %v", sent, err)
 	}
 }
 
@@ -619,7 +699,7 @@ func TestACompactionCountsForOneTurn(t *testing.T) {
 // Oh My Pi says only in a sentence that it compacted the conversation, and its conversation shows it.
 func TestCompactionIsDoneWhenTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
-	for way, url := range ways {
+	for way, open := range ways {
 		for name, tc := range map[string]struct {
 			rows []string
 			says string
@@ -630,7 +710,7 @@ func TestCompactionIsDoneWhenTheConversationShowsIt(t *testing.T) {
 		} {
 			t.Run(way+", "+name, func(t *testing.T) {
 				t.Parallel()
-				program, keep := inTheDatabase(t, url)
+				program, keep := open(t)
 				keep(question, earlier, strings.Replace(shorter, "86168235", "b0", 1))
 				agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() != "/compact Keep the role word." {
@@ -1030,6 +1110,57 @@ func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
 	lists(agentrun.Admission{Closed: true})
 }
 
+// TestASubagentChangesNothingOfItsAgent lets a subagent speak, use tokens and call a tool in its own conversation, first
+// beside an idle agent and then during a turn. It begins no turn, is no input, and is no job beside the one that Oh My
+// Pi lists. The turn ends with the model and the cost of the agent's own rows.
+func TestASubagentChangesNothingOfItsAgent(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+	works := func() {
+		agent.Send(map[string]any{"sessionUpdate": "subagent_update", "sessionId": "Reader", "title": "Read the file", "state": map[string]any{"state": "running"}})
+		for _, update := range []map[string]any{
+			{"sessionUpdate": "agent_message_chunk", "messageId": "k1", "content": map[string]any{"type": "text", "text": "I read."}},
+			{"sessionUpdate": "usage_update", "used": 900, "size": 1000, "cost": map[string]any{"amount": 99, "currency": "USD"}},
+			{"sessionUpdate": "tool_call", "toolCallId": "k2", "title": "sleep 300", "kind": "execute", "status": "in_progress"},
+		} {
+			agent.SendFrom("Reader", update)
+		}
+	}
+	lists := func(want agentrun.Admission, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the gate to say %+v after a list of %d jobs", want, len(jobs)), func() (agentrun.Admission, bool) {
+			got := orders.AdmissionStatus()
+			return got, got == want
+		})
+	}
+
+	works()
+	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "Reader", "type": "task", "label": "Read the file", "startedAt": 1767142800000})
+	if jobs := program.Background(); len(jobs) != 1 {
+		t.Errorf("the agent has the jobs %+v, want the one that Oh My Pi lists", jobs)
+	}
+
+	const turn = "b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b"
+	agent.Notify("_omp/turn/start", map[string]any{"sessionId": conversation, "turnId": turn, "cause": "agent", "detail": "async-result"})
+	works()
+	keep(better)
+	agent.Notify("_omp/turn/end", map[string]any{"sessionId": conversation, "turnId": turn, "moreWorkOwed": false, "stopReason": acp.StopReasonEndTurn})
+	if end := testwait.Receive(t, "the end of the turn", runs.ended); end.Reason != launcherwire.EndReasonCompleted || end.Model != "openai/gpt-5.4-nano" || end.CostUSD != 0.25 {
+		t.Errorf("the turn ended as %+v, want it completed with the model and the cost of the agent's own rows", end)
+	}
+	works()
+	lists(agentrun.Admission{Closed: true, InputSinceClose: true})
+}
+
 func TestClientsGetNoPlanMode(t *testing.T) {
 	t.Parallel()
 	program := prepare(t)
@@ -1083,23 +1214,27 @@ func TestTheQuestionAsksForTheConversationsOfTheDirectory(t *testing.T) {
 	}
 }
 
-// Without the database, the launcher would never see a message in the conversation, and would start its turn again
+// Where the launcher cannot read the conversation, it would never see a message in it, and would start its turn again
 // with each repeat of the message.
-func TestAStartWithoutTheSessionsDatabaseIsRefused(t *testing.T) {
+func TestAStartWhoseConversationTheLauncherCannotReadIsRefused(t *testing.T) {
 	t.Parallel()
 	url := ompsessions.DSNFileVariable + "=/run/legion/url"
 	for name, tc := range map[string]struct {
-		storage []string
-		names   string
+		storage   []string
+		seesFiles bool
+		names     string
 	}{
-		"no store is named":          {[]string{url}, ompsessions.StorageVariable},
-		"files":                      {[]string{url, ompsessions.StorageVariable + "=file"}, ompsessions.StorageVariable},
-		"a database without its URL": {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, ompsessions.DSNFileVariable},
+		"no store is named":                            {[]string{url}, false, ompsessions.StorageVariable},
+		"no store is named, and it sees the files":     {[]string{url}, true, ompsessions.StorageVariable},
+		"files that it does not see":                   {[]string{url, ompsessions.StorageVariable + "=file"}, false, ompsessions.StorageVariable},
+		"a database without its URL":                   {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, false, ompsessions.DSNFileVariable},
+		"a database without its URL, beside the files": {[]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, true, ompsessions.DSNFileVariable},
 	} {
 		_, err := ohmypi.Prepare(ohmypi.Settings{
 			Program:     []string{"/opt/omp/bin/omp", "acp"},
 			Environment: append([]string{"HOME=" + t.TempDir()}, tc.storage...),
 			Directory:   "/work",
+			SeesFiles:   tc.seesFiles,
 		})
 		if err == nil || !strings.Contains(err.Error(), tc.names) {
 			t.Errorf("%s: got %v, want an error that names %s", name, err, tc.names)
@@ -1109,28 +1244,44 @@ func TestAStartWithoutTheSessionsDatabaseIsRefused(t *testing.T) {
 
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
-	for way, url := range ways {
+	for way, open := range ways {
 		t.Run(way, func(t *testing.T) {
 			t.Parallel()
-			showsAMessage(t, url)
+			showsAMessage(t, open)
 		})
 	}
 }
 
 func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 	t.Parallel()
-	program := prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url"))
-	if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
-		t.Errorf("Shows without the database = %+v and no error: the launcher then gives the message again", found)
+	home := t.TempDir()
+	sessions := filepath.Dir(filepath.Dir(sessionFile(home)))
+	if err := os.MkdirAll(filepath.Dir(sessions), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
-		t.Errorf("Place without the database = %+v and no error", place)
+	if err := os.WriteFile(sessions, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := inAPane(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for without, program := range map[string]*ohmypi.OhMyPi{
+		"the database":           prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url")),
+		"the directory of files": files,
+	} {
+		if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
+			t.Errorf("Shows without %s = %+v and no error: the launcher then gives the message again", without, found)
+		}
+		if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
+			t.Errorf("Place without %s = %+v and no error", without, place)
+		}
 	}
 }
 
-func showsAMessage(t *testing.T, url func(dsn string) string) {
+func showsAMessage(t *testing.T, open func(*testing.T) (*ohmypi.OhMyPi, func(rows ...string))) {
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
-	program, keep := inTheDatabase(t, url)
+	program, keep := open(t)
 	if found, err := program.Shows(conversation, []string{"m-1"}); found.ID != "" || err != nil {
 		t.Fatalf("a conversation that is not kept yet: %+v, %v", found, err)
 	}
@@ -1176,6 +1327,116 @@ func showsAMessage(t *testing.T, url func(dsn string) string) {
 	}
 }
 
+// If this regresses, a message that a person took back counts as in the conversation.
+func TestTheConversationEndsAtItsPresentRow(t *testing.T) {
+	t.Parallel()
+	message := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%s,"message":{"role":"user","content":[{"type":"text","text":%q}],"tag":%q,"attribution":"user"}}`, row, parent, "Do "+row+".", "tag-"+row)
+	}
+	answer := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%q,"message":{"role":"assistant","content":[],"stopReason":"stop"}}`, row, parent)
+	}
+	back := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%s,"customType":"session-rewind","data":{"entryId":"gone"}}`, row, parent)
+	}
+	late := func(row, parent, leaf string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%q,"activeLeafId":%s,"customType":"late"}`, row, parent, leaf)
+	}
+	both := []string{message("u1", "null"), answer("g1", "u1"), message("u2", `"g1"`), answer("g2", "u2")}
+	for name, tc := range map[string]struct {
+		rows        []string
+		first, last string // what Shows and Place say of u1 and of u2
+	}{
+		"nothing was taken back":                         {nil, "read, 1 later", "read, 0 later"},
+		"the last message was taken back":                {[]string{back("r1", `"g1"`)}, "read, 0 later", "gone"},
+		"both were taken back":                           {[]string{back("r1", "null")}, "gone", "gone"},
+		"a new message came after that":                  {[]string{back("r1", `"g1"`), message("u3", `"r1"`), answer("g3", "u3")}, "read, 1 later", "gone"},
+		"a model was chosen after that":                  {[]string{back("r1", `"g1"`), `{"type":"model_change","id":"c1","parentId":"r1","model":"another"}`}, "read, 0 later", "gone"},
+		"a late row of what went names the present end":  {[]string{back("r1", `"g1"`), late("l1", "g2", `"r1"`)}, "read, 0 later", "gone"},
+		"a late row names the start":                     {[]string{late("l1", "g2", "null")}, "gone", "gone"},
+		"a late row names a row that nobody has":         {[]string{back("r1", `"g1"`), late("l1", "g2", `"lost"`)}, "read, 0 later", "gone"},
+		"a late row names the end that was there before": {[]string{late("l1", "u1", `"g2"`)}, "read, 1 later", "read, 0 later"},
+	} {
+		for way, open := range ways {
+			t.Run(name+" "+way, func(t *testing.T) {
+				t.Parallel()
+				program, keep := open(t)
+				keep(append(slices.Clone(both), tc.rows...)...)
+				for row, want := range map[string]string{"u1": tc.first, "u2": tc.last} {
+					shown, err := program.Shows(conversation, []string{"tag-" + row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					place, err := program.Place(conversation, agentrun.Sought{ID: row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := "gone"
+					if shown.ID != "" || place.Row != "" {
+						got = fmt.Sprintf("read, %d later", place.Later)
+					}
+					if got != want || shown.Read != (want != "gone") || (shown.ID == "") != (place.Row == "") {
+						t.Errorf("%s: %s, with %+v and %+v, want %s", row, got, shown, place, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestASideQuestionGoesToAnAside(t *testing.T) {
+	t.Parallel()
+	aside := map[string]any{"omp": map[string]any{"aside": true}}
+	for name, tc := range map[string]struct {
+		answer  map[string]any
+		methods []string
+	}{
+		"the program opens one":            {aside, []string{acp.AgentMethodSessionFork}},
+		"the program opens a second agent": {nil, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionClose}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := inTheDatabase(t, nil)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), CopyMeta: aside, Copies: func(copied *agentruntest.Copy) { copied.Meta = tc.answer }}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(agent.Requests())
+			copied, _, err := program.Fork(t.Context(), session)
+			asked := agent.Requests()[before:]
+			var methods []string
+			for _, request := range asked {
+				methods = append(methods, request.Method)
+			}
+			if !slices.Equal(methods, tc.methods) || (err == nil) != (tc.answer != nil) || (copied == nil) != (tc.answer == nil) {
+				t.Fatalf("got the copy %v (%v) after %q, want %q", copied, err, methods, tc.methods)
+			}
+			var got, want any
+			if err := errors.Join(json.Unmarshal(asked[0].Params, &got), json.Unmarshal(fmt.Appendf(nil, `{"_meta":{"omp":{"aside":true}},"cwd":"/work","sessionId":%q}`, session.ID()), &want)); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the program got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestOnlyAnOhMyPiThatSaysSoAnswersASideQuestion(t *testing.T) {
+	t.Parallel()
+	program := prepare(t)
+	for offered, want := range map[string]bool{"null": false, "{}": false, `{"_meta":{"omp":{}}}`: false, `{"_meta":{"omp":{"aside":false}}}`: false, `{"_meta":{"omp":{"aside":true}}}`: true} {
+		var capability *acp.SessionForkCapabilities
+		if err := json.Unmarshal([]byte(offered), &capability); err != nil {
+			t.Fatal(err)
+		}
+		if got := program.Forks(capability); got != want {
+			t.Errorf("for session/fork with %s: %t, want %t", offered, got, want)
+		}
+	}
+}
+
 // If this regresses, a message that the model never read counts as read and is lost, or one that it read comes again.
 func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 	t.Parallel()
@@ -1211,6 +1472,7 @@ func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 		{"a command of a skill, and an answer", []string{skill, answer("g5", "length")}, []string{"m-7"}, agentrun.Shown{ID: "m-7", Read: true}},
 	} {
 		keep(step.rows...)
+		step.want.Message = step.want.ID
 		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
 			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
 		}

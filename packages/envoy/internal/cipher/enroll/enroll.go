@@ -775,7 +775,10 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	for i, from := range predecessors {
 		ids[i] = from.ID
 	}
-	// The query above reads the ends as they were before it waited for the predecessors' locks.
+	if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id = any($1) order by id for no key update`, ids); err != nil {
+		return err
+	}
+	// The query for the predecessors reads the ends as they were before it waited for their locks and their grants'.
 	rows, err = tx.Query(ctx, `select e.id from enrollments e
 		where e.id = any($1) and (e.revoked_at is null or e.dormant_since is not null) and `+ofEndedPod, ids)
 	if err != nil {
@@ -800,6 +803,15 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		}
 		var grants, requests, withheld int64
 		if from.Carries || !from.Session {
+			ended, err := EndTakes(ctx, tx, s.Subjects, from.ID.String())
+			if err != nil {
+				return err
+			}
+			if ended {
+				if err := deleteAirlockPasswords(ctx, tx, []uuid.UUID{from.ID}); err != nil {
+					return err
+				}
+			}
 			grants, requests, err = moveHeld(ctx, tx, from.ID, in.ID, actor, !from.Session, in.SessionID)
 			if err != nil {
 				return err
@@ -923,14 +935,12 @@ func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind,
 	var dormant bool
 	var owner *string
 	if mode == endMayCarry {
+		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 order by id for no key update`, id); err != nil {
+			return endedEnrollment{}, err
+		}
 		if err := tx.QueryRow(ctx, `select coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
 				`+holdsForItsSession+`) and not `+ofEndedPod+`, e.owner
 			from enrollments e where e.id=$1`, id).Scan(&dormant, &owner); err != nil {
-			return endedEnrollment{}, err
-		}
-	}
-	if dormant {
-		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 and revoked_at is null for no key update`, id); err != nil {
 			return endedEnrollment{}, err
 		}
 	}

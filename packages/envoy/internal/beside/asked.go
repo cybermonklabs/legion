@@ -89,8 +89,11 @@ func (l *link) begin() {
 }
 
 func (s Settings) askedFile() string {
-	if s.StateDir == "" {
+	switch {
+	case s.StateDir == "":
 		return ""
+	case s.Harness != nil:
+		return filepath.Join(s.StateDir, "envoy-asked-"+s.Harness.Session+".json")
 	}
 	return filepath.Join(s.StateDir, "envoy-asked.json")
 }
@@ -130,7 +133,18 @@ func (l *link) lose(edit func(*asked), text string) error {
 }
 
 func (l *link) say(one news) {
+	l.mu.Lock()
+	if l.saying[one.ID] {
+		l.mu.Unlock()
+		return
+	}
+	if l.saying == nil {
+		l.saying = map[string]bool{}
+	}
+	l.saying[one.ID] = true
+	l.mu.Unlock()
 	l.put(Message{ID: one.ID, Blocks: textBlocks(one.Text), Quiet: !one.Wakes}, func(refused string) {
+		l.said(one.ID)
 		if refused != "" {
 			return
 		}
@@ -140,6 +154,12 @@ func (l *link) say(one news) {
 			l.Log.Error("the agent's news stay on the disk", "error", err)
 		}
 	})
+}
+
+func (l *link) said(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.saying, id)
 }
 
 func forms(topics []string) []string {
@@ -259,6 +279,7 @@ func (l *link) cutOff(why error) bool {
 func (l *link) served() {
 	l.elsewhere = time.Time{}
 	if cutOff := l.wants().CutOff; cutOff != "" && l.forget(cutOff) {
+		l.said(cutOff)
 		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", false)
 	}
 }
@@ -309,7 +330,8 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		if l.wanting.IsZero() {
 			l.wanting = time.Now()
 		}
-		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true, PreviousSessionID: previous})
+		fresh := l.Role != "" && previous == "" && own.Session != l.session && own.Lost == ""
+		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: !fresh, PreviousSessionID: previous})
 		if err == nil && previous != "" {
 			err = l.change(func(a *asked) { a.Conversations = without(a.Conversations, []string{previous}) })
 		}
@@ -352,6 +374,9 @@ func (l *link) before(own asked, holder string) string {
 
 func (l *link) withhold(lost string) (back bool, done func()) {
 	back = lost != "" && l.takeBack(lost)
+	if back {
+		l.said(lost)
+	}
 	return back, func() {
 		still := l.wants()
 		for _, one := range still.News {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const mainAt4975SearchQuery = `
@@ -158,6 +160,10 @@ func mainAt4975Statements(set uint8) *searchkit.SearchStatementsForTest {
 	})
 }
 
+func mainKindsWithoutMessages(set searchkit.SearchKinds) uint8 {
+	return uint8(set) | 1<<4
+}
+
 const searchResultsItems = 1500
 
 var searchResultsKinds = []struct{ kind, word string }{
@@ -200,7 +206,7 @@ func searchResultsEmbedder() *apitest.FakeEmbedder {
 
 func searchResultsFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, searchResultsUsers)
+	testserver.RequireEagerUser(t, searchResultsUsers)
 	return storetest.Filled{Key: "R3's corpus (writeSearchResultsCorpus)", Fill: func(_ context.Context, database *store.Store) error {
 		writeSearchResultsCorpus(t, database, searchResultsEmbedder())
 		return nil
@@ -235,6 +241,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -263,6 +272,17 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
+	byRow := []struct{ table, trigger, on string }{
+		{"issues", "issues_issue_resolved_insert", "enable"},
+		{"artifacts", "artifacts_scope_marks", "enable always"},
+		{"comments", "comments_scope_marks", "enable always"},
+		{"asks", "asks_scope_marks", "enable always"},
+		{"messages", "messages_scope_marks", "enable always"},
+		{"messages", "write_comment_of_message", "enable"},
+	}
+	for _, row := range byRow {
+		setTableTriggers(t, ctx, database, row.table, "disable", row.trigger)
+	}
 	if err := write([]corpusStep{
 		{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
@@ -270,6 +290,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
 			searchResultsItem, items, searchResultsItems},
+		{"what the issues resolve to", `select issue_resolved_recompute(array(select key from issues), false)`, nil, 1},
 	}, rows); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +302,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			select item.key || '-' || n, item.author,
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
 				searchResultsItem, items, searchResultsItems},
+			{"the messages' comments", `select message_comments_make(array(select id from messages))`, nil, 1},
+			{"the windows those comments owe", `
+			update comment_block_state set windows_owed_at = now() where comment_id in (select id from messages)
+		`, nil, searchResultsItems},
 		}, rows)
 	}()
 	err := write([]corpusStep{
@@ -302,6 +327,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+			order by n
 		`, items, searchResultsItems},
 		{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
@@ -309,11 +335,28 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+			order by n
 		`, items, searchResultsItems},
 	}, rows)
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
+	if err := write([]corpusStep{
+		{"the marks below the items", `
+			select comment_list_mark_below(array(
+			  select id from comments union all select id from asks union all select id from messages))
+		`, nil, 1},
+	}, rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range byRow {
+		setTableTriggers(t, ctx, database, row.table, row.on, row.trigger)
+	}
+	drained := make(chan error, 1)
+	go func() {
+		_, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		drained <- err
+	}()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -346,7 +389,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			    union all select 'message_block', 4, 'message/' || m.id || '#b1', m.created_at from messages m
 			  ) item
 			) w
-		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
+		`, []any{embedder.Identity(), searchResultsBase}, 5 * searchResultsItems},
 			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
 		}, func(statement string, arguments ...any) (int64, error) {
 			written, err := tx.Exec(ctx, statement, arguments...)
@@ -360,12 +403,15 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	})
 	stop()
 	apitest.FillMeaningVectors(t, ctx, database)
+	if err := <-drained; err != nil {
+		t.Fatalf("drain the search items queue beside the windows' write: %v", err)
+	}
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
 	}
-	if copies != 5*searchResultsItems {
-		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
+	if copies != 6*searchResultsItems {
+		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and those of the messages' comments", copies, 6*searchResultsItems)
 	}
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 }
@@ -391,9 +437,9 @@ func searchKindFilters(index int) []searchFilter {
 		var names []string
 		holds := false
 		for _, kind := range asked {
-			named |= 1 << kind
+			named |= 1 << searchResultsBuildKind(kind)
 			names = append(names, searchResultsKinds[kind].kind)
-			holds = holds || kind == index
+			holds = holds || searchResultsBuildKind(kind) == searchResultsBuildKind(index)
 		}
 		filter := searchFilter{
 			name: "kinds " + strings.Join(names, " and "),
@@ -415,6 +461,13 @@ func searchKindFilters(index int) []searchFilter {
 	return append(filters, row(index, next(1)), row(next(1), next(2)))
 }
 
+func searchResultsBuildKind(index int) int {
+	if index >= len(searchkit.SearchIndexedKinds) {
+		return searchkit.SearchCommentKindForTest
+	}
+	return index
+}
+
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
 func searchWithoutUnkeptWindows(keep []string) string {
@@ -434,7 +487,7 @@ func searchWithoutUnkeptWindows(keep []string) string {
 func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) apitest.StatementAnswer {
 	t.Helper()
 	(*searchkit.SearchParametersLimitForTest(&parameters)), (*searchkit.SearchParametersOffsetForTest(&parameters)) = len(searchkit.SearchIndexedKinds)*contracts.SearchKindDepth, 0
-	answer := apitest.ReadStatementAnswer(t, ctx, database, searchkit.SearchStatementsKeywordForTest(mainAt4975Statements(uint8((*searchkit.SearchParametersKindsForTest(&parameters))))),
+	answer := apitest.ReadStatementAnswer(t, ctx, database, searchkit.SearchStatementsKeywordForTest(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&parameters))))),
 		apitest.MainAt4975Arguments(searchkit.SearchQueryArgumentsForTest(ctx, parameters), false), searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), searchkit.SearchStatementBoundForAPI))
 	if int64(len(answer.Items)) != answer.Reachable {
 		t.Fatalf("main's keyword page of %d rows holds %d items, want all %d it reaches", (*searchkit.SearchParametersLimitForTest(&parameters)), len(answer.Items), answer.Reachable)
@@ -544,8 +597,9 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
-		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchkit.SearchIndexedKinds[bit] {
-			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchkit.SearchIndexedKinds[bit])
+		if kind.kind != mainAt4975KindNames[bit] || bit < len(searchkit.SearchIndexedKinds) && kind.kind != searchkit.SearchIndexedKinds[bit] {
+			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's place for it %q",
+				bit, kind.kind, bit, mainAt4975KindNames[bit], searchkit.SearchIndexedKinds[searchResultsBuildKind(bit)])
 		}
 	}
 	every, one := "", searchResultsProjects[0]
@@ -575,7 +629,7 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 	if err != nil {
 		t.Fatalf("embed %q: %v", kind.word, err)
 	}
-	oldest := kind.kind + "/" + fixture.oldest[kind.kind]
+	oldest := searchkit.SearchIndexedKinds[searchResultsBuildKind(index)] + "/" + fixture.oldest[kind.kind]
 	filters := append([]searchFilter{
 		{"no filter", nil, true, totalEvery},
 		{"status todo", func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersStatusForTest(p)) = "todo" }, true, totalOpen},
@@ -670,7 +724,7 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 			(*searchkit.SearchParametersLimitForTest(&through)) = 1 << 20
 			group = append(group, other)
 			reads = append(reads, searchReferenceRead{
-				statement: statement.selectText(mainAt4975Statements(uint8((*searchkit.SearchParametersKindsForTest(&through))))),
+				statement: statement.selectText(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&through))))),
 				arguments: apitest.MainAt4975Arguments(bindOf(other.statement)(through), true),
 				settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 			})

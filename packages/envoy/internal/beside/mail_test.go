@@ -615,6 +615,28 @@ func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
 	i.waitPut("e1", "e2", "e3", "e4")
 }
 
+func TestACheckInChangeStartsNoTurn(t *testing.T) {
+	t.Parallel()
+	for _, every := range []bool{false, true} {
+		t.Run(fmt.Sprintf("every event=%t", every), func(t *testing.T) {
+			t.Parallel()
+			i := startMail(t)
+			i.cfg.EveryEvent = every
+			forTheAgent := eventsNotForTheAgent(t)[3]
+			change, later := forTheAgent, forTheAgent
+			change.EventID, change.DedupeKey = "check-in", "check-in"
+			change.Payload = strings.Replace(change.Payload, `"comment.created"`, `"check_in.changed"`, 1)
+			later.EventID = "comment"
+			i.Receive(frame(t, 1, change))
+			i.Receive(frame(t, 2, later))
+			i.waitPut("comment")
+			i.read(func() {
+				require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received"}, i.replies)
+			})
+		})
+	}
+}
+
 // eventsNotForTheAgent are the agent's own event, a quiet one, one for another session, and then one for the agent.
 func eventsNotForTheAgent(t *testing.T) []listenerwire.Envelope {
 	t.Helper()
@@ -783,4 +805,6 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 
 	e.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
 	require.NotContains(t, cardText(e, e.Topic), "reply_with", "nobody can answer a daemon")
+	e.SourceSession = "session-2 and more"
+	require.NotContains(t, cardText(e, e.Topic), "reply_with", "the ID is no single word of a shell")
 }

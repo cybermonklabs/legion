@@ -28,11 +28,11 @@ import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { lostConnectionReads } from "../../../api/event-refresh";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { PLAN_WORDS } from "../page-words";
 import { SHAPE_MIN_WIDTH } from "../plan-filter/GanttTimeMarks";
 import { treeEnterKey } from "../useTreeKeymap";
@@ -729,6 +729,29 @@ test("Tab enters the rows at their one tab stop, j, k, Home and End move between
     expect(document.activeElement).toBe(document.body);
     expect(stops()).toEqual(["t1"]);
   } finally {
+    view.unmount();
+  }
+});
+
+test("a key pressed on a row whose focus leaves the chart and comes back before the key's turn ends does not open the row's details", () => {
+  const view = renderTimeline(timelineRead([timelineTask("t1"), timelineTask("t2")]));
+  const outside = document.body.appendChild(document.createElement("button"));
+  try {
+    const row = rowOf(view, "t1");
+    act(() => row.focus());
+    expect(shutOf(view, "t1"), "a focus that no key moved opened t1's details").toBe(true);
+    act(() => {
+      row.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "M", shiftKey: true }));
+      outside.focus();
+      row.focus();
+    });
+    expect(focusedRow()).toBe("t1");
+    expect(
+      shutOf(view, "t1"),
+      "the focus that came back to t1 from outside the chart opened its details as a key move"
+    ).toBe(true);
+  } finally {
+    outside.remove();
     view.unmount();
   }
 });

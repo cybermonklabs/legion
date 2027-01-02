@@ -9,6 +9,7 @@ import { holdReadThrough } from "../../api/read-bound";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -92,7 +93,6 @@ import {
 import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
-import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
 
 const AskReply = memo(function AskReply({
@@ -102,6 +102,7 @@ const AskReply = memo(function AskReply({
   framed = false,
   markRef,
   owner,
+  replies,
   threadOn,
   unread = false,
 }: {
@@ -111,6 +112,7 @@ const AskReply = memo(function AskReply({
   framed?: boolean;
   markRef?: DwellRef;
   owner?: DocumentOwner;
+  replies: readonly CommentWithTrees[];
   threadOn?: OpenAskOwner | null;
   unread?: boolean;
 }): ReactNode {
@@ -121,13 +123,22 @@ const AskReply = memo(function AskReply({
       taskComments={WHOLE_TEXT}
       deleted={postDeletion(comment)}
       markdown={comment.body}
-      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+      source={textSourceOf(
+        "comment",
+        comment.id,
+        comment.issue_key,
+        comment.question_document,
+        comment.author.kind
+      )}
       surface="ask-thread-reply"
       tree={comment.body_tree}
       wholeText
     />
   );
-  const failures = threadMentionFailures(comment, { reads: [askThreadQuery(askId).queryKey] });
+  const failures = threadMentionFailures(comment, {
+    reads: [askThreadQuery(askId).queryKey],
+    thread: replies,
+  });
   if (framed) {
     return (
       <li
@@ -595,6 +606,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replies={replies}
             threadOn={threadOn}
             unread={unread?.has(comment.id) === true}
           />
@@ -604,7 +616,6 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
-      framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
     >
@@ -618,6 +629,7 @@ export function AskThread({
               framed={framed}
               key={comment.id}
               owner={owner}
+              replies={replies}
               threadOn={threadOn}
               unread={unread?.has(comment.id) === true}
             />

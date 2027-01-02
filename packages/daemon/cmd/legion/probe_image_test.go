@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -79,6 +80,7 @@ case "$*" in
 "--version")
   if [ -n "${LEGION_TEST_VERSION_FAIL:-}" ]; then echo "fake omp: --version failed" >&2; exit 1; fi
   if [ -n "${LEGION_TEST_VERSION_SLOW:-}" ]; then waiting 'omp --version'; exec sleep 30; fi
+  if [ -n "${LEGION_TEST_VERSION_COLOUR:-}" ]; then printf '\033[32momp/18.18.6\033[0m\nthe fake omp of probe_image_test.go\n'; exit 0; fi
   printf 'omp/18.18.6\nthe fake omp of probe_image_test.go\n' ;;
 "--help")
   if [ -n "${LEGION_TEST_HELP_FAIL:-}" ]; then echo "fake omp: --help failed" >&2; exit 1; fi
@@ -204,6 +206,25 @@ func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 	code, stdout, stderr := probeImage("--plugin-root", t.TempDir(), "--envoy-plugin-root", t.TempDir(), "--role-namespaces", file)
 	if code != 1 || !strings.Contains(stderr, "legion probe-image: role namespaces: make the probe's layout") || stdout != "" {
 		t.Errorf("probe-image with a failing role-namespace check = %d, stdout %q, stderr %q; want exit 1 naming the check", code, stdout, stderr)
+	}
+}
+
+func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) {
+	dir := t.TempDir()
+	held, notADirectory := filepath.Join(dir, "held.ts"), filepath.Join(dir, "not-a-directory")
+	for _, file := range []string{held, notADirectory} {
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
+		var stdout, stderr bytes.Buffer
+		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
+		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {
+			t.Errorf("probe-image with the preload module at %s = %d, stderr %q; want exit 1, and the module named only when it is missing", module, code, stderr.String())
+		}
 	}
 }
 
@@ -427,6 +448,7 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 		{"both taken", "", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken", nil},
 		{"--session-id absent", "LEGION_TEST_NO_SESSION_ID", " omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=taken", nil},
 		{"--resume-in-cwd absent", "LEGION_TEST_NO_RESUME_IN_CWD", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent", nil},
+		{"coloured version", "LEGION_TEST_VERSION_COLOUR", " omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken", nil},
 		{"help unread", "LEGION_TEST_HELP_FAIL", " omp-version=omp/18.18.6 omp-session-id=unread omp-resume-in-cwd=unread", []string{
 			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + launch + " --help exited 1: fake omp: --help failed\n",
 			"legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=unread, which a daemon with an Oh My Pi role refuses: " + launch + " --help exited 1: fake omp: --help failed\n",

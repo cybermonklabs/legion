@@ -7,17 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -48,8 +42,9 @@ const (
 	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
 	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
-	matrixOwnerlessComment     = "c0aa0000-0000-4000-8000-00000000000f"
-	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000010"
+	matrixUnreadPost           = "c0aa0000-0000-4000-8000-00000000000f"
+	matrixReadersPost          = "c0aa0000-0000-4000-8000-000000000010"
+	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000011"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
 	matrixTwinPrefix           = "c0aa0001"
@@ -136,7 +131,7 @@ func TestAStateThatACommentHoldsAlready(t *testing.T) {
 	}
 }
 
-func TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate(t *testing.T) {
+func TestADirectPostIsJudgedAsItsWritesWhileNoProjectIsPrivate(t *testing.T) {
 	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	family := writeMatrixFamilies["comments"]
@@ -145,67 +140,15 @@ func TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate(t *testing.T) {
 	for _, class := range rig.Classes {
 		t.Run(class.Name, func(t *testing.T) {
 			for _, each := range family.cases {
-				if each.targets["comment"] == matrixOwnerlessComment {
+				if post := each.targets["comment"]; post == matrixUnreadPost || post == matrixReadersPost {
+					each.want = matrixReadersPostWant
+					if strings.HasSuffix(each.tool, "follow") {
+						each.want = matrixFollowPostWant
+					}
 					writeMatrixRig{WriteRig: rig.WriteRig, class: class}.Run(t, each)
 				}
 			}
 		})
-	}
-}
-
-func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
-	fillWriteMatrixAlone(t, "comments")
-	t.Parallel()
-	rig := newWriteMatrixRig(t, writeMatrixFamilies["comments"], "browser")
-	served := rig.Served
-	actor := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson, Credential: core.PersonCredentialForTest, Proven: true}
-	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Human: true, Credential: actor.Credential, Viewer: *model.ServerViewer})
-	for _, name := range []string{"PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
-		route := testserver.TableRoute(t, name)
-		for _, wrap := range []func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc{
-			api.ServerHoldToSightForTest, api.ServerRefuseOwnerlessCommentAfterDecoderForTest,
-		} {
-			found := false
-			for index, layer := range api.RouteLayerTableForTest() {
-				if reflect.ValueOf(api.RouteLayerWrapForTest(&layer)).Pointer() != reflect.ValueOf(wrap).Pointer() {
-					continue
-				}
-				found = true
-				if !api.RouteLayerAppliesForTest(&layer)(route) {
-					t.Fatalf("%s: layer %d does not apply", name, index)
-				}
-				for _, row := range []struct {
-					id     string
-					passes bool
-				}{
-					{matrixOwnerlessComment, false},
-					{matrixPersonsComment, true},
-					{writeMissingID, true},
-					{"not-a-comment-id", true},
-				} {
-					t.Run(fmt.Sprintf("%s/layer-%d/%s", name, index, row.id), func(t *testing.T) {
-						path := strings.Replace(route.Pattern, "{id}", row.id, 1)
-						request := httptest.NewRequest(route.Method, path, nil)
-						request.SetPathValue("id", row.id)
-						request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: true}))
-						request = testserver.VersionedRequest(route, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
-						gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
-							return api.RouteLayerWrapForTest(&layer)(served, route, next)
-						}, request)
-						judged, err := api.RouteLayerJudgeForTest(&layer)(served, request.Context(), rig.Database.Pool, caller,
-							core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": row.id}}), nil)
-						judge := testserver.JudgeVerdict(t, served, request, judged, err)
-						if gate != judge || gate.Passed != row.passes ||
-							!gate.Passed && (requestkit.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
-							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
-						}
-					})
-				}
-			}
-			if !found {
-				t.Fatalf("%s: no layer wraps the comment gate", name)
-			}
-		}
 	}
 }
 
@@ -391,14 +334,16 @@ func fillWriteMatrixComments(t *testing.T, fill writeMatrixFill) error {
 			return err
 		}
 	}
-	if err := fill.Exec("the drop of comments_one_owner_or_session", `alter table comments drop constraint if exists comments_one_owner_or_session`); err != nil {
+	if err := fill.readableSession(apitest.UnreadableRowRecipient, matrixComments); err != nil {
 		return err
 	}
-	if err := fill.Exec("a later build's resolved comment", `
-		insert into comments (id, author, body, resolved, resolved_by, resolved_at)
-		values ($1::uuid, $2::jsonb, 'A comment of a later build.', true, $2::jsonb, now())`,
-		matrixOwnerlessComment, person); err != nil {
-		return err
+	for id, session := range map[string]string{matrixUnreadPost: matrixUnreadSession, matrixReadersPost: apitest.UnreadableRowRecipient} {
+		if err := fill.Exec("direct post "+id, `
+			insert into comments (id, direct_session_id, author, body)
+			values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'A post of a direct conversation.')`,
+			id, session, apitest.BrokerTestPerson); err != nil {
+			return err
+		}
 	}
 	for _, each := range writeMatrixCommentsCases {
 		for name, statement := range each.lookup {
@@ -429,8 +374,13 @@ const matrixCommentBody = "The matrix's comment."
 
 var matrixGoneAnchor = apitest.CallAnswers(http.StatusNotFound, "NOT_FOUND")
 
-var matrixOwnerlessCommentWant = matrixIssuesWant(apitest.CallRefused("THREAD_FORBIDDEN"),
-	map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})
+var (
+	matrixUnreadPostWant = matrixIssuesWant(targetHidden,
+		map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})
+	matrixReadersPostWant = matrixIssuesWant(apitest.CallRefused("NOT_AN_ISSUE_MESSAGE"),
+		map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})
+	matrixFollowPostWant = matrixAskFollowWant(apitest.CallRefused("NOT_AN_ISSUE_MESSAGE"), matrixUnreadableTarget)
+)
 
 var writeMatrixCommentsCases = []writeMatrixCase{
 	{tool: "dispatch_comment", state: "on-an-issue",
@@ -533,19 +483,24 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		arguments: map[string]any{"body": matrixCommentBody}, want: matrixIssuesWant(apitest.CallRefused("ASK_ID_INPUT"), nil)},
 	{tool: "dispatch_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"body": matrixCommentBody},
-		want: matrixIssuesWant(apitest.CallTaken(), nil), delegated: &matrixDelegatedTaken},
+		want: matrixIssuesWant(apitest.CallTaken(), nil), delegated: &matrixDelegatedTaken,
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_comment", state: "in-the-delegated-project-naming-a-session",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"body": "[planner](dispatch://agent/s1) please look."},
-		want: matrixIssuesWant(apitest.CallTaken(), nil)},
+		want:   matrixIssuesWant(apitest.CallTaken(), nil),
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_comment", state: "in-the-delegated-project-replying-to-another-projects-comment",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"reply_to": apitest.WriteCommentPrivate, "body": matrixCommentBody},
-		want: matrixIssuesWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+		want:   matrixIssuesWant(apitest.CallRefused("INVALID_COMMENT"), nil),
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_comment", state: "in-the-delegated-project-answering-another-projects-ask",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, lookup: map[string]string{"reply_to_ask": matrixPrivateAskID}, arguments: map[string]any{"body": matrixCommentBody},
-		want: matrixIssuesWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+		want:   matrixIssuesWant(apitest.CallRefused("INVALID_COMMENT"), nil),
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_comment", state: "in-the-delegated-project-quoting-no-document",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"quote": "A sentence no document of the issue holds.", "body": matrixCommentBody},
-		want: matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil)},
+		want:   matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil),
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 
 	{tool: "dispatch_suggest", state: "a-quote-of-the-issues-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"artifact": matrixIssueDocumentID},
@@ -562,7 +517,8 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 	{tool: "dispatch_suggest", state: "in-the-delegated-project",
 		targets:   map[string]string{"issue": apitest.WriteIssueTitled},
 		arguments: map[string]any{"quote": "A sentence no document of the issue holds.", "replace_with": "A sentence the matrix suggests."},
-		want:      matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil)},
+		want:      matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil),
+		listed:    new(apitest.CallRefused("PROJECT_SCOPE"))},
 
 	{tool: "dispatch_edit_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment}, arguments: map[string]any{"body": matrixCommentBody},
@@ -598,9 +554,12 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 	{tool: "dispatch_edit_comment", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID}, arguments: map[string]any{"body": matrixCommentBody},
 		want: matrixIssuesWant(targetHidden, map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
-	{tool: "dispatch_edit_comment", state: "ownerless-comment",
-		targets: map[string]string{"comment": matrixOwnerlessComment}, arguments: map[string]any{"body": matrixCommentBody},
-		want: matrixOwnerlessCommentWant},
+	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost}, arguments: map[string]any{"body": matrixCommentBody},
+		want: matrixUnreadPostWant},
+	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost}, arguments: map[string]any{"body": matrixCommentBody},
+		want: matrixReadersPostWant},
 
 	{tool: "dispatch_delete_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment},
@@ -633,9 +592,12 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 	{tool: "dispatch_delete_comment", state: "private-comment",
 		targets: map[string]string{"comment": apitest.WriteCommentPrivate},
 		want:    matrixIssuesWant(targetHidden, map[string]apitest.CallWant{"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
-	{tool: "dispatch_delete_comment", state: "ownerless-comment",
-		targets: map[string]string{"comment": matrixOwnerlessComment},
-		want:    matrixOwnerlessCommentWant},
+	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixUnreadPostWant},
+	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixReadersPostWant},
 
 	{tool: "dispatch_resolve_comment", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
@@ -664,13 +626,17 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want:    matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
 	{tool: "dispatch_resolve_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"comment": apitest.ChosenID(apitest.WriteCommentPrefix, 1)},
-		want:    matrixIssuesWant(apitest.CallTaken(), nil), delegated: &matrixDelegatedTaken},
+		want:    matrixIssuesWant(apitest.CallTaken(), nil), delegated: &matrixDelegatedTaken,
+		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_resolve_comment", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},
 		want:    matrixIssuesWant(targetHidden, map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
-	{tool: "dispatch_resolve_comment", state: "ownerless-comment",
-		targets: map[string]string{"comment": matrixOwnerlessComment},
-		want:    matrixOwnerlessCommentWant},
+	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixUnreadPostWant},
+	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixReadersPostWant},
 
 	{tool: "dispatch_follow", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
@@ -682,6 +648,12 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		targets: map[string]string{"comment": matrixOpenCommentForActor},
 		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_follow", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
+	{tool: "dispatch_follow", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixFollowPostWant},
 	{tool: "dispatch_follow", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},
 		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
@@ -699,6 +671,12 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		targets: map[string]string{"comment": matrixOpenCommentForActor},
 		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
+	{tool: "dispatch_unfollow", state: "direct-post-its-caller-does-not-read",
+		targets: map[string]string{"comment": matrixUnreadPost},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
+	{tool: "dispatch_unfollow", state: "direct-post-its-caller-reads",
+		targets: map[string]string{"comment": matrixReadersPost},
+		want:    matrixFollowPostWant},
 	{tool: "dispatch_unfollow", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},
 		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},

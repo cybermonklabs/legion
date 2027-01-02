@@ -39,10 +39,10 @@ var auditedReads = []auditedRead{
 		literals:   []string{"'TEST-1'", "null"},
 	},
 	{
-		name:       "an issue's root messages",
-		query:      conversations.ListIssueRootMessagesQueryForTest,
-		relation:   "messages",
-		index:      "messages_issue_roots",
+		name:       "an issue's message roots",
+		query:      conversations.ListIssueMessageRootsQueryForTest,
+		relation:   "comments",
+		index:      "comments_issue_created",
 		parameters: []string{"text"},
 		literals:   []string{"'TEST-1'"},
 	},
@@ -65,8 +65,8 @@ var auditedReads = []auditedRead{
 	{
 		name:       "an issue's message thread page",
 		query:      conversations.MessageThreadPageQueryForTest,
-		relation:   "messages",
-		index:      "messages_issue_roots",
+		relation:   "comments",
+		index:      "comments_issue_created",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "timestamptz", "uuid", "integer", "text", "text"},
 		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "null", "null", "0", "'in'", "'legion-daemon:TEST'"},
 	},
@@ -159,15 +159,15 @@ func newAuditedReadFixture(t *testing.T) *store.Store {
 			where $1 <> ''
 		`},
 		{"their root messages", `
-			insert into messages (issue_key, author, body)
-			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Root message ' || n
+			insert into comments (issue_key, author, body, moved)
+			select 'TEST-' || (n % 39 + 2), '{"kind":"user","id":"alice"}', 'Root message ' || n, true
 			from generate_series(1, 400) n
 			where $1 <> ''
 		`},
 		{"their replies", `
-			insert into messages (issue_key, author, body, in_reply_to)
-			select m.issue_key, '{"kind":"user","id":"bob"}', 'Reply to ' || m.body, m.id
-			from messages m where m.in_reply_to is null and m.issue_key <> $1
+			insert into comments (issue_key, author, body, reply_to, answers, moved)
+			select m.issue_key, '{"kind":"user","id":"bob"}', 'Reply to ' || m.body, m.id, m.id, true
+			from comments m where m.reply_to is null and m.issue_key <> $1
 		`},
 		{"their comments", `
 			insert into comments (issue_key, author, body)

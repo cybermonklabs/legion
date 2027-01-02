@@ -18,12 +18,15 @@ import (
 const filteredBefore = "it said so when this list was made"
 
 var filteredSights = map[string]string{
+	"GET /api/v2/agents/{session_id}/comments":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
 	"GET /api/v2/agents/{session_id}/messages":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
+	"POST /api/v2/agents/{session_id}/comments":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"POST /api/v2/agents/{session_id}/messages":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,
+	"GET /api/v2/projects":                            "it lists the projects that the caller sees, and counts those alone",
 	"GET /api/v2/reference-reads":                     filteredBefore,
 	"GET /api/v2/reference-row-count":                 filteredBefore,
 	"GET /api/v2/reference-rows":                      filteredBefore,
@@ -36,6 +39,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/workflow-changes":                    filteredBefore,
 	"POST /api/v2/delivery-rank":                      filteredBefore,
 	"POST /api/v2/going-requests":                     filteredBefore,
+	"POST /api/v2/issues":                             "the body names the project, the parent and the blockers, and the handler refuses each that they do not see as one that does not exist",
 	"POST /api/v2/search-records/{id}/opened-hits":    filteredBefore,
 }
 

@@ -1,7 +1,7 @@
 [
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership",
+    "request": "GET /api/internal/projects/PRIV/membership",
     "status": 200,
     "body": {
       "member_kind": "none",
@@ -15,7 +15,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=alice",
+    "request": "GET /api/internal/access/person?person=alice",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -25,7 +25,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership?person=alice",
+    "request": "GET /api/internal/projects/BRK/membership?person=alice",
     "status": 200,
     "body": {
       "member_kind": "full",
@@ -39,7 +39,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership?person=alice",
+    "request": "GET /api/internal/projects/PRIV/membership?person=alice",
     "status": 200,
     "body": {
       "member_kind": "full",
@@ -53,7 +53,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=another-member%40example.com",
+    "request": "GET /api/internal/access/person?person=another-member%40example.com",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -63,7 +63,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership?person=another-member%40example.com",
+    "request": "GET /api/internal/projects/BRK/membership?person=another-member%40example.com",
     "status": 200,
     "body": {
       "member_kind": "full",
@@ -77,7 +77,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership?person=another-member%40example.com",
+    "request": "GET /api/internal/projects/PRIV/membership?person=another-member%40example.com",
     "status": 200,
     "body": {
       "member_kind": "full",
@@ -91,7 +91,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=restricted-reader%40example.com",
+    "request": "GET /api/internal/access/person?person=restricted-reader%40example.com",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -101,7 +101,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership?person=restricted-reader%40example.com",
+    "request": "GET /api/internal/projects/BRK/membership?person=restricted-reader%40example.com",
     "status": 200,
     "body": {
       "member_kind": "restricted",
@@ -115,7 +115,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership?person=restricted-reader%40example.com",
+    "request": "GET /api/internal/projects/PRIV/membership?person=restricted-reader%40example.com",
     "status": 200,
     "body": {
       "member_kind": "restricted",
@@ -129,7 +129,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=nobody-here%40example.com",
+    "request": "GET /api/internal/access/person?person=nobody-here%40example.com",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -139,7 +139,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership?person=nobody-here%40example.com",
+    "request": "GET /api/internal/projects/BRK/membership?person=nobody-here%40example.com",
     "status": 200,
     "body": {
       "member_kind": "none",
@@ -153,7 +153,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership?person=nobody-here%40example.com",
+    "request": "GET /api/internal/projects/PRIV/membership?person=nobody-here%40example.com",
     "status": 200,
     "body": {
       "member_kind": "none",
@@ -167,7 +167,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/NOSUCH/membership?person=alice",
+    "request": "GET /api/internal/projects/NOSUCH/membership?person=alice",
     "status": 404,
     "body": {
       "code": "PROJECT_NOT_FOUND"

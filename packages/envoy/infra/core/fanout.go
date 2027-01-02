@@ -34,6 +34,7 @@ type FanoutConfig struct {
 	CPU, Memory      *string
 	InstructionsFrom *string
 	QuietCopies      *int
+	SourceCheck      bool
 }
 
 // FanoutWorkload is fan-out as a setup runs it. The values of a safe rollout and stop stand here and
@@ -59,6 +60,7 @@ type FanoutWorkload struct {
 
 	instructionsFrom string
 	quietCopies      int
+	sourceCheck      bool
 }
 
 // Workload checks the config and fills in its defaults.
@@ -67,7 +69,7 @@ func (c FanoutConfig) Workload() (FanoutWorkload, error) {
 		Name: c.Name + FanoutSuffix, Image: c.Image,
 		Replicas: fanoutReplicas, CPU: FanoutCPU, Memory: FanoutMemory,
 		HealthPort: fanoutHealthPort, GraceSeconds: fanoutGraceSeconds, SettleSeconds: fanoutSettleSeconds,
-		MaxUnavailable: 0, MaxSurge: 1,
+		MaxUnavailable: 0, MaxSurge: 1, sourceCheck: c.SourceCheck,
 	}
 	if c.Replicas != nil {
 		if *c.Replicas < 1 || *c.Replicas > native.FanoutSlices {
@@ -106,10 +108,10 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	if len(natsURLs) == 0 {
 		return nil, InputErrorf("natsUrls", "natsUrls needs at least one URL")
 	}
-	if err := checkFanoutURLs("natsUrls", natsURLs); err != nil {
+	if err := CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return nil, err
 	}
-	if err := checkFanoutURLs("nativeNatsUrls", nativeURLs); err != nil {
+	if err := CheckTokenURLs("nativeNatsUrls", nativeURLs); err != nil {
 		return nil, err
 	}
 	env := []string{"NATS_URLS=" + strings.Join(natsURLs, ",")}
@@ -123,10 +125,15 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	if w.quietCopies > 0 {
 		env = append(env, "ENVOY_FANOUT_QUIET_COPIES="+strconv.Itoa(w.quietCopies))
 	}
+	if w.sourceCheck {
+		env = append(env, "ENVOY_FANOUT_SOURCE_CHECK=true")
+	}
 	return env, nil
 }
 
-func checkFanoutURLs(input string, urls []string) error {
+// CheckTokenURLs checks the hub's addresses of a service that signs in with its own token alone, and refuses an
+// address that holds a credential.
+func CheckTokenURLs(input string, urls []string) error {
 	for i, server := range urls {
 		at := fmt.Sprintf("%s[%d]", input, i)
 		switch {
@@ -137,7 +144,7 @@ func checkFanoutURLs(input string, urls []string) error {
 		case strings.ContainsFunc(server, unicode.IsSpace) || strings.ContainsFunc(server, unicode.IsControl):
 			return InputErrorf(input, "%s holds whitespace or a control character (not echoed)", at)
 		case strings.Contains(server, "@"):
-			return InputErrorf(input, "%s holds a credential (not echoed), and fan-out signs in with the token of its ServiceAccount alone", at)
+			return InputErrorf(input, "%s holds a credential (not echoed), and the service signs in with its own token alone", at)
 		case strings.Contains(server, ","):
 			return InputErrorf(input, "%s: %s", at, natsurl.CommaReason)
 		}

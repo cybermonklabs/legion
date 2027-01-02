@@ -89,7 +89,7 @@ func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, m
 func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
 	met, most := "s.ctid = any($"+strconv.Itoa(p.viewer+1)+"::text[]::tid[])", "$"+strconv.Itoa(p.viewer+2)+"::bigint"
 	filters, projected := searchBM25FiltersOn(projects, kinds, p, ""), "0"
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		filters += "\n     and not " + searchBM25StatusItem(p)
 		projected = `(select count(*) from (select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `
    where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p) + `
@@ -112,6 +112,9 @@ func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine s
 	if path == searchBM25Author && authored != nil && *authored <= SearchKeywordListMatches {
 		found.scanEach(asked)
 		return found, nil
+	}
+	if p.conditionStops {
+		return p.conditionRowsByKind(ctx, tx, engine, asked, deadline)
 	}
 	most := cmp.Or(p.lookedRows, searchConditionListed) * searchConditionMetShare
 	met, err := p.rowsThatMeetTheCondition(ctx, tx, engine, asked, most+1)

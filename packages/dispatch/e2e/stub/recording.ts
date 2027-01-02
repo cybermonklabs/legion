@@ -59,6 +59,8 @@ const erasedHeaders: Record<string, true> = {
   "content-length": true,
   cookie: true,
   date: true,
+  "dispatch-web-browser": true,
+  "dispatch-web-tab": true,
   host: true,
   origin: true,
   "idempotency-key": true,
@@ -86,12 +88,23 @@ const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }
   { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/(approve|deny)$/ },
   { method: "POST", path: /^\/api\/v2\/machine-login-lookups$/ },
   { method: "PUT", path: /^\/api\/v2\/credential-requests\/[^/]+\/state$/ },
+  { method: "POST", path: /^\/api\/internal\/issues\/[^/]+\/runs\/[^/]+\/reports$/ },
   { method: "PUT", path: /^\/api\/v2\/issues\/[^/]+\/runs\/[^/]+\/reports$/ },
   { method: "POST", path: /^\/api\/v2\/session-moves$/ },
-  { method: "POST", path: /^\/api\/v2\/rum\/forward$/ },
+  { method: "POST", path: /^\/api\/(v2|internal)\/rum\/forward$/ },
 ];
 
-export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
+export const REPLAYED_ROOTS = [
+  "/api/v1/",
+  "/api/v2/",
+  "/api/internal/",
+  "/api/github/",
+  "/auth/whoami",
+] as const;
+
+export const REPLAYED_ROUTES = new RegExp(REPLAYED_ROOTS.join("|"));
+
+export const FETCHED_ROUTES = REPLAYED_ROOTS.map((root) => `*${root}*`);
 
 function decodedPath(url: string): string | undefined {
   try {
@@ -318,7 +331,7 @@ export function retargeted(text: string, origin: string): Har {
   return har;
 }
 
-export const READS_ROUTE = "/api/v1/reference-reads";
+export const READS_ROUTE = "/api/v2/reference-reads";
 
 export interface ReplayedAnswer {
   readonly body: string;

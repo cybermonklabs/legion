@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,7 +16,7 @@ func SameRoleHolderSetAnswer(left, right legionkit.IssueRoleHolderSetForTest) bo
 	})
 }
 
-func SameRoleHolderAnswer(left, right issues.IssueRoleHoldersForTest) bool {
+func SameRoleHolderAnswer(left, right plans.IssueRoleHoldersForTest) bool {
 	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b model.IssueRoleHolderRecord) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.RecordedAt.Equal(b.RecordedAt)
 	})

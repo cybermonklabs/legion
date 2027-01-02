@@ -130,6 +130,8 @@ func (s *Server) RenewRequestKey(claim core.RequestKeyClaim) bool {
 	return renewed == 1
 }
 
+const sessionLoginPrefix = "session:"
+
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
 	field := func(value string) {
 		var length [binary.MaxVarintLen64]byte
@@ -253,6 +255,9 @@ func (s *Server) PrepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.Login = core.RequestKeyLogin(caller, human)
+		if mounted.SessionOwnsKey && core.CredentialProvesSession(caller) && !caller.Credential.Delegated {
+			prepared.Login = sessionLoginPrefix + caller.ID
+		}
 		storageKey, found, err := s.ResolveInvocationKey(r.Context(), prepared.Login, InvocationOf(r), key.Logical)
 		if err == nil && found {
 			prepared.StorageKey = storageKey
@@ -597,21 +602,6 @@ func FilterKeyedHeaders(headers http.Header) {
 	headers.Del(contracts.IdempotencyKeyHeader)
 }
 
-type RecoveryReplayAnswer struct {
-	http.ResponseWriter
-}
-
-func (a RecoveryReplayAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
-	if code == apicode.RecoveryUnreadable {
-		a.Header().Del(contracts.IdempotencyReplayedHeader)
-		a.Header().Set("Connection", "close")
-	}
-	apirefusal.RecordCode(a.ResponseWriter, code, callStatus)
-}
-
-// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
-func (a RecoveryReplayAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
-
 func (s *Server) WriteKeyFreed(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, recovery json.RawMessage) {
 	refusal := core.Errorf(apicode.KeyInFlight,
 		"the first request under %s %q ended while this one's body arrived, and this one, whose body was not kept, was not run: ask again under the same key",
@@ -629,14 +619,15 @@ func (s *Server) WriteKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *Server) WriteKeyCommitted(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, held core.HeldRequestKey) {
-	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted,
-		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
+	message := "the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote"
+	if held.Status != nil {
+		message = "Dispatch ran the request under %s %q (%s %s) and has no answer that it can repeat, so it is not run again: read what stands now"
+	}
+	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted, message, contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
 }
 
 const answerEndedQuery = `
 	select exists (select 1 from comments where id = any($1::uuid[]) and deleted_at is not null)
-	    or exists (select 1 from messages where id = any($1::uuid[]) and deleted_at is not null)
 	    or exists (
 	        select 1 from unnest($2::uuid[], $3::bigint[]) held (artifact_id, number)
 	        join artifact_versions v on v.artifact_id = held.artifact_id and v.number = held.number
@@ -810,10 +801,6 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	case http.StatusForbidden:
 		return answer.RefusalCode() != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusConflict:
-		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
-		// it would answer that retry under the same key with the same refusal for the key's whole
-		// retention, and the Legion daemon retries a contended status write under the same key.
-		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
 		switch answer.RefusalCode() {
 		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false
@@ -824,6 +811,9 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+// SettleRequestKey keeps the answer of the request that holds claim, or gives the key back where the answer
+// is not to be repeated. A PARENT_CONTENDED applied nothing and asks for a retry. The Legion daemon retries
+// under the same key, and a kept refusal would answer it for as long as the key lives.
 func (s *Server) SettleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
 ) {
@@ -873,6 +863,7 @@ func (s *Server) SettleRequestKey(
 			}
 		}
 	}
+	var pointless bool
 	if err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		rows, err := q.Query(bookkeeping, `
 			update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
@@ -880,14 +871,23 @@ func (s *Server) SettleRequestKey(
 			       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
 			           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
+			returning recovery is null
 		`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand)
 		if err != nil {
 			return err
 		}
-		rows.Close()
+		defer rows.Close()
+		for rows.Next() {
+			if err := rows.Scan(&pointless); err != nil {
+				return err
+			}
+		}
 		return rows.Err()
 	}); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
+	}
+	if route, mounted := core.MountedRoute(r.Context()); mounted && pointless && settlement.NeedsPoint && status/100 == 2 && headers[storedProblemRepresentation] == nil {
+		s.Log().Error("dispatch: a write that its Recovery answers kept no recovery point", "method", route.Method, "route", route.Pattern)
 	}
 }
 

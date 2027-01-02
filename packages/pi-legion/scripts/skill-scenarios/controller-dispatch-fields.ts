@@ -140,6 +140,7 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -390,6 +391,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -681,6 +683,16 @@ const SCOPED_BODY = [
     fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
+    fields: exclusions(
+      [
+        "check_in_id fields.tasks.[].task",
+        "references to other records (the check-in the report answers and a task of the issue's plan)",
+      ],
+      ["due_at", "timestamps and cursors"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -755,6 +767,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([
       "first_handling",
@@ -784,6 +797,10 @@ const SCOPED_QUERY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/reply"],
+      ["POST", "/api/v2/comments/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/direct-replies"],
+      ["POST", "/api/v2/comments/{id}/direct-replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
   },

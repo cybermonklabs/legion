@@ -6,12 +6,11 @@ import type {
   IssueComponents,
   IssueComponentsInput,
   IssueRouteStatus,
-  IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
-import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { commandLine, fieldFlag } from "../dispatch-command";
@@ -439,21 +438,21 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (reason !== undefined && foldedInto === undefined) {
     await checkStatusChange(context, option, closeBasis);
     try {
-      const message = await client.message(issueKey, { body: reason, actor });
+      const comment = await client.comment(issueKey, { body: reason, actor });
       closingNote = {
-        id: message.id,
-        ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
-        answer: message,
+        id: comment.id,
+        ref: dispatchChildRef(dispatchIssueRef(issueKey), "comment", comment.id),
+        answer: comment,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
         throw new Error(
-          `${error.message} That was the closing reason, so the close was not sent: read the issue's messages for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
+          `${error.message} That was the closing reason, so the close was not sent: read the issue's comments for it, then close with a reason that points at it, since retrying this call posts its reason again.`,
           { cause: error }
         );
       }
       const told = writeMayHaveLanded(error)
-        ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
+        ? "the reason may or may not have been posted, and the close was not sent: read the issue's comments before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
       if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
@@ -533,7 +532,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const changes = [
     ...(closingNote === undefined
       ? []
-      : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
+      : [`reason posted as comment ${closingNote.id} (${closingNote.ref})`]),
     ...(status === undefined ? [] : [`status ${before.status} -> ${after.status}`]),
     ...(foldedInto === undefined ? [] : [`folded into dispatch://${foldedInto}`]),
     ...(title === undefined ? [] : [`title "${after.title}"`]),
@@ -603,7 +602,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       issue: after.key,
       status: after.status,
       external_links: (after.external_links ?? []).map((link) => link.url),
-      ...(closingNote === undefined ? {} : { message: closingNote.id }),
+      ...(closingNote === undefined ? {} : { comment: closingNote.id }),
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };
@@ -777,7 +776,7 @@ function listedMember<K extends string>(
   return { [name]: value ?? null } as Record<K, string | null>;
 }
 
-function issueListingRow(row: IssueSummary, atCut: boolean) {
+function issueListingRow(row: IssueListItemV2, atCut: boolean) {
   return {
     key: row.key,
     title: row.title,
@@ -798,7 +797,7 @@ function issueListingRow(row: IssueSummary, atCut: boolean) {
   };
 }
 
-function listingRouteText(row: IssueSummary): string {
+function listingRouteText(row: IssueListItemV2): string {
   const route = row.route ?? null;
   const status: string | null | undefined = row.route_status;
   if (route === null || status === "live" || status === null) return "";
@@ -809,7 +808,7 @@ function listingRouteText(row: IssueSummary): string {
 }
 
 function issueListingLine(
-  row: IssueSummary,
+  row: IssueListItemV2,
   agents: LiveAgents | undefined,
   namesProject: boolean
 ): string {
@@ -834,6 +833,20 @@ function issueListingLine(
   );
 }
 
+function refusedListing(error: unknown): unknown {
+  const ofUpdatedSince =
+    error instanceof DispatchServiceError &&
+    error.code === "INVALID_QUERY" &&
+    error.message.startsWith("updated_from ");
+  return ofUpdatedSince
+    ? new DispatchServiceError(
+        "INVALID_UPDATED_SINCE",
+        error.status,
+        "updated_since must be an RFC3339 timestamp"
+      )
+    : error;
+}
+
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const project = optionalString(args, "project")?.trim() || undefined;
@@ -844,24 +857,24 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   const updatedSince = optionalString(args, "updated_since");
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    ...(project === undefined ? { order: "rank" as const } : { project }),
+    ...(project === undefined ? { sort: "rank" as const } : { project }),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
     ...(priority === undefined ? {} : { priority }),
-    ...(updatedSince === undefined ? {} : { updated_since: updatedSince }),
+    ...(updatedSince === undefined ? {} : { updated_from: goTrimSpace(updatedSince) }),
     ...(routeStatus === undefined ? {} : { route_status: routeStatus }),
   };
   const cut = new AnswerCut();
-  const page =
+  const reading =
     optionalBoolean(args, "all") === true
-      ? await client.listAllIssues(filters, cut).then((issues) => ({
-          issues,
-          total: issues.length,
-          limit: issues.length,
+      ? client.listAllIssues(filters, cut).then((items) => ({
+          items,
+          total: items.length,
+          limit: items.length,
           offset: 0,
         }))
-      : await client.listIssuePage(
+      : client.listIssuePage(
           filters,
           {
             limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
@@ -869,8 +882,11 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
           },
           cut
         );
+  const page = await reading.catch((error: unknown) => {
+    throw refusedListing(error);
+  });
   const { total, limit, offset } = page;
-  const issues = page.issues ?? [];
+  const issues = page.items ?? [];
   const atCut = cut.cut !== undefined;
   const listing = {
     issues: issues.map((row) => issueListingRow(row, atCut)),

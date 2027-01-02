@@ -80,7 +80,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.direct[7] = pull("3000000017", "9007199254740993")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
 			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
@@ -106,6 +106,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	}
 	primeReadiness(t, r)
 	require("census", repositoryID, pullID)
+	fake.mu.Lock()
+	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
@@ -234,6 +237,7 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
+			incomplete["reviewDecision"] = "CHANGES_REQUESTED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")

@@ -154,7 +154,7 @@ func plant(t *testing.T, database *Store, table string, values map[string]any) {
 				when 'N' then to_jsonb(0) when 'B' then to_jsonb(false) when 'A' then to_jsonb('{}'::text)
 				when 'D' then to_jsonb(now()) when 'U' then case t.typname
 					when 'uuid' then to_jsonb(gen_random_uuid()) when 'bytea' then to_jsonb(''::text) else '{}'::jsonb end
-				else to_jsonb('x'::text) end), '{}')::text
+				else to_jsonb(case when $1 ~ '(_nodes|_tuples|refs)$' then 'invented_x' else 'x' end) end), '{}')::text
 			from pg_attribute a join pg_type t on t.oid = a.atttypid
 			where a.attrelid = ('public.' || $1)::regclass and a.attnum > 0 and a.attnotnull and not a.atthasdef
 				and a.attidentity = '' and not a.attisdropped`, table).Scan(&defaults); err != nil {
@@ -231,11 +231,26 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	}
 }
 
+// messagesAlone stops what the bridge and the search do with a message, for a test of the keys of the message tables
+// themselves: some name a person or a role on no issue, of which no server makes a message and no comment can be made.
+func messagesAlone(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `alter table messages disable trigger write_comment_of_message;
+		alter table post_body_history disable trigger write_comment_history_of_message;
+		alter table item_person_mentions disable trigger write_comment_person_of_message;
+		alter table message_deliveries disable trigger write_comment_attempt_of_message;
+		alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message;
+		alter table message_send_request_keys disable trigger write_comment_send_key_of_message;
+		alter table going_request_posts disable trigger write_comment_source_of_message;
+		alter table ask_rewrites disable trigger name_question_comment_of_message;
+		alter table search_items disable trigger search_items_no_message`)
+}
+
 func beginKeyFills(t *testing.T, database *Store) {
 	t.Helper()
 	tables := []string{"message_deliveries", "comment_deliveries"}
 	for name, class := range RowSecurityClasses {
-		if class.Writer {
+		if class.Writer && class.Leaving == "" {
 			tables = append(tables, name)
 		}
 	}

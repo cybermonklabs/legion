@@ -88,7 +88,9 @@ func Against(base, head []byte, places []string) ([]string, error) {
 			if before == nil && !reachedAfter[name] || after == nil && !reachedBefore[name] {
 				continue
 			}
-			compare("the schema "+name, before, after, func(before, after []byte) []string { return unlisted(name, before, after, places) })
+			compare("the schema "+name, before, after, func(before, after []byte) []string {
+				return unlisted(name, routing.ClientShapeDiff(before, after), places)
+			})
 		}
 	}
 	return differences, nil
