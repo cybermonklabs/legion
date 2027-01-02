@@ -465,6 +465,9 @@ func MembersOfPointers(t reflect.Type) map[string]bool {
 			seen[held.of] = true
 			for index := range held.of.NumField() {
 				field := held.of.Field(index)
+				if !field.IsExported() && !field.Anonymous {
+					continue
+				}
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 				if field.Anonymous && name == "" {
 					embedded := holder{field.Type, held.pointer}

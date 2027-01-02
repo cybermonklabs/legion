@@ -130,10 +130,20 @@ type coveredPointers struct {
 	Cover string `json:"tail"`
 }
 
+type TitledBase struct {
+	Title string `json:"title"`
+}
+
+type hiddenField struct {
+	title string
+	*TitledBase
+	Own string `json:"own"`
+}
+
 // TestNoMemberOfAnEmbeddedPointerIsRequired: encoding/json leaves it out where the pointer is nil. A request
 // body still requires the one that its tag names, and an answer the one that covers it: a field of the
 // object itself with the same name. An embedded pointer with a name is a member as any other, and holds
-// the members of its struct inside.
+// the members of its struct inside. A field that is not exported is no member and covers none.
 func TestNoMemberOfAnEmbeddedPointerIsRequired(t *testing.T) {
 	t.Parallel()
 	plain := reflect.TypeFor[pointerMembers]()
@@ -145,6 +155,7 @@ func TestNoMemberOfAnEmbeddedPointerIsRequired(t *testing.T) {
 		"an answer":             {plain, SchemaSets{}, []string{"base", "own"}},
 		"a request body":        {plain, SchemaSets{Requests: []reflect.Type{plain}}, []string{"tail"}},
 		"an answer that covers": {reflect.TypeFor[coveredPointers](), SchemaSets{}, []string{"base", "held", "tail"}},
+		"an answer that hides":  {reflect.TypeOf(hiddenField{title: "own"}), SchemaSets{}, []string{"own"}},
 	} {
 		registry := NewRegistry(nil)
 		registry.Schema(c.of, true, "")
