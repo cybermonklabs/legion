@@ -6,3 +6,4 @@ a3c7aa0b6573c1dc109d91ac9151f2c24e4c65141999aa5e815cfbbe57f39186	bazel	//package
 a3c7aa0b6573c1dc109d91ac9151f2c24e4c65141999aa5e815cfbbe57f39186	bazel	//packages/daemon/internal/daemon:daemon_test_shard_59	TestTaskLaunchDoesNotSpawnUntilDispatchConfirms	-	treatment	-	-
 a3c7aa0b6573c1dc109d91ac9151f2c24e4c65141999aa5e815cfbbe57f39186	bazel	//packages/daemon/internal/daemon:daemon_test_shard_59	TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost	-	treatment	-	-
 a3c7aa0b6573c1dc109d91ac9151f2c24e4c65141999aa5e815cfbbe57f39186	bazel	//packages/daemon/internal/daemon:daemon_real_task_process_test	TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart	-	treatment	-	-
+a3c7aa0b6573c1dc109d91ac9151f2c24e4c65141999aa5e815cfbbe57f39186	bazel	//packages/daemon/internal/daemon:daemon_test_shard_59	TestAReleaseEndsALaunchBoundToNoProcess	-	control	1	tests/census/infra-3570/faults/v-engine-durable-action/1.patch

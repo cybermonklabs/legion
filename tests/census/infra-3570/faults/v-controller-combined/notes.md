@@ -1,0 +1,1 @@
+- 3: mutant in supervise taskProcessDied: the loss of a task's process fails (suspends) the claim instead of queueing it for its next start; T3 fails at its first death check (state=failed, want queued with the observed end).
