@@ -492,6 +492,7 @@ The six share one module, which pins their dependency versions, and one image; t
   That costs about the findings times the text, so it reads at most the first 4 KiB of a text (`ScanBytes`) and hides the rest.
   `internal/credentialform` differs in what it finds and where it runs: it holds the fixed forms of the tokens that Legion and its vendors issue, imports the standard library alone, and masks them in each line of the listener's, Dispatch's and the broker's logs, at a cost that every line can bear.
   It cannot find a secret that no form names, so each writer that runs the detector applies both.
+  The broker also runs both over the reason of each new request before it stores or shows it (`internal/cipher/reasoncheck`), and refuses a reason in which either finds something.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.

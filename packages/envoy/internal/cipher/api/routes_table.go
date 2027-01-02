@@ -511,14 +511,19 @@ func routes() []apiRoute {
 		// before its body is read.
 		{http.MethodPost, "/v1/enrollments/carried", launcherAuth((*server).carriedEnrollments)},
 		// Log a service in with its own projected Kubernetes ServiceAccount token, which no person
-		// approves: answers its launcher credential's id and expiry.
+		// approves: answers its launcher credential's id and expiry. A request object whose reason
+		// holds something the credential detector takes for a credential is 400
+		// REASON_HOLDS_CREDENTIAL, with a fixed message, before its jti or any row is written.
 		{http.MethodPost, "/v1/launcher-credentials/token", public((*server).tokenLogin)},
 		// Start a person's machine login as an OAuth device authorization (RFC 8628): answers the
 		// device code the machine polls with and the code the person types. Rate-limited per source
 		// address and per person its login_hint names; mounted only when the broker runs its OAuth
 		// provider. It works for at most 8 seconds (wire.OAuthDeadline), less than the 10 the
 		// shortest of its callers waits, so a store that does not answer is the broker's 500
-		// server_error before that caller gives up.
+		// server_error before that caller gives up. A request object whose reason holds something
+		// the credential detector takes for a credential is refused invalid_request
+		// REASON_HOLDS_CREDENTIAL, with a fixed message, before the login's record or its jti is
+		// written, and its device code is rolled back.
 		{http.MethodPost, "/v1/oauth/device_authorization", bounded(wire.OAuthDeadline, public((*server).deviceAuthorization))},
 		// Exchange an approved device code, or a refresh token, for a DPoP-bound token pair naming the
 		// machine login's launcher credential; mounted only when the broker runs its OAuth provider.
@@ -597,7 +602,11 @@ func routes() []apiRoute {
 		// restricted member is denied every secret, restricted-member, and a session whose person's
 		// kind cannot be read from Dispatch is refused 503 MEMBER_KIND_UNCHECKABLE, no request
 		// written; while Dispatch does not answer, a person it last answered a full member is read
-		// as one, from the kind the broker keeps.
+		// as one, from the kind the broker keeps. A request whose reason holds something the
+		// credential detector takes for a credential is 400 REASON_HOLDS_CREDENTIAL, with a fixed
+		// message that holds nothing of the reason, before the request or its request object's jti
+		// is written or shown; session authentication has already recorded the jti of the call's
+		// Proof header, as on every session route.
 		{http.MethodPost, "/v1/requests", sessionAuth((*server).createRequest)},
 		// Read a request the calling session's owner made: its person, its Legion claim or its
 		// machine, or, for a session that records no owner, the session alone; with ?wait=N (whole

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The skill `agent-secrets` says that a `--reason` must hold no credential, or the broker refuses
+  the request (`REASON_HOLDS_CREDENTIAL`), and that an agent cites an approval in prose, not as an
+  `Authorization:` header.
+time: 2027-01-02T11:22:30Z
+custom:
+  Issue: INFRA-7964
