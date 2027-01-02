@@ -50,14 +50,20 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 	write := func(method, path string, body any) func(t *testing.T) *http.Request {
 		return func(t *testing.T) *http.Request { return rig.daemonWrite(t, method, "/api/v2/issues/"+path, 2, body) }
 	}
+	internal := func(method, path string, body any) func(t *testing.T) *http.Request {
+		return func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, method, core.InternalPrefix+"/issues/"+path, 2, body)
+		}
+	}
 
 	waiting := tasksOf("the task whose worker waits")
 	waiting.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	proof := report.TaskWaitProof{Task: "default/work", Launch: 1, Session: "ses-a-waiting-worker", TeamRun: uuid.NewString()}
 	proof.Attempt = waiting.Take(t, "work", proof.TeamRun)
 	proof.BindingID = waiting.Confirm(t, proof.Attempt, proof.TeamRun, testserver.TourBearer(proof.Session))
-	wait := waiting.Issue.Key + "/workflow/waits/" + uuid.NewString()
-	declare := write(http.MethodPut, wait, map[string]any{"task_wait": report.TaskWaitDeclaration{
+	wait := uuid.NewString()
+	atOldAddress := waiting.Issue.Key + "/workflow/waits/" + wait
+	declare := write(http.MethodPut, atOldAddress, map[string]any{"task_wait": report.TaskWaitDeclaration{
 		TaskWaitProof: proof, WaitingOn: "the build", WakeAt: time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond),
 	}})
 
@@ -98,7 +104,9 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 					t.Errorf("the admitted declaration left %d current waits, want one: %s", rows, response.Body.String())
 				}
 			}},
-		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", also: "a task's wait", request: write(http.MethodPut, wait+"/acknowledgement",
+		{route: "POST /api/internal/issues/{key}/waits/{id}/end", also: "a task's wait", request: internal(http.MethodPost, waiting.Issue.Key+"/waits/"+wait+"/end",
+			map[string]any{"task_wait": proof})},
+		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", also: "a task's wait", request: write(http.MethodPut, atOldAddress+"/acknowledgement",
 			map[string]any{"task_wait": proof}), admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_waits where issue_key = $1 and ended_at is not null`, waiting.Issue.Key); rows != 1 {
 				t.Errorf("the admitted acknowledgement ended %d waits, want one: %s", rows, response.Body.String())

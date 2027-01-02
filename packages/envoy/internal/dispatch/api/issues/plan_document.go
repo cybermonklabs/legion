@@ -3,7 +3,6 @@ package issues
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -90,60 +88,48 @@ func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	return ref, markdown, blocks, nil
 }
 
-func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue, project, id string, input core.PlanRecordInput, actor model.Actor) {
-	ctx := r.Context()
+func (s *Server) putImportedPlanText(ctx context.Context, tx pgx.Tx, issue, project, id string, input core.PlanRecordInput, actor model.Actor) (model.PlanRecord, error) {
 	document := input.Document()
 	if *input.PreviousVersion < 1 || *input.PreviousVersion >= document.Version {
-		core.WriteError(w, r, apicode.PlanInput, "an imported plan text edit requires a later version of the selected document")
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "an imported plan text edit requires a later version of the selected document")
 	}
 	held, err := workflowstore.NewestPlan(ctx, tx, issue)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	if !held.TaskForm() || held.ID != id || held.Document == nil || held.Document.ArtifactID != document.ArtifactID ||
 		input.Generation == nil || *input.Generation != held.Generation || input.Source == nil || *input.Source != held.Source ||
 		held.Source != workflowstore.PlanSourceOwner || input.PlanGroup != held.Group {
-		s.WriteHandlerError(w, r, core.ErrReportStale)
-		return
+		return model.PlanRecord{}, core.ErrReportStale
 	}
 	var imported []byte
 	err = tx.QueryRow(ctx, `select contents->'attempts' from workflow_task_imports
 		where issue_key = $1 and plan_id = $2::uuid`, issue, held.ID).Scan(&imported)
 	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.PlanInput, "only a converted plan can select a positional text edit")
-		return
+		return model.PlanRecord{}, core.Errorf(apicode.PlanInput, "only a converted plan can select a positional text edit")
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	if held.Document.Version == document.Version {
 		if held.TextEditBaseVersion == nil || *held.TextEditBaseVersion != *input.PreviousVersion {
-			s.WriteHandlerError(w, r, core.ErrReportStale)
-			return
+			return model.PlanRecord{}, core.ErrReportStale
 		}
 		reply, err := importedPlanTextReply(ctx, tx, *held)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.PlanRecord{}, err
 		}
-		routing.WriteJSON(w, http.StatusOK, reply)
-		return
+		return reply, nil
 	}
 	if held.Document.Version != *input.PreviousVersion {
-		s.WriteHandlerError(w, r, core.ErrReportStale)
-		return
+		return model.PlanRecord{}, core.ErrReportStale
 	}
 	tasks, err := s.importedPlanText(ctx, tx, issue, held, document, imported)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
@@ -151,22 +137,19 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		TextEditBaseVersion: input.PreviousVersion,
 	}, actor, time.Now())
 	if errors.Is(err, workflowstore.ErrTaskStale) {
-		s.WriteHandlerError(w, r, core.ErrReportStale)
-		return
+		return model.PlanRecord{}, core.ErrReportStale
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
 	record := core.PlanRecord(written)
 	reply, err := importedPlanTextReply(ctx, tx, written)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.PlanRecord{}, err
 	}
-	s.commitRecordWrite(w, r, tx, set, func(fields []string) model.Event {
+	return reply, s.commitRecord(ctx, tx, set, func(fields []string) model.Event {
 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields})
-	}, reply)
+	})
 }
 
 func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {

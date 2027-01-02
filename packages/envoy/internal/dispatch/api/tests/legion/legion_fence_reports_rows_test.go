@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -114,7 +115,16 @@ func fenceReportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 			}
 		}
 	}
+	settle := func(body map[string]any) func(t *testing.T) *http.Request {
+		return func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, core.InternalPrefix+"/issues/"+launched.issue+"/runs/"+launched.run+"/reports/"+receipt+"/settle", 2, body)
+		}
+	}
 	return rig, memory, []fenceRouteWrite{
+		{route: "POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle", also: "an application", before: accept,
+			request: settle(map[string]any{"state": report.Applied})},
+		{route: "POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle", also: "a return", before: accept,
+			request: settle(map[string]any{"state": report.Returned, "reason": "The commit is not on the branch."})},
 		{route: "PUT /api/v2/issues/{key}/runs/{run}/reports", key: reportKey, before: launch(false), admitted: accepted,
 			request: func(t *testing.T) *http.Request { return rig.reportsForwarded(t, launched, 2, reportKey) }},
 		{route: "PUT /api/v2/issues/{key}/runs/{run}/reports", also: "of a task's attempt", key: taskReportKey, before: launch(true), admitted: accepted,

@@ -37,6 +37,8 @@ func runReportTourSteps() []TourStep {
 		{http.MethodGet, run + "/reports/{receipt}", true, true, true},
 		{http.MethodPut, run + "/report-returns/{receipt}", true, true, false},
 		{http.MethodPut, run + "/report-applications/{receipt}", true, true, false},
+		{http.MethodPost, run + "/reports/{receipt}/settle", true, true, true},
+		{http.MethodPost, launches + "/end", true, false, true},
 	} {
 		steps = append(steps, TourStep{
 			Method: operation.method, Pattern: operation.pattern, Internal: operation.internal, Status: http.StatusOK,
@@ -75,6 +77,10 @@ func runReportTourSteps() []TourStep {
 					return TourRequest{Path: names, As: worker}
 				case operation.pattern == run+"/report-returns/{receipt}":
 					return TourRequest{Path: names, As: daemon, Body: issues.RunReportReturnInputForTest{Reason: "The supplied head is no longer current"}}
+				case operation.pattern == run+"/reports/{receipt}/settle":
+					return TourRequest{Path: names, As: daemon, Body: report.Settlement{State: report.Applied}}
+				case operation.pattern == launches+"/end":
+					return TourRequest{Path: names, As: daemon, Body: report.LaunchStop{State: report.LaunchRetired}}
 				default:
 					return TourRequest{Path: names, As: daemon}
 				}
