@@ -28,6 +28,8 @@ var questionReadsLeftOut = map[string]string{
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": repositoryLeftOut,
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    repositoryLeftOut,
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":          repositoryLeftOut,
+	"GET /api/v2/snippets": "it reads lines of one file of a repository: only words that give the repository as owner/name, the file's ref and path " +
+		"and its first line fill it, and the walk's words give none",
 }
 
 const repositoryLeftOut = "no read lists repositories, so only words that name the repository as owner/name fill it, and the walk's words name none " +
