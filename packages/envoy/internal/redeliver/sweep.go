@@ -260,20 +260,12 @@ type Sweeper struct {
 	gatedSince        time.Time
 	leaseSaid         string
 	dispatchHeldUntil time.Time
-	unstoredAppHolds  map[githubrate.Cause]time.Time
-	// unstoredAppStated is the end GitHub stated, on its own clock, of each App limit in
-	// unstoredAppHolds; zero for a limit GitHub stated no end for.
-	unstoredAppStated map[githubrate.Cause]time.Time
-	// unstoredAppStarts is when the sweep met each App limit in unstoredAppHolds, on its clock.
-	unstoredAppStarts map[githubrate.Cause]time.Time
-	// unstoredAppDates is GitHub's Date on the refusal of each App limit in unstoredAppHolds; zero
-	// where GitHub sent none.
-	unstoredAppDates map[githubrate.Cause]time.Time
-	// unstoredAppMet is the sweep's clock's own reading when the sweep met each App limit in
-	// unstoredAppHolds (sinceMet).
-	unstoredAppMet map[githubrate.Cause]time.Time
-	// appMet is, for each cause, the sweep's clock's own reading when the sweep met the App limit
-	// that this process last stored in the hold (sinceMet).
+	// unstoredApp is, for each cause, the App limit the sweep met last that it could neither store
+	// in the hold nor forward to Dispatch (strike), which it forwards until Dispatch acknowledges
+	// it (forwardAppHolds, awaitNextPass).
+	unstoredApp map[githubrate.Cause]owedAppHold
+	// appMet is, for each cause, the App limit that this process last stored in the hold (sinceMet,
+	// endsLaterHere).
 	appMet map[githubrate.Cause]appMet
 }
 
@@ -318,16 +310,17 @@ const appHoldForwardRetry = 2 * time.Second
 
 // awaitNextPass waits wait on c for the running loop's next pass, false where ctx ends first.
 // Meanwhile, every appHoldForwardRetry, it forwards again each App limit a pass could neither
-// store in the bucket nor forward (unstoredAppHolds), until Dispatch acknowledges it
-// (forwardAppHolds). Such a limit is in no bucket that a Dispatch process watches and in no
-// database row, so until it lands, Dispatch's App calls do not hold for it; the next pass, up to
-// an Interval (two minutes) on, was the first to forward it again. Each retry is one request to
-// Dispatch over NATS and sends GitHub nothing; none is sent while no such limit is owed.
+// store in the bucket nor forward (unstoredApp), until Dispatch acknowledges it (forwardAppHolds),
+// within what is left of wait, so a retry never delays the pass. Such a limit is in no bucket that
+// a Dispatch process watches and in no database row, so until it lands, Dispatch's App calls do
+// not hold for it; the next pass, up to an Interval (two minutes) on, was the first to forward it
+// again. Each retry is one request to Dispatch over NATS and sends GitHub nothing; none is sent
+// while no such limit is owed.
 func (s *Sweeper) awaitNextPass(ctx context.Context, c clock.Clock, wait time.Duration) bool {
 	for {
 		var retry clock.Timer
 		var again <-chan time.Time
-		if s.Dispatch != nil && len(s.unstoredAppHolds) > 0 {
+		if s.Dispatch != nil && len(s.unstoredApp) > 0 {
 			// Armed before the pass's timer, so the retry is due first whatever the wait.
 			retry = c.NewTimer(appHoldForwardRetry)
 			again = retry.C()
@@ -348,8 +341,13 @@ func (s *Sweeper) awaitNextPass(ctx context.Context, c clock.Clock, wait time.Du
 			return true
 		case <-again:
 			timer.Stop()
-			if err := s.forwardAppHolds(ctx, hold{}); err != nil {
-				s.Logger.Error("webhook redelivery App hold not recorded in Dispatch", append(s.hookAttrs(), "error", err)...)
+			if left := wait - c.Now().Sub(started); left > 0 {
+				forwardCtx, cancel := c.WithTimeout(ctx, left)
+				err := s.forwardAppHolds(forwardCtx, hold{})
+				cancel()
+				if err != nil {
+					s.Logger.Error("webhook redelivery App hold not recorded in Dispatch", append(s.hookAttrs(), "error", err)...)
+				}
 			}
 			wait -= c.Now().Sub(started)
 		}

@@ -190,7 +190,10 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 	}
 	limits := ratelimit.New(database.Pool)
 	logger := slog.New(logging.NewCloudHandler(stderr))
-	sweeper, err := localSweeper(ctx, natsClient, database.Pool, limits, app, gitHubAPIBase, hook, open, *continuous, logger)
+	// The command's App holds and its carry run in one process, so they share when a carry first
+	// read each App limit (redeliver.Sightings).
+	sightings := &redeliver.Sightings{}
+	sweeper, err := localSweeper(ctx, natsClient, database.Pool, limits, app, gitHubAPIBase, hook, open, *continuous, logger, sightings)
 	if err != nil {
 		fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
 		return 1
@@ -207,7 +210,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 			return 1
 		}
 		carry := newHoldCarry(natsClient, limits, hook)
-		carry.logger = logger
+		carry.logger, carry.sightings = logger, sightings
 		gate := newRedeliveryGate(leases, carry)
 		gate.logger = logger
 		sweeper.Holder = "dispatch-redeliver-webhooks/" + rand.Text()
@@ -258,10 +261,12 @@ func ensureRedeliveryBucket(natsClient *bus.Client, replicas int) func(context.C
 // (localRedelivery). As main's command: a manual run obeys and records the configured App's own
 // limit scope, and a continuous run makes the server's passes, under the App's shared scope, and
 // waits for the listener's gate (redeliverUntilComplete keeps it open). Its App holds watch the
-// sweep's hold for as long as ctx lasts (newListenerAppHolds).
+// sweep's hold for as long as ctx lasts (newSightedAppHolds), and measure a limit's age from the
+// first read of it in sightings, which the command's carry shares.
 func localSweeper(ctx context.Context, natsClient *bus.Client, pool *store.Pool, limits *ratelimit.Store, app *auth.AppConfig,
-	apiBase, hook string, open func(context.Context) (bus.KeyValue, error), continuous bool, logger *slog.Logger) (*redeliver.Sweeper, error) {
-	appHolds := newListenerAppHolds(ctx, natsClient, limits, hook, nil)
+	apiBase, hook string, open func(context.Context) (bus.KeyValue, error), continuous bool, logger *slog.Logger,
+	sightings *redeliver.Sightings) (*redeliver.Sweeper, error) {
+	appHolds := newSightedAppHolds(ctx, natsClient, limits, hook, nil, sightings)
 	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithAppHolds(appHolds)}
 	if !continuous && app.ID > 0 {
 		options = append(options, githubapp.WithAppIDScope(app.ID))

@@ -10,7 +10,9 @@ import (
 const leaseRetry = 5 * time.Second
 
 // RunUntilComplete runs the listener's passes until one completes with no live claim. It
-// keeps the hook's lease between passes and releases it on completion or cancellation.
+// keeps the hook's lease between passes and releases it on completion or cancellation. While it
+// waits between passes, it forwards again each App limit a pass could neither store nor forward,
+// as the running loop does (awaitNextPass).
 func (s *Sweeper) RunUntilComplete(ctx context.Context, interval time.Duration) error {
 	if s.Holder == "" {
 		return errors.New("continuous webhook redelivery needs a lease holder")
@@ -31,8 +33,8 @@ func (s *Sweeper) RunUntilComplete(ctx context.Context, interval time.Duration) 
 		case err == nil && report.Capped && !report.Gated:
 			continue
 		}
-		if err := s.clock().Sleep(ctx, wait); err != nil {
-			return err
+		if !s.awaitNextPass(ctx, s.clock(), wait) {
+			return ctx.Err()
 		}
 	}
 	return ctx.Err()

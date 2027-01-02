@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,9 +41,10 @@ import (
 // reads the rate limits after them, and a carry commits the limit to the rate limits before it
 // clears the bucket (redeliver.CarryAppHolds), so A finds it in one or the other and sends GitHub
 // nothing. A's watch is current over an empty bucket, so its App holds admit the call with no slot
-// before the limit exists. Fails at 3fc727af, whose client read the rate limits first and the
-// bucket only where they held nothing, and with the control that restores that order
-// (controls/fb10/fb10-17-order.patch).
+// before the limit exists; A runs no watch, so it applies no revision and cannot learn the limit
+// from the bucket, and only its read of the rate limits can hold the call. Fails at 3fc727af, whose
+// client read the rate limits first and the bucket only where they held nothing, and with the
+// control that restores that order (controls/fb17/fb10-17-order.patch).
 func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -51,7 +53,7 @@ func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit
 	// Each process has its own holds, which report what they record, as the server's do
 	// (startup_services.go), so they clear it.
 	report := func(limitstate.Limit) {}
-	holdsA := h.currentAppHolds(report)
+	holdsA := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, h.limits, h.hook, report)
 	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
 	kvB, err := openRedeliveryBucket(connectSettingsBus(t, h.natsURL))(ctx)
 	if err != nil {
@@ -61,11 +63,15 @@ func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit
 	var admittedA githubapp.AppAdmission
 	interleaved := false
 	processA := h.dispatchClient(github.url, func(ctx context.Context) (githubapp.AppAdmission, error) {
+		// A's watch confirmed the empty bucket a moment ago.
+		holdsA.view.Lock()
+		holdsA.confirmed = time.Now()
+		holdsA.view.Unlock()
 		admitted, err := holdsA.read(ctx)
 		if !interleaved {
 			interleaved, admittedA = true, admitted
 			h.listenerLimitMetWith(http.Header{"Retry-After": {"600"}})
-			errB = processB.carryWith(ctx, kvB, redeliver.WrittenAfter{})
+			errB = processB.carryWith(ctx, kvB)
 		}
 		return admitted, err
 	})
@@ -530,8 +536,8 @@ func TestARefusalWhoseRecordFailsHoldsEveryAppCallOfTheProcess(t *testing.T) {
 // write of the rate limits, and Dispatch's App call must be held and send nothing. Fails at
 // 565d02db, whose failed carry let the call go out blind, one at a time, with nothing in the ledger
 // to hold it, and with the control that drops the hold of the limit read
-// (controls/fb10/fb10-6-unstored-debt.patch). The hold lasts GitHub's wait as GitHub's clock
-// reads it, plus redeliver.StatedEndMargin, from when the carry measured it.
+// (controls/fb10/fb10-6-unstored-debt.patch). The hold lasts the wait the sweep's client read, no
+// longer than GitHub's wait as GitHub's clock reads it, from when the carry measured it.
 func TestAnAppDebtReadFromTheBucketHoldsTheCallWhenItsRecordFails(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -777,15 +783,19 @@ func (l slowRecords) slowly(ctx context.Context, write func(context.Context, str
 // reported, with its start and its end, before the carry clears it from the bucket. GitHub's Date is
 // two minutes old, as for a refusal met two minutes ago, the listener's clock is two minutes behind,
 // the limit was written to the bucket two minutes before the carry (ageOwedLimit), and GitHub asks
-// for one second, so the carried limit has run out. Fails at 565d02db, whose carry
-// recorded nothing for a limit that had run out and cleared it unreported, and with the control
-// that drops that report (controls/fb10/fb10-22-expired-report.patch).
+// for one second; the carrying process read the limit first right after the write
+// (sightOwedLimits) and carries it more than a second later, so the carried limit has run out.
+// Fails at 565d02db, whose carry recorded nothing for a limit that had run out and cleared it
+// unreported, and with the control that drops that report
+// (controls/fb10/fb10-22-expired-report.patch).
 func TestAnAppLimitCarriedAfterItRanOutIsReportedBeforeItIsCleared(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
 	h.clock.Set(time.Now().Add(-2 * time.Minute))
 	h.listenerLimitAwaitingForwardingWith(twoMinutesOld("1"))
 	h.ageOwedLimit(githubrate.CauseSecondaryLimit, 2*time.Minute)
+	h.sightOwedLimits()
+	time.Sleep(1500 * time.Millisecond)
 	var reported []limitstate.Limit
 	h.carry.report = func(limit limitstate.Limit) { reported = append(reported, limit) }
 	h.carryOnce()
@@ -858,8 +868,11 @@ func TestAnAppLimitThatRanOutIsReportedWithTheStartEndAndIDItHad(t *testing.T) {
 		h.clock.Set(time.Now().Add(-2 * time.Minute))
 		h.listenerLimitAwaitingForwardingWith(twoMinutesOld("1"))
 		start, until := h.owedAppLimit(githubrate.CauseSecondaryLimit)
-		// The carry measures the limit's age from its write to the bucket, not from GitHub's Date.
+		// The carry measures the limit's age no longer than from its write to the bucket, nor than
+		// from the process's first read of it (sightOwedLimits), not from GitHub's Date.
 		h.ageOwedLimit(githubrate.CauseSecondaryLimit, 2*time.Minute)
+		h.sightOwedLimits()
+		time.Sleep(1500 * time.Millisecond)
 		var reported []limitstate.Limit
 		h.carry.report = func(limit limitstate.Limit) { reported = append(reported, limit) }
 		h.carryOnce()
@@ -868,6 +881,20 @@ func TestAnAppLimitThatRanOutIsReportedWithTheStartEndAndIDItHad(t *testing.T) {
 		}
 		checkReportedAsMet(t, reported[0], start, until)
 	})
+}
+
+// sightOwedLimits has the handoff's carry (h.carry) read the App limits the bucket's hold owes
+// Dispatch and store none, so that its process keeps when it first read each (redeliver.Sightings),
+// as a Dispatch process whose watch read the limit as it landed does.
+func (h *handoff) sightOwedLimits() {
+	h.t.Helper()
+	errUnstored := errors.New("the read stores nothing")
+	err := redeliver.CarryAppHolds(h.t.Context(), h.state, h.hook, h.carry.sightings, func(redeliver.CarriedAppHold) (time.Time, error) {
+		return time.Time{}, errUnstored
+	}, false)
+	if !errors.Is(err, errUnstored) {
+		h.t.Fatalf("UNKNOWN: the read of the App limits the bucket owes answered %v, want each limit read and none stored", err)
+	}
 }
 
 // twoMinutesOld is a refusal's header with Retry-After retryAfter, in seconds, under a Date two
@@ -940,18 +967,19 @@ func TestACarriedAppLimitLastsGitHubsWaitWhateverTheListenersClock(t *testing.T)
 // App until the reset (githubrate.LimitWait, recorded by ratelimit.Store.RecordRESTPrimary at
 // 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa). Here the listener's sweep meets GitHub's primary limit
 // and hands it to Dispatch, by its forward, or by the carry while Dispatch's hold service is down.
-// With Dispatch's clock and GitHub's Date right and the listener's clock 30 s ahead or behind,
+// Dispatch holds the App for the wait the listener read, the reset less the listener's clock at
+// the refusal, no longer than GitHub's wait as GitHub's clock reads it, its stated end less its
+// Date and a second (redeliver's appLimitWait), from when it records it; with no Date, until the
+// reset itself and a second (redeliver.AppHoldEnd). With Dispatch's clock and GitHub's Date right,
 // Dispatch must hold the App at least until the reset, which is both main's end on Dispatch's clock
-// and the end GitHub's Date gives, and the listener must hold its own sweep at least until the
-// reset on its own clock, as main's Dispatch held its sweep on its own clock. With a Date, Dispatch
-// holds the App for GitHub's wait, its stated end less its Date, which ends at the reset, and a
-// second, from when it records it (redeliver's githubWait); with no Date, until the reset itself
-// and a second (redeliver.AppHoldEnd). Fails at fc878f95 for a
-// listener ahead, whose Dispatch held the App 30 s short; the subtests with no Date fail with the
-// control that drops the end GitHub named where it sent no Date
-// (controls/fb10/fb10-15-no-named-end.patch). With a Date, the wait the listener hands on
-// keeps Dispatch's hold to main's even under that control. A listener behind holds longer under
-// it: those subtests show the fix shortens no hold.
+// and the end GitHub's Date gives, where the listener's clock is right or behind; where it is 30 s
+// ahead with a Date, at least until 30 s before the reset, the clock limit (redeliver.AppHoldEnd),
+// as main's Dispatch, whose clock was 30 s ahead, held it; and where it is 30 s behind, no more than
+// GitHub's wait and a second after the reset. The listener must hold its own sweep at least until
+// the reset on its own clock, as main's Dispatch held its sweep on its own clock. The subtests with
+// no Date fail with the control that drops the end GitHub named where it sent no Date
+// (controls/fb10/fb10-15-no-named-end.patch); the subtests with the listener's clock behind fail
+// with the control that drops the cap of GitHub's wait (controls/fb17/fb17-3-no-cap.patch).
 func TestDispatchHoldsTheAppNoShorterThanMainForAResetWhateverTheListenersClock(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"forward", "carry"} {
@@ -960,6 +988,7 @@ func TestDispatchHoldsTheAppNoShorterThanMainForAResetWhateverTheListenersClock(
 			skew  time.Duration
 			dated bool
 		}{
+			{"listener's clock right", 0, true},
 			{"listener 30 s ahead", 30 * time.Second, true},
 			{"listener 30 s behind", -30 * time.Second, true},
 			{"listener 30 s ahead, no Date", 30 * time.Second, false},
@@ -977,12 +1006,12 @@ func TestDispatchHoldsTheAppNoShorterThanMainForAResetWhateverTheListenersClock(
 // A Retry-After HTTP date names the end of GitHub's wait as X-RateLimit-Reset does. Main's Dispatch,
 // which ran the sweep, read the date on its own clock (githubrate/limits.go:153-154 at 7b982267);
 // here the listener reads it, and with its clock 30 s ahead its relative wait ends 30 s before the
-// date. The listener must hand the date on, and Dispatch must hold the App at least until it on
-// Dispatch's clock, by the forward or by the carry while Dispatch's hold service is down; the
-// listener must hold its own sweep at least until the date on its own clock, as main's Dispatch
-// did. Fails at 565d02db for a listener ahead, whose LimitReset named no end for a date, so
-// Dispatch held the App 30 s short, and with the control that drops the date from LimitEnd
-// (controls/round4/2-retry-after-date.patch). A listener behind holds longer at 565d02db and here.
+// date. The listener must hand the date on where GitHub sent no Date, and Dispatch must hold the App
+// as for a reset (checkEndHold), by the forward or by the carry while Dispatch's hold service is
+// down; the listener must hold its own sweep at least until the date on its own clock, as main's
+// Dispatch did. Fails at 565d02db for a listener ahead with no Date, whose LimitReset named no end
+// for a date, so Dispatch held the App 30 s short, and with the control that drops the date from
+// LimitEnd (controls/round4/2-retry-after-date.patch).
 func TestDispatchHoldsTheAppNoShorterThanMainForARetryAfterDateWhateverTheListenersClock(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"forward", "carry"} {
@@ -991,6 +1020,7 @@ func TestDispatchHoldsTheAppNoShorterThanMainForARetryAfterDateWhateverTheListen
 			skew  time.Duration
 			dated bool
 		}{
+			{"listener's clock right", 0, true},
 			{"listener 30 s ahead", 30 * time.Second, true},
 			{"listener 30 s behind", -30 * time.Second, true},
 			{"listener 30 s ahead, no Date", 30 * time.Second, false},
@@ -1006,7 +1036,10 @@ func TestDispatchHoldsTheAppNoShorterThanMainForARetryAfterDateWhateverTheListen
 }
 
 // checkEndHold has the listener's sweep meet a refusal with status whose header names an end 10
-// minutes past GitHub's Date, date, and checks that Dispatch holds the App at least until the end.
+// minutes past GitHub's Date, date, with the listener's clock skew from now, and checks that
+// Dispatch holds the App at least until the end, or, with a Date and the listener's clock ahead,
+// until skew before it (the clock limit); and, with a Date and the listener's clock behind, no more
+// than GitHub's wait and a second after the end, plus the sweep's and the record's own time.
 func checkEndHold(t *testing.T, carry bool, skew time.Duration, dated bool, status int, named func(date, end time.Time) http.Header) {
 	t.Helper()
 	ctx := t.Context()
@@ -1050,9 +1083,18 @@ func checkEndHold(t *testing.T, carry bool, skew time.Duration, dated bool, stat
 	if err := h.pool.QueryRow(ctx, `select until from github_rate_limits where scope = $1`, githubapp.AppScope).Scan(&until); err != nil {
 		t.Fatalf("read the App's row of the GitHub rate limits: %v", err)
 	}
-	if until.Before(reset) {
-		t.Errorf("Dispatch holds the App until %s, %s before the end GitHub named at %s, where main's Dispatch, which read the end on its own clock, held it until the end",
-			until.Format(time.RFC3339Nano), reset.Sub(until), reset.Format(time.RFC3339))
+	earliest := reset
+	if dated && skew > 0 {
+		// The clock limit (redeliver.AppHoldEnd): the listener reads the end on its own clock.
+		earliest = reset.Add(-skew)
+	}
+	if until.Before(earliest) {
+		t.Errorf("Dispatch holds the App until %s, %s before %s, where main's Dispatch, which read the end GitHub named at %s on a clock %s off, held it until then",
+			until.Format(time.RFC3339Nano), earliest.Sub(until), earliest.Format(time.RFC3339Nano), reset.Format(time.RFC3339), skew)
+	}
+	if latest := reset.Add(redeliver.StatedEndMargin + 4*time.Second); dated && skew < 0 && until.After(latest) {
+		t.Errorf("Dispatch holds the App until %s, %s past the end GitHub named at %s, want no more than GitHub's wait and a second past it, by %s",
+			until.Format(time.RFC3339Nano), until.Sub(reset), reset.Format(time.RFC3339), latest.Format(time.RFC3339Nano))
 	}
 	if report.RateLimitedUntil.Before(reset) {
 		t.Errorf("the listener holds its sweep until %s, %s before the end GitHub named at %s, where main's Dispatch, which read the end on its own clock, held its sweep until the end",
@@ -1215,26 +1257,29 @@ func TestAProcessThatCannotReportAPendingAppLimitLeavesItForTheServer(t *testing
 	}
 }
 
-// B2: Dispatch holds the App for GitHub's wait as GitHub's clock reads it, its stated end less its
-// Date, and a second (redeliver's githubWait), less the time since the listener's sweep met the
-// limit, from when it records the limit on the database's clock, as main's Dispatch recorded
-// GitHub's wait at the refusal. So no offset between GitHub's clock, the database's and the
-// listener's moves the hold, however late the forward or the carry. The named limit (B2): the hold
-// ends never before GitHub's end, and at most githubapp.LimitRecordTimeout (5 s) before main's
-// end, while GitHub accepts calls: 0 refused App-JWT requests an hour. Here GitHub asks for 120 s,
-// and the row of the App's GitHub rate limit must end 121 s after the limit was met: no earlier
-// than 121 s after the sweep began, and no later than 121 s after the limit reached Dispatch (plus
+// B2: Dispatch holds the App for the wait the listener's sweep read at the refusal, no longer than
+// GitHub's wait as GitHub's clock reads it, its stated end less its Date and a second (redeliver's
+// appLimitWait), less the time since the listener's sweep met the limit, from when it records the
+// limit on the database's clock, as main's Dispatch recorded the wait at the refusal. So no offset
+// between GitHub's clock, the database's and the listener's moves the hold, however late the
+// forward or the carry. The named limit (B2): on a correct listener's clock the hold ends never
+// before GitHub's end, and at most githubapp.LimitRecordTimeout (5 s) before main's end, while
+// GitHub accepts calls: 0 refused App-JWT requests an hour. Here GitHub asks for 120 s, and the row
+// of the App's GitHub rate limit must end 120 s after the limit was met, with no margin: no earlier
+// than 120 s after the sweep began, and no later than 120 s after the limit reached Dispatch (plus
 // the carry's probe, 2 s). That holds with GitHub's Date 30 s behind or ahead of the database's
-// clock, with the listener's clock 210 s behind or 30 s ahead, and for a refusal the sweep met 90 s
-// before Dispatch learns of it (a listener's clock that moves 90 s on before it forwards, or a
-// limit written to the bucket 90 s before the carry), which then holds 90 s less. Each is checked
-// by the forward and by the carry while Dispatch's hold service is down, and a Dispatch App call
-// made then must be held and send nothing. Fails with the control that drops the second
-// (controls/fb10/fb10-11-no-margin.patch); in the rows with GitHub's Date off, with the control
+// clock, and with the listener's clock 210 s behind or 30 s ahead. For a refusal the sweep met 90 s
+// before Dispatch learns of it, a listener's clock that moves 90 s on before it forwards holds 90 s
+// less; a limit written to the bucket 90 s before a carry in a process that had not read it holds
+// the whole 120 s from the carry, since the stream's stamp alone gives no lower bound on the
+// limit's age on one clock (the late limit F1b, redeliver.CarriedAppHold.Wait). Each is checked by
+// the forward and by the carry while Dispatch's hold service is down, and a Dispatch App call made
+// then must be held and send nothing. Fails in the rows with GitHub's Date off with the control
 // that holds until GitHub's stated end on the database's clock, as fb14 did
-// (controls/fb15/fb15-3-absolute-end.patch); and in the rows with the listener's clock off, with
-// the control that holds until the sweep's Until (controls/fb10/fb10-10-sweep-clock-end.patch).
-func TestDispatchHoldsTheAppUntilGitHubsStatedEndAndASecond(t *testing.T) {
+// (controls/fb17/fb15-3-absolute-end.patch); in the rows with the listener's clock off, with the
+// control that holds until the sweep's Until (controls/fb17/fb10-10-sweep-clock-end.patch); and in
+// every row, with the control that ends the hold 2 s early (controls/fb17/fb17-q1-early.patch).
+func TestDispatchHoldsTheAppForTheListenersWaitWhateverTheClocks(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"forward", "carry"} {
 		for _, row := range []struct {
@@ -1259,9 +1304,10 @@ func TestDispatchHoldsTheAppUntilGitHubsStatedEndAndASecond(t *testing.T) {
 
 // checkStatedEnd has the listener's sweep meet GitHub's 120 s secondary limit under a Date
 // dateOffset from now, with the listener's clock skew from now, and checks that Dispatch holds the
-// App for 121 s from when the sweep met it, by the forward or, where carry is true, by the carry;
-// less metAgo, by which the listener's clock moves on before its next pass forwards the limit, or
-// by which the carry finds the limit older.
+// App for 120 s from when the sweep met it, by the forward or, where carry is true, by the carry;
+// the forward's less metAgo, by which the listener's clock moves on before its next pass forwards
+// the limit. The carry, in a process that had not read the limit, takes no age from the stream's
+// stamp metAgo older (F1b).
 func checkStatedEnd(t *testing.T, carry bool, dateOffset, skew, metAgo time.Duration) {
 	t.Helper()
 	ctx := t.Context()
@@ -1323,11 +1369,16 @@ func checkStatedEnd(t *testing.T, carry bool, dateOffset, skew, metAgo time.Dura
 	if err := h.pool.QueryRow(ctx, `select until from github_rate_limits where scope = $1`, githubapp.AppScope).Scan(&until); err != nil {
 		t.Fatalf("read the App's row of the GitHub rate limits: %v", err)
 	}
-	// The database keeps microseconds, so the earliest end allows for that rounding.
-	wait := 120*time.Second + redeliver.StatedEndMargin - metAgo
+	// The database keeps microseconds, so the earliest end allows for that rounding. A carry in a
+	// process that had not read the limit before takes an age no longer than the time since its own
+	// read, so the stream's older stamp moves nothing (F1b).
+	wait := 120*time.Second - metAgo
+	if carry {
+		wait = 120 * time.Second
+	}
 	earliest, latest := before.Add(wait-time.Millisecond), after.Add(wait)
 	if until.Before(earliest) || until.After(latest) {
-		t.Errorf("Dispatch holds the App until %s, want GitHub's 120 s wait and a second, less the %s since the sweep met it, from then: between %s and %s",
+		t.Errorf("Dispatch holds the App until %s, want the listener's 120 s wait, less the %s since the sweep met it by the forward, from then: between %s and %s",
 			until.Format(time.RFC3339Nano), metAgo, earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano))
 	}
 	github := newAppJWTGitHub(t)
@@ -1700,14 +1751,17 @@ func TestAQueuedAppCallGoesOnceGitHubAnswersTheCallAheadWhileItsRecordIsUnderWay
 // fb13 F1: main's Dispatch ran the sweep and recorded a limit GitHub stated no end for (no Date,
 // and a wait in seconds) at the refusal, for GitHub's wait from then on the database's clock. Here
 // the limit waits in the bucket, and a carry made long after the refusal holds for the wait less
-// the limit's age: from the write that put the limit in the bucket to a probe write of the carry,
-// both on the NATS server's clock (redeliver.CarriedAppHold.Wait). The named limit (F1): a no-Date
-// App limit ends at most the probe's round trip plus the sweep's write latency after main's end,
-// and never before GitHub's end. Here GitHub asks the listener's sweep for 20 s with no Date while
-// Dispatch's hold service is down, and the server's carry comes 8 s later: the App's row must end
-// 20 s after the refusal's write, within the probe's 2 s (redeliver's bucketClockProbeBound), not
-// 20 s after the carry. Fails at 25fe88c2, whose carry held for the whole wait from its own record,
-// and with the control that drops the age (controls/fb13/fb13-1-age-from-carry.patch).
+// the limit's age, a lower bound: the shorter of the time from the write that put the limit in the
+// bucket to a probe write of the carry, both on the NATS server's clock, and the time from the
+// process's first read of the limit to the probe's answer (redeliver.CarriedAppHold.Wait). The
+// named limit (F1): a no-Date App limit ends at most the probe's round trip plus the sweep's write
+// latency and the first read's lag after main's end, and never before GitHub's end. Here GitHub asks
+// the listener's sweep for 20 s with no Date while Dispatch's hold service is down, the server's
+// process reads the limit right after the write (sightOwedLimits), as its watch does, and the
+// server's carry comes 8 s later: the App's row must end 20 s after the refusal's write, within
+// the probe's 2 s (redeliver's bucketClockProbeBound), not 20 s after the carry. Fails at 25fe88c2,
+// whose carry held for the whole wait from its own record, and with the control that drops the age
+// (controls/fb17/fb13-1-age-from-carry.patch).
 func TestACarryLongAfterANoDateRefusalEndsAtTheRefusalsWritePlusItsWait(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1715,6 +1769,7 @@ func TestACarryLongAfterANoDateRefusalEndsAtTheRefusalsWritePlusItsWait(t *testi
 	before := time.Now()
 	// A nil Date stops the server writing its own.
 	h.listenerLimitAwaitingForwardingWith(http.Header{"Retry-After": {"20"}, "Date": nil})
+	h.sightOwedLimits()
 	after := time.Now()
 	time.Sleep(8 * time.Second)
 	h.carryOnce()
@@ -1853,7 +1908,7 @@ func TestAnAppCallAdmittedWhileTheWatchWasCurrentIsCheckedAgainBeforeItGoesOut(t
 				return
 			}
 			holds.lapse()
-			other, err := holds.take(ctx)
+			other, err := holds.take(ctx, 0, false)
 			if err != nil || other.Release == nil {
 				t.Fatalf("UNKNOWN: another App call's admission answered %v (slot taken: %t), want the slot", err, other.Release != nil)
 			}
@@ -1914,16 +1969,16 @@ func TestABeatThatFindsARevisionNotCarriedEndsTheWatchsCurrencyAtOnce(t *testing
 	}
 }
 
-// fb15 item 2: a Dispatch process holds a carried App limit for GitHub's wait, on its monotonic
-// clock from when the carry measured it, not until an end read on its wall clock. Here the
-// listener's sweep meets GitHub's ten-minute secondary limit with its Date while Dispatch's hold
-// service is down. Process A, whose wall clock is 30 s ahead of GitHub's and the database's,
-// carries it while the database refuses every write of the rate limits, so A holds it in its
-// memory alone; then the database takes writes again, and the server's carry records the limit
-// and clears it from the bucket. A must hold its App calls for at least GitHub's 601 s less the
-// time since the refusal (3 s of slack), not 30 s less, and the App's row in the rate limits must
-// end 601 s after the refusal. Fails with the control that holds a dated limit until GitHub's
-// stated end read on the reader's clock, as fb14 did (controls/fb15/fb15-3-absolute-end.patch).
+// fb15 item 2: a Dispatch process holds a carried App limit for its wait, on its monotonic clock
+// from when the carry measured it, not until an end read on its wall clock. Here the listener's
+// sweep meets GitHub's ten-minute secondary limit with its Date while Dispatch's hold service is
+// down. Process A, whose wall clock is 30 s ahead of GitHub's and the database's, carries it while
+// the database refuses every write of the rate limits, so A holds it in its memory alone; then the
+// database takes writes again, and the server's carry records the limit and clears it from the
+// bucket. A must hold its App calls for at least the listener's 600 s less the time since the
+// refusal (3 s of slack), not 30 s less, and the App's row in the rate limits must end 600 s after
+// the refusal or later. Fails with the control that holds a dated limit until GitHub's stated end
+// read on the reader's clock, as fb14 did (controls/fb17/fb15-3-absolute-end.patch).
 func TestACarriedAppLimitHoldsItsWaitInAProcessWhoseRecordFailedWhateverItsClock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1945,7 +2000,7 @@ func TestACarriedAppLimitHoldsItsWaitInAProcessWhoseRecordFailedWhateverItsClock
 	if owed := h.owedAppLimits(); len(owed) != 0 {
 		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after the server's carry", owed)
 	}
-	const wait = 10*time.Minute + redeliver.StatedEndMargin
+	const wait = 10 * time.Minute
 	held := processA.held()
 	if left := wait - time.Since(before); held == nil || held.Wait < left-3*time.Second {
 		t.Errorf("process A holds its App calls as %+v, want at least GitHub's wait less the time since the refusal, %s, whatever its clock", held, left)
@@ -1955,7 +2010,7 @@ func TestACarriedAppLimitHoldsItsWaitInAProcessWhoseRecordFailedWhateverItsClock
 		t.Fatalf("read the App's row of the GitHub rate limits: %v", err)
 	}
 	if earliest, latest := before.Add(wait-time.Millisecond), time.Now().Add(wait); until.Before(earliest) || until.After(latest) {
-		t.Errorf("Dispatch holds the App until %s, want GitHub's wait and a second from the refusal, between %s and %s",
+		t.Errorf("Dispatch holds the App until %s, want the listener's wait from the refusal, between %s and %s",
 			until.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano))
 	}
 }
@@ -1965,9 +2020,9 @@ func TestACarriedAppLimitHoldsItsWaitInAProcessWhoseRecordFailedWhateverItsClock
 // so a record that begins late ends no later. Here the listener's sweep meets GitHub's ten-minute
 // secondary limit with its Date while Dispatch's hold service is down, and a process's watch
 // carries it with a record that begins 4 s after the carry measured the wait. The App's row in the
-// rate limits must end 601 s after the refusal's write, within the carry's probe (2 s), not 4 s
-// later. Fails with the control that records the wait as the carry measured it
-// (controls/fb15/fb15-5-no-measured.patch).
+// rate limits must end 600 s after the refusal's write, within the carry's probe and the watch's
+// first read (2 s), not 4 s later. Fails with the control that records the wait as the carry
+// measured it (controls/fb15/fb15-5-no-measured.patch).
 func TestACarriedLimitsRecordEndsNoLaterForBeginningLate(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1986,51 +2041,424 @@ func TestACarriedLimitsRecordEndsNoLaterForBeginningLate(t *testing.T) {
 	if err := h.pool.QueryRow(ctx, `select until from github_rate_limits where scope = $1`, githubapp.AppScope).Scan(&until); err != nil {
 		t.Fatalf("read the App's row of the GitHub rate limits: %v", err)
 	}
-	const wait = 10*time.Minute + redeliver.StatedEndMargin
+	const wait = 10 * time.Minute
 	// The database keeps microseconds, so the earliest end allows for that rounding.
 	if earliest, latest := before.Add(wait-time.Millisecond), after.Add(wait+2*time.Second); until.Before(earliest) || until.After(latest) {
-		t.Errorf("Dispatch holds the App until %s, want GitHub's wait and a second from the refusal's write, between %s and %s, whenever its record began",
+		t.Errorf("Dispatch holds the App until %s, want the listener's wait from the refusal's write, between %s and %s, whenever its record began",
 			until.Format(time.RFC3339Nano), earliest.Format(time.RFC3339Nano), latest.Format(time.RFC3339Nano))
 	}
 }
 
-// fb15 item 3 (F1b): a carry measures a limit's age from two moments the stream's leader stored,
-// which are two servers' clocks where leadership moved. Where the carrier knows a moment on its own
-// monotonic clock after which the revision that put the limit there was written
-// (redeliver.WrittenAfter: a beat's answer of an older revision), the age is at most the time from
-// that moment to the probe's answer. Here the listener's sweep writes GitHub's ten-minute limit and
-// the carry comes 4 s later, so the leader's clock gives an age of 4 s; evidence that the revision
-// was written after a moment just before the carry stands for a leader whose clock ran 4 s ahead.
-// With that evidence the carry must hand on at least GitHub's 601 s less the probe's 2 s; with
-// evidence of that revision itself, which says nothing of its write, it must take the leader's 4 s.
-// Fails with the control that drops the cap (controls/fb15/fb15-6-no-age-cap.patch).
-func TestACarrysAgeIsCutToWhatTheCarriersOwnClockAllows(t *testing.T) {
+// fb17 item 2 (F1b): a carry measures a limit's age as a lower bound: the shorter of the time the
+// stream's leaders stamped, from the write that put the limit in the bucket to the carry's probe,
+// and the time from the first read of the limit in the carrier's process (redeliver.Sightings) to
+// the probe's answer. The stamps are two servers' clocks where leadership moved, so they alone can
+// make the age too long, and the hold end before GitHub's end. Here the carrier's process carries
+// the empty hold before the write, as a beat or a carry before it does, and 3 s later the listener's
+// sweep writes GitHub's ten-minute limit; the hold is then rewritten to say that the write was 10 s
+// older, as a leader whose clock ran 10 s ahead would stamp it, and the carry comes 4 s later. A
+// process that first reads the limit at that carry must hand on at least the listener's 600 s less
+// 4 s and a second; one that read it right after the write must hand on no more than 600 s less the
+// 4 s since. Fails in the first row with the control that measures the age from the stamps alone
+// (controls/fb17/fb17-2-stamp-age.patch), under which the carry takes the leader's 14 s; and in the
+// second with the control that takes no age (controls/fb17/fb13-1-age-from-carry.patch).
+func TestACarrysAgeIsALowerBoundWhateverTheLeadersClock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		sight bool
+	}{
+		{"first read at the carry", false},
+		{"first read right after the write", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			h := newHandoff(t, "")
+			sightings := &redeliver.Sightings{}
+			carry := func() []redeliver.CarriedAppHold {
+				t.Helper()
+				var carried []redeliver.CarriedAppHold
+				if err := redeliver.CarryAppHolds(ctx, h.state, h.hook, sightings, func(c redeliver.CarriedAppHold) (time.Time, error) {
+					carried = append(carried, c)
+					return time.Time{}, nil
+				}, false); err != nil {
+					t.Fatalf("UNKNOWN: the carry answered %v, want the limits the hold owes", err)
+				}
+				return carried
+			}
+			if carried := carry(); len(carried) != 0 {
+				t.Fatalf("UNKNOWN: the carry before the write handed on %+v, want nothing", carried)
+			}
+			time.Sleep(3 * time.Second)
+			h.listenerHoldAwaitingForwarding()
+			if row.sight {
+				if carried := carry(); len(carried) != 1 {
+					t.Fatalf("UNKNOWN: the read right after the write handed on %+v, want the listener's one limit", carried)
+				}
+			}
+			h.ageOwedLimit(githubrate.CauseSecondaryLimit, 10*time.Second)
+			time.Sleep(4 * time.Second)
+			carried := carry()
+			if len(carried) != 1 {
+				t.Fatalf("UNKNOWN: the carry handed on %+v, want the listener's one limit", carried)
+			}
+			const wait = 10 * time.Minute
+			switch got := carried[0].Wait; {
+			case !row.sight && got < wait-4*time.Second-time.Second:
+				t.Errorf("a carry with no earlier read of the limit handed on %s, want at least %s less 4 s and a second: the stamps alone gave the age", got, wait)
+			case row.sight && got > wait-4*time.Second:
+				t.Errorf("a carry 4 s after its process first read the limit handed on %s, want no more than %s less those 4 s", got, wait)
+			}
+		})
+	}
+}
+
+// readThen answers the rate limits as the store reads them, and runs then once, after the first
+// read of scope and before that read's answer returns.
+type readThen struct {
+	*ratelimit.Store
+	scope string
+	once  sync.Once
+	then  func()
+}
+
+func (l *readThen) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	wait, recorded, err := l.Store.Wait(ctx, scope)
+	if scope == l.scope {
+		l.once.Do(l.then)
+	}
+	return wait, recorded, err
+}
+
+// fb17 item 1 (D1): main's Dispatch recorded the listener's App limit in PostgreSQL before the
+// refusal returned, so each App call that read the rate limits after that held. Here process B
+// carries the limit into the rate limits and clears it from the bucket after process A's App call
+// read its App holds and the rate limits, and before the call's trip goes out; A's watch then
+// applies the revision that cleared the limit, which owes A nothing, and a beat confirms the watch
+// current. A's check before the trip sees that the watch applied a revision since the call read
+// the ends (listenerAppHolds.applies) and reads the rate limits once more (ledgerHeld), which hold
+// B's record, so A's call must be held and GitHub must get 0 requests. That read sends GitHub
+// nothing. Fails with the control that drops the read (controls/fb17/fb17-1-no-generation.patch),
+// under which the trip goes out.
+func TestAnAppCallReadsTheRateLimitsAgainWhereTheWatchAppliedARevisionSinceItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
-	h.listenerHoldAwaitingForwarding()
-	entry, err := h.state.Get(redeliver.HoldKey(h.hook))
+	github := newAppJWTGitHub(t)
+	report := func(limitstate.Limit) {}
+	holdsA := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
+	kvA, err := holdsA.bucket(ctx)
 	if err != nil {
-		t.Fatalf("UNKNOWN: read the hold the listener's sweep wrote: %v", err)
+		t.Fatalf("UNKNOWN: process A opens the bucket: %v", err)
 	}
-	time.Sleep(4 * time.Second)
-	carry := func(after redeliver.WrittenAfter) time.Duration {
-		t.Helper()
-		var carried []redeliver.CarriedAppHold
-		if err := redeliver.CarryAppHolds(ctx, h.state, h.hook, after, func(c redeliver.CarriedAppHold) (time.Time, error) {
-			carried = append(carried, c)
-			return time.Time{}, nil
-		}, false); err != nil || len(carried) != 1 {
-			t.Fatalf("UNKNOWN: the carry answered %v and handed on %+v, want the listener's one limit", err, carried)
+	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
+	kvB, err := processB.bucket(ctx)
+	if err != nil {
+		t.Fatalf("UNKNOWN: process B opens the bucket: %v", err)
+	}
+	h.listenerHoldAwaitingForwarding()
+	key := redeliver.HoldKey(h.hook)
+	var steps []string
+	limits := &readThen{Store: h.limits, scope: githubapp.AppScope, then: func() {
+		if err := processB.carryWith(ctx, kvB); err != nil {
+			steps = append(steps, fmt.Sprintf("process B's carry: %v", err))
+			return
 		}
-		return carried[0].Wait
+		entry, err := h.state.Get(key)
+		if err != nil {
+			steps = append(steps, fmt.Sprintf("the read of the hold B's carry cleared: %v", err))
+			return
+		}
+		holdsA.apply(ctx, kvA, entry.Revision(), len(h.owedAppLimits()) > 0)
+		if confirmed, err := holdsA.beat(ctx, kvA, key); !confirmed || err != nil {
+			steps = append(steps, fmt.Sprintf("A's beat after the revision: confirmed %t, %v", confirmed, err))
+		}
+	}}
+	var admittedA githubapp.AppAdmission
+	read := false
+	client := newAppClient(t, github.url, limits, func(ctx context.Context) (githubapp.AppAdmission, error) {
+		if !read {
+			// A's watch confirmed the bucket a moment ago.
+			holdsA.view.Lock()
+			holdsA.confirmed = time.Now()
+			holdsA.view.Unlock()
+		}
+		admitted, err := holdsA.read(ctx)
+		if !read {
+			read, admittedA = true, admitted
+		}
+		return admitted, err
+	})
+	_, errA := client.Installed(ctx, "acme", "widgets")
+	if len(steps) != 0 || !read || admittedA.Release != nil || admittedA.Confirm == nil {
+		t.Fatalf("UNKNOWN: the interleaving failed (%q), or A's call was not admitted with no slot and a check (read %t, slot %t)",
+			steps, read, admittedA.Release != nil)
 	}
-	const wait = 10*time.Minute + redeliver.StatedEndMargin
-	if got := carry(redeliver.WrittenAfter{Revision: entry.Revision() - 1, At: time.Now()}); got < wait-2*time.Second {
-		t.Errorf("with evidence that the limit's revision was written after a moment just before the carry, the carry handed on %s, want at least %s less the probe's 2 s",
-			got, wait)
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after process B carried it", owed)
 	}
-	if got := carry(redeliver.WrittenAfter{Revision: entry.Revision(), At: time.Now()}); got > wait-4*time.Second {
-		t.Errorf("with evidence only of the limit's own revision, the carry handed on %s, want %s less the leader's age of at least 4 s", got, wait)
+	if !holdsA.current() || holdsA.held() != nil {
+		t.Fatalf("UNKNOWN: A's watch is current %t and its ends hold %v, want a current watch whose ends hold nothing", holdsA.current(), holdsA.held())
+	}
+	var heldA *githubapp.RateLimitError
+	if !errors.As(errA, &heldA) || !heldA.Held || github.requests.Load() != 0 {
+		t.Fatalf("process A's App call answered %v after GitHub got %d requests, want the limit process B recorded and none", errA, github.requests.Load())
+	}
+}
+
+// oweAppLimit rewrites the bucket's hold to owe Dispatch one App limit of cause, met at at and
+// ending at until on the sweep's clock, with GitHub's stated end and Date unknown, named id.
+func (h *handoff) oweAppLimit(cause githubrate.Cause, at, until time.Time, id uint64) {
+	h.t.Helper()
+	key := redeliver.HoldKey(h.hook)
+	entry, err := h.state.Get(key)
+	if err != nil {
+		h.t.Fatalf("UNKNOWN: read the bucket's %s: %v", key, err)
+	}
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &stored); err != nil {
+		h.t.Fatalf("UNKNOWN: decode the bucket's %s (%q): %v", key, entry.Value(), err)
+	}
+	for _, field := range []string{"dispatch_stated", "dispatch_date", "dispatch_recorded", "dispatch_written"} {
+		delete(stored, field)
+	}
+	for field, value := range map[string]any{
+		"dispatch":    map[githubrate.Cause]time.Time{cause: until},
+		"dispatch_at": map[githubrate.Cause]time.Time{cause: at},
+		"dispatch_id": map[githubrate.Cause]uint64{cause: id},
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		stored[field] = raw
+	}
+	value, err := json.Marshal(stored)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.state.Update(key, value, entry.Revision()); err != nil {
+		h.t.Fatalf("UNKNOWN: write the bucket's %s owing the limit %d: %v", key, id, err)
+	}
+}
+
+// fb17 item 4: each App limit the listener's sweep owes Dispatch carries an ID (dispatch_id), which
+// names it where its Until cannot: a step of the sweep's wall clock can give a later limit an
+// earlier Until. Here a process carries and records GitHub's 60 s limit and clears it from the
+// bucket; then the listener's clock steps back an hour, and the sweep owes a second limit of the
+// same cause whose Until is an hour before the first's, with a 20-minute wait and a new ID. The
+// process's next carry must record it and hold for it: the App's limit in the rate limits and the
+// process's own hold must last more than 19 minutes. Fails with the control that names a carried
+// limit by its Until alone (controls/fb17/fb17-4-until-names.patch), under which the process takes
+// the second limit for the first, records nothing and holds for under a minute.
+func TestALaterAppLimitWithAnEarlierUntilIsCarriedByItsID(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	process := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	kv, err := process.bucket(ctx)
+	if err != nil {
+		t.Fatalf("UNKNOWN: the process opens the bucket: %v", err)
+	}
+	h.listenerLimitAwaitingForwarding("60")
+	_, first := h.owedAppLimit(githubrate.CauseSecondaryLimit)
+	if err := process.carryWith(ctx, kv); err != nil {
+		t.Fatalf("UNKNOWN: the process's carry of the first limit: %v", err)
+	}
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after the process carried the first limit", owed)
+	}
+	if held, found, err := h.limits.InForce(ctx, githubapp.AppScope); err != nil || !found || held.Wait > time.Minute {
+		t.Fatalf("UNKNOWN: the App's ledger holds %+v (present %t, %v), want the first limit's minute", held, found, err)
+	}
+	second := first.Add(-time.Hour)
+	h.oweAppLimit(githubrate.CauseSecondaryLimit, second.Add(-20*time.Minute), second, 7777)
+	if err := process.carryWith(ctx, kv); err != nil {
+		t.Fatalf("the process's carry of the second limit: %v", err)
+	}
+	if held, found, err := h.limits.InForce(ctx, githubapp.AppScope); err != nil || !found || held.Wait <= 19*time.Minute {
+		t.Errorf("the App's ledger holds %+v (present %t, %v), want the second limit's 20 minutes", held, found, err)
+	}
+	if own := process.held(); own == nil || own.Wait <= 19*time.Minute {
+		t.Errorf("the process holds its App calls as %+v, want the second limit's 20 minutes", own)
+	}
+}
+
+// fb17 Q1: a carried or forwarded App limit holds Dispatch never before GitHub's end on a correct
+// listener's clock, on every path: it holds for the wait the listener's client read at GitHub's
+// answer, which came after GitHub's, less an age no longer than the limit's own (redeliver's
+// appLimitWait, redeliver.CarriedAppHold.Wait). Main's end came its record latency after GitHub's
+// answer, so a hold here may end up to githubapp.LimitRecordTimeout (5 s) earlier than main's, and
+// an accepted call goes out up to 5 s earlier than main; none goes out before GitHub's end. Here
+// GitHub asks the listener's sweep for 600 s under its Date, and each path's end must be no earlier
+// than 600 s after the sweep began: the forward; the carry of a process whose watch read the limit
+// as it landed; the server's carry, with no earlier read; a process whose record failed, which
+// holds the limit in its memory; and a record that began 4 s after the carry measured the wait.
+// Fails in every subtest with the control that ends the hold 5 s early
+// (controls/fb17/fb17-q1-early.patch).
+func TestACarriedOrForwardedAppLimitEndsNeverBeforeGitHubsEnd(t *testing.T) {
+	t.Parallel()
+	const wait = 10 * time.Minute
+	check := func(t *testing.T, what string, before, end time.Time) {
+		t.Helper()
+		// The database keeps microseconds, so the earliest end allows for that rounding.
+		if earliest := before.Add(wait - time.Millisecond); end.Before(earliest) {
+			t.Errorf("%s ends at %s, %s before the earliest end of GitHub's limit, %s", what, end.Format(time.RFC3339Nano), earliest.Sub(end),
+				earliest.Format(time.RFC3339Nano))
+		}
+	}
+	ledgerEnd := func(t *testing.T, h *handoff) time.Time {
+		t.Helper()
+		return testwait.Until(t, "the App's row of the GitHub rate limits", func() (time.Time, bool) {
+			var until time.Time
+			err := h.pool.QueryRow(t.Context(), `select until from github_rate_limits where scope = $1`, githubapp.AppScope).Scan(&until)
+			return until, err == nil
+		})
+	}
+	held := func(t *testing.T, holds *listenerAppHolds) time.Time {
+		t.Helper()
+		limit := testwait.Until(t, "the process to hold the listener's limit", func() (*githubapp.RateLimitError, bool) {
+			limit := holds.held()
+			return limit, limit != nil
+		})
+		return time.Now().Add(limit.Wait)
+	}
+	retryAfter := http.Header{"Retry-After": {"600"}}
+	t.Run("forward", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		h := newHandoff(t, "")
+		authority := redeliveryAuthority{hook: h.hook, limits: h.limits}
+		stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), func(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+			if request.Operation != bus.RedeliveryHold {
+				return bus.DispatchRedeliveryAnswer{}, nil
+			}
+			return authority.handle(ctx, request)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
+		before := time.Now()
+		h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, retryAfter)
+		report, listings, _ := h.sweep()
+		h.webhook.Limit(http.MethodGet, 0, nil)
+		if report.RateLimitedUntil.IsZero() || listings != 1 {
+			t.Fatalf("UNKNOWN: the sweep returned %+v after %d GETs, want one limited GET", report, listings)
+		}
+		check(t, "the row of the forwarded limit", before, ledgerEnd(t, h))
+	})
+	t.Run("carry by a watch that read the limit as it landed", func(t *testing.T) {
+		t.Parallel()
+		h := newHandoff(t, "")
+		holds := h.currentAppHolds(func(limitstate.Limit) {})
+		before := time.Now()
+		h.listenerLimitMetWith(retryAfter)
+		check(t, "the row the watch's carry recorded", before, ledgerEnd(t, h))
+		check(t, "the process's hold", before, held(t, holds))
+	})
+	t.Run("carry with no earlier read", func(t *testing.T) {
+		t.Parallel()
+		h := newHandoff(t, "")
+		before := time.Now()
+		h.listenerHoldAwaitingForwarding()
+		h.carryOnce()
+		check(t, "the row the server's carry recorded", before, ledgerEnd(t, h))
+	})
+	t.Run("memory of a process whose record failed", func(t *testing.T) {
+		t.Parallel()
+		h := newHandoff(t, "")
+		refuseRateLimitWrites(t, h.pool)
+		holds := h.currentAppHolds(func(limitstate.Limit) {})
+		before := time.Now()
+		h.listenerLimitMetWith(retryAfter)
+		end := held(t, holds)
+		if _, found, err := h.limits.InForce(t.Context(), githubapp.AppScope); err != nil || found {
+			t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v) though the database refuses its writes", found, err)
+		}
+		check(t, "the process's hold", before, end)
+	})
+	t.Run("record that began late", func(t *testing.T) {
+		t.Parallel()
+		h := newHandoff(t, "")
+		process := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+		process.recording = func() { time.Sleep(4 * time.Second) }
+		process.watch(t.Context())
+		awaitCurrent(t, process)
+		before := time.Now()
+		h.listenerLimitMetWith(retryAfter)
+		check(t, "the row of a record that began 4 s after the carry measured the wait", before, ledgerEnd(t, h))
+		check(t, "the process's hold", before, held(t, process))
+	})
+}
+
+// fb17 Q2: main's Dispatch recorded an App refusal in PostgreSQL at the refusal, so its next App
+// call held. Here the first App call GitHub refuses holds every App call of its process at once, in
+// the process's memory, with no read of NATS or of the database, whatever admitted the call: the
+// process's watch while it is current (refused), the slot while it is not (refusedBlind), a check
+// before the trip that took the slot when the watch stopped being current (confirmUnslotted), and a
+// second admission where the call's bound freed its slot while its permit waited. Every record of
+// the refusal in the rate limits fails, GitHub refuses the first call with its ten-minute secondary
+// limit, and a second App call of the process must be held: 1 request. Fails in every subtest with
+// the control that takes no refusal (controls/fb17/fb17-q2-no-rehold.patch).
+func TestTheFirstRefusedAppCallHoldsItsProcessAtOnceFromMemory(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"watch current", "blind", "admitted by the check before the trip", "slot freed by its bound"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			limits := ratelimit.New(storetest.Open(t).Pool)
+			var requests atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) == 1 {
+					writeSecondaryLimit(w)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(installationAnswer))
+			}))
+			t.Cleanup(server.Close)
+			holds := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits, "", nil)
+			confirm := func() {
+				// A beat that confirmed the watch a moment ago, with no watch that could end it.
+				holds.view.Lock()
+				holds.confirmed = time.Now()
+				holds.view.Unlock()
+			}
+			callCtx := ctx
+			var options []githubapp.Option
+			switch row {
+			case "watch current":
+				confirm()
+			case "admitted by the check before the trip":
+				confirm()
+				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+					holds.lapse()
+					return nil
+				})
+			case "slot freed by its bound":
+				const deadline = 500 * time.Millisecond
+				options = append(options, githubapp.WithRequestTimeout(deadline))
+				callCtx = githubapp.WithRESTRequestPermit(ctx, func(context.Context) error {
+					time.Sleep(deadline + githubapp.LimitRecordTimeout + time.Second)
+					return nil
+				})
+			}
+			first := newAppClient(t, server.URL, slowRecords{Store: limits, fail: true}, holds.read, options...)
+			var refused *githubapp.RateLimitError
+			if _, err := first.Installed(callCtx, "acme", "widgets"); !errors.As(err, &refused) || refused.Held || requests.Load() != 1 {
+				t.Fatalf("UNKNOWN: the first App call answered %v after GitHub got %d requests, want GitHub's refusal of its one request", err, requests.Load())
+			}
+			if _, found, err := limits.InForce(ctx, githubapp.AppScope); err != nil || found {
+				t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v), want none: its record failed", found, err)
+			}
+			var held *githubapp.RateLimitError
+			if _, err := newAppClient(t, server.URL, limits, holds.read).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || requests.Load() != 1 {
+				t.Fatalf("a second App call answered %v after GitHub got %d requests, want the first call's refusal held from the process's memory and 1 request",
+					err, requests.Load())
+			}
+		})
 	}
 }
