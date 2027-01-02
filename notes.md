@@ -8,3 +8,12 @@
 ## 2 January, 07:40Z
 
 Approved at 12beca156b6d0536faecaab175ec4ed746991c8f, review 6588843656. Both ci attempts red, each on one other target; the architect asked for the approval on that and takes the green ci.
+
+## 2 January, 07:45Z, before the pod change
+
+- My part of the step is done: review 6588843656, and the review handoff version 4 (07:38:28Z). `declare_wait` answers `WAIT_NOT_OPEN_PHASE: completed`.
+- At 07:41Z the task still stood in `reviewing`: the daemon's reading of 07:38:31Z had `mergeState: blocked` and `checkRuns: 0`. The architect knows.
+- A new head comes from implementer-4: one commit that gives `dispatch_settings_readers_test` enough room for its databases. No merge of `main`, no program code, no migration.
+- To do then: read that one commit, `git diff 12beca156b6d0536faecaab175ec4ed746991c8f <new head>`. If it is as described, the approval stands and no new review is needed. If it is more, write to the architect.
+- I follow `notifications.github.cybermonklabs.legion.pr.20252`.
+- The scripts `gcs.sh`, `own.py`, `stm.py`, `hunks.py` and `names.py` are beside this file.
