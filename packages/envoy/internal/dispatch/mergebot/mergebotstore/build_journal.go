@@ -181,6 +181,11 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
 
 var errEarlierBuildResult = errors.New("an earlier result of the run stands")
 
+// firstBuildResultRow reads a run's accepted result, its first result row, where $1, $2 and $3
+// are the run's repository, staging and push.
+const firstBuildResultRow = `from merge_bot_build_journal
+	where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`
+
 // RecordBuildResult records e, a result of its run, where the run has no accepted result yet, and
 // reports whether it did. A run's accepted result is its first result row. A step whose result was
 // not recorded continues with the accepted one (BuildEvents), so two steps of one run never act on
@@ -203,8 +208,7 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 			return err
 		}
-		const first = `select id from merge_bot_build_journal
-			where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`
+		const first = `select id ` + firstBuildResultRow
 		var accepted int64
 		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -242,8 +246,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	var result string
 	var resultID int64
-	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
+	if err := tx.QueryRow(ctx, `select id,payload->>'Result' `+firstBuildResultRow,
 		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
 		return mergebot.Cause{}, err
 	}

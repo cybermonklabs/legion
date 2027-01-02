@@ -728,11 +728,12 @@ of the lease pool for its whole length. The step takes the lease before the clai
 whose step skips because another process holds the lease leaves the claim due, and its next step
 tries again. At each eighth of the claim interval, the running step checks that a session holds
 the lease and keeps the claim from coming due before the step ends. It keeps the claim only while
-the claim still holds the time that the step took or last kept. When the step ends, it moves the
-claim back to the time it took it. A process from a release before the staging lease steps under
-the claim alone, so it waits for the step too. If the step's keeps fail until the claim comes due,
-such a process can take the claim and step the repository; the step's next keep then finds the
-other process's time, and the step stops and leaves that claim as it is. Dispatch refuses to start
+the claim still holds the time that the step took or last kept. When the step ends, it waits for a
+keep that is still in progress, for at most 5 seconds, and then moves the claim back to the time it
+took it. A process from a release before the staging lease steps under the claim alone, so it
+waits for the step too. If the step's keeps fail until the claim comes due, such a process can take
+the claim and step the repository; the step's next keep then finds the other process's time, and
+the step stops and leaves that claim as it is. Dispatch refuses to start
 when a repository is in `land` mode and its merge bot has no staging lease. A bot in another mode
 without the lease steps under the claim alone, and logs that once.
 

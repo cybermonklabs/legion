@@ -31,9 +31,12 @@ import (
 // first step is then refused once the other process advances the lease's generation, and the
 // step's next keep that the database answers finds the lease held by no session, or its generation
 // moved, and ends the step's context. The keeps run one at a time, one at each eighth of the claim
-// interval, so a slow keep delays the next one. The step checks its fence just before it pushes a
-// staging ref (StagingStore.LeaseStands), and appends a Job's fenced intent just before it creates
-// the Job; a push or Job create already sent is not undone.
+// interval, so a slow keep delays the next one. Each keep runs under the lease's context for at
+// most stagingClaimWrite, not under the step's: the end of the step waits for a keep in flight,
+// which can have committed, and moves the claim back from the time that keep answered. The step
+// checks its fence just before it pushes a staging ref (StagingStore.LeaseStands), and appends a
+// Job's fenced intent just before it creates the Job; a push or Job create already sent is not
+// undone.
 //
 // A bot without StagingLeases steps repo under the claim alone, as a process from before the
 // staging lease does, and logs that once. Dispatch's start refuses such a bot where a repository is
@@ -70,8 +73,9 @@ func (b *Bot) CheckStagingLeases(repos []string) error {
 }
 
 const (
-	stagingClaimKeeps  = 8
-	stagingClaimReturn = 5 * time.Second
+	stagingClaimKeeps = 8
+	// stagingClaimWrite bounds each keep of the claim and its return.
+	stagingClaimWrite = 5 * time.Second
 )
 
 var errStagingLeaseLost = errors.New("no session holds the staging lease of the step")
@@ -123,7 +127,7 @@ func (b *Bot) keepStagingClaim(ctx context.Context, repo string, claimedAt time.
 				return
 			case <-tick.C:
 			}
-			at, held, err := b.Stagings.KeepStagingClaim(stepCtx, repo, kept, interval, 2*every)
+			at, held, err := b.keepStagingClaimOnce(ctx, repo, kept, interval, 2*every)
 			switch {
 			case errors.Is(err, ErrStagingClaimTaken):
 				b.log().Warn("dispatch: merge bot: the staging claim no longer holds the time that this step last kept; the staging step ends and leaves the claim as it is", "repo", repo, "lease", StagingLeasePrefix+repo)
@@ -149,10 +153,19 @@ func (b *Bot) keepStagingClaim(ctx context.Context, repo string, claimedAt time.
 		if taken || kept.Equal(claimedAt) {
 			return
 		}
-		returnCtx, done := context.WithTimeout(context.WithoutCancel(ctx), stagingClaimReturn)
+		returnCtx, done := context.WithTimeout(context.WithoutCancel(ctx), stagingClaimWrite)
 		defer done()
 		if err := b.Stagings.ReturnStagingClaim(returnCtx, repo, claimedAt, kept); err != nil && !errors.Is(err, duty.ErrFenced) {
 			b.log().Warn("dispatch: merge bot: return the staging claim", "repo", repo, "error", err)
 		}
 	}
+}
+
+// keepStagingClaimOnce runs one keep under the lease's context, not the step's: the end of the
+// step waits for a keep in flight, which can have committed, so that its answer counts for the
+// return of the claim.
+func (b *Bot) keepStagingClaimOnce(ctx context.Context, repo string, own time.Time, interval, margin time.Duration) (time.Time, bool, error) {
+	keepCtx, done := context.WithTimeout(ctx, stagingClaimWrite)
+	defer done()
+	return b.Stagings.KeepStagingClaim(keepCtx, repo, own, interval, margin)
 }
