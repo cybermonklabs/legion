@@ -197,7 +197,6 @@ import {
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
-import { readAsStored, withoutUnstoredMarks } from "./stored-reading";
 import {
   connectWithLocalUndo,
   connectWithSharedUndo,
@@ -207,6 +206,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { readAsStored, withoutUnstoredMarks } from "./stored-reading";
 import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
