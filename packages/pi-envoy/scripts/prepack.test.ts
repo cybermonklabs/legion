@@ -306,7 +306,7 @@ fi
 
     test("the bundle the host loads at start holds no HTML parser, and the form reader beside it reads an ask form in a process of its own", () => {
       const parserCode = path.join(
-        path.dirname(Bun.resolveSync("parse5", PACKAGE_ROOT)),
+        path.dirname(Bun.resolveSync("parse5", import.meta.dir)),
         "common/error-codes.js"
       );
       expect(readFileSync(parserCode, "utf8")).toContain(PARSER_MARKER);
