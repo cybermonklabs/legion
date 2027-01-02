@@ -71,6 +71,10 @@ export function PostTableFrames({
       sizes?.observe(frame.table);
       function pressControl({ target }: Event): void {
         if (!(target instanceof Node)) return;
+        if (frame.columnsButton.contains(target)) {
+          press.onPress(frame, { kind: "columns" });
+          return;
+        }
         if (frame.search.contains(target)) {
           press.onPress(frame, { kind: "search" });
           return;

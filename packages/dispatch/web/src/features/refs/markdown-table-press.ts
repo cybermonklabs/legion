@@ -35,6 +35,11 @@ export function tablePress(
             view.allRows ? view : { ...view, allRows: true, page: null }
           );
           return;
+        case "columns":
+          views.update(stateKey, (view) =>
+            view.columnsOpen ? view : { ...view, columnsOpen: true }
+          );
+          return;
         case "resize":
           beginColumnDrag(
             frame,

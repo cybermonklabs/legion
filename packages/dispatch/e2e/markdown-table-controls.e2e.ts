@@ -709,6 +709,353 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
   });
 });
 
+const shortStageTable = `| Stage | Owner |
+| --- | --- |
+| Prepare the shipment and record the verifier's observations in the release notes | Alice |
+| Review the open items and confirm the next delivery date | Bob |
+`;
+
+// SLOW(>=2s): resizes by clicks and keys with a second reader and a ten-second save observation.
+test("a reader resizes a column from Columns without a drag @phone", async ({ browser, page }) => {
+  const viewport = isPhone(page) ? page.viewportSize() : { width: 1652, height: 900 };
+  if (viewport === null) throw new Error("The resize row needs a fixed viewport");
+  await page.setViewportSize(viewport);
+  const { comment, issue } = await seedWideComment({ includeSpec: true });
+  const artifactId = issue.primary_artifact_id;
+  const before = (await getArtifactText(artifactId)).markdown;
+  const versions = (await getArtifact(artifactId)).versions;
+  const storedComment = (await getComment(comment.id)).comment.body;
+  const history = await getCommentHistory(comment.id);
+
+  await withPeer(browser, async (peer) => {
+    await peer.setViewportSize(viewport);
+    for (const place of ["document", "comment"] as const) {
+      await test.step(place, async () => {
+        const currentTable = async (reader: Page) => {
+          if (place === "comment") {
+            const card = await expandTableComment(reader, comment.id);
+            return card.locator(POST_TABLE);
+          }
+          await expect(connectedDot(reader)).toHaveText("connected");
+          return documentEditor(reader).locator("table");
+        };
+        const tab = place === "document" ? "spec" : "conversation";
+        const url = `/issues/${issue.key}/${tab}`;
+        await Promise.all([page.goto(url), peer.goto(url)]);
+        const [table, other] = await Promise.all([currentTable(page), currentTable(peer)]);
+        const startWidths = await resizeFromColumns(page, table, other);
+
+        await page.reload();
+        const restored = (await currentTable(page)).getByRole("columnheader");
+        await expect(restored).toHaveCount(12);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await expect
+          .poll(() => headerWidths(restored), { message: "reload restores all start widths" })
+          .toEqual(startWidths);
+      });
+    }
+  });
+
+  expect((await getArtifactText(artifactId)).markdown).toBe(before);
+  expect((await getArtifact(artifactId)).versions).toEqual(versions);
+  expect((await getComment(comment.id)).comment.body).toBe(storedComment);
+  expect(await getCommentHistory(comment.id)).toEqual(history);
+});
+
+function headerWidths(headers: Locator): Promise<number[]> {
+  return headers.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
+}
+
+function headerContentBox(header: Locator): Promise<{ width: number; em: number }> {
+  return header.evaluate((cell) => {
+    const { promise, resolve } = Promise.withResolvers<{ width: number; em: number }>();
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry === undefined) return;
+      observer.disconnect();
+      resolve({
+        width: entry.contentRect.width,
+        em: Number.parseFloat(getComputedStyle(cell).fontSize),
+      });
+    });
+    observer.observe(cell);
+    return promise;
+  });
+}
+
+async function resizeFromColumns(page: Page, table: Locator, other: Locator): Promise<number[]> {
+  const headers = table.getByRole("columnheader");
+  const peerHeaders = other.getByRole("columnheader");
+  await expect(headers).toHaveCount(12);
+  await expect(peerHeaders).toHaveCount(12);
+  await Promise.all(
+    [page, other.page()].map((reader) =>
+      reader.evaluate(() => document.fonts.ready.then(() => undefined))
+    )
+  );
+  const stage = headers.nth(1);
+  await expect(stage).toHaveAccessibleName(/^Stage\b/);
+  const startWidths = await settledValue("reader's start widths", () => headerWidths(headers));
+  const [, startWidth] = startWidths;
+  if (startWidth === undefined) throw new Error("Stage has no measured start width");
+  const peerWidths = await settledValue("second reader's widths", () => headerWidths(peerHeaders));
+  const startContent = await headerContentBox(stage);
+  expect(
+    startContent.width - 3 * startContent.em,
+    "fixture leaves room for a full Narrower step"
+  ).toBeGreaterThan(25);
+
+  const expectStageWidth = async (width: number, action: string) => {
+    await expect
+      .poll(() => headerWidth(stage).then((actual) => Math.abs(actual - width)), {
+        message: `${action} leaves Stage ${width}px wide (within 1px)`,
+      })
+      .toBeLessThanOrEqual(1);
+    expect(await headerWidths(peerHeaders), `second reader after ${action}`).toEqual(peerWidths);
+  };
+  const frame = tableFrame(table);
+  const columns = frame.getByRole("button", { exact: true, name: "Columns" });
+  const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+  const narrower = menu.getByRole("button", { exact: true, name: "Make Stage narrower" });
+  const wider = menu.getByRole("button", { exact: true, name: "Make Stage wider" });
+  const reset = menu.getByRole("button", { exact: true, name: "Stage default width" });
+
+  await test.step("change widths by clicks alone", async () => {
+    const pointerMoves = await page.evaluateHandle(() => {
+      const moves = { held: 0 };
+      document.addEventListener(
+        "pointermove",
+        (event) => {
+          if (event.buttons !== 0) moves.held += 1;
+        },
+        { capture: true }
+      );
+      return moves;
+    });
+    await expect(columns, "the resting table offers Columns").toBeVisible();
+    await columns.click();
+    await expect(narrower, "Columns offers a narrower width for Stage").toBeVisible();
+    await narrower.click();
+    await expectStageWidth(startWidth - 24, "clicking Narrower");
+    await wider.click();
+    await expectStageWidth(startWidth, "clicking Wider from the narrower width");
+    await wider.click();
+    await expectStageWidth(startWidth + 24, "clicking Wider from the start width");
+    await reset.click();
+    await expectStageWidth(startWidth, "clicking Default width");
+
+    const maxPresses = Math.ceil(startWidth / 24);
+    for (let press = 0; press < maxPresses && (await narrower.isEnabled()); press += 1) {
+      await narrower.click();
+    }
+    const minimum = await headerContentBox(stage);
+    expect(
+      minimum.width,
+      "the available Stage content width is at least 3em"
+    ).toBeGreaterThanOrEqual(3 * minimum.em - 0.5);
+    expect(
+      minimum.width,
+      "Narrower reaches 3em of available Stage content width"
+    ).toBeLessThanOrEqual(3 * minimum.em + 2);
+    await expect(narrower).toHaveAttribute("aria-disabled", "true");
+    const floorWidth = await headerWidth(stage);
+    await narrower.click({ force: true });
+    await expectStageWidth(floorWidth, "clicking Narrower again at the floor");
+
+    await reset.click();
+    await expectStageWidth(startWidth, "resetting from the floor");
+    await columns.click();
+    await expect(columns).toBeFocused();
+    await expect(menu).toHaveCount(0);
+    expect(await pointerMoves.jsonValue(), "resizing by clicks makes no drag").toEqual({
+      held: 0,
+    });
+    await pointerMoves.dispose();
+  });
+
+  await test.step("open Columns and change widths by keys alone", async () => {
+    const search = frame.getByRole("button", { name: "Search and filter" });
+    await page.keyboard.press("Tab");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(columns).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu.getByRole("button", { name: "Make Recommendation narrower" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(narrower).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth - 24, "pressing Enter on Narrower");
+    await page.keyboard.press("ArrowRight");
+    await expect(wider, "ArrowRight from Narrower reaches Wider").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth, "pressing Enter on Wider from the narrower width");
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth + 24, "pressing Enter on Wider from the start width");
+    await page.keyboard.press("ArrowRight");
+    await expect(reset, "ArrowRight from Wider reaches Default width").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth, "pressing Enter on Default width");
+    await page.keyboard.press("ArrowLeft");
+    await expect(wider).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStageWidth(startWidth + 24, "leaving a custom width before reloading");
+  });
+
+  await page.waitForTimeout(10_000);
+  await expectStageWidth(startWidth + 24, "keeping the custom width open for ten seconds");
+  return startWidths;
+}
+
+async function openShortTableAtTouchWidth(page: Page, width: number): Promise<Locator> {
+  await page.setViewportSize({ height: 844, width });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: shortStageTable, title: "Phone table" });
+  await page.goto(`/issues/${issue.key}/spec`);
+  expect(
+    await page.evaluate(() => ({
+      coarse: matchMedia("(any-pointer: coarse)").matches,
+      width: window.innerWidth,
+    }))
+  ).toEqual({ coarse: true, width });
+  const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+  await expect(frame.getByRole("columnheader")).toHaveCount(2);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return frame;
+}
+
+// SLOW(>=2s): opens a stored document at phone width and mounts its React header filter.
+test("a frame's controls keep their size on a phone @phone", async ({ hasTouch, page }) => {
+  test.skip(!hasTouch, "Requires a coarse pointer");
+  const frame = await openShortTableAtTouchWidth(page, 390);
+  const header = frame.getByRole("columnheader", { name: /^Stage\b/ });
+  const slot = header.locator("[data-markdown-table-header-controls]");
+  const filter = columnFilter(header, "Stage");
+  const readGeometry = () =>
+    slot.evaluate((controls) => {
+      const { height, width } = controls.getBoundingClientRect();
+      return { height, width };
+    });
+  await expect(filter).toHaveCount(0);
+  const before = await readGeometry();
+  expect(before.width, "resting header controls slot width").toBeGreaterThanOrEqual(44);
+  expect(before.height, "resting header controls slot height").toBeGreaterThanOrEqual(44);
+  const sort = sortButton(header, "Stage");
+  await expect(sort).toBeVisible();
+  const restingWithoutSort = await slot.evaluate((controls) => {
+    const button = controls.querySelector("button[data-markdown-table-sort]");
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Stage's slot has no sort button");
+    const { style } = button;
+    const display = style.getPropertyValue("display");
+    const priority = style.getPropertyPriority("display");
+    style.setProperty("display", "none", "important");
+    try {
+      const { width, height } = controls.getBoundingClientRect();
+      return { width, height };
+    } finally {
+      if (display === "") style.removeProperty("display");
+      else style.setProperty("display", display, priority);
+    }
+  });
+  expect(
+    restingWithoutSort.width,
+    "the resting slot reserves width without the sort button"
+  ).toBeGreaterThanOrEqual(44);
+  expect(
+    restingWithoutSort.height,
+    "the resting slot reserves height without the sort button"
+  ).toBeGreaterThanOrEqual(44);
+  await expect(sort).toBeVisible();
+  const stageWidth = await headerWidth(header);
+
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  await expect(filter, "Search and filter mounts Stage's React header control").toBeVisible();
+  const after = await readGeometry();
+  expect(after.width, "mounted header controls slot width").toBeGreaterThanOrEqual(44);
+  expect(after.height, "mounted header controls slot height").toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs((await headerWidth(header)) - stageWidth),
+    "mounting the filter keeps the body-driven Stage column's width"
+  ).toBeLessThanOrEqual(0.5);
+});
+
+// SLOW(>=2s): opens a stored document and measures the same Columns trigger through its handoff.
+test("the resting Columns button keeps its geometry when its menu mounts @phone", async ({
+  hasTouch,
+  page,
+}) => {
+  test.skip(!hasTouch, "Requires a coarse pointer");
+  const frame = await openShortTableAtTouchWidth(page, 390);
+  const resting = frame.locator("[data-markdown-table-resting]");
+  const columns = resting.getByRole("button", { exact: true, name: "Columns" });
+  const builder = columns.and(resting.locator("[data-markdown-table-columns-button]"));
+  const react = columns.and(resting.locator('[data-control="columns-menu"]'));
+  const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+  const readTrigger = (trigger: Locator) =>
+    trigger.evaluate((button) => {
+      const restingRow = button.closest("[data-markdown-table-resting]");
+      if (restingRow === null) throw new Error("Columns is outside the resting row");
+      const row = restingRow.getBoundingClientRect();
+      const { height, left, top, width } = button.getBoundingClientRect();
+      return { height, left: left - row.left, top: top - row.top, width };
+    });
+
+  await expect(builder).toBeVisible();
+  await expect(react).toHaveCount(0);
+  await expect(builder).toHaveAttribute("aria-expanded", "false");
+  const before = await readTrigger(builder);
+  await builder.tap();
+  await expect(
+    menu.getByRole("button", { name: "Make Stage narrower", exact: true })
+  ).toBeVisible();
+  await expect(react).toHaveAttribute("aria-expanded", "true");
+  await expect(builder).toBeHidden();
+  await expect(columns).toHaveCount(1);
+  const after = await readTrigger(react);
+  for (const edge of ["width", "height", "left", "top"] as const) {
+    expect(after[edge], `Columns ${edge} in the same resting row`).toBeCloseTo(before[edge], 0);
+  }
+  await react.tap();
+  await expect(menu).toHaveCount(0);
+});
+
+for (const width of [390, 1280]) {
+  // SLOW(>=2s): opens Columns in a stored document and hit-tests its width actions.
+  test(`a Columns width row keeps separate touch targets at ${width}px @phone`, async ({
+    hasTouch,
+    page,
+  }) => {
+    test.skip(!hasTouch, "Requires a coarse pointer");
+    const frame = await openShortTableAtTouchWidth(page, width);
+    await frame.getByRole("button", { exact: true, name: "Columns" }).tap();
+    const menu = page.getByRole("dialog", { exact: true, name: "Columns" });
+    const labels = ["Make Stage narrower", "Make Stage wider", "Stage default width"] as const;
+    const row = menu.locator("[data-columns-menu-entry]").filter({
+      has: page.getByRole("button", { exact: true, name: labels[0] }),
+    });
+    const buttons = row.getByRole("button");
+    await expect(buttons).toHaveCount(3);
+    await row.scrollIntoViewIfNeeded();
+
+    await expect
+      .poll(
+        () =>
+          buttons.evaluateAll((controls) =>
+            controls.map((button) => {
+              const { height, left, top, width } = button.getBoundingClientRect();
+              const x = left + width / 2;
+              const y = top + height / 2;
+              const edge = Math.max(22, width / 2) - 1;
+              const [leftHit, rightHit] = [x - edge, x + edge].map((point) =>
+                document.elementFromPoint(point, y)?.closest("button")?.getAttribute("aria-label")
+              );
+              return { action: button.getAttribute("aria-label"), leftHit, rightHit };
+            })
+          ),
+        { message: "each width action owns the left and right edges of its touch target" }
+      )
+      .toEqual(labels.map((action) => ({ action, leftHit: action, rightHit: action })));
+  });
+}
+
 // SLOW(>=2s): stores a later version, opens the first and drives the table with the keyboard.
 test("keyboard reaches search, sort and the scrolling table in an earlier document version", async ({
   page,
@@ -735,6 +1082,8 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await expect(editor).toHaveAttribute("contenteditable", "false");
   await editor.getByRole("link", { name: "Earlier words" }).focus();
   await page.keyboard.press("Tab");
+  await expect(frame.getByRole("button", { exact: true, name: "Columns" })).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
   const search = frame.getByRole("searchbox", { name: "Search this table" });
@@ -744,6 +1093,13 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   const close = frame.getByRole("button", { exact: true, name: "Close" });
   await page.keyboard.press("Tab");
   await expect(frame.getByRole("button", { exact: true, name: "Clear" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  const activeColumns = frame.getByRole("button", { exact: true, name: "Columns" });
+  await expect(activeColumns).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { exact: true, name: "Columns" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(activeColumns).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await page.keyboard.press("Space");
@@ -761,6 +1117,56 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   await expect(
     frame.getByRole("columnheader", { name: /Check 1 Sort by Check 1/ })
   ).toHaveAttribute("aria-sort", "ascending");
+});
+
+// SLOW(>=2s): opens an earlier document version and holds its lazy table frame chunk.
+test("keyboard focus stays on Columns when a paged table loads @phone", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `[Before the table](https://example.invalid/before)\n\n${numberedTable(51)}\n`,
+    title: "A paged checkpoint list",
+  });
+  await editArtifact(issue.primary_artifact_id, {
+    ops: [{ after: "end", markdown: "A later version.", op: "insert" }],
+  });
+
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  let chunkHeld = false;
+  await page.route(/\/assets\/MarkdownTableFrame-[\w-]+\.js$/, async (route) => {
+    chunkHeld = true;
+    await released;
+    await route.continue();
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}/artifacts/spec?v=1`, { waitUntil: "commit" });
+    const editor = documentEditor(page);
+    const frame = editor.locator("[data-markdown-table-frame]");
+    const resting = frame.locator("[data-markdown-table-resting]");
+    const columns = resting.getByRole("button", { exact: true, name: "Columns" });
+    const builder = resting.locator("[data-markdown-table-columns-button]");
+    const replacement = columns.and(resting.locator('[data-control="columns-menu"]'));
+
+    await expect(frame.locator("tr:visible:has(> td)")).toHaveCount(50);
+    await expect.poll(() => chunkHeld, { message: "the frame chunk is held" }).toBe(true);
+    await expect(builder).toBeVisible();
+    await expect(replacement).toHaveCount(0);
+    const beforeTable = editor.getByRole("link", { exact: true, name: "Before the table" });
+    await beforeTable.focus();
+    await expect(beforeTable).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(builder).toBeFocused();
+
+    release();
+    await expect(builder).toBeHidden();
+    await expect(replacement).toBeVisible();
+    await expect(columns).toHaveCount(1);
+    await expect(replacement, "focus follows the original Columns button").toBeFocused();
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 // SLOW(>=2s): navigates to the Inbox and back, then reloads the live document.

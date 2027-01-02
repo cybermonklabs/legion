@@ -163,6 +163,7 @@ function postHost(
     bar: slot(frame, marks.bar),
     colgroup: slot<HTMLTableColElement>(frame, marks.colgroup),
     columns: slot(resting, marks.columns),
+    columnsButton: slot<HTMLButtonElement>(resting, marks.columnsButton),
     contentDOM,
     editable: false,
     frame,
