@@ -91,23 +91,29 @@ func (b *Bot) baseLagsWorkflows(ctx context.Context, repo, base string) bool {
 	if branch == "" {
 		return true
 	}
-	head, err := b.StagingGitHub.BranchHead(ctx, repo, branch)
-	if err == nil && head == base {
-		return false
-	}
-	var baseTree, headTree string
-	if err == nil {
-		baseTree, err = b.StagingGitHub.WorkflowsTree(ctx, repo, base)
-	}
-	if err == nil {
-		headTree, err = b.StagingGitHub.WorkflowsTree(ctx, repo, head)
-	}
+	lags, err := b.workflowsDiffer(ctx, repo, base, branch)
 	if err != nil {
 		b.log().WarnContext(ctx, "dispatch: merge bot: could not compare the staging base's workflows with the default branch's; the staging write takes the workflows profile",
 			"repo", repo, "base", base, "branch", branch, "error", err)
 		return true
 	}
-	return baseTree != headTree
+	return lags
+}
+
+func (b *Bot) workflowsDiffer(ctx context.Context, repo, base, branch string) (bool, error) {
+	head, err := b.StagingGitHub.BranchHead(ctx, repo, branch)
+	if err != nil || head == base {
+		return false, err
+	}
+	baseTree, err := b.StagingGitHub.WorkflowsTree(ctx, repo, base)
+	if err != nil {
+		return false, err
+	}
+	headTree, err := b.StagingGitHub.WorkflowsTree(ctx, repo, head)
+	if err != nil {
+		return false, err
+	}
+	return baseTree != headTree, nil
 }
 
 func (b *Bot) stagingWorkflows(ctx context.Context, repo, base string, members []Member) (bool, error) {
@@ -347,13 +353,13 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-func (b *Bot) membersAccess(ctx context.Context, repo, base string, members []Member) (StagingAccess, bool, bool) {
+func (b *Bot) membersAccess(ctx context.Context, repo, base string, members []Member) (access StagingAccess, workflows, ok bool) {
 	workflows, err := b.stagingWorkflows(ctx, repo, base, members)
 	if err != nil {
 		b.logTokenRefusal(repo, "its members' changed files", err)
 		return StagingAccess{}, false, false
 	}
-	access, ok := b.stagingAccess(ctx, repo, workflows)
+	access, ok = b.stagingAccess(ctx, repo, workflows)
 	return access, workflows, ok
 }
 
@@ -375,12 +381,8 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 	return req, ok
 }
 
-func (b *Bot) profiledStagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool, bool) {
-	access, workflows, ok := b.membersAccess(ctx, s.Repo, s.BaseSHA, s.Members)
-	if !ok {
-		return conflicts.StageRequest{}, false, false
-	}
-	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
+func (b *Bot) profiledStagingRequest(ctx context.Context, s Staging) (req conflicts.StageRequest, workflows, ok bool) {
+	members := make([]conflicts.StageMember, 0, len(s.Members))
 	for _, m := range s.Members {
 		below := ""
 		if m.Lower != 0 {
@@ -392,9 +394,13 @@ func (b *Bot) profiledStagingRequest(ctx context.Context, s Staging) (conflicts.
 			}
 			below = lower.Head
 		}
-		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
+		members = append(members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
 	}
-	return req, workflows, true
+	access, workflows, ok := b.membersAccess(ctx, s.Repo, s.BaseSHA, s.Members)
+	if !ok {
+		return conflicts.StageRequest{}, workflows, false
+	}
+	return conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: members}, workflows, true
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
@@ -510,6 +516,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) (bool, error) {
 	req, workflows, ok := b.profiledStagingRequest(ctx, s)
 	if !ok {
+		if workflows {
+			return b.endWorkflowsRefused(ctx, s, "the broker gave no _WORKFLOWS token for the staging push")
+		}
 		return false, nil
 	}
 	req.Push = true
@@ -519,7 +528,7 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) 
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
 		access, granted := b.stagingAccess(ctx, s.Repo, true)
 		if !granted {
-			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker gave no _WORKFLOWS token; the staging ends workflows_refused",
+			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker gave no _WORKFLOWS token",
 				"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
 			return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push without the workflows permission ("+refused.Detail+"), and the broker gave no _WORKFLOWS token")
 		}
@@ -529,7 +538,7 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) 
 		answer, err = b.Builder.Stage(ctx, req)
 	}
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok {
-		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile; the staging ends workflows_refused, and its members wait out the infrastructure cooldown",
+		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
 		return b.endWorkflowsRefused(ctx, s, "GitHub refused the staging push with the workflows profile: "+refused.Detail)
 	}
@@ -548,7 +557,7 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) 
 func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {
 	ended, err := b.Stagings.EndWorkflowsRefusedStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s))
 	b.retireBuild(s, ended, err)
-	return stagingCAS(ended, err)
+	return true, err
 }
 
 func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {

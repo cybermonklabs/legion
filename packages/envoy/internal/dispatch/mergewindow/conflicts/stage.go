@@ -100,13 +100,13 @@ type stagingRefusal struct {
 }
 
 func workflowsRefusal(err error) (string, bool) {
-	said := err.Error()
-	if failed, ok := errors.AsType[*GitError](err); ok {
-		said = failed.Message
+	failed, ok := errors.AsType[*GitError](err)
+	if !ok {
+		return "", false
 	}
-	for line := range strings.Lines(said) {
+	for line := range strings.Lines(failed.Message) {
 		text := strings.TrimSpace(line)
-		if _, reason, rejected := strings.Cut(text, "[remote rejected]"); rejected {
+		if reason, rejected := strings.CutPrefix(text, "! [remote rejected] "); rejected {
 			_, text, _ = strings.Cut(reason, " (")
 			text = strings.TrimSuffix(text, ")")
 		}
@@ -123,13 +123,14 @@ func workflowsRefusal(err error) (string, bool) {
 
 func clipJSON(text string, limit int) string {
 	text = clip(text, limit)
-	for {
+	for text != "" {
 		if encoded, err := json.Marshal(text); err != nil || len(encoded) <= limit {
 			return text
 		}
 		_, size := utf8.DecodeLastRuneInString(text)
 		text = text[:len(text)-size]
 	}
+	return text
 }
 
 var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
@@ -205,21 +206,23 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		var stale *StaleStackError
 		if errors.As(err, &stale) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
+			refuseStaging(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
 			return
 		}
 		if refused, ok := errors.AsType[*WorkflowsRefusedError](err); ok {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			respond(w, stagingRefusal{Code: workflowsRefusedCode, Ref: refused.Ref, Detail: refused.Detail})
+			refuseStaging(w, stagingRefusal{Code: workflowsRefusedCode, Ref: refused.Ref, Detail: refused.Detail})
 			return
 		}
 		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, answer)
+}
+
+func refuseStaging(w http.ResponseWriter, refusal stagingRefusal) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	respond(w, refusal)
 }
 
 func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, error) {

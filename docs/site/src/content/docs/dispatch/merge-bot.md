@@ -96,11 +96,13 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   a `_WORKFLOWS` token from the broker, logs
   `GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
   and sends the same push again with it in the same step. Where GitHub refuses the push with the
-  `_WORKFLOWS` profile, or the broker gives no `_WORKFLOWS` token for the second send, the staging
-  ends `workflows_refused` in the same step, with no 30-minute wait for a stall. The end stores
-  GitHub's refusal as its reason and tells no issue, and its members wait out the infrastructure
-  cooldown below. The end applies only while the push is still unsent: where another pod recorded
-  its send of the same push in between, the staging goes on. A ref delete takes
+  `_WORKFLOWS` profile, or the broker gives no `_WORKFLOWS` token for the second send or for a push
+  that takes that profile from the start, the staging ends `workflows_refused` in the same step,
+  with no 30-minute wait for a stall. The end stores GitHub's refusal, or the missing token, as its
+  reason and tells no issue, and its members wait out the infrastructure cooldown below. The end
+  applies only while the push is still unsent: where another pod recorded its send of the same push
+  in between, the staging goes on. Where the send with the `_WORKFLOWS` profile fails for another
+  reason, the push stays unsent and a later step sends it again. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in

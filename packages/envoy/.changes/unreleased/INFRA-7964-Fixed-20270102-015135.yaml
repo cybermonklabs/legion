@@ -7,8 +7,9 @@ body: |-
   each member and told their issues. Where GitHub refuses a staging push without the workflows
   permission all the same, the bot logs it at WARN and sends the push again in the same step with a
   `_WORKFLOWS` token from the broker. Where GitHub refuses that push too, or the broker gives no
-  such token, the staging ends `workflows_refused` at once and tells no issue; its members wait out
-  the infrastructure cooldown (30 minutes for a first such end) while other pull requests go on.
+  such token for a push that needs one, the staging ends `workflows_refused` at once and tells no
+  issue; its members wait out the infrastructure cooldown (30 minutes for a first such end) while
+  other pull requests go on.
 time: 2027-01-02T01:51:35Z
 custom:
   Issue: INFRA-7964
