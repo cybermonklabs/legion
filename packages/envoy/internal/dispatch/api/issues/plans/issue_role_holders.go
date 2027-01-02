@@ -1,4 +1,4 @@
-package issues
+package plans
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -26,11 +27,6 @@ func sameRoleHolders(a, b []model.IssueRoleHolderRecord) bool {
 	})
 }
 
-type issueRoleHolder struct {
-	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session string `json:"session" required:"true"`
-}
-
 type issueRoleHolders struct {
 	Issue    string                        `json:"issue"`
 	Holders  []model.IssueRoleHolderRecord `json:"holders"`
@@ -38,9 +34,9 @@ type issueRoleHolders struct {
 }
 
 type issueRoleHoldersInput struct {
-	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
-	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
-	Actor            *model.Actor       `json:"actor"`
+	Holders          *[]issuekit.IssueRoleHolder `json:"holders" required:"true"`
+	ExpectedRevision *int64                      `json:"expected_revision" minimum:"0"`
+	Actor            *model.Actor                `json:"actor"`
 }
 
 func (in issueRoleHoldersInput) asSetInput() legionkit.IssueRoleHolderSetInput {
@@ -218,7 +214,7 @@ func putIssueRoleHoldersFrom[A any](
 		if _, err := tx.Exec(ctx, `select pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
 			return err
 		}
-		return lockFoundIssueAndRead(ctx, tx, key, `
+		return issuekit.LockFoundIssueAndRead(ctx, tx, key, `
 			select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
 		`, &issue, &project, &provenSessions, &now)
 	})
@@ -322,14 +318,14 @@ func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []le
 }
 
 func (s *Server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s, w, r, v1RoleHolderShape)
+	getRoleHolders(s.Server, w, r, v1RoleHolderShape)
 }
 
 func (s *Server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s, w, r, sessionRoleHolderShape)
+	getRoleHolders(s.Server, w, r, sessionRoleHolderShape)
 }
 
-func getRoleHolders[A any](s *Server, w http.ResponseWriter, r *http.Request, shape roleHolderShape[A]) {
+func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Request, shape roleHolderShape[A]) {
 	ctx, pool, key := r.Context(), s.Deps.Store.Pool, r.PathValue("key")
 	set, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, pool, key)
 	if err != nil {
@@ -340,21 +336,9 @@ func getRoleHolders[A any](s *Server, w http.ResponseWriter, r *http.Request, sh
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	if set.Holders, err = s.seenRoleHolders(ctx, pool, set.Holders); err != nil {
+	if set.Holders, err = issuekit.SeenRoleHolders(ctx, s, pool, set.Holders); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, shape.answer(set, revision))
-}
-
-func (s *Server) seenRoleHolders(ctx context.Context, q core.Queryer, holders []legionkit.IssueRoleHolderSetRecord) ([]legionkit.IssueRoleHolderSetRecord, error) {
-	sessions := make([]string, len(holders))
-	for index, holder := range holders {
-		sessions[index] = holder.Session
-	}
-	hidden, err := s.SessionHidden(ctx, q, sessions)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(holders, func(holder legionkit.IssueRoleHolderSetRecord) bool { return hidden(holder.Session) }), nil
 }

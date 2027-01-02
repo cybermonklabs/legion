@@ -85,8 +85,6 @@ type IssueTreeQueryForTest = IssueTreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap
 
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
-
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}
 }

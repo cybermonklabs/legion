@@ -16,6 +16,7 @@ import (
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
+	_ "github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	_ "github.com/sjawhar/envoy/internal/dispatch/api/platform"

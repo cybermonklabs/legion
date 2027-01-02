@@ -51,6 +51,7 @@ go_library(
         "issue_rank.go",
         "issue_refs.go",
         "issue_relations.go",
+        "issue_role_holders.go",
         "issue_state_v2.go",
         "issue_status_rights.go",
         "issue_stop_fanout.go",

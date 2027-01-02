@@ -47,8 +47,6 @@ type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
 
-type IssueRoleHoldersForTest = issueRoleHolders
-
 type LensFindingForTest = lensFinding
 
 type LensInvokedForTest = lensInvoked
