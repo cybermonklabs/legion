@@ -20,14 +20,17 @@ const publishedKey = "publish."
 type ender struct {
 	*Engine
 	role     rolelease.Role
+	side     Side
 	identity string
 }
 
-func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return &ender{Engine: e, role: role} }
+func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender {
+	return &ender{Engine: e, role: role, side: side}
+}
 
 func (e *ender) mailbox(ctx context.Context) (string, error) {
 	if e.identity == "" {
-		identity, err := e.mail.Identity(ctx)
+		identity, err := e.mail.Identity(ctx, rolemailbox.Name(e.role.Mailbox()))
 		if err != nil {
 			return "", err
 		}
@@ -49,6 +52,7 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 	if err != nil {
 		return rolemailbox.End{}, err
 	}
+	item, _ := storedText(c.Body)
 	for range writeTries {
 		before, revision, err := e.outcomeOf(ctx, c.ID)
 		if err != nil {
@@ -68,7 +72,10 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 			return rolemailbox.End{}, fmt.Errorf("%w: copy %s at %d is stored again at %d", rolemailbox.ErrGone, c.ID, c.Sequence, stored.Sequence)
 		}
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
-		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, identity, reasonOf(how), how.Sequence, how.At), revision)
+		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, rolelease.Outcome{
+			Answer: rolelease.SendAnswer{EventID: item.EventID}, Mailbox: identity, Ended: reasonOf(how), Sequence: how.Sequence, EndedAt: how.At,
+			Words: wordsOf(e.role, c.Body),
+		}), revision)
 		if err != nil {
 			return rolemailbox.End{}, err
 		}
@@ -131,7 +138,8 @@ func endOf(reason string) rolemailbox.End {
 	return rolemailbox.End{Reason: reason}
 }
 
-// Tell stores the notice for the sender of a copy that ended without a receipt.
+// Tell stores the notice for the sender of a copy that ended without a receipt. An older release can have
+// stored a text that this one does not take, and its sender is told all the same.
 func (e *ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) error {
 	record, err := copyRecord(c)
 	if err != nil {
@@ -153,15 +161,23 @@ func (e *ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.En
 	return e.stores.Notices.Store(ctx, notice.Subject, notice.ID, body)
 }
 
-// NoteGap puts the time of the end into the lease, where the next page shows it. Each call for one end
-// writes the same time, so the gap moves once.
+// NoteGap puts the time of the note into the lease, where the next page shows it. The holder is told of a gap
+// for some minutes after that time, and an end can be finished long after it was decided. A gap that is not
+// older than the end covers it, so a second call for one end writes nothing and the gap moves once. For a role
+// that a listener serves it writes nothing: the listener keeps the holders of its roles itself.
 func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox.End) error {
+	if e.side == SideListener {
+		return nil
+	}
 	for range writeTries {
-		lease, revision, err := e.lease(ctx, e.role)
+		lease, record, err := e.lease(ctx, e.role)
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeLease(ctx, lease.WithGap(how.At), revision)
+		if !how.At.After(lease.GapAt) {
+			return nil
+		}
+		landed, err := e.writeLease(ctx, lease.WithGap(rolelease.Latest(how.At, e.now())), record.Revision)
 		if err != nil || landed {
 			return err
 		}
@@ -182,8 +198,8 @@ type dispatchNotice struct {
 }
 
 func (e *ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
-	var item contracts.Envelope
-	if err := json.Unmarshal(c.Body, &item); err != nil {
+	item, err := storedText(c.Body)
+	if err != nil {
 		return nil, fmt.Errorf("%w: the text of copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}
 	now := e.now()

@@ -21,6 +21,7 @@ func TestAFloatGaugeWritesItsValue(t *testing.T) {
 
 	var unset *FloatGauge
 	unset.Set(3)
+	unset.Raise(3)
 	for _, row := range []struct {
 		value float64
 		text  string
@@ -37,6 +38,18 @@ func TestAFloatGaugeWritesItsValue(t *testing.T) {
 		written := strings.TrimSuffix(strings.TrimPrefix(body, header+"envoy_test_last_send_timestamp_seconds "), "\n")
 		if read, err := strconv.ParseFloat(written, 64); err != nil || read != row.value {
 			t.Fatalf("the written value %q reads back as %v (%v); want %v", written, read, err, row.value)
+		}
+	}
+}
+
+func TestARaiseNeverLowersAFloatGauge(t *testing.T) {
+	t.Parallel()
+	r := New()
+	oldest := r.NewFloatGauge("envoy_test_oldest_seconds", "How old the oldest one is")
+	for _, row := range []struct{ raise, want float64 }{{2.5, 2.5}, {1, 2.5}, {3, 3}} {
+		oldest.Raise(row.raise)
+		if body, want := scrape(t, r), "envoy_test_oldest_seconds "+strconv.FormatFloat(row.want, 'g', -1, 64)+"\n"; !strings.HasSuffix(body, want) {
+			t.Errorf("the scrape after a raise to %v reads %q; want %q", row.raise, body, want)
 		}
 	}
 }
