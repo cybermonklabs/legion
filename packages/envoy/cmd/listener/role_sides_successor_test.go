@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestASuccessorGetsItsPredecessorsDirectMailAndNoCopyOfARoleOfTheService(t *testing.T) {
@@ -92,6 +94,26 @@ func TestASuccessorGetsItsPredecessorsDirectMailAndNoCopyOfARoleOfTheService(t *
 	}
 }
 
+func markGroupsUnwritten(t *testing.T, admin *natsgo.Conn, unwritten bool) {
+	t.Helper()
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.StreamInfo("KV_" + bus.RoleGroupsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := stored.Config
+	config.Metadata = maps.Clone(config.Metadata)
+	if delete(config.Metadata, topology.RoleGroupKeysMetadataKey); unwritten {
+		config.Metadata[topology.RoleGroupKeysMetadataKey] = topology.RoleGroupKeysUnwritten
+	}
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLinks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -103,7 +125,7 @@ func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLin
 		another = "INFRA.another"
 		third   = "INFRA.third"
 	)
-	rig := newLateSidesRig(t, straight, func(*natsgo.Conn) {})
+	rig := newLateSidesRig(t, straight, func(admin *natsgo.Conn) { markGroupsUnwritten(t, admin, true) })
 	rolestoretest.WriterBack(t, rig.admin, time.Hour)
 	first := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA")
 	for _, sessionID := range []string{second, branch, last} {
@@ -148,6 +170,7 @@ func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLin
 	replacedAtTheListener(sidesSmall, sidesHolder, second)
 	names("before anybody wrote who serves a group, and with no role service", second)
 
+	markGroupsUnwritten(t, rig.admin, false)
 	rig.serve(t, onListener(sidesSmall), onService())
 	saysThatItDoesNotKnow("while no role service runs")
 	rig.startService(t)
