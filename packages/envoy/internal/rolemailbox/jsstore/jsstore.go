@@ -16,7 +16,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -57,19 +56,20 @@ func New(conn *nats.Conn) *Store {
 // answer belongs to another request (bus.ErrOtherAnswer), or if none of them answers. A stream without a leader is
 // no error: its roles have to wait, and the others do not. What it says is judged with each later answer.
 func (s *Store) Check(ctx context.Context) error {
-	var silent [topology.RoleMailStreams]error
-	var group errgroup.Group
+	var wrong, silent [topology.RoleMailStreams]error
+	var asks sync.WaitGroup
 	for n := range s.streams {
-		group.Go(func() error {
+		asks.Go(func() {
 			_, err := s.streams[n].info(ctx, infoRequest{})
 			if errors.Is(err, ErrUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
-				return err
+				wrong[n] = err
+				return
 			}
 			silent[n] = err
-			return nil
 		})
 	}
-	if err := group.Wait(); err != nil {
+	asks.Wait()
+	if err := errors.Join(wrong[:]...); err != nil {
 		return err
 	}
 	if slices.Contains(silent[:], nil) {
