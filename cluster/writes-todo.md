@@ -62,3 +62,6 @@ The merge bot takes over from the train on 3 January at the earliest and does no
 
 ## The three planted patches (architect, 2 January 14:01 UTC, plan version 31): replaces the section on #22605 above
 #22605 is closed: its head is on main inside #22164. Push nothing to its branch. The three patches of d8ecda75af57 go into the pull request of project-writes, as a commit of their own. They fit once #22814 is on main too. issuekit.CreateIssue is on main, edited by INFRA-10403: read it there for the outages call.
+
+## The slow daemon test, for the callers' description (2 January 14:15 UTC)
+TestBlockedIssuesAreNotStartedAgainstScratchDispatch without a listener: in the failed run (fin3, ESC full.log) every other tree closed within milliseconds of "tree lingers"; the tree of -3 lingered at 13:44:39.702 and never closed, because its task-end notices (rows 356, 357) waited behind row 87, which no listener took. A notice that waits behind another keeps the close held (record/store.go taskFinishedHoldsClose; the files are those of the base). diag1: 25 of 25 passed without the listener, so the race is rare alone on a machine.
