@@ -45,6 +45,9 @@ func HandleOn(ctx context.Context, logger *slog.Logger, handle func(ctx context.
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/abort", nil))
 }
 
+// Connected notes that the request of ctx has had a database connection of its own, as the store does once it gets one.
+func Connected(ctx context.Context) { accesslog.TimingOf(ctx).NoteStart() }
+
 // Serve runs handle under a request's context, in a handler accesslog serves, so the store reads
 // it as a request's statements: accesslog.ClientEnded holds once End ends the request's client.
 func Serve(t testing.TB, handle func(ctx context.Context) error) *Request {

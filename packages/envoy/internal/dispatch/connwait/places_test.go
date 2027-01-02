@@ -486,3 +486,44 @@ func TestARequestThatStartsInALineGoesOn(t *testing.T) {
 		})
 	}
 }
+
+func TestARequestWhoseWaitsHaveNoBoundTakesItsPlaceAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		places := connwait.NewPlaces(1)
+		holdPlaces(t, places, 1)
+		ctx, timing := request(t)
+		timing.Unbound()
+		let := make(chan *connwait.Wait, 1)
+		go func() { let <- connwait.Begin(ctx, timing, bounds, places) }()
+		synctest.Wait()
+		wantCounts(t, "a request without a bound beside a full pool", places, 2, 0)
+		places.GiveBack()
+		if wait := <-let; wait.End(true) != places {
+			t.Errorf("the request without a bound got no place: %v", wait.Err())
+		}
+	})
+}
+
+// TestARequestThatSaysTwiceWhereItGoesOnIsExpectedThereOnce says it as a route does, before its credential is decided and
+// again around its handler: the next pool has its place back once the request has come and gone.
+func TestARequestThatSaysTwiceWhereItGoesOnIsExpectedThereOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first, next := twoPools(2, 1)
+		ctx, timing := onwards(t, next)
+		if got := connwait.Begin(ctx, timing, bounds, first).End(true); got != first {
+			t.Fatal("the first request was not let in")
+		}
+		if got := connwait.Begin(connwait.GoesOnTo(ctx, next), timing, bounds, next).End(true); got != next {
+			t.Fatal("the first request did not come to the next pool")
+		}
+		next.GiveBack()
+		ctx, timing = onwards(t, next)
+		let := make(chan *connwait.Wait, 1)
+		go func() { let <- connwait.Begin(ctx, timing, bounds, first) }()
+		synctest.Wait()
+		wantCounts(t, "once the next pool is free again", first, 2, 0)
+		(<-let).End(false)
+	})
+}
