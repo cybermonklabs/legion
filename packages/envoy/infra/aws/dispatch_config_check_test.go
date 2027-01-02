@@ -192,12 +192,17 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 	t.Parallel()
 	in := inputs(t, *minimalDispatchArgs(), fromUpstream)
 	in["natsAudience"] = property.New("fixture-nats-login")
-	m, _, err := constructDispatchFrom(t, "dispatch", in)
+	m, out, err := constructDispatchFrom(t, "dispatch", in)
 	require.NoError(t, err)
 	children := childrenOf(t, m)
 	var containers []listenerTaskContainer
 	require.NoError(t, json.Unmarshal([]byte(children["dispatch-task"].Inputs["containerDefinitions"].StringValue()), &containers))
-	dispatch, writer := containers[0], containers[1]
+	named := map[string]listenerTaskContainer{}
+	for _, c := range containers {
+		named[c.Name] = c
+	}
+	dispatch, writer := named["dispatch"], named["dispatch-nats-token"]
+	require.Equal(t, children["dispatch-task"].Inputs["taskRoleArn"].StringValue(), out.State.Get("taskRoleArn").AsString(), "the role that BROKER_NATS_SERVICES names")
 
 	file := dispatch.env(t)["NATS_SERVICE_TOKEN_FILE"]
 	require.Equal(t, []string{"envoy-infra", "aws-role-token", "--audience", "fixture-nats-login", "--file", file}, slices.Concat(writer.EntryPoint, writer.Command[:4]))
@@ -223,16 +228,18 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 
 	dir := t.TempDir()
 	program, token := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "token")
-	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\necho started\n"), 0o755))
-	require.NoError(t, os.WriteFile(token, []byte("fixture-token"), 0o600))
+	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\ncat \"$TOKEN\"\n"), 0o755))
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\necho from the writer > \"$TOKEN\"\n"), 0o755))
 	command := strings.NewReplacer("/usr/local/bin/envoy-dispatch", program, file, token)
 	var start []string
 	for _, word := range slices.Concat(dispatch.EntryPoint, dispatch.Command) {
 		start = append(start, command.Replace(word))
 	}
-	out, err := exec.CommandContext(t.Context(), start[0], start[1:]...).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.Equal(t, "started\n", string(out))
+	run := exec.CommandContext(t.Context(), start[0], start[1:]...)
+	run.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "TOKEN=" + token}
+	said, err := run.CombinedOutput()
+	require.NoError(t, err, "%s", said)
+	require.Equal(t, "from the writer\n", string(said), "the writer's file came while the start waited")
 }
 
 func TestDispatchRefusesANATSAudienceItCannotUse(t *testing.T) {
@@ -275,6 +282,27 @@ func TestDispatchSendsToRolesThroughTheRoleService(t *testing.T) {
 
 	args.RoleDelivery = "broker"
 	requireInputError(t, envoyaws.ResolveDispatch("dispatch", args), "roleDelivery")
+}
+
+func TestDispatchRefusesALoginInAnAddressBesideItsRole(t *testing.T) {
+	t.Parallel()
+	const withLogin = "nats://legacy:fixture-password@hub.internal.example:4222"
+	for _, field := range []string{"natsUrl", "nativeNatsUrls"} {
+		t.Run(field, func(t *testing.T) {
+			in := inputs(t, *minimalDispatchArgs(), fromUpstream)
+			in[field] = fromUpstream(withLogin)
+			if field == "nativeNatsUrls" {
+				in[field] = property.New([]property.Value{property.New(withLogin)})
+			}
+			_, _, err := constructDispatchFrom(t, "dispatch", in)
+			require.NoError(t, err, "a Dispatch without natsAudience signs in with the address's login")
+			in["natsAudience"] = property.New("fixture-nats-login")
+			_, _, err = constructDispatchFrom(t, "dispatch", in)
+			require.ErrorContains(t, err, field)
+			require.ErrorContains(t, err, "without URL credentials")
+			require.NotContains(t, err.Error(), "fixture-password")
+		})
+	}
 }
 
 func TestDispatchRefusesASeedOrWildcardInsteadOfASecretARN(t *testing.T) {

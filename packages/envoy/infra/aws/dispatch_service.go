@@ -154,6 +154,10 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 
+	grace := core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds
+	if args.NatsAudience != "" {
+		grace += rendering.RoleTokenWaitSeconds
+	}
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:                       b.cluster,
 		TaskDefinition:                task.Arn,
@@ -161,7 +165,7 @@ func (b *dispatchBuild) newService() error {
 		LaunchType:                    pulumi.String("FARGATE"),
 		EnableExecuteCommand:          pulumi.Bool(args.EcsExec),
 		WaitForSteadyState:            pulumi.Bool(true),
-		HealthCheckGracePeriodSeconds: pulumi.Int(core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds),
+		HealthCheckGracePeriodSeconds: pulumi.Int(grace),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 		},
@@ -338,11 +342,14 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 				environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
 			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
 		}
-		entryPoint := []string{dispatchExecutable}
+		entryPoint, command := []string{dispatchExecutable}, []string(nil)
 		if args.NatsAudience != "" {
+			if err := core.RefuseNATSURLLogin("natsUrl", "natsUrl", str("natsUrl")); err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
 			env = append(env, environment(core.EnvNATSServiceTokenFile, dispatchNatsTokenFile))
 			mounts = append(mounts, mountAt(dispatchNatsToken, dispatchNatsTokenDir, true))
-			entryPoint = []string{"/bin/sh", "-ec"}
+			entryPoint, command = rendering.StartAfterRoleTokens(dispatchExecutable, dispatchNatsTokenFile)
 		}
 		secrets := []core.Object{
 			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
@@ -381,7 +388,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		}}
 		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
 		if args.NatsAudience != "" {
-			containers[0] = append(containers[0], core.Field{Key: "command", Value: []string{rendering.WaitForRoleTokens, dispatchExecutable, dispatchNatsTokenFile}})
+			containers[0] = append(containers[0], core.Field{Key: "command", Value: command})
 			containers = append(containers, awsRoleTokenWriter(args.Image, region, group, dispatchNatsToken, dispatchNatsTokenDir, args.NatsAudience, true))
 		}
 		if br := args.Broker; br != nil {

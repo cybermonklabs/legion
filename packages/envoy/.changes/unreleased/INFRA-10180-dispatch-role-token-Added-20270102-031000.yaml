@@ -3,9 +3,10 @@ body: |-
   `aws:Dispatch` takes `natsAudience`. Dispatch then signs in to the hub's NATS auth service as its
   ECS task role, with a token for that audience that a second container of the task keeps current,
   in place of the key in `natsSeedSecretArn`. The component gives the role the right to ask AWS for
-  that token alone, and refuses both inputs together. It also has the output `taskRoleArn`, the role
-  that `BROKER_NATS_SERVICES` names for `dispatch/<component name>/*`. A stack that leaves
-  `natsAudience` out keeps its tasks as they are.
+  that token alone. It refuses both inputs together, and a user and password in `natsUrl` or
+  `nativeNatsUrls`, which Dispatch would sign in with in place of its role. It also has the output
+  `taskRoleArn`, the role that `BROKER_NATS_SERVICES` names for `dispatch/<component name>/*`. A
+  stack that leaves `natsAudience` out keeps its tasks as they are.
 time: 2027-01-02T03:10:00Z
 custom:
     Issue: INFRA-10180
