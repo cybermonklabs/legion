@@ -1,4 +1,4 @@
-Fault: the merger's hold reads Dispatch's check state at the merge of main, where the manual check holds no result, as a pass carried from an earlier commit (merge readiness, apart from the merge reader of 9.1)
+Fault: the published check state counts a pass of the manual check at an earlier commit as a pass at the merge of main, where the check holds no result
 Expect: the merger can launch at the merge of main [0-9a-f]+ with the setting off; want it held, as proof holds no published result there
 diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
 index df4d890b4818..5615f9741451 100644
