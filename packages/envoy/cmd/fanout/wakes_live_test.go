@@ -172,7 +172,7 @@ func TestASessionThatRunsNowhereIsWokenForItsUnreadMail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.publish(live, instruction, "legion-daemon", "before any border"); err != nil {
+	if err := c.publish(live, instruction, "legion-daemon", "before any border", ""); err != nil {
 		t.Fatal(err)
 	}
 	c.passed(t, slice, live)

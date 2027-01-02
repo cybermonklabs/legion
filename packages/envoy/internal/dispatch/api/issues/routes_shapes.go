@@ -14,14 +14,6 @@ type issueResolveQuery struct {
 	AsOf string `query:"as_of"`
 }
 
-type issueReferencesQuery struct {
-	Versions  string `query:"versions"`
-	Counts    string `query:"counts" enum:"only"`
-	Direction string `query:"direction" enum:"out,in"`
-	Limit     int    `query:"limit"`
-	Offset    int    `query:"offset"`
-}
-
 type handoffBodiesQuery struct {
 	IDs string `query:"ids"`
 }

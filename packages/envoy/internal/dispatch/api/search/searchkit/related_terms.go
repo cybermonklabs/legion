@@ -216,8 +216,6 @@ held (kind, id) as (
   union
   select 'ask', k.id::text from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` k where k.issue_key = $3::text
   union
-  select 'message', m.id::text from messages m where m.issue_key = $3::text
-  union
   select 'document', $4::uuid::text where $4::uuid is not null
   union
   select 'comment', c.id::text from comments c where c.artifact_id = $4::uuid

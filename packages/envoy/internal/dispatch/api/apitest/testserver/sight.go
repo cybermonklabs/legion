@@ -4,9 +4,7 @@ package testserver
 
 import (
 	"net/http/httptest"
-	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -27,14 +25,4 @@ func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRec
 		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}
 	return response.Code == forbidden && refusal.Code == restricted
-}
-
-func (f *SightFixture) KeyedWrite(method, path, body, key, login string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	response := httptest.NewRecorder()
-	f.Rig.Handler.ServeHTTP(response, request)
-	return response
 }

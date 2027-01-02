@@ -45,6 +45,16 @@
         "null"
       ]
     },
+    "folded_outside_writes": {
+      "description": "The spans of outside writes of the children that are not started, done or closed, joined as outside_writes joins them. At most 2000, the newest by from, in from order. null where the writes were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineFoldedOutsideWrites"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "issue_key": {
       "type": "string"
     },
@@ -52,8 +62,22 @@
       "type": "integer"
     },
     "omitted_folded_agent_spans": {
-      "description": "The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200.",
+      "description": "The older spans that the limit of folded_agent_spans left out, one for each run of those children past its child's newest 200, and one for each of their runs that has a result and no end, whose time is not known.",
       "type": "integer"
+    },
+    "omitted_folded_outside_writes": {
+      "description": "The older spans that the limit of folded_outside_writes left out; null where folded_outside_writes is null.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "omitted_outside_writes": {
+      "description": "The older spans that the limit of outside_writes left out; null where outside_writes is null.",
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "omitted_tasks": {
       "type": "integer"
@@ -63,6 +87,16 @@
         "$ref": "#/components/schemas/TimelineOutput"
       },
       "type": "array"
+    },
+    "outside_writes": {
+      "description": "When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. A session is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the session: for another reader, a session that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutsideWrites"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "signs_incomplete": {
       "description": "At least one estimate or early sign calculation failed or ran out of the shared read budget.",
@@ -87,7 +121,11 @@
     "estimate_ratio",
     "outputs",
     "folded_agent_spans",
-    "omitted_folded_agent_spans"
+    "omitted_folded_agent_spans",
+    "outside_writes",
+    "omitted_outside_writes",
+    "folded_outside_writes",
+    "omitted_folded_outside_writes"
   ],
   "type": "object"
 }

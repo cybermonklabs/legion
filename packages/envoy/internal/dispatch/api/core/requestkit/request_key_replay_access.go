@@ -2,7 +2,6 @@ package requestkit
 
 import (
 	"bytes"
-	"cmp"
 
 	"encoding/json"
 	"fmt"
@@ -16,16 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type keptReader int
+type KeptReader int
 
 const (
-	OfferReader keptReader = iota
+	OfferReader KeptReader = iota
 	NearCopyReader
 )
 
 type KeptName struct {
 	Kind, Id   string     `json:"-" dispatch:"private"`
-	Reader     keptReader `json:"-" dispatch:"private"`
+	Reader     KeptReader `json:"-" dispatch:"private"`
 	Start, End int        `json:"-" dispatch:"private"`
 }
 
@@ -55,46 +54,6 @@ func AfterComma(stored []byte, at int) int {
 		return next + 1
 	}
 	return at
-}
-
-func KeptNameList(list []byte, at int, reader keptReader) []KeptName {
-	decoder := json.NewDecoder(bytes.NewReader(list))
-	if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
-		return nil
-	}
-	var names []KeptName
-	for decoder.More() {
-		var element json.RawMessage
-		if err := decoder.Decode(&element); err != nil {
-			return nil
-		}
-		named, ok := KeptNameOf(element, reader)
-		if !ok {
-			return nil
-		}
-		named.End = at + int(decoder.InputOffset())
-		named.Start = named.End - len(element)
-		names = append(names, named)
-	}
-	return names
-}
-
-func KeptNameOf(value []byte, reader keptReader) (KeptName, bool) {
-	var item struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-		Key  string `json:"key"`
-		// A design gate names its issue so.
-		Issue string `json:"issue"`
-	}
-	if json.Unmarshal(value, &item) != nil {
-		return KeptName{}, false
-	}
-	if reader == NearCopyReader {
-		key := cmp.Or(item.Key, item.Issue)
-		return KeptName{Kind: "issue", Id: key, Reader: reader}, key != ""
-	}
-	return KeptName{Kind: item.Kind, Id: item.ID, Reader: reader}, item.Kind != "" && item.ID != ""
 }
 
 var possibleDuplicateUnreadableText = fmt.Sprintf(

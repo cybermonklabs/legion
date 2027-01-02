@@ -70,10 +70,12 @@ const GoneHorizon = session.GoneHorizon
 // ForwardFenceAge is how old a resolution may be before a forward made on it is fenced.
 const ForwardFenceAge = roles.ForwardFenceAge
 
-// RoleDeliverySetting says how Dispatch sends to a role. RoleDeliveryService is its value for the role service.
+// RoleDeliverySetting says how Dispatch sends to a role. RoleDeliveryListener and RoleDeliveryService are its values:
+// through the Envoy listener, or through the role service.
 const (
-	RoleDeliverySetting = envconf.RoleDeliverySetting
-	RoleDeliveryService = envconf.RoleDeliveryService
+	RoleDeliverySetting  = envconf.RoleDeliverySetting
+	RoleDeliveryListener = envconf.RoleDeliveryListener
+	RoleDeliveryService  = envconf.RoleDeliveryService
 )
 
 var ErrForwardStoredTooLate = roles.ErrForwardStoredTooLate

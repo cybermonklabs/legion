@@ -16,6 +16,7 @@ var (
 	V1Search        = Route{"/api/v1/search"}
 	V1SearchResults = Route{"/api/v1/search/results"}
 	V2SearchResults = Route{"/api/v2/search-results"}
+	V2Search        = Route{"/api/v2/search"}
 )
 
 func (r Route) String() string { return r.path }

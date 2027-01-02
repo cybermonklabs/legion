@@ -54,7 +54,7 @@ export function writeTriggerPick(
   return replaceInTextareaOrNote(box, start, end, text, settled, edit) !== "unavailable";
 }
 
-const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
+const WRITING = dispatchWritingBox("agent-live-composer", "direct-post");
 
 function doorChars(door: RefPickerDoor): string {
   const trigger = REF_PICKER_TRIGGERS.find((candidate) => candidate.door === door);

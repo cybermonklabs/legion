@@ -132,7 +132,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-test", []string{"--set", "native"})
 	})
 	t.Run("makes_no_native_store", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: appliedLines()}, h.run(t, "apply"))
 		require.ElementsMatch(t, append(namesOf(today), "ENVOY_NOTIFICATIONS"), h.streams(t))
 	})
 	h.settle(t, today...)
@@ -145,9 +145,9 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, h.admin, nativeRecords, 3)
 		watch.take(t)
-		for _, word := range []string{"apply", "check"} {
-			require.Equal(t, setRun{stdout: []string{"stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"}}, h.run(t, word), word)
-		}
+		stands := "stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"
+		require.Equal(t, setRun{stdout: []string{logHolds, stands}}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: []string{stands}}, h.run(t, "check"))
 		require.Empty(t, watch.take(t))
 		left, err := h.admin.StreamInfo(nativeRecords, nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeUnder(0, native)}, h.run(t, "apply", "--set", "one"))
+		require.Equal(t, setRun{stdout: append(madeUnder(0, native), logHolds)}, h.run(t, "apply", "--set", "one"))
 		h.settle(t, defaultRows()...)
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "one"))
 	})
@@ -174,7 +174,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 			missing := h.run(t, "check", named...)
 			require.Equal(t, 1, missing.code)
 			require.Len(t, missing.stdout, len(readerLines()))
-			require.Equal(t, setRun{stdout: readerLines()}, h.run(t, "apply", named...))
+			require.Equal(t, setRun{stdout: append(readerLines(), logHolds)}, h.run(t, "apply", named...))
 			h.settle(t)
 			require.Equal(t, setRun{}, h.run(t, "check", named...))
 		}

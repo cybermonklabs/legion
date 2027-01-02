@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/codesurvival"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 const dueWait = 48 * time.Hour
@@ -149,7 +149,7 @@ func runCodeSurvival(ctx context.Context) error {
 		return err
 	}
 	defer os.RemoveAll(home)
-	store, err := newClickhouseCodeStore(ctx, endpoint, telemetry.Login{User: user, Password: password})
+	store, err := newClickhouseCodeStore(ctx, endpoint, eventstoreaccess.Login{User: user, Password: password})
 	if err != nil {
 		return err
 	}

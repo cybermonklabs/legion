@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -716,10 +716,13 @@ func (d *dataRig) migrate(t *testing.T) {
 	require.NoError(t, err)
 	at.Host = "127.0.0.1:" + d.port
 	at.RawQuery = url.Values{"sslmode": {"require"}}.Encode()
-	database, err := store.Open(t.Context(), at.String())
-	require.NoError(t, err)
-	defer database.Pool.Close()
-	require.NoError(t, database.Migrate(t.Context()))
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	home := t.TempDir()
+	migrate := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	migrate.Dir = home
+	migrate.Env = []string{"DATABASE_URL=" + at.String(), "DISPATCH_WEB_DIST=" + home, "HOME=" + home}
+	output, err := migrate.CombinedOutput()
+	require.NoError(t, err, "envoy-dispatch migrate printed:\n%s", output)
 }
 
 func (d *dataRig) newDatabase(t *testing.T, db string) {
