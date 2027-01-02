@@ -316,6 +316,9 @@ _SESSION_MOVE_TESTS = [
     "TestACommandMovesASessionWithTheRealSignIn",
     "TestASessionWithoutAPathIsServedByOneSide",
     "TestEverySessionGetsItsPathAfterARestore",
+    "TestZRepairs",
+    "TestZRestoreForAll",
+    "TestZRestoreWithoutTheCommand",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -605,6 +608,13 @@ go_test(
         "session_reread_test.go",
         "session_wake_test.go",
         "session_without_a_path_live_test.go",
+        "zz_batch_test.go",
+        "zz_full_test.go",
+        "zz_job_cadence_test.go",
+        "zz_job_more_test.go",
+        "zz_job_test.go",
+        "zz_repair_test.go",
+        "zz_stopped_test.go",
         "sign_ins_together_live_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
@@ -663,6 +673,16 @@ go_test(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/fanout/signkey",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/nativeclient",
+        "//packages/envoy/natsversion",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -1466,7 +1486,7 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
 [
     go_test_part(
         name = name,
-        size = "small",
+        size = "enormous",
         of = "cipherd_test",
         args = [
             "-test.run",
@@ -1478,15 +1498,20 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             _ENVOY_ADMIN,
             _LISTENER,
             ":cipherd_test_native",
+            ":cipherd_test_time_unit",
             "//packages/envoy/internal/cipher/store:files_migrations_any",
             "//packages/envoy/internal/testnats/cmd/hubprocess",
         ],
-        deadline = 60,
+        deadline = 3000,
         env = {
             "ENVOY_TEST_BINARIES": json.encode([
                 {
                     "binaries": [_CIPHERD_NATIVE_BINARY],
                     "command": "cipherd-test-native",
+                },
+                {
+                    "binaries": [_CIPHERD_TIME_UNIT_BINARY],
+                    "command": "cipherd-test-time-unit",
                 },
                 {
                     "binaries": [{
@@ -1513,6 +1538,9 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             "cipherd_session_move_test",
             "cipherd_session_without_a_path_test",
             "cipherd_session_repair_test",
+            "cipherd_zz_repairs_test",
+            "cipherd_zz_restore_test",
+            "cipherd_zz_restore_control_test",
         ],
         _SESSION_MOVE_TESTS,
     )

@@ -56,6 +56,7 @@ go_library(
     visibility = [
         "//packages/envoy/cmd/envoy-follow/follow:__pkg__",
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/fanout/fanouttest/driver:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
     ],  # keep
