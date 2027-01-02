@@ -56,7 +56,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 
 		r.clock.advance(time.Minute)
 		helloAt := r.clock.Now()
-		r.dialShim(launch.BootToken)
+		r.d.tells(c.Token, supervise.StreamHello{Claim: c.Token, Generation: launch.Generation})
 		r.awaitState(c.Token, supervise.StateShimConnected, "the first shim hello")
 		r.machine(c.Token).Wait()
 		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {

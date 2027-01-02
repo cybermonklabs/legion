@@ -1,14 +1,11 @@
 package daemon
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -30,10 +25,6 @@ import (
 type fixedClaimStore struct {
 	claim supervise.Claim
 	found bool
-}
-
-func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
-	return s.claim, s.found, nil
 }
 
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
@@ -110,12 +101,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	}
 }
 
-type flakyClaimStore struct {
-	mu    sync.Mutex
-	reads int
-	claim supervise.Claim
-}
-
 func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervise.Claim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,53 +109,6 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 		return supervise.Claim{}, false, errors.New("read claim: context deadline exceeded")
 	}
 	return s.claim, true, nil
-}
-
-func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
-	t.Parallel()
-	const token = claim.Token("legion-test-legion-1-implementer")
-	const bootToken = "the-pane-boot-token"
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
-	sup.members.Store(token, &member{})
-	close(sup.restored)
-	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
-
-	logs := &syncBuffer{}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	listener, err := stream.Listen(ctx, "unix://"+filepath.Join(shortTempDir(t), "worker-stream.sock"),
-		stream.Options{RPCTimeout: time.Second, Log: slog.New(slog.NewTextHandler(logs, nil))})
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-
-	conn, err := net.Dial("unix", strings.TrimPrefix(listener.Addr(), "unix://"))
-	if err != nil {
-		t.Fatalf("dial the worker stream: %v", err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	first := &shim{t: t, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn)}
-	first.send(shimwire.Hello2{BootToken: bootToken})
-	first.closed()
-
-	dialShim(t, listener.Addr(), bootToken)
-	select {
-	case event := <-listener.Events():
-		if event != (stream.Hello{Claim: token, Generation: 1}) {
-			t.Fatalf("the listener reported %#v, want the redial's hello", event)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the redial's hello never reached the listener's events")
-	}
-
-	logged := logs.String()
-	if strings.Contains(logged, "rejected hello") {
-		t.Fatalf("a hello the store could not resolve was refused:\n%s", logged)
-	}
-	if n := strings.Count(logged, "worker-stream: could not resolve a hello's boot token"); n != 1 ||
-		!strings.Contains(logged, "read claim: context deadline exceeded") {
-		t.Fatalf("the listener logged the failed read %d times, want once with the store's error:\n%s", n, logged)
-	}
 }
 
 type relaunchingStore struct {

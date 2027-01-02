@@ -129,10 +129,6 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
-	if err != nil {
-		t.Fatal(err)
-	}
 	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude }}
 	st := taskCustodyTestStore(t)
 	r.sup.store, r.sup.deps.Store = st, st

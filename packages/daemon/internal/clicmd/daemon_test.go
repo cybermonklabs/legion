@@ -24,7 +24,7 @@ func TestAnOperatorRequestStatesTheCommandsOwnContract(t *testing.T) {
 		body               any
 	}{
 		{name: "with a body", method: http.MethodPost, path: "/legion/v1/operator/claims/legion-legion-legion-208-architect/deliver",
-			body: api.DeliverRequest{Task: "Review the plan."}},
+			body: map[string]string{"task": "Review the plan."}},
 		{name: "without a body", method: http.MethodGet, path: "/legion/v1/operator/claims"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

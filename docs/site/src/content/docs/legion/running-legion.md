@@ -31,7 +31,6 @@ the HTTPS address with the certificate's host name, and make the signing authori
 your API clients. Use HTTPS for the daemon's `/readyz` probe when TLS is enabled.
 A launcher connecting to `wss://<host>:<port>/stream` opens one connection for each of its roles
 and verifies the daemon's name and certificate with the PEM certificate bundle at
-`LEGION_WORKER_STREAM_CA_FILE` alone. The worker shim does not dial `wss://`.
 Do not terminate TLS before the daemon on this path. These settings do not change the TCP stream
 used by Agent Sandbox pods or the Unix socket used by tmux.
 
@@ -644,9 +643,7 @@ Dispatch read them, delete the files, then install every App from
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container.
-  An issue admitted under `codex_issues` keeps its volume the same way, whatever `keep_volume` says,
-  but no launch deletes it, and a person's reset deletes it as it deletes any kept volume.
-  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead, and a launch under `codex_issues` creates no Sandbox: it waits, without a charge to its claim, and starts once the count leaves room.
+  At `runtime.kubernetes.sandbox.microvm.keep_volume_limit`, a new Sandbox gets the pod-owned disk instead.
   The update round's message and the message of a pod that went say that such a Sandbox's disk is not kept.
   The pass of `repository_renames` at a pod's end does not wait for that disk, but the pass at boot still keeps an issue's stored names while the runtime holds its Sandbox, a limited one included (`bootKeep` and `podEndKeep` in `internal/daemon/rename_pass.go`).
   The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record (`legion.dev/kept-volume-refused`), as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
@@ -1365,8 +1362,8 @@ What each part is for:
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
-  budgets `launch_failure_limit` (3), `prompt_failure_limit` (3) and `prompt_retire_limit` (2).
-  For the roles in `acp_roles`, `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
+  budgets `launch_failure_limit` (3).
+  `tool_call_limit_seconds` (3600), `wait_call_limit_seconds` (14400: a
   call that waits for a subagent or a job) and `model_call_limit_seconds` (7200) say how long one call
   of an agent may take before the launcher cancels the turn.
   A tool call that gives a longer time limit of its own may take that long and five minutes more.
@@ -1470,17 +1467,16 @@ What each part is for:
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
   `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
-  default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
-  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
-  other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
-  Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
-  server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
-  `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
-  resolves none of the three: the worker image carries the plugin and the `bun` it runs on at
-  fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no redistribution.
-  Such a role's pod installs the pinned Claude Code at every launch, verifies it against the pin,
-  and runs `legion claude-bridge -- claude -p …` with it in place of Oh My Pi; a fetch that fails
+  default), `claude` or `codex`. The loader refuses any other value. The controller takes a program other
+  than Oh My Pi only with `controller: daemon`, because a controller that a person starts runs on Oh My Pi.
+  A tmux daemon running a Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the
+  `bun` its MCP server runs on from `LEGION_BUN_PATH` (else `PATH`), `claude-agent-acp` from
+  `LEGION_CLAUDE_AGENT_ACP_PATH` (else `PATH`), `activate-role` from `LEGION_ACTIVATE_ROLE_PATH` (else
+  `PATH`), and a built `packages/claude-envoy` from `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot
+  without any of them. A Kubernetes daemon resolves none of these: the worker image carries the plugin and
+  the `bun` it runs on at fixed paths, and Claude Code's pin but no Claude Code, whose licence grants no
+  redistribution. Such a role's pod installs the pinned Claude Code at every launch, verifies it against
+  the pin, and the role's launcher runs it through the ACP adapter in place of Oh My Pi; a fetch that fails
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
@@ -1682,7 +1678,7 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer that the agent of each pane presents) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
@@ -2469,8 +2465,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   process for registration (contract entry `20261225163406_claim-registration-view`):
 
   - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
-    registered and said it is ready by then. The first shim hello moves the deadline from the
-    launch's provisioning bound to the base registration bound.
+    registered and said it is ready by then.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
     claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
@@ -2494,7 +2489,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   ```sh
   kubectl -n legion get sandboxes,pods -l legion.dev/tree=WIDGETS-12
-  kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
+  kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher and its agent
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
 
@@ -2525,7 +2520,7 @@ deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
 A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
-outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+outside its pod. The architect of an issue hears this for an
 agent of the issue, and the controller has no architect. Its key names the agent and the first save
 that failed. An agent causes at most one such alert an hour.
 

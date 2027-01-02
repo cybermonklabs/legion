@@ -42,9 +42,6 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
-	if start.ResumeFile != transcript {
-		t.Errorf("the start frame resumes %q, want %s", start.ResumeFile, transcript)
-	}
 	env := startEnv(start)
 	for name, want := range map[string]string{"CLAUDE_CONFIG_DIR": home + "/claude", "XDG_STATE_HOME": home} {
 		if env[name] != want {

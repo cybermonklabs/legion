@@ -1025,19 +1025,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		}
 	}
 
-	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(delivered)+"/deliver",
-		api.DeliverRequest{Task: "read the plan"}, true)
-	if status != http.StatusOK {
-		t.Fatalf("the deliver to a waiting claim = %d; body %s", status, body)
-	}
-	parked := d.claim(delivered)
-	if !claimHeldIn(parked, supervise.StateLaunching, nil) || parked.Locator != nil || parked.Generation != 1 {
-		t.Fatalf("the waiting claim is %+v, want launching at its generation with no process: what a launch in flight looks like", parked)
-	}
-	if parked.Pending == nil || parked.Pending.DeliveredAt != nil {
-		t.Fatalf("the task delivered to a waiting claim is %+v, want it queued for the ready that follows", parked.Pending)
-	}
-
 	if now := clock.Now(); !now.Equal(origin) {
 		t.Fatalf("the test clock is at %s, want %s: every event was decided without a wake's turn coming", now, origin)
 	}

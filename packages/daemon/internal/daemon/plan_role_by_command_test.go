@@ -4,9 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -19,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/taskway"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const planRolePrompt = "Check only the error messages."
@@ -57,48 +53,34 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 	retro := dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro"}
 	all := claim.LegionRoles
 	for _, tc := range []struct {
-		name              string
-		task              dispatch.WorkflowTask
-		claude, byCommand []claim.Role
-		servesAs          claim.Role
-		roleType          string
-		own               string
+		name     string
+		task     dispatch.WorkflowTask
+		claude   []claim.Role
+		servesAs claim.Role
+		roleType string
+		own      string
 	}{
-		{name: "a planner of the plan", task: ofPlan("scout", stepplan.TypePlanning), claude: all, byCommand: all,
+		{name: "a planner of the plan", task: ofPlan("scout", stepplan.TypePlanning), claude: all,
 			servesAs: claim.RolePlanner, own: planRolePrompt},
-		{name: "an implementer of the plan", task: ofPlan("porter", stepplan.TypeImplementation), claude: all, byCommand: all,
+		{name: "an implementer of the plan", task: ofPlan("porter", stepplan.TypeImplementation), claude: all,
 			servesAs: claim.RoleImplementer, own: planRolePrompt},
-		{name: "a reviewer of the plan", task: ofPlan("checker", stepplan.TypeReview), claude: all, byCommand: []claim.Role{claim.RoleReviewer},
+		{name: "a reviewer of the plan", task: ofPlan("checker", stepplan.TypeReview), claude: all,
 			servesAs: claim.RoleReviewer, own: planRolePrompt},
-		{name: "a tester of the repository", task: dispatch.WorkflowTask{ID: "probe", BlockID: "probe", Role: "prober"}, claude: all,
-			byCommand: []claim.Role{claim.RoleTester}, servesAs: claim.RoleTester, roleType: "testing", own: planRolePrompt},
-		{name: "a retro", task: retro, claude: all, byCommand: []claim.Role{claim.RoleImplementer},
+		{name: "a tester of the repository", task: dispatch.WorkflowTask{ID: "probe", BlockID: "probe", Role: "prober"}, claude: all, servesAs: claim.RoleTester, roleType: "testing", own: planRolePrompt},
+		{name: "a retro", task: retro, claude: all,
 			servesAs: claim.RoleImplementer, roleType: "review", own: "skill://legion-retro"},
-		{name: "today's way: a type of the deployment", task: ofPlan("curator", "curation"), claude: all, byCommand: all, own: planRolePrompt},
-		{name: "a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all, byCommand: []claim.Role{claim.RoleArchitect},
+		{name: "a type of the deployment, which serves as no role", task: ofPlan("curator", "curation"), claude: all, own: planRolePrompt},
+		{name: "a designer of the plan", task: ofPlan("drafter", stepplan.TypeDesign), claude: all,
 			servesAs: claim.RoleArchitect, own: planRolePrompt},
-		{name: "today's way: a designer where the architect is not set", task: ofPlan("drafter", stepplan.TypeDesign), claude: all,
-			byCommand: []claim.Role{claim.RolePlanner}, own: planRolePrompt},
-		{name: "today's way: a reviewer where only the tester is set", task: ofPlan("checker", stepplan.TypeReview), claude: all,
-			byCommand: []claim.Role{claim.RoleTester}, own: planRolePrompt},
-		{name: "today's way: a retro where only the reviewer is set", task: retro, claude: all, byCommand: []claim.Role{claim.RoleReviewer},
-			roleType: "review", own: "skill://legion-retro"},
-		{name: "today's way: a reviewer where no role is set", task: ofPlan("checker", stepplan.TypeReview), claude: all, own: planRolePrompt},
 		{name: "an implementer of the plan where implementers run on Oh My Pi", task: ofPlan("porter", stepplan.TypeImplementation),
-			claude: []claim.Role{claim.RoleTester}, byCommand: []claim.Role{claim.RoleImplementer}, servesAs: claim.RoleImplementer, own: planRolePrompt},
+			claude: []claim.Role{claim.RoleTester}, servesAs: claim.RoleImplementer, own: planRolePrompt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			role := claim.Role(tc.task.Role)
-			launches := planRoleSpecs(t, "s1", tc.claude, tc.byCommand)
+			launches := planRoleSpecs(t, "s1", tc.claude)
 			worker := supervise.Claim{Token: mustClaimToken(t, "S1-2", role), Issue: "S1-2", Tree: "S1-1", Role: role}
 			task := taskLaunchSpec{Definition: tc.task, Placement: report.Placement{Repository: "acme/widgets"}}
-			resolved, _, err := resolvedTaskRole(t.Context(), launches, worker, role, task)
-			if err != nil {
-				t.Fatal(err)
-			}
-			way := nextAgentWay(agentPrograms(launches.agentRole, launches.backendFor), launches.runtime, worker.Token, resolved.typeServes)
-			task.Way = &way
 			spec, err := launches.SpawnSpec(withTaskLaunch(t.Context(), task), worker)
 			if err != nil {
 				t.Fatal(err)
@@ -139,18 +121,17 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 func TestAStartWithoutATaskKeepsTheProgramOfAPlansRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		last      claim.Role
-		byCommand []claim.Role
-		want      claim.Role
+		name string
+		last claim.Role
+		want claim.Role
 	}{
-		{name: "after a start by command", last: claim.RoleReviewer, byCommand: claim.LegionRoles, want: claim.RoleReviewer},
-		{name: "after a start on Oh My Pi", byCommand: claim.LegionRoles},
+		{name: "after a start by command", last: claim.RoleReviewer, want: claim.RoleReviewer},
+		{name: "after a start on Oh My Pi"},
 		{name: "after the setting is taken back", last: claim.RoleReviewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			spec, err := planRoleSpecs(t, "s1", claim.LegionRoles, tc.byCommand).SpawnSpec(t.Context(),
+			spec, err := planRoleSpecs(t, "s1", claim.LegionRoles).SpawnSpec(t.Context(),
 				supervise.Claim{Token: mustClaimToken(t, "S1-2", "checker"), Issue: "S1-2", Tree: "S1-1", Role: "checker",
 					SessionRun: supervise.SessionRun{ServesAs: tc.last}})
 			if err != nil {
@@ -167,7 +148,7 @@ func TestAStartWithoutATaskIsRefusedForARoleThatOnlyItsTaskDefines(t *testing.T)
 	t.Parallel()
 	for _, role := range []claim.Role{"scout", "retro"} {
 		for _, last := range []claim.Role{"", claim.RoleImplementer} {
-			_, err := planRoleSpecs(t, "s1", claim.LegionRoles, claim.LegionRoles).SpawnSpec(t.Context(),
+			_, err := planRoleSpecs(t, "s1", claim.LegionRoles).SpawnSpec(t.Context(),
 				supervise.Claim{Token: mustClaimToken(t, "S1-2", role), Issue: "S1-2", Tree: "S1-1", Role: role,
 					SessionRun: supervise.SessionRun{ServesAs: last}})
 			if err == nil || !strings.Contains(err.Error(), "does not define the role "+string(role)) {
@@ -205,8 +186,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 				grantOwnTeamPlan(s)
 			})
 			board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-			byCommand := []claim.Role{tc.servesAs}
-			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles, byCommand)
+			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles)
 			p.w.dispatch = board
 			p.deliverSettled()
 			p.started(pacedLaunchHead)
@@ -248,7 +228,7 @@ func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
 		grantOwnTeamPlan(s)
 	})
 	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles, []claim.Role{claim.RoleArchitect})
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles)
 	p.w.dispatch = board
 	p.deliverSettled()
 	calls := p.rt.CallsOf("Spawn")
@@ -258,27 +238,5 @@ func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
 	texts := board.texts()
 	if len(texts) != 1 || !strings.Contains(texts[0], "### Report your result") || !strings.Contains(texts[0], `"verdict"`) {
 		t.Fatalf("the start saved the texts %q, want one that asks for a verdict\n%s", texts, p.logs.String())
-	}
-}
-
-func TestTheSettingOfAClaimIsTheOneOfTheRoleThatItServesAs(t *testing.T) {
-	t.Parallel()
-	reviewersByCommand := func(role claim.Role) bool { return role == claim.RoleReviewer }
-	for _, tc := range []struct {
-		name        string
-		programRole func(claim.Role) bool
-		role, as    claim.Role
-		want        bool
-	}{
-		{"a role of a plan that serves as the reviewer", reviewersByCommand, "checker", claim.RoleReviewer, true},
-		{"a role of a plan that serves as the tester", reviewersByCommand, "checker", claim.RoleTester, false},
-		{"a role of a plan on Oh My Pi", reviewersByCommand, "checker", "", false},
-		{"the reviewer", reviewersByCommand, claim.RoleReviewer, "", true},
-		{"no role by command", nil, "checker", claim.RoleReviewer, false},
-	} {
-		c := supervise.Claim{Role: tc.role, SessionRun: supervise.SessionRun{ServesAs: tc.as}}
-		if got := configuredByCommand(agentPrograms(tc.programRole, onClaudeCode), c); got != tc.want {
-			t.Errorf("%s: by command is %t, want %t", tc.name, got, tc.want)
-		}
 	}
 }

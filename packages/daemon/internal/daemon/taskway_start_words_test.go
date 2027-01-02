@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,9 +117,6 @@ func (r *commandArchitect) answerAs(session string) {
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
 	r.recordTheRun()
 	answerLaunch(r.t, r.ctx, m, r.token, session)
-	if !m.TakesTasksByCommand() {
-		r.t.Fatalf("the architect with the implementer's program takes its tasks by typed words: %+v", m.Claim())
-	}
 }
 
 func answerLaunch(t *testing.T, ctx context.Context, m *supervise.Machine, token claim.Token, session string) {

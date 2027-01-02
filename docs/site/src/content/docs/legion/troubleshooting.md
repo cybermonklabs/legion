@@ -53,24 +53,23 @@ legion config check --config legion.yaml
 | `advertise_host must be an IP address or a DNS name, …` or `advertise_host is not used when runtime is tmux: …` | `advertise_host` is the host alone (no scheme, port, path or brackets), and only `runtime: kubernetes` reads it. |
 | `<key> must be an IP address or an ASCII DNS name; it holds a character that is not ASCII` (for `advertise_host`, `bind` or an NFS volume's `server`; and for `daemon_url host`, `envoy_url host`, `dispatch_url host`, `nats_urls host`, `native_nats_urls host` or `runtime.kubernetes.agent_secrets.url host`) | The value has a character outside ASCII; it is not printed, since a value written here whole can be a credential pasted in its place, a URL's host can be a password's tail (a password holding an unencoded `@` leaves its tail where the host goes), and a token written beside such a character would print with it. Write the name in ASCII letters, digits, hyphens and dots (an internationalized name in its `xn--` form), and percent-encode a password's `@` (`%40`). |
 | `<key> is required when runtime is kubernetes: …` | Add the key; the message says why a pod needs it. |
-| `worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: …` (or `when runtime is actors: …`) | Raise it to 16 or more. A role's stop gives its agent 12 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod, or the actor's launcher, kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
+| `worker_stop_timeout_seconds must be at least 16 when runtime is kubernetes: …` (or `when runtime is actors: …`) | Raise it to 16 or more. A role's stop gives its agent 12 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod, or the actor's launcher, kill the agent with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
 | `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
 | `connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec` | `postgres_dsn` sets `default_query_exec_mode` to `exec` or `simple_protocol`, in which pgx sends each value with no parameter type, so the store cannot apply its text rule to what it writes. Remove `default_query_exec_mode` from the DSN, or set another mode: `cache_statement` (pgx's default), `cache_describe` or `describe_exec`. |
 | `unknown key <key>` (or `unknown key at line <n> under <mapping>, whose name has no key's shape (…)`) | A typo, or a setting Legion no longer has; the message says which when it knows. `Unknown key "projects.<KEY>.repo": the daemon takes each issue's repository from Dispatch …` is one: set the issue's repository, or the project's default repository, in Dispatch and delete the key ([Upgrade](/legion/legion/running-legion/#upgrade)). A name outside the keys' grammar (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits), such as a token or a URL pasted where a key goes, is named by its line alone: open the file at that line. A typo holding a `-` or an upper-case letter is named by its line too. |
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
-| `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …` | Claude Code runs the phase workers, and the architect only where `acp_roles` names it; else leave the architect on `omp`. |
 | `worker_backends runs a role on claude, and boot is missing …` | Under tmux, give the daemon's environment what the message names: `LEGION_CLAUDE_PATH` and `LEGION_BUN_PATH` (or `claude` and `bun` on `PATH`), and `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`. A Kubernetes daemon needs none of them: the worker image carries the plugin and Claude Code's pin, and each Claude role's pod installs the pinned Claude Code at launch, so `worker_backends` is accepted there with nothing else set. A launch whose install fails or does not verify fails, printing a `legion claude-code: …` line, so such a pod must reach the npm registry. |
 | `role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | Under Kubernetes a role's overlay must be a file the operator's mounts carry: mount the ConfigMap holding it, or add the item. If the overlay path contains characters outside `a-z`, `0-9`, `.`, `_`, `-` and `/` or a token-shaped run, the message uses `entry <n>` and omits the mount path and the suggested item path. For a projected item path that fails the same check, it uses `item <n>`. A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case. The message names a volume whose name has neither a key's shape nor a role's by its place (`runtime.kubernetes.pod.volumes[<n>]`). |
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the user every pane runs as: the daemon's own, or the `runtime.tmux.pane_user` where the file names one, which the boot asks through that user's own helper. |
 | `role_config_files.<role> …` (another refusal) | The message names the entry: a role that is not Legion's, an empty list, a relative path, a path named twice or already every role's, the controller without `controller: daemon`, or a role on `claude`. |
-| `tmux runtime: provider key <NAME> is a variable every pane already carries` (or `tmux runtime: provider key <NAME> would not reach OMP: every pane carries <NAME>_FILE`) | A `provider_keys` entry names a variable every pane already holds: one the tmux runtime sets on a pane itself, or one the pane inherits from the daemon's own environment; or one whose `<NAME>_FILE` pointer a pane holds. A pane's shim refuses to start over a key its environment already names, an empty value included, and skips without a word a key whose pointer it names, so that key would never reach Oh My Pi. Name the key by a variable of the provider's own, or stop setting that name in the daemon's environment. A credential-shaped name (`…_TOKEN`, `…_KEY`, …) in the daemon's environment reaches no pane and is refused here for no key. |
-| `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer, which a pane's shim would then refuse to start over or skip. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories, `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue, role, repository and experiment arms to) and `PUBLIC_LEAK_CHECK` are the operator's to set here. |
+| `tmux runtime: provider key <NAME> is a variable every pane already carries` (or `tmux runtime: provider key <NAME> would not reach OMP: every pane carries <NAME>_FILE`) | A `provider_keys` entry names a variable every pane already holds: one the tmux runtime sets on a pane itself, or one the pane inherits from the daemon's own environment; or one whose `<NAME>_FILE` pointer a pane holds. Name the key by a variable of the provider's own, or stop setting that name in the daemon's environment. A credential-shaped name (`…_TOKEN`, `…_KEY`, …) in the daemon's environment reaches no pane and is refused here for no key. |
+| `tmux runtime: pane variable <NAME> is one the runtime sets on every pane itself` (or `tmux runtime: pane variable <NAME> is part of the git identity each launch sets for its role`, or `tmux runtime: pane variable <NAME> would keep provider key <NAME> from OMP: …`) | A `runtime.tmux.pane_env` entry names a variable the runtime writes on every pane itself, one of the six the launch sets so the role commits as its own App, or a provider key or that key's `<NAME>_FILE` pointer. Take the entry out; the value a pane needs is the runtime's own. `PATH`, the four `XDG_*` directories, `OTEL_RESOURCE_ATTRIBUTES` (which the runtime adds each launch's issue, role, repository and experiment arms to) and `PUBLIC_LEAK_CHECK` are the operator's to set here. |
 | `the daemon's own PATH leads with <entry>, not the daemon's launcher directory <dir>: …` (or `the daemon's own PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`, and the same two of the pane environment's own: `runtime.tmux.pane_env's PATH leads with <entry>, not the daemon's launcher directory <dir>: …` or `runtime.tmux.pane_env's PATH does not hold the daemon's launcher directory <dir>, which must be its first entry: …`) | Lead the daemon's own `PATH`, and the `PATH` of `runtime.tmux.pane_env` where the file sets one, with the state directory's `bin/`: a pane's `gh`, `git` and `jj` are the wrappers the daemon writes there, and one of the three found before them answers in their place. The message names the entry that leads instead and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. First, and not merely present, because a launch prefix that runs `mise x` keeps only the first entry of a pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's bash tool alone. Set `PATH` in the daemon's own unit or shell and run the check under that same environment. The directory itself need not exist yet: a deployment's first boot passes this check and then writes the wrappers. |
 | `LEGION_TMUX_PATH is not an absolute executable path: "<path>"` (or `tmux is on no entry of the daemon's PATH past its launcher directory <dir> (<PATH>); install tmux, or set LEGION_TMUX_PATH to an absolute executable path`) | The daemon runs the tmux `LEGION_TMUX_PATH` names in its own environment, and otherwise the first `tmux` on its `PATH` past the launcher directory, which holds the wrappers and no tmux. Point the variable at a real tmux binary by absolute path (`mise which tmux` prints an install path), or install tmux where the daemon's `PATH` finds it. Boot resolves it where it resolves the daemon's git, jj and gh, and `legion config check` makes the same read, so a relative path, a missing file and a file with no execute bit are all named by the check rather than at the first pane. |
 | `runtime.tmux.pane_user: this host has no user "<name>": make the account and its own group first` (or `runtime.tmux.pane_user: the user "<name>" is root: …`, `runtime.tmux.pane_user: the user "<name>" is the daemon's own user: …`, `runtime.tmux.pane_user is <name>, and this host has no sudo on the daemon's PATH past its launcher directory: …`, or `runtime.tmux.pane_user is <name>, and this daemon is not a member of that user's group <group> (gid <gid>): …`) | Make the pane user with a group of its own, put the daemon's user in that group, and restart the daemon, which keeps the groups it was started with however long it runs. The user may be neither root, which reads every file on the host, nor the daemon's own, which reads every key of the deployment. Every pane and every act on a pane's state runs through `sudo -n -u <the pane user>`, so the host needs a sudo on the daemon's `PATH` past the launcher directory, or `LEGION_SUDO_PATH` naming one. |
-| `runtime.tmux.pane_user is <name>, and this daemon could not run …` (or `runtime.tmux.pane_user is <name>, and the self-test of … answered no line, want one: …`, `runtime.tmux.pane_user is <name>, and the self-test of … answered more than one line, want one: …`, `runtime.tmux.pane_user is <name>, and … ran as root (uid 0): …`, `runtime.tmux.pane_user is <name>, and … ran as this daemon's own user (uid <n>): …`, `runtime.tmux.pane_user is <name> (uid <n>), and … ran as uid <n>: …`, `runtime.tmux.pane_user is <name>, and sudo dropped <names> from the environment a pane of this deployment runs under: …`, or `runtime.tmux.pane_user is <name>, and this host's /proc hides that user's processes from the daemon (<how>): …`) | Before it starts anything, boot reads its own `/proc` mount and then runs one `legion pane-host self-test` as the pane user, and these are what it found. Write the sudo rule — the daemon's own user, as the pane user alone, `NOPASSWD:SETENV:` on that binary's `worker-shim` and `pane-host` and nothing else — in a file of `/etc/sudoers.d` that `visudo -c` accepts. A name sudo dropped was taken out by its `env_delete` or `env_check` list, whose built-in forms drop names such as `PYTHONPATH` and `TERMINFO` that no rule of the operator's names, or by the dynamic linker: let it through with `Defaults:<daemon user> env_delete -= "<NAME>"` where an `env_delete` list dropped it, or take it out of the daemon's own environment, which works whatever dropped it. A `/proc` mounted with `hidepid` hides the pane user's processes from the daemon, which would read a pane whose entry it cannot see as gone and relaunch its claim over a running agent, and fail every check of one whose read it is refused: mount `/proc` with `hidepid=0`, or, under any `hidepid` but `ptraceable`, with a `gid=` naming a group the daemon's user is in, since a mount with no `gid=` lets group 0 alone see every process. The message quotes sudo's own first line of standard error where sudo refused the call. |
+| `runtime.tmux.pane_user is <name>, and this daemon could not run …` (or `runtime.tmux.pane_user is <name>, and the self-test of … answered no line, want one: …`, `runtime.tmux.pane_user is <name>, and the self-test of … answered more than one line, want one: …`, `runtime.tmux.pane_user is <name>, and … ran as root (uid 0): …`, `runtime.tmux.pane_user is <name>, and … ran as this daemon's own user (uid <n>): …`, `runtime.tmux.pane_user is <name> (uid <n>), and … ran as uid <n>: …`, `runtime.tmux.pane_user is <name>, and sudo dropped <names> from the environment a pane of this deployment runs under: …`, or `runtime.tmux.pane_user is <name>, and this host's /proc hides that user's processes from the daemon (<how>): …`) | Before it starts anything, boot reads its own `/proc` mount and then runs one `legion pane-host self-test` as the pane user, and these are what it found. Write the sudo rule — the daemon's own user, as the pane user alone, `NOPASSWD:SETENV:` on that binary's `pane-host` and nothing else — in a file of `/etc/sudoers.d` that `visudo -c` accepts. A name sudo dropped was taken out by its `env_delete` or `env_check` list, whose built-in forms drop names such as `PYTHONPATH` and `TERMINFO` that no rule of the operator's names, or by the dynamic linker: let it through with `Defaults:<daemon user> env_delete -= "<NAME>"` where an `env_delete` list dropped it, or take it out of the daemon's own environment, which works whatever dropped it. A `/proc` mounted with `hidepid` hides the pane user's processes from the daemon, which would read a pane whose entry it cannot see as gone and relaunch its claim over a running agent, and fail every check of one whose read it is refused: mount `/proc` with `hidepid=0`, or, under any `hidepid` but `ptraceable`, with a `gid=` naming a group the daemon's user is in, since a mount with no `gid=` lets group 0 alone see every process. The message quotes sudo's own first line of standard error where sudo refused the call. |
 | `runtime.tmux.pane_user is <name>, and that user can read <setting> (<path>), which is a key of this daemon's own: every pane would read it. …` (or `<setting> names <path>, which the pane user <name> could not read (<why>): …`) | Boot asks the pane user which of the daemon's own keys it can read, and refuses the boot naming each one it reads: the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or `NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's), `operator_token_file`, the machine identity token file the daemon trades at the secrets broker (`AGENT_SECRETS_MACHINE_TOKEN_FILE` in its environment: a pane that read it could trade as the daemon), the file of the PostgreSQL service the connection names (the DSN's `servicefile`, `PGSERVICEFILE`, else the daemon user's `~/.pg_service.conf`), the database password file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon user's `~/.pgpass`), the client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`) and `/proc/<the daemon's pid>/environ`. Make the file unreadable to that user, as the message says, and start the daemon again. The same call reads the other way for the overlays a pane loads: an entry of `pi_config_files`, `role_config_files` or an experiment arm that the pane user cannot read refuses the boot too, since a pane's Oh My Pi will not start on an overlay it cannot read. No key is asked about by a path the daemon has not already read as a regular file, so a secret pasted where a path goes is never sent to the pane user's helper, which reads the paths from the request the daemon writes on its input. |
 | `runtime.tmux.pane_user is <name> (uid <n>), and the <what> <path> belongs to uid <n>: …` | Under a pane user every shared clone and every issue workspace is made by that user's own helper and belongs to it, and one an earlier daemon made belongs to the daemon's user, which that helper may not write. Stop the daemon and run the one `chown -R` the message names, as root, then start it again: it names what lies below `<state_dir>/repos/github.com` and `<state_dir>/workspaces` and never one of those two, which the daemon makes and gives its mode and its group at every boot, and a `repos/github.com` of the pane user's is an entry the next boot renames aside, stranding every clone under it. The daemon re-owns nothing itself: a walk of every clone at each boot is a walk of the whole volume, and one stopped partway leaves a tree half of each user's. |
 | `runtime.kubernetes.pod.env sets <NAME>, which …` | An entry of the operator's pod env names a variable Legion's runtime, the worker image, every launch or the pod baseline sets, or one that moves where Oh My Pi keeps the session a resume reads (`PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `OMP_CONFIG_ROOT`, `OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN_FILE`, `OMP_SESSION_SQL_DSN`). The message says who sets it. Take the entry out: a pod's disk dies with the pod, so every session a resume reads is a row in the database `runtime.kubernetes.session_store` names, and a variable set twice reaches the agent's container twice. |
@@ -384,8 +383,8 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   The state and an issue's record answer only a credential of the daemon (daemon API contract
   entry 20261130025255). Run `legion state` with `--operator-token-file <file>`, or with `--config`
   naming a `legion.yaml` whose `operator_token_file` holds the daemon's operator token. In an
-  agent's pane, read the issue's record through the `legion` tool's `read_record`, or the state
-  through the controller's `read_state`, which present the session's own registration.
+  agent's pane, read the issue with `dispatch read --issue <key>`; the controller reads the state with
+  its `legion` tool's `read_state`, which presents the session's own registration.
 - **`legion state` answers `503: {"error":"state changed while reading"}`.**
   The state version changed during each of the daemon's three attempts to take a consistent snapshot.
   Run `legion state` again to read a new snapshot.
@@ -952,7 +951,7 @@ A refusal of the controller's own claim is told to nobody. Its log lines are the
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
-The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
+The architect tells the controller the claim and the notice, as the notice says.
 The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
 The notice tells the operator where to find those lines.
 
@@ -985,7 +984,7 @@ starts that worker no more and tells the architect once, with a `worker-restarts
 a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
 stopped as surely as one that fails every minute. A new run of the step counts from none. That
 notice names the claim and the run, and the way on: the architect finds what ends the sessions,
-then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
+then tells the controller, so that the controller retries the claim (`legion claims
 retry`). A retry starts the worker once more, but the failures already counted still count.
 Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
@@ -1001,11 +1000,11 @@ out`):
 
 The log is no longer the only place that cause lives. The daemon keeps it on the claim itself, as
 `failure`. Its `cause` is one word out of `launch_refused`, `died`, `never_registered`,
-`stale_plugin`, `prompt_retires_exhausted`, `provider_error`, `cyber_policy` and `unrecorded`, the
+`prompt_retires_exhausted`, `provider_error`, `cyber_policy` and `unrecorded`, the
 last for a claim that failed before this release. Beside it stand `detail`, the sentence the log
 line wrote, `at`, the moment it failed, and `attempts`, the four counts. A claim carries the record
-from its failure until it is given another run. The issue's architect reads it with the `legion`
-tool's `read_record`, the project's controller with `read_state`, and an operator with
+from its failure until it is given another run. `GET /legion/v1/issues/<key>/record` returns it,
+the project's controller reads it with `read_state`, and an operator with
 `legion claims list`, which prints the cause word after the claim's state word and `-` for a claim
 the daemon holds no cause and sentence for, or with `legion claims list --json` for the whole
 record.
@@ -1171,9 +1170,8 @@ role, and the daemon's controller keeper for the project's own controller claim,
 `--claim` can name and which `--fresh-session` refuses in every state.
 It also refuses a claim whose launch is in flight, a claim whose agent has registered and is not
 ready yet, which `--fresh-session` reaches, a claim left working under a relaunch the wake pacing
-parked, and a claim whose role runs on Claude Code behind Legion's shim, which has no Oh My Pi session.
-An agent whose program the pod's launcher runs itself (a role in `acp_roles`) is compacted by that
-program: the daemon asks the launcher (`launcher_compact`), and the launcher gives the program its
+parked.
+The agent's own program compacts it: the daemon asks the launcher (`launcher_compact`), and the launcher gives the program its
 `/compact` command with the daemon's instructions, in a turn of its own.
 A compaction in a turn is refused `CLAIM_IN_A_TURN`, and the refusal names that turn.
 The controller can cancel it (`POST /legion/v1/claims/cancel-turn` with the `turn`), which ends the
@@ -1340,8 +1338,7 @@ gone out; the latest `dueAt` in it is the pacing's estimate of when the last of 
 A claim on that list needs
 nothing from you: its wake holds a place and it runs when the pacing lets that place out.
 To run one now: `legion claims retry --claim <token>` runs the launch of a claim that runs no
-process, and a task you send (`legion claims deliver`) runs the launch over a process the claim
-still records. Each takes the waiting wake out of its queue, and the wakes behind it move up.
+process. It takes the waiting wake out of its queue, and the wakes behind it move up.
 A claim whose launch the daemon holds out of the pacing is not on that list, and it does need you:
 its role failed to start `launch_failure_limit` times within the hour, and the workflow's own
 retries do not launch it inside the hour. Its `wake` (the claim's entry under `.issues` of the
@@ -1491,7 +1488,6 @@ token `legion-<project>-<issue, lowercased>-<role>`.
   `legion claims retry --claim <token>` retries the worker if it still owns the current step.
   A workflow start can also bring back the role.
   `legion claims retry --failed` leaves out ended claims; name an ended claim with `--claim`.
-  A failed claim ignores `legion claims deliver`, and an ended claim queues the task and starts nothing.
 
 Something else still starts every other claim: a worker whose phase is not its own is started
 again when its phase comes, a parked tree's claims wait for its re-admission, and an issue whose
@@ -1736,8 +1732,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
   On an ordinary kept volume, a Codex launch that needs its saved session home there fails
   instead of resetting the volume, and a later launch can reset it; the reset deletes that session
-  home with the rest of the volume. An issue admitted under `codex_issues` is never reset this way:
-  it keeps its volume after any failed init container.
+  home with the rest of the volume.
   Before you reset a kept volume by hand, stop and ask the Legion owner.
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
@@ -1751,15 +1746,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, or when a
   launch replaces its Sandbox after its disk's shape changes or resets it after a failed init
   container.
-  An issue admitted under `codex_issues` keeps its volume whether or not `keep_volume` is enabled.
-  No launch deletes that volume. A changed storage class or size stops the launch.
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
-- **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
-  Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
-  redials, and the hello is accepted once the store answers. If the line keeps coming, look at the
-  database, not the pod.
 - **`supervise: the agent registered and never said it was ready; retired its process`** means an
   agent registered and its ready never came within the registration deadline
   (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 6 minutes at the
@@ -1805,7 +1794,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   from its row, so the reset goes too and the silent failures before the answer stand again. A
   replay of the answer counts once and ends the run. **`supervise: the far side keeps answering the
   pending task's sends with a failure; the issue's architect is told`** (WARN) means
-  `prompt_failure_limit` sends of one task failed with an answer other than a busy answer since it
+  3 sends (the default limit) of one task failed with an answer other than a busy answer since it
   was queued, and the notice's row is written: the issue's architect gets a `worker-stalled` notice
   once for the task, the worker is kept, and the task is sent again at each sweep. Read the notice's
   last failed send's error for the cause. **`supervise: the notice that the far side keeps answering
@@ -1969,75 +1958,23 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `probe_interval_seconds`. A request to the claim is answered with a wait. Every other event is
   dropped and counted, and the line of the read that lands names them (`dropped=`,
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
-- **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
-  result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
-  and `event=` (`refused claim write`, `daemon restart`, `restart question` or `unanswered
-  prompt`), means the daemon built the claim from the store after a refused write or at its start
-  and found that task confirmed with no result of its prompt recorded, or confirmed it at a
-  restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
-  written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
-  its turn. With `unanswered prompt` the line comes when a turn whose start named no prompt is
-  taken for the task's, or, at a send's outcome, when a turn that started while that send was
-  still out had already taken the task: the send whose prompt went unanswered, or a later send of
-  the task that failed before its own prompt was written, which says nothing of the prompt that
-  did go out. So a line naming a send that was never sent, "the prompt was never sent" or "the
-  prompt is not sent", can stand beside this one: they are two sends of the one task.
-  That turn may have been another input's, so the task is not
-  retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
-  for a turn still running at the restart, for any turn after a refused write, whose connection
-  stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
-  the shim replays it after its hello. With the result the task is retired once and nothing more is
-  logged. Nothing to do; the next line says when no result came. If the agent refuses the
-  unanswered prompt late instead, the daemon logs one of two lines. `supervise: the agent refused a
-  prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes
-  back unread` at Warn comes when a turn had been taken for that prompt in doubt and no newer send
-  of the task is out: the task is taken back at once, and that turn's end sends it again. `supervise:
-  the agent refused a prompt after its send's wait ran out; no turn is taken for it` at Info comes
-  in every other case: nothing is taken back, and no later turn is taken for that prompt (a newer
-  unanswered send of the task keeps its own mark). Nothing to do for either.
-- **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
-  goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
-  `event=` (as above), means no result of that task came within
-  `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
-  whose turn ended while the daemon was down), or by the end of the write window after a refused
-  write if that is later, so the daemon took the task back and sends it again. The line records
-  that decision: a pause or an answered update round holds the send, and a refused write of the
-  take-back logs the line again for the same delivery. A shim that still
-  holds the delivery answers the send from its record, the turn's result included, so the agent
-  does not run the task twice; it never loses it.
-  Nothing to do unless the line repeats for the same `delivery=`, the second time with
-  `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.
   A start with no end means the turn is running, or that it ended another way: look for
   `supervise: process died`, `supervise: claim failed`, `supervise: claim exhausted`,
   `supervise: the agent reported its exit`,
-  `supervise: the process
-  speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
   An end names no `delivery=` though its start named one when an answer took the task back during
   the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
   and the task is sent again at its end.
-  A turn whose `agent_end` the worker stream lost when its connection broke still ends: the shim
-  holds each turn end until the daemon acknowledges it (`turn_end_ack`), and after its next hello
-  it sends again each end the daemon did not acknowledge, unless a later turn has started since.
   When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
   `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
   next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
   `inOpenTurn=true` for the new run. The claim stays `working` and nothing else changes; the new
   run's own end closes the pair. Neither line names a `delivery=`: the new run confirmed no task.
-  A start that names a delivery is the shim's replay of the running turn's start, answering a
-  send of its task again, and writes neither line.
   A claim a daemon restart restored in a turn writes neither line for its first start, which may
   be the start of the turn the earlier daemon recorded.
-- **`supervise: the shim sent again a turn end this claim's machine has taken; it ends no later
-  turn`** at Info, with `turnEnd=` (the shim's number of the end) and `state=`, means the daemon
-  recorded that turn end before the connection broke and its acknowledgement did not reach the
-  shim, which sent the end again after its hello. The daemon acknowledges it again and does
-  nothing else. **`supervise: the shim was not told that this turn end is recorded; it sends the
-  end again when it next connects`** at Info, with `turnEnd=` and `error=`, is that
-  acknowledgement failing to go out. Nothing to do for either.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
   prompt of the task made moot while the send was still starting. The daemon writes no prompt and
@@ -2046,34 +1983,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   rebuilt the machine in between, the send's outcome is the Warn line
   `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send failure is
   counted. Nothing to do.
-- **`supervise: the agent's busy answer records the claim working; its task waits for the end of
-  the turn the agent is in`** at Info, with the `delivery` and the prompt still `outstanding`, is
-  Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its
-  acknowledgement, or in the prompt's result. That answer means the session is in a prompt, so a
-  ready or idle claim is recorded `working`, with a `supervise: a turn started` line that names no
-  delivery, and its task is held for that turn's end rather than sent again at every sweep and
-  hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
-  records the delivery it confirms, if any. The daemon logs no second start.
-  The turn ends at its end on the agent's stream or at the end of the process.
-  Oh My Pi releases differ when the prompt meets a run the agent started itself, such as one that a
-  background job's result or an Envoy message starts. Some refuse the prompt with this busy answer.
-  Others answer nothing and hold the prompt until that run ends, and then run it. There the send's
-  wait ends with **`supervise: the prompt was lost to the transport; the delivery waits`**, nothing
-  is charged, and a send made meanwhile carries the same delivery ID, so the worker shim passes no
-  second prompt on.
 - **`supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread
   and is sent again`** at Info, with the `delivery`, is a person stopping a run the agent started
   itself while Oh My Pi held the task's prompt behind it. Nothing is charged. The task is sent again
   at the next turn end, sweep or hello. An abort of the task's own turn ends the task instead, as
   the end of any turn of it does. Nothing to do.
-- **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
-  this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
-  acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
-  daemon's five-second wait for the turn. A re-send carries the task's one delivery id, so the
-  worker shim answers one made after that wait from its record of the first prompt, and the line
-  appears only for a re-send that reached Oh My Pi itself. The first prompt stays outstanding, its
-  late turn confirms the task, and its result retires it, so a completion made in that turn is
-  accepted and the task is not sent again after it. Nothing to do.
 - **`supervise: the relaunch ended work the agent had running`** at Warn, with the `cause`,
   whether a `turn` and the task's turn (`taskTurn`) were cut off, the `background` work and its
   `kinds` the process last reported, and whether a report covers its last turn (`reported`), is
@@ -2220,7 +2134,7 @@ These arrive as comments on the Dispatch issue:
     external record corrected, send the architect the exact changed record, version and evidence,
     then stop. Create no empty commit or pull request and claim no completion.
     Follow the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-    This route does not accept `handoff_complete` without a pull request.
+    This route does not accept a completion without a pull request.
 
   When the refusal names a closed pull request, the architect decides whether the work should
   continue. To continue, open a pull request from the task's branch to its base and complete again.
@@ -2239,7 +2153,7 @@ These arrive as comments on the Dispatch issue:
   that handed the phase out again moved the issue back, which asks for this phase's work to be
   done again whatever head the completion names. When the task of that entry already waits on
   the claim, the refusal says the turn began before it reached the session. It then tells the
-  worker what to do in the same words the `legion` tool's description gives for the code: end
+  worker what to do: end
   the turn without completing; the daemon has queued the task of the entry the phase is on to the claim,
   in the same request as the refusal, and that task comes as the worker's next prompt; and that
   task is work of its own, done at the head it names and completed with a report of its own,
@@ -2266,8 +2180,8 @@ These arrive as comments on the Dispatch issue:
   task's line, or the task waits for its agent at its step, so no run of it is current there,
   whatever another task runs at that role. No task moves, no completion fact is recorded, no pass
   is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
-  step the task stands at, and tells the worker to end the turn without completing, in the same
-  words the `legion` tool's description gives for the code; the daemon sends any next task
+  step the task stands at, and tells the worker to end the turn without completing;
+  the daemon sends any next task
   itself. The owed answer tells the claim of a plan's task it owes nothing, so
   no reminder asks for the completion again.
 
@@ -2377,8 +2291,8 @@ The update round asks no role anything; it replaces the pod once nothing holds i
 other pod replacement.
 The issue's branch and its pull request are on the repository the issue left, and the
 replacement makes no rescue: work a role has not pushed when the pod goes is lost with the pod,
-except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`, or the volume of an issue
-admitted under `codex_issues`), where it stays in the old repository's workspace on the volume,
+except on a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`),
+where it stays in the old repository's workspace on the volume,
 beside the workspace the next pod makes of the new repository.
 Closing the issue or resetting it by hand deletes the volume.
 The daemon can also delete a volume kept solely by `keep_volume` during a reset or replacement.
@@ -3172,11 +3086,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
 - **`supervise: agent-secrets: the broker found the pod token expired; keeping the key for a fresh
   token`** (`403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at
   <time>)`). The token the daemon presented for the pod expired before the broker checked it. The
-  daemon reads a fresh token from the shim when the one it holds is about to expire, so from a
+  daemon reads a fresh token from the launcher when the one it holds is about to expire, so from a
   current daemon this means the broker's clock runs more than a minute ahead of the daemon's. The
-  daemon keeps the pod's key, asks the shim for the pod's current token at its next observation,
+  daemon keeps the pod's key, asks the launcher for the pod's current token at its next observation,
   and enrolls the key with it; check the two hosts' clocks.
-- **`supervise: agent-secrets: enrollment refused; waiting for the shim's next hello`** with
+- **`supervise: agent-secrets: enrollment refused; …`** with
   `403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod`. The token is not
   this pod's: it names another pod UID, it is not signed by an issuer the broker's
   `BROKER_K8S_OIDC_ISSUER` names, or it is for another audience. An expired token is answered

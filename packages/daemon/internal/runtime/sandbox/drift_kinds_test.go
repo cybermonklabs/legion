@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,20 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-func TestSessionEvidenceDoesNotMakeExchangeDriftBreakKeptPods(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withOptions(enrolledWith(keptBrokerURL)))
-	loc := g.spawn(claudeWorkerSpec(t))
-	captureRuntime := restartedOver(t, g, loc, func(o *Options) {
-		exchangeKeyed()(g, o)
-		o.CaptureSessionEvidence = true
-	})
-	got := driftReasonsOf(t, g, captureRuntime, loc)
-	if !slices.Contains(got.Kinds(), runtime.DriftExchangeIdentityServed) || got.Breaks() {
-		t.Fatalf("capture changed a kept Claude Code pod's exchange drift into breaking drift: %v", got)
-	}
-}
 
 var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
 
@@ -224,38 +209,6 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 				t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 			}
 		})
-	}
-}
-
-func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
-	t.Parallel()
-	tc := facetCases()["the exchange identity"]
-	served := tc.now
-	tc.now = func(o *Options) {
-		served(o)
-		o.CaptureSessionEvidence = true
-	}
-	g, r2, loc := tc.staged(t)
-	ageBy(t, g, r2, loc.Sandbox.Name, 30*24*time.Hour)
-	if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), []runtime.DriftKind{tc.kind}) || drifted.Breaks() {
-		t.Fatalf("PodDrift = %+v, want reasons of the one draining kind %q", drifted, tc.kind)
-	}
-	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(spec.Claim)
-	_, err := r2.Spawn(g.ctx, spec)
-	var wait *runtime.AwaitingPodRound
-	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
-		!strings.Contains(err.Error(), "capture_session_evidence") {
-		t.Fatalf("the %s's start = %v, want an evidence wait naming the tester's kept pod %s", spec.Role, err, loc.Sandbox.PodUID)
-	}
-	if state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
-		state.Child.Generation != loc.Sandbox.Generation {
-		t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
-	}
-	observed := readopt(t, g.ctx, r2, loc)
-	i := slices.IndexFunc(observed, func(o runtime.Observation) bool { return o.Locator.Claim == workerToken })
-	if i < 0 || observed[i].Kind != runtime.Alive || observed[i].Locator != loc {
-		t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 	}
 }
 

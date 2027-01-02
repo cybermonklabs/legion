@@ -15,7 +15,7 @@ func TestNextStartNamesOneStep(t *testing.T) {
 	held := StartWorker{State: WorkerQueued, Session: "kept", HoldsSession: true}
 	keyed := func(set func(*StartFacts)) func(*StartFacts) {
 		return func(f *StartFacts) {
-			f.Worker, f.Place, f.Fit.Read, f.RunsByCommand, f.RunsWithKey = free, PlaceMatches, true, true, true
+			f.Worker, f.Place, f.Fit.Read, f.RunsWithKey = free, PlaceMatches, true, true
 			f.Worker.Generation, f.Worker.KeyRegistered = 3, true
 			set(f)
 		}
@@ -48,12 +48,11 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Left.Message, f.Worker.State = LeftMessageReported, WorkerInTurn
 		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"another launch keeps the worker", left(func(f *StartFacts) { f.Left.OthersEnded = No }), StartStep{Do: StartWaits, Missing: MissingOtherEnd}},
-		{"a merger that is typed its tasks ends its turn first", left(func(f *StartFacts) { f.Left.Merges, f.Worker.State = true, WorkerInTurn }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a merger that reads its tasks by command asks for its gates in its turn", left(func(f *StartFacts) {
-			f.Left.Merges, f.Worker.State, f.RunsByCommand = true, WorkerInTurn, true
+			f.Left.Merges, f.Worker.State = true, WorkerInTurn
 		}), StartStep{Do: ReadMergeGate}},
 		{"a closed gate holds a merger in its turn", left(func(f *StartFacts) {
-			f.Left.Merges, f.Left.MayMerge, f.Worker.State, f.RunsByCommand = true, No, WorkerInTurn, true
+			f.Left.Merges, f.Left.MayMerge, f.Worker.State = true, No, WorkerInTurn
 		}), StartStep{Do: StartWaits, Missing: MissingMergeGate}},
 		{"a merge asks for its gates", left(func(f *StartFacts) { f.Left.Merges = true }), StartStep{Do: ReadMergeGate}},
 		{"Dispatch hears of the end before the next launch", left(func(f *StartFacts) { f.Launch.Ended = true }), StartStep{Do: TellLaunchEnd}},
@@ -66,12 +65,9 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a pod without the slot waits for its round", func(f *StartFacts) { f.AwaitsPod = true }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a pod place is refused where there are no pods", func(f *StartFacts) { f.PodPlaceOnly = true }, StartStep{Do: RefusePodPlace}},
 		{"the place of a live session is read first", func(f *StartFacts) { f.Worker = free }, StartStep{Do: ReadPlace}},
-		{"a task that is read by command needs no relaunch sentence", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageRelaunch }, StartStep{Do: DropMessage}},
-		{"a task that is read by command needs no message of its launch", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageOfLaunch }, StartStep{Do: DropMessage}},
-		{"the message of a launch that started goes on", func(f *StartFacts) { f.Launch.Generation, f.Message = 2, MessageOfLaunch }, StartStep{Do: SendMessage}},
-		{"a worker starts for a message of no launch", func(f *StartFacts) { f.StartsForMessage, f.Message = true, MessageOther }, StartStep{Do: StartForMessage}},
-		{"a message of something else blocks a task that is read by command", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageOther }, StartStep{Do: StartWaits, Missing: MissingMessageEnd, Reason: messageOfOther}},
-		{"a relaunch sentence is matched with the process it speaks of", func(f *StartFacts) { _, f.Message = 2, MessageRelaunch }, StartStep{Do: ReadPredecessor}},
+		{"a task that is read by command needs no relaunch sentence", func(f *StartFacts) { f.Message = MessageRelaunch }, StartStep{Do: DropMessage}},
+		{"a task that is read by command needs no message of its launch", func(f *StartFacts) { f.Message = MessageOfLaunch }, StartStep{Do: DropMessage}},
+		{"a message of something else blocks a task that is read by command", func(f *StartFacts) { f.Message = MessageOther }, StartStep{Do: StartWaits, Missing: MissingMessageEnd, Reason: messageOfOther}},
 		{"no place can be named", func(f *StartFacts) { f.Unbound = true }, StartStep{Do: RefusePlacement}},
 		{"a pull request without a commit may be imported work", func(f *StartFacts) { f.RevisionMissing = true }, StartStep{Do: ReadImportedPull}},
 		{"a pull request without a commit is refused", func(f *StartFacts) { f.RevisionMissing, f.ImportedPull = true, No }, StartStep{Do: RefuseRevision}},
@@ -110,7 +106,7 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Worker, f.Dispatch = held, DispatchLaunch{Session: "kept", Open: true, ReportRoute: true, KeyBound: true}
 		}, StartStep{Do: StartWaits, Missing: MissingSession, Unbound: true}},
 		{"a kept session is told to Dispatch only with the key of its new process", func(f *StartFacts) {
-			f.Worker, f.Launch.Session, f.StartsByCommand, f.StartsWithKey = held, "kept", true, true
+			f.Worker, f.Launch.Session, f.StartsWithKey = held, "kept", true
 		}, StartStep{Do: ConfirmLaunch, Way: ResumeSession, SessionUntold: true}},
 		{"a live session in another place is replaced", func(f *StartFacts) { f.Worker, f.Place, f.Confirmed = free, PlaceDiffers, true }, StartStep{Do: ReplaceSession, Reason: otherWorkspace}},
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
@@ -145,15 +141,10 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		Worker: StartWorker{State: WorkerInTurn, Process: ProcessRuns, Session: "kept"}, Fit: SessionFit{Read: true}}
 	changes := []func(*StartFacts){
 		func(f *StartFacts) { f.Outside = true },
-		func(f *StartFacts) { f.RunsByCommand = false },
-		func(f *StartFacts) { f.StartsByCommand = true },
-		func(f *StartFacts) { f.StartsForMessage = true },
 		func(f *StartFacts) { f.RunsWithKey = true },
 		func(f *StartFacts) { f.StartsWithKey = true },
 		func(f *StartFacts) { f.AwaitsPod = true },
 		func(f *StartFacts) { f.PodPlaceOnly = true },
-		func(f *StartFacts) {},
-		func(f *StartFacts) {},
 		func(f *StartFacts) { f.Launch.Ended = true },
 		func(f *StartFacts) { f.Launch.Session = "kept" },
 		func(f *StartFacts) { f.Launch.Session = "other" },
@@ -179,9 +170,6 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		func(f *StartFacts) { f.Message = MessageRelaunch },
 		func(f *StartFacts) { f.Message = MessageImported },
 		func(f *StartFacts) { f.Message = MessageOther },
-		func(f *StartFacts) { f.Predecessor = PredecessorMatches },
-		func(f *StartFacts) { f.Predecessor = PredecessorDiffers },
-		func(f *StartFacts) { f.Predecessor = PredecessorUnknown },
 		func(f *StartFacts) { f.Place = PlaceUnread },
 		func(f *StartFacts) { f.Place = PlaceDiffers },
 		func(f *StartFacts) { f.Fit = SessionFit{} },

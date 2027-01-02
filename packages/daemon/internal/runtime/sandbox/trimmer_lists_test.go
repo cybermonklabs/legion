@@ -157,7 +157,7 @@ func backendsRunning(t *testing.T, role claim.Role) []runtime.Backend {
 	t.Helper()
 	var backends []runtime.Backend
 	for _, backend := range slices.Sorted(maps.Keys(runtime.Backends)) {
-		if runtime.Backends[backend].Runs(role) {
+		if runtime.Backends[backend].RunsOrdered(role) {
 			backends = append(backends, backend)
 		}
 	}

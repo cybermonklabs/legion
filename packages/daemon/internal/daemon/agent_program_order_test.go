@@ -1609,7 +1609,7 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
-			yaml := agentPods + "acp_roles: [implementer]\nworker_backends: {implementer: " + backend + "}\n"
+			yaml := agentPods + "worker_backends: {implementer: " + backend + "}\n"
 			start := orderOfARole(t, yaml, claim.RoleImplementer, "")
 			order := start.Agent
 			if order == nil || order.Program != want.program || order.Role != "implementer" || order.RoleType != "implementer" ||
@@ -1627,7 +1627,7 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	}
 }
 
-// A project whose every role runs on Oh My Pi gives each role by command an order of its own: its text, the
+// A project whose every role runs on Oh My Pi gives each role an order of its own: its text, the
 // settings files that role_config_files gives it and no other role's, and the conversation that it has.
 func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
 	t.Parallel()
@@ -1638,7 +1638,8 @@ func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
 	yaml := agentPods + `    pod:
       volumes: [{name: operator, config_map: {name: operator}}]
       volume_mounts: [{volume: operator, mount_path: /var/run/operator}]
-acp_roles: [` + runtime.JoinRoles(claim.Roles) + "]\nrole_config_files:\n"
+role_config_files:
+`
 	for _, role := range claim.Roles {
 		yaml += fmt.Sprintf("  %s: [%s]\n", role, settings(role))
 	}
@@ -1706,7 +1707,6 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	way := nextAgentWay(p.agentProgramOf, rig.rt, token, role)
 	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
 		Placement: report.Placement{Repository: "acme/widgets"}})
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
@@ -1733,7 +1733,7 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 		t.Fatal(err)
 	}
 	rest := issueSandboxOptions(t, st, quietLogger())
-	opts.Store, opts.StreamURL, opts.Conns, opts.AgentRuns = st, rest.StreamURL, rest.Conns, runs
+	opts.Store, opts.StreamURL, opts.AgentRuns = st, rest.StreamURL, runs
 	opts.Tokens, opts.GitHubBundles, opts.ControllerCredential, opts.GitHubDirs = rest.Tokens, rest.GitHubBundles, rest.ControllerCredential, rest.GitHubDirs
 	opts.CacheRepositories = rest.CacheRepositories
 	cluster := newIssueSandboxAPI()

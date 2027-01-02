@@ -152,7 +152,7 @@ func (r *openedRig) boot(c supervise.Claim) {
 	r.spawns(rt, c.Generation+1)
 	r.sup = newSupervisor(t.Context(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
-		Runtime: rt, Conns: taskway.Conns(conns, registry, openedLauncher{conn: r.conn, turn: &r.turn}), Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
+		Runtime: rt, Conns: taskway.Conns(registry, openedLauncher{conn: r.conn, turn: &r.turn}), Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -310,7 +310,7 @@ func TestAnAgentWithoutAPluginIsRegisteredAndReadyByWhatItsLauncherTells(t *test
 			r.followed(1)
 			grants := credential.New(r.clock.Now)
 			grant, err := grants.Mint(c)
-			if err != nil || grant.Session != conversation || grant.Role != role {
+			if err != nil || grant.Session != conversation {
 				t.Fatalf("a grant of the agent = %+v, %v; want one for its conversation", grant, err)
 			}
 			r.clock.advance(5 * time.Minute)

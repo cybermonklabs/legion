@@ -143,3 +143,12 @@ func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 			text, saysOpened, opened, news.Openings)
 	}
 }
+
+// newsForStart reads the news of a start in a transaction of its own.
+func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (news startNews, err error) {
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		news, err = r.newsOfStart(ctx, tx, issue, payload, token)
+		return err
+	})
+	return news, err
+}

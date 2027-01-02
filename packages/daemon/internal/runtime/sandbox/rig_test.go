@@ -1028,7 +1028,6 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	opts := testOptions()
 	opts.BootTimeout = 0
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	for _, option := range options {
 		option(g, &opts)
