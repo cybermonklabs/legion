@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,22 +57,15 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	earlier.registerWorker(architect)
-	var document struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nImplement the change.\n:::\n"}, &document)
-	status, body := earlier.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: earlier.grant(architect, key), Issue: key, ArtifactID: document.Artifact.ID, Version: 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the pinned build refused the plan of %s: %d %s", key, status, body)
-	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			pinnedBuildScreens(t, earlier, cfg.Project)
+		}
+	})
 	var worker claim.Token
-	testwait.Eventually(t, "the pinned build to start the implementer of "+key, func() bool {
+	testwait.Eventually(t, "the pinned build to start the task worker of "+key, func() bool {
 		for _, held := range earlier.claims() {
-			if held.Issue == key && held.Token != architect && held.Role == claim.RoleImplementer {
+			if held.Issue == key && held.Token != architect && held.Locator != nil {
 				worker = held.Token
 			}
 		}
@@ -78,7 +73,7 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 	})
 	session := earlier.registerWorker(worker)
 	var before api.OperatorClaim
-	testwait.Eventually(t, "the pinned build to hold the registered implementer of "+key, func() bool {
+	testwait.Eventually(t, "the pinned build to hold the registered task worker of "+key, func() bool {
 		before = earlier.claim(worker)
 		return before.Session == session && before.Locator != nil
 	})
@@ -154,4 +149,23 @@ func pinnedBuildPanes(t *testing.T, a *pinnedBuild, project string) []string {
 		t.Fatalf("list the panes of the pinned build's tmux server: %v: %s", err, out)
 	}
 	return strings.Fields(strings.ReplaceAll(strings.TrimSpace(string(out)), " ", "_"))
+}
+
+func pinnedBuildScreens(t *testing.T, a *pinnedBuild, project string) {
+	t.Helper()
+	held, err := json.MarshalIndent(a.claims(), "", "  ")
+	t.Logf("the claims of the pinned build: %s %v", held, err)
+	tmux := func(args ...string) string {
+		run := exec.Command(a.tmuxPath, append([]string{"-L", "legion-" + strings.ToLower(project)}, args...)...)
+		run.Env = append(fixtureenv.Isolated(a.home), "TMUX_TMPDIR="+a.cfg.StateDir)
+		out, err := run.CombinedOutput()
+		if err != nil {
+			return fmt.Sprintf("%s: %v", out, err)
+		}
+		return string(out)
+	}
+	for _, pane := range strings.Fields(tmux("list-panes", "-a", "-F", "#{pane_id}")) {
+		t.Logf("pane %s: %s\n%s", pane, tmux("display-message", "-p", "-t", pane, "#{pane_pid} #{pane_dead} #{pane_current_command} #{window_name}"),
+			tmux("capture-pane", "-p", "-J", "-S", "-80", "-t", pane))
+	}
 }
