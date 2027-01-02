@@ -1,6 +1,5 @@
 import type { Ask, AskUrgency } from "@legion/contracts";
 import { type HTMLAttributes, type ReactNode, useContext } from "react";
-import { ASK_CARD_WORDS } from "../../features/ask-body/ask-body-words";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
 import {
   askBlockPill,
@@ -11,13 +10,11 @@ import {
 } from "../../theme/classes";
 import {
   pageInkText,
-  pageMutedText,
   pageQuietText,
   surfaceBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { dsHeight } from "../design-controls";
-import { usePageWords, useTooltips } from "../tooltips";
+import { useTooltips } from "../tooltips";
 import { askUrgency, URGENCY_LABELS } from "./urgency-words";
 
 const ON_PAGE = {
@@ -46,26 +43,6 @@ export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): React
       data-inbox-urgency={urgency}
       data-list-part="urgency"
       data-list-form="badge"
-    >
-      {URGENCY_LABELS[urgency]}
-    </span>
-  );
-}
-
-export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode {
-  const page = usePageWords();
-  const tone =
-    urgency === "blocking" ? dsRedText : urgency === "high" ? pageInkText : pageMutedText;
-  return (
-    <span
-      aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
-      className={`inline-flex ${dsHeight} shrink-0 items-center text-xs font-semibold ${tone}`}
-      data-ask-head-urgency=""
-      data-ask-urgency={urgency}
-      data-list-part="urgency"
-      data-list-form="head"
-      role="img"
-      {...page?.pageChrome}
     >
       {URGENCY_LABELS[urgency]}
     </span>

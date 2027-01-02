@@ -45,10 +45,11 @@ This package has no `AGENTS.md`.
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
   The consumer page renders them all.
-  `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
-  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
-  `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
+  `CardHeader` draws the head of every card of the Dispatch Inbox, from data alone: a place without a value is not drawn.
+  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size, read against its `cardhead` container.
+  A list or a menu of the head is a button with its handlers. The application draws what the button opens, hung from the button's ref.
+  `place="pane"` keeps the first line of the head in view while the pane scrolls, and `place="reading"` is the head under a phone's reading strip.
+  The note of a refused write lies over the card, so that nothing in the card moves when it comes or goes.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.

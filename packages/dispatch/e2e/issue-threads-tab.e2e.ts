@@ -4229,10 +4229,10 @@ async function tightHead(scope: Locator, askId: string): Promise<boolean> {
   await expect(controls, "the ask's head").toHaveCount(1);
   return controls.evaluate((node) => {
     let box: Element | null = node;
-    while (box !== null && !getComputedStyle(box).containerName.includes("askhead")) {
+    while (box !== null && !getComputedStyle(box).containerName.includes("cardhead")) {
       box = box.parentElement;
     }
-    if (box === null) throw new Error("the head stands in no askhead container");
+    if (box === null) throw new Error("the head stands in no cardhead container");
     const style = getComputedStyle(box);
     const room =
       box.getBoundingClientRect().width -

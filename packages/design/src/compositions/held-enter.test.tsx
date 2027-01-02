@@ -6,12 +6,19 @@ import { CardHeader, Row } from "./index";
 const nothing = () => {};
 
 const BUTTONS: Readonly<Record<string, ReactNode>> = {
-  "the badge of a failed rewrite": (
-    <CardHeader status={{ wording: { kind: "failed", onRetry: nothing } }} />
+  "the head's Pin": (
+    <CardHeader actions={{ pin: { label: "Pin", onPress: nothing, pressed: false } }} />
   ),
-  "the badge of a rewrite": (
+  "the head's Un-snooze": (
     <CardHeader
-      status={{ wording: { kind: "rewritten", onToggle: nothing, showingOriginal: false } }}
+      actions={{
+        snooze: {
+          hint: "Un-snooze",
+          press: { name: "Un-snooze", onPress: nothing },
+          until: "cleared",
+          word: "Un-snooze",
+        },
+      }}
     />
   ),
   "the fold of a row": (

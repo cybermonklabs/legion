@@ -26,12 +26,6 @@
   }
 }
 
-@custom-variant ask-tight {
-  @container askhead (width < --theme(--container-card-head-tight)) {
-    @slot;
-  }
-}
-
 @custom-variant row-tight {
   @container inbox-row (width < 14rem) {
     @slot;
@@ -337,27 +331,12 @@ html[data-issue-page-drawn] {
   }
 }
 
-@media (width >= 48rem) and (any-pointer: coarse) {
-  [data-ask-head-controls] [data-inbox-mark]::before {
-    content: "";
-    position: absolute;
-    inset: -15px 0 -15px -29px;
-  }
-
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
-    left: 0;
-    translate: 0 -50%;
-  }
-}
-
 [data-ask-bullet] {
   margin-top: calc((var(--copy-box) - 1.5rem) / 2);
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  :is([data-head-assign], [data-head-dismiss]) button,
-  button[data-ask-more],
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -387,18 +366,6 @@ html[data-issue-page-drawn] {
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
-  }
-
-  .ds-press-below
-    :is(
-      .ds-control,
-      [data-ask-head-priority] button,
-      [data-inbox-snooze],
-      :is([data-head-assign], [data-head-dismiss]) button,
-      button[data-ask-more]
-    ):not([role="menu"] *)::before {
-    top: calc(50% + 4px);
-    z-index: var(--layer-rail-overlap);
   }
 
   .ds-press-down [data-byline-badge] > button {
@@ -505,15 +472,6 @@ html[data-issue-page-drawn] {
   [data-inbox-phone-bar] {
     position: relative;
     z-index: var(--layer-rail-overlap);
-  }
-
-  [data-ask-card-head]
-    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
-    min-width: 44px;
-
-    @variant ask-tight {
-      min-width: 36px;
-    }
   }
 }
 

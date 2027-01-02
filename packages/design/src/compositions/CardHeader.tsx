@@ -56,10 +56,12 @@ export type CardHeaderPart =
   | "level"
   | "line"
   | "list"
+  | "noteRetry"
   | "pinButton"
   | "record"
   | "second"
   | "snoozeRoom"
+  | "snoozeSizes"
   | "snoozed"
   | "source"
   | "sourceLink"
@@ -199,7 +201,8 @@ const HEIGHT = "h-7 pointer-coarse:h-9";
 const MUTED = "text-page-muted";
 const HEAD_GROUND = "bg-page-mark";
 const STUCK_LINE = "sticky top-0 z-10 rounded-t-lg";
-const PRESS_BELOW = "any-pointer-coarse:[&_button:not([role=checkbox])]:before:top-[calc(50%+4px)]";
+const PRESS_BELOW =
+  "any-pointer-coarse:[&_button:not([role=checkbox])]:before:top-[calc(50%+4px)] any-pointer-coarse:[&_button:not([role=checkbox])]:before:z-(--layer-rail-overlap)";
 const PRESS_WIDTH =
   "any-pointer-coarse:[&_button]:min-w-11 @max-card-head-tight/cardhead:any-pointer-coarse:[&_button]:min-w-9";
 const MARK_PRESS =
@@ -211,9 +214,6 @@ const TIGHT_SQUARE =
   "@max-card-head-tight/cardhead:min-w-7 @max-card-head-tight/cardhead:justify-center @max-card-head-tight/cardhead:px-1";
 const LINK = `${TOUCH_TARGET} flex ${HEIGHT} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`;
 const TEXT_LINK = "min-w-0 py-1 text-sm text-page-ink hover:underline";
-const NOTE_ACTION =
-  "font-medium underline aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
-
 const PHONE = "(width < 48rem)";
 
 function subscribeToPhone(changed: () => void) {
@@ -317,6 +317,7 @@ function IssueName({
         {...link}
         aria-label={name}
         className={LINK}
+        data-design-dense=""
         href={issue.href}
         title={tooltips ? name : undefined}
       >
@@ -352,6 +353,7 @@ function IssueName({
       {...link}
       {...(issue.tall ? timing : {})}
       className={issue.tall ? `${LINK} text-page-ink` : TEXT_LINK}
+      data-design-dense={issue.tall ? "" : undefined}
       href={issue.href}
     >
       <span {...timing}>
@@ -419,7 +421,10 @@ function ListButton({
 
 const SOURCE = {
   app: { line: "text-ink-muted", link: "text-link hover:text-link-hover" },
-  page: { line: "text-page-quiet", link: "text-page-ink" },
+  page: {
+    line: "text-page-quiet",
+    link: "text-page-ink max-xl:any-pointer-coarse:py-inline-link-padding",
+  },
 } as const;
 
 function PriorityPlace({
@@ -476,6 +481,7 @@ function PriorityPlace({
             <a
               {...marks.sourceLink}
               className={`underline wrap-anywhere ${sourceLook.link}`}
+              data-design-dense={palette === "page" ? "" : undefined}
               data-design-focus=""
               href={source.href}
               onClick={source.onFollow}
@@ -631,7 +637,12 @@ function SnoozePlace({
         {...marks.snoozeRoom}
         className={`relative mr-1 grid shrink-0 text-xs text-ink-muted @max-[30rem]/cardhead:pointer-coarse:-mr-1 md:hidden`}
       >
-        <span aria-hidden="true" className="invisible col-start-1 row-start-1" inert>
+        <span
+          {...marks.snoozeSizes}
+          aria-hidden="true"
+          className="invisible col-start-1 row-start-1"
+          inert
+        >
           {ROOM_LINES.map((line) => (
             <span className="block whitespace-nowrap" key={line}>
               {line}
@@ -722,6 +733,7 @@ function MorePlace({
         <IconButton
           {...button}
           {...marks.more}
+          data-design-dense=""
           icon="more"
           label={name}
           title={tooltips ? name : undefined}
@@ -775,6 +787,7 @@ function ActionsPlace({
         <GivesWay marks={marks} place="assign">
           <Button
             aria-label={assign.name}
+            data-design-dense=""
             onClick={assign.onPress}
             pending={assign.held ?? false}
             {...marks.assignButton}
@@ -794,6 +807,7 @@ function ActionsPlace({
         >
           <Button
             aria-label={dismiss.name}
+            data-design-dense=""
             onClick={dismiss.onPress}
             pending={dismiss.held ?? false}
             variant="link"
@@ -916,9 +930,11 @@ function KindPlace({ compactKind, kind, marks, phone, place }: Drawn) {
 }
 
 function NoteWords({
+  marks,
   note,
   palette,
 }: {
+  readonly marks: CardHeaderMarks;
   readonly note: CardHeaderNote;
   readonly palette: Palette;
 }) {
@@ -936,39 +952,38 @@ function NoteWords({
     );
   }
   const { discard, retry } = note;
+  const role = note.alert ? "alert" : undefined;
   return (
-    <div
-      className="flex min-w-0 flex-wrap items-center gap-3 text-sm text-danger"
-      role={note.alert ? "alert" : undefined}
-    >
-      <p className="min-w-0 wrap-anywhere whitespace-pre-line">{note.words}</p>
-      <span className="flex shrink-0 items-center gap-3">
-        {retry === undefined ? null : (
-          <button
-            aria-busy={retry.held || undefined}
-            aria-disabled={retry.held || undefined}
-            className={NOTE_ACTION}
-            data-design-focus=""
-            onClick={retry.onPress}
-            onKeyDown={pressOnce()}
-            type="button"
-          >
-            {retry.label}
-          </button>
-        )}
-        {discard === undefined ? null : (
-          <button
-            className={`${NOTE_ACTION} text-text-muted hover:text-danger`}
-            data-design-focus=""
-            onClick={discard.onPress}
-            onKeyDown={pressOnce()}
-            type="button"
-          >
-            {discard.label}
-          </button>
-        )}
-      </span>
-    </div>
+    <PaletteScope name={palette ?? null}>
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-3 text-sm"
+        role={palette === undefined ? role : undefined}
+      >
+        <p
+          className={`min-w-0 wrap-anywhere whitespace-pre-line ${failed}`}
+          role={palette === undefined ? undefined : role}
+        >
+          {note.words}
+        </p>
+        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
+          {retry === undefined ? null : (
+            <Button
+              {...marks.noteRetry}
+              onClick={retry.onPress}
+              pending={retry.held ?? false}
+              variant="link"
+            >
+              {retry.label}
+            </Button>
+          )}
+          {discard === undefined ? null : (
+            <Button onClick={discard.onPress} variant="link">
+              {discard.label}
+            </Button>
+          )}
+        </span>
+      </div>
+    </PaletteScope>
   );
 }
 
@@ -988,7 +1003,7 @@ function NotePlace({
       ref={host}
     >
       {notes?.map((note) => (
-        <NoteWords key={note.id} note={note} palette={palette} />
+        <NoteWords key={note.id} marks={marks} note={note} palette={palette} />
       ))}
     </span>
   );

@@ -834,10 +834,10 @@ const UNSNOOZE_WORD_ROOM = 640;
 function headSpace(card: Locator): Promise<number> {
   return card.evaluate((frame) => {
     let node = frame.querySelector<HTMLElement>("[data-ask-head-controls]");
-    while (node !== null && !getComputedStyle(node).containerName.includes("askhead")) {
+    while (node !== null && !getComputedStyle(node).containerName.includes("cardhead")) {
       node = node.parentElement;
     }
-    if (node === null) throw new Error("the head stands in no askhead container");
+    if (node === null) throw new Error("the head stands in no cardhead container");
     const style = getComputedStyle(node);
     return (
       node.getBoundingClientRect().width -

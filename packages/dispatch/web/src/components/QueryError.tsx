@@ -10,8 +10,6 @@ import { PagePalette, usePageWords } from "./tooltips";
 export interface QueryErrorProps {
   alert?: boolean;
   callerMovesFocus?: boolean;
-  children?: ReactNode;
-  compact?: boolean;
   error?: unknown;
   failure?: number | undefined;
   message: string;
@@ -35,8 +33,6 @@ export function AgentListRefilling({ className }: { className?: string }): React
 export function QueryError({
   alert = true,
   callerMovesFocus = false,
-  children,
-  compact = false,
   error,
   failure,
   message,
@@ -61,40 +57,37 @@ export function QueryError({
   const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${onPage ? "" : ink}`}
       role={onPage ? undefined : role}
     >
       {refilling ? (
         <AgentListRefilling className={onPage ? ink : undefined} />
       ) : (
         <p
-          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
+          className={`wrap-anywhere whitespace-pre-line ${onPage ? ink : ""}`}
           key={failure}
           role={onPage ? role : undefined}
         >
           {message}
         </p>
       )}
-      {!offersRetry && children == null ? null : (
-        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
-          {offersRetry ? (
-            <PagePalette>
-              <Button
-                {...words?.pageChrome}
-                aria-label={retryName}
-                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
-                pending={retrying}
-                ref={retryRef}
-                refused={refused}
-                variant="link"
-              >
-                {retryLabel}
-              </Button>
-            </PagePalette>
-          ) : null}
-          {children}
+      {offersRetry ? (
+        <span className="flex shrink-0 items-center any-pointer-coarse:min-h-11">
+          <PagePalette>
+            <Button
+              {...words?.pageChrome}
+              aria-label={retryName}
+              onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
+              pending={retrying}
+              ref={retryRef}
+              refused={refused}
+              variant="link"
+            >
+              {retryLabel}
+            </Button>
+          </PagePalette>
         </span>
-      )}
+      ) : null}
     </div>
   );
 }

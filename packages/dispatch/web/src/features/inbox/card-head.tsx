@@ -70,6 +70,7 @@ const MARKS: CardHeaderMarks = {
   second: { "data-pane-head-second": "" },
   snoozed: { "data-ask-snoozed": "" },
   snoozeRoom: { "data-head-snooze-room": "" },
+  snoozeSizes: { "data-head-snooze-sizes": "" },
   status: { "data-ask-head-status": "" },
   time: { "data-list-form": "relative", "data-list-part": "age" },
   unsnooze: { "data-inbox-unsnooze": "" },
@@ -271,7 +272,8 @@ export function CardHead({
         mark={mark.mark}
         marks={{
           ...MARKS,
-          dismissButton: dismiss.id === undefined ? undefined : { "data-inbox-dismiss": dismiss.id },
+          dismissButton:
+            dismiss.id === undefined ? undefined : { "data-inbox-dismiss": dismiss.id },
           head: { "data-ask-card-actions": "", "data-ask-card-head": "", ...copied },
           issueLink: issueMark,
           issueStatus:
@@ -283,13 +285,15 @@ export function CardHead({
                   "data-status-glyph": status.issue,
                   "data-testid": statusIconTestId(status.issue),
                 },
-          kind: kind === undefined ? undefined : { ...page?.pageChrome, "data-ask-kind": kind.kind },
+          kind:
+            kind === undefined ? undefined : { ...page?.pageChrome, "data-ask-kind": kind.kind },
           level: page?.authorText,
           list: {
             "data-list-form": "design",
             "data-list-part": "priority",
             "data-priority-control": String(priority.level ?? "none"),
           },
+          noteRetry: page?.pageChrome,
           record:
             status?.record === undefined ? undefined : { "data-ask-state": status.record.state },
           source: { ...page?.pageChrome, "data-priority-source": "" },

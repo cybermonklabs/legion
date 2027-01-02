@@ -1,120 +1,197 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
-import { CardHeader, type CardHeaderPlace, type CardHeaderProps } from "./index";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  CARD_HEADER_PLACES,
+  CardHeader,
+  type CardHeaderPlace,
+  type CardHeaderProps,
+  type CardHeaderSnooze,
+} from "./index";
+
+const nothing = () => {};
+
+const list = (name: string, id = name.replaceAll(/\W/gu, "-")) => ({
+  button: {
+    "aria-expanded": false,
+    "aria-haspopup": "listbox",
+    "aria-labelledby": `${id}-name ${id}-shown`,
+    onClick: nothing,
+  } as const,
+  name,
+  nameId: `${id}-name`,
+  shownId: `${id}-shown`,
+});
 
 const values = {
-  issue: { kind: "issue", issueKey: "CORE-1", title: "Review the plan", href: "/issues/CORE-1" },
-  mark: { label: "Mark CORE-1", checked: false, onCheckedChange: () => {} },
-  urgency: { level: 1, urgency: "high", onPriorityChange: () => {} },
-  status: {
-    issue: { domain: "issue", state: "todo" },
-    record: { word: "Answered" },
-    write: { word: "Saving" },
-  },
-  replied: "Rae",
   actions: {
-    assign: { kind: "button", label: "Assign to me", onPress: () => {} },
-    snooze: { kind: "button", label: "Snooze", onPress: () => {} },
-    dismiss: { kind: "button", label: "Dismiss", onPress: () => {} },
-    pin: { kind: "button", label: "Pin", pressed: false, onPress: () => {} },
-    more: { kind: "menu", label: "More", items: [{ label: "Open page", onPress: () => {} }] },
+    assign: { label: "Assign to me", name: "Assign CORE-1 to me", onPress: nothing },
+    dismiss: { label: "Dismiss", name: "Dismiss: Ship it?", onPress: nothing },
+    more: { button: { onClick: nothing }, copied: false, name: "More" },
+    pin: { label: "Pin", onPress: nothing, pressed: false },
+    snooze: { hint: "Snooze Ship it?", list: list("Snooze Ship it?"), until: null, word: "Snooze" },
   },
-  steps: { list: { hidden: false, onToggle: () => {} } },
-  kind: { kind: "question", word: "Question" },
-  who: { author: { kind: "person", name: "Alice" } },
-  time: { relative: "2h ago", full: "2026-12-18 10:30 UTC" },
+  issue: { href: "/issues/CORE-1", issueKey: "CORE-1", kind: "issue", title: "Review the plan" },
+  kind: { sign: "question", word: "Question" },
+  mark: { checked: false, label: "Select Ship it?", onCheckedChange: nothing },
+  notes: [
+    {
+      alert: true,
+      discard: { label: "Discard", onPress: nothing },
+      id: "snooze",
+      kind: "refused",
+      retry: { label: "Retry", onPress: nothing },
+      words: "Could not snooze Ship it?.",
+    },
+  ],
+  priority: { chevron: true, level: 1, list: list("Priority of CORE-1"), waits: false },
+  replied: "Rae",
+  status: { issue: { state: "todo", word: "Todo" }, record: "Answered" },
+  urgency: "high",
 } satisfies CardHeaderProps;
 
-test("CardHeader carries every supplied value", () => {
+test("CardHeader draws every value it is given", () => {
   const { container } = render(<CardHeader {...values} />);
   const expected = {
-    mark: /Mark CORE-1/,
-    urgency: /P1.*High/,
-    status: /Answered/,
-    replied: /Rae replied/,
+    assign: /^Assign to me$/,
+    dismiss: /^Dismiss$/,
     issue: /CORE-1\s+Review the plan/,
-    actions: /Assign to me.*Snooze.*Dismiss/,
-    steps: /^$/,
-    kind: /Question/,
-    who: /Alice/,
-    time: /2h ago/,
+    kind: /^Question$/,
+    mark: /^$/,
+    more: /^$/,
+    note: /Could not snooze Ship it\?\.RetryDiscard/,
+    pin: /^$/,
+    priority: /P1/,
+    replied: /Rae replied/,
+    snooze: /Snooze/,
+    status: /Answered/,
+    urgency: /^High$/,
   } satisfies Record<CardHeaderPlace, RegExp>;
   for (const [name, text] of Object.entries(expected)) {
-    expect(container.querySelector(`[data-place="${name}"]`)?.textContent).toMatch(text);
+    expect(container.querySelector(`[data-place="${name}"]`)?.textContent, name).toMatch(text);
   }
   expect(screen.getByRole("link", { name: "CORE-1 Review the plan" }).getAttribute("href")).toBe(
     "/issues/CORE-1"
   );
-  expect(screen.getByRole("button", { name: "More" })).toBeDefined();
-  const badge = container.querySelector("[data-card-badge-room]");
-  expect(badge?.textContent).toContain("Saving");
-  expect(container.querySelector("header")?.textContent).not.toContain("Saving");
+  for (const name of [
+    "Priority of CORE-1 P1",
+    "Assign CORE-1 to me",
+    "Snooze Ship it?",
+    "Dismiss: Ship it?",
+    "Pin",
+    "More",
+  ]) {
+    expect(screen.getByRole("button", { name }), name).toBeDefined();
+  }
+  expect(screen.getByRole("checkbox", { name: "Select Ship it?" })).toBeDefined();
+  expect(screen.getByRole("img", { name: "Urgency: High" })).toBeDefined();
 });
 
-test("the head draws its parts in the card's order, the kind last", () => {
-  const { container } = render(<CardHeader {...values} />);
-  const head = container.querySelector("[data-card-head-line]");
-  const drawn = [...(head?.querySelectorAll("[data-place]") ?? [])].map((place) =>
+test("a head without a value draws no place for it", () => {
+  const { container } = render(<CardHeader />);
+  const drawn = [...container.querySelectorAll("[data-place]")].map((place) =>
     place.getAttribute("data-place")
   );
-  expect(drawn).toEqual([
-    "mark",
-    "urgency",
-    "status",
-    "replied",
-    "issue",
-    "actions",
-    "steps",
-    "kind",
-  ]);
-  const actions = head?.querySelector('[data-place="actions"]');
-  const labels = [...(actions?.querySelectorAll("button") ?? [])].map(
-    (button) => button.getAttribute("aria-label") ?? button.textContent
+  expect(drawn).toEqual(["controls", "note"]);
+});
+
+test("the head draws its places in the card's order, the kind last", () => {
+  const { container } = render(<CardHeader {...values} />);
+  const places: readonly string[] = CARD_HEADER_PLACES;
+  const drawn = [...container.querySelectorAll("[data-place]")]
+    .map((place) => place.getAttribute("data-place") ?? "")
+    .filter((place) => places.includes(place));
+  expect(drawn).toEqual([...places]);
+});
+
+const at = { dateTime: "2027-01-04T09:00:00Z", words: "in 2 days" };
+
+test("a snoozed head says when its card comes back, and its press brings it back now", () => {
+  const pressed: string[] = [];
+  const snooze = (until: CardHeaderSnooze["until"]): CardHeaderSnooze => ({
+    hint: "Un-snooze Ship it?",
+    press: { name: "Un-snooze Ship it?", onPress: () => pressed.push("back") },
+    until,
+    word: "Un-snooze",
+  });
+  const view = render(<CardHeader actions={{ snooze: snooze(at) }} />);
+  const place = view.container.querySelector<HTMLElement>('[data-place="snooze"]');
+  expect(place?.textContent).toContain("Back in 2 days");
+  expect(place?.querySelector("time")?.getAttribute("datetime")).toBe(at.dateTime);
+  fireEvent.click(screen.getByRole("button", { name: "Un-snooze Ship it?" }));
+  expect(pressed).toEqual(["back"]);
+  view.rerender(<CardHeader actions={{ snooze: snooze("cleared") }} />);
+  expect(place?.textContent).toContain("Snoozed until you clear it");
+});
+
+test("an inherited priority links the issue it comes from", () => {
+  const followed: string[] = [];
+  const { container } = render(
+    <CardHeader
+      priority={{
+        ...values.priority,
+        description: { id: "why", words: "from CORE-2" },
+        source: {
+          href: "/issues/CORE-2",
+          issueKey: "CORE-2",
+          onFollow: (event) => {
+            event.preventDefault();
+            followed.push("CORE-2");
+          },
+          word: "from",
+        },
+      }}
+    />
   );
-  expect(labels).toEqual(["Assign to me", "Snooze", "Dismiss", "Pin", "More"]);
+  const source = screen.getByRole("link", { name: "CORE-2" });
+  expect(container.querySelector('[data-place="priority"]')?.textContent).toContain("from CORE-2");
+  fireEvent.click(source);
+  expect(followed).toEqual(["CORE-2"]);
+});
+
+test("a level that nobody set is its bars under their name", () => {
+  render(<CardHeader priority={{ ...values.priority, level: null }} />);
+  const control = screen.getByRole("button", { name: "Priority of CORE-1 No priority" });
+  expect(within(control).getByRole("img", { name: "No priority" })).toBeDefined();
+  expect(control.textContent).toBe("");
+});
+
+test("a note that is no alert stays silent, and a note without Discard draws none", () => {
+  render(<CardHeader notes={[{ alert: false, id: "kept", kind: "refused", words: "Saved?" }]} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByText("Saved?")).toBeDefined();
+});
+
+test("a failed copy keeps its words for the reader to take", () => {
+  render(<CardHeader notes={[{ id: "copy", kind: "uncopied", text: "dispatch://CORE-1" }]} />);
+  expect(screen.getByText("dispatch://CORE-1").tagName).toBe("CODE");
 });
 
 const element = <span />;
 void ({
-  // @ts-expect-error an issue is typed data
-  issue: element,
   // @ts-expect-error a mark is typed data
   mark: element,
-  // @ts-expect-error urgency is typed data
+  // @ts-expect-error a priority is typed data
+  priority: element,
+  // @ts-expect-error urgency is a level
   urgency: element,
   // @ts-expect-error a status is typed data
   status: element,
   // @ts-expect-error a replied chip names its agent in words
   replied: element,
+  // @ts-expect-error an issue is typed data
+  issue: element,
   // @ts-expect-error actions are typed data
   actions: element,
-  // @ts-expect-error steps are typed data
-  steps: element,
   // @ts-expect-error a kind is typed data
   kind: element,
-  // @ts-expect-error a byline is typed data
-  who: element,
-  // @ts-expect-error a time is typed data
-  time: element,
-} satisfies Pick<CardHeaderProps, CardHeaderPlace>);
+  // @ts-expect-error notes are typed data
+  notes: [element],
+} satisfies CardHeaderProps);
 
 void ({
-  snooze: { kind: "button", label: "Snooze", onPress: () => {} },
-  // @ts-expect-error More holds every action the head has no room for
-} satisfies NonNullable<CardHeaderProps["actions"]>);
-void ({
-  level: 1,
-  onPriorityChange: () => {},
-  // @ts-expect-error an inherited source names an issue without accepting arbitrary markup
-  source: element,
-} satisfies NonNullable<CardHeaderProps["urgency"]>);
-void ({
-  level: 1,
-  onPriorityChange: () => {},
-  // @ts-expect-error priority failure carries words and a typed Retry action
-  write: { kind: "failed", detail: "Could not save", retry: element },
-} satisfies NonNullable<CardHeaderProps["urgency"]>);
-void ({
-  // @ts-expect-error rewritten wording requires a pressed state and a toggle callback
-  wording: { kind: "rewritten" },
-} satisfies NonNullable<CardHeaderProps["status"]>);
+  hint: "Snooze",
+  until: null,
+  word: "Snooze",
+  // @ts-expect-error a snooze opens its list or brings the card back, one of the two
+} satisfies CardHeaderSnooze);

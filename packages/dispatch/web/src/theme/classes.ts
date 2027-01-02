@@ -684,7 +684,6 @@ export const pageFailedText = "text-page-failed";
 export const pageDecisionText = "text-page-decision";
 
 export const dsCardFrame = "border-page-line bg-page-pane";
-export const dsCardHead = `${pageMarkBg}`;
 export const dsGhostHoverOnHead = "not-refused:hover:bg-page-hair";
 export const dsGhostRefused = "refused:cursor-not-allowed refused:text-ink-disabled";
 export const dsStrokePaper = "stroke-page-paper";
