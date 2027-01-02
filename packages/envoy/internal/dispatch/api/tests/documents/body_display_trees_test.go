@@ -222,7 +222,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 				insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
 			`, apitest.ChosenID("ab000002", nth), issue.Key, apitest.IdPrefixAuthor, "A **comment** line "+apitest.BodyTreeFooter)
 			apitest.SeedExec(t, database, "a message", `
-				insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+				insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)
 			`, apitest.ChosenID("ab000003", nth), issue.Key, apitest.IdPrefixAuthor, "A **message** line "+apitest.BodyTreeFooter)
 		}
 		for _, route := range []struct {
