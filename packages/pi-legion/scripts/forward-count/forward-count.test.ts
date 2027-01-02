@@ -249,7 +249,8 @@ describe("collect and resolve with local readers", () => {
           return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
         return Response.json([{ key: ISSUE }]);
       case `/api/v2/issues/${ISSUE}/step-tasks`:
-        return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
+        const visible = tasks.filter(({ task }) => task !== "own");
+        return Response.json({ items: visible, total: visible.length, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/events`:
       case `/api/v1/issues/${ISSUE}/messages`:
         return Response.json([]);
