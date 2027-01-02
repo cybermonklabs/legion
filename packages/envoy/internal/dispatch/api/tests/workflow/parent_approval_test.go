@@ -394,16 +394,24 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 
 // A child check that the parent architect approved becomes CI's: the next Verification version
 // gives it a ci_check and drops its run, with its words and negative control unchanged, as a check
-// proved by CI carries no run. The parent architect approves that version with no person and no ask.
-// A version that also changes the check's negative control still needs a person.
+// proved by CI carries no run. The parent architect's approval carries over that version with no
+// person, no ask and no approve call. A version that also gives the check both marks is not carried,
+// and the parent architect approves it with no person. A version that also changes the check's
+// negative control still needs a person.
 func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 	const control = ` negative_control="Break the read and watch it fail."`
 	for _, row := range []struct {
-		name  string
-		taken bool
+		name          string
+		edit          func(converted string) string
+		carried, took bool
 	}{
-		{"the same words and negative control", true},
-		{"another negative control", false},
+		{"the same words and negative control", func(converted string) string { return converted }, true, true},
+		{"the same words and negative control, and both marks", func(converted string) string {
+			return strings.Replace(converted, "}\n", ` subject="production" program="dispatch"}`+"\n", 1)
+		}, false, true},
+		{"another negative control", func(converted string) string {
+			return strings.Replace(converted, control, ` negative_control="Watch the read pass."`, 1)
+		}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -413,18 +421,26 @@ func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 			first := f.Verification(t, child.Key, ordinary)
 			apitest.RequireTaken(t, "parent approves the ordinary check",
 				f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
-			converted := strings.Replace(ordinary, ` run="Read the archive entry."`, ` ci_check="`+apitest.CiCheckRun+`"`, 1)
-			if !row.taken {
-				converted = strings.Replace(converted, control, ` negative_control="Watch the read pass."`, 1)
-			}
+			converted := row.edit(strings.Replace(ordinary, ` run="Read the archive entry."`, ` ci_check="`+apitest.CiCheckRun+`"`, 1))
 			next := f.Verification(t, child.Key, converted)
 			if next.Version.Number != 2 || !strings.Contains(testserver.DocumentMarkdown(t, f.Rig.Handler, first.Artifact.ID), `ci_check="`+apitest.CiCheckRun+`"`) {
 				t.Fatalf("the converted Verification = version %d, want version 2 holding the ci_check", next.Version.Number)
 			}
+			if row.carried {
+				requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, first.Artifact.ID, 1, 2)
+				if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 2 {
+					t.Fatalf("reviews = %+v, want the parent's approval and its carry to version 2", reviews)
+				}
+				f.RequireNoAsk(t, child.Key)
+				return
+			}
+			if approval := apitest.ReadApproval(t, f.Rig.Handler, first.Artifact.ID).Approval; approval == nil || approval.State != "stale" {
+				t.Fatalf("approval after version 2 = %+v, want the parent's approval of version 1 stale", approval)
+			}
 			response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": next.Version.Number})
 			reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID)
 			f.RequireNoAsk(t, child.Key)
-			if !row.taken {
+			if !row.took {
 				apitest.RequireTaken(t, "a person approves a check whose negative control changed", response, http.StatusConflict)
 				if code, reason := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" || !strings.Contains(reason, `"read-check"`) {
 					t.Fatalf("the changed negative control = %s: %s, want PARENT_APPROVAL_NEEDS_PERSON naming read-check", code, reason)
@@ -434,9 +450,9 @@ func TestParentApprovalTakesAChildCheckThatOnlyBecomesCIs(t *testing.T) {
 				}
 				return
 			}
-			apitest.RequireTaken(t, "the parent architect approves the check that became CI's", response, http.StatusCreated)
-			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" {
-				t.Fatalf("the check that became CI's should have one new parent review of version 2: %+v", reviews)
+			apitest.RequireTaken(t, "the parent architect approves the check that became CI's and gained marks", response, http.StatusCreated)
+			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" || reviews[0].CarriesVersion != nil {
+				t.Fatalf("the check that became CI's and gained marks should have one new parent review of version 2: %+v", reviews)
 			}
 		})
 	}

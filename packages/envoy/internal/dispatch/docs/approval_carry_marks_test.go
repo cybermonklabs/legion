@@ -161,6 +161,7 @@ func TestAnApprovalCarriesOverAnEditOfHowItsWorkRuns(t *testing.T) {
 		{"the first check becomes CI's and gains a ci_repo", controlled, runsDocument("", becomeCI+` ci_repo="acme/widgets"`, firstWords, secondCheck, ""), false},
 		{"the first check becomes CI's and its words change", controlled, runsDocument("", becomeCI, reworded, secondCheck, ""), false},
 		{"a check with no negative control becomes CI's with one", queueFirst, runsDocument(queueNote+"\n", becomeCI, firstWords, secondCheck, ""), false},
+		{"a check with no run gains a ci_check", runsDocument("", `surface="cli" when="before_merge"`+control, firstWords, secondCheck, ""), runsDocument("", becomeCI, firstWords, secondCheck, ""), false},
 		{"the first check gains a ci_check and keeps its run", controlled, runsDocument("", firstCheck+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
 		{"the first check becomes CI's under ci-ok", controlled, runsDocument("", `surface="cli" when="before_merge"`+control+` ci_check="ci-ok"`, firstWords, secondCheck, ""), false},
 		{"the first check becomes CI's and its when changes", controlled, runsDocument("", `surface="cli" when="after_merge"`+control+` ci_check="go-test"`, firstWords, secondCheck, ""), false},
@@ -384,7 +385,8 @@ func TestACheckThatOnlyBecomesCIsKeepsItsApprovedAssertion(t *testing.T) {
 	}{
 		{"the check is unchanged", ordinary, ordinary, firstWords, true},
 		{"the check gains a ci_check and drops its run", ordinary, ci, firstWords, true},
-		{"a check with no run gains a ci_check", runless, ci, firstWords, true},
+		{"a check with no run gains a ci_check", runless, ci, firstWords, false},
+		{"a check with a blank run gains a ci_check", runless + ` run=" "`, ci, firstWords, false},
 		{"the check becomes CI's and gains both marks", ordinary, ci + gainedMarks, firstWords, true},
 		{"the check gains a ci_check and keeps its run", ordinary, ordinary + ` ci_check="go-test"`, firstWords, false},
 		{"the check becomes CI's and its negative control changes", ordinary, `surface="cli" when="before_merge" negative_control="Watch it pass." ci_check="go-test"`, firstWords, false},
