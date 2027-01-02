@@ -130,7 +130,7 @@ func (s *pathStand) startUntilAnswering(t *testing.T, servers string, settings .
 func (s *pathStand) platformToken(t *testing.T, account string) string {
 	t.Helper()
 	claims := s.cluster.Claims(account, pathHubAudience)
-	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()
+	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(time.Hour).Unix()
 	return s.cluster.Mint(t, s.key, claims)
 }
 
