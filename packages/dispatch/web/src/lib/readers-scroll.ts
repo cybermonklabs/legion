@@ -83,15 +83,26 @@ export function followThePress(): () => void {
   };
 }
 
-const KEYS_THAT_SCROLL: Record<string, true> = {
-  " ": true,
-  ArrowDown: true,
-  ArrowLeft: true,
-  ArrowRight: true,
-  ArrowUp: true,
-  End: true,
-  Home: true,
+type ScrollWay = "across" | "down" | "up";
+
+const KEYS_THAT_SCROLL: Record<string, ScrollWay> = {
+  " ": "down",
+  ArrowDown: "down",
+  ArrowLeft: "across",
+  ArrowRight: "across",
+  ArrowUp: "up",
+  End: "down",
+  Home: "up",
 };
+
+export function whichWayTheKeyScrolls(event: KeyboardEvent): ScrollWay | undefined {
+  if (event.altKey || event.ctrlKey || event.metaKey) return undefined;
+  if (event.key === " ") return event.shiftKey ? "up" : "down";
+  if (event.shiftKey) return undefined;
+  if (event.key === "PageDown") return "down";
+  if (event.key === "PageUp") return "up";
+  return KEYS_THAT_SCROLL[event.key];
+}
 
 const INPUTS_SPACE_PRESSES: Record<string, true> = {
   button: true,
@@ -178,7 +189,8 @@ const THE_READERS_INPUTS: readonly ReadersInput[] = [
     does: "moves nothing",
     heard: "keydown",
     input: "Space, an arrow, Home or End in a field or an open panel, which takes it for itself",
-    is: (event) => KEYS_THAT_SCROLL[keyOf(event) ?? ""] === true && isEditableTarget(event.target),
+    is: (event) =>
+      KEYS_THAT_SCROLL[keyOf(event) ?? ""] !== undefined && isEditableTarget(event.target),
   },
   {
     does: "moves nothing",
@@ -194,7 +206,7 @@ const THE_READERS_INPUTS: readonly ReadersInput[] = [
     does: "moves the reader",
     heard: "keydown",
     input: "Space, an arrow, Home or End anywhere else: the page, a link, a checkbox, a radio",
-    is: (event) => KEYS_THAT_SCROLL[keyOf(event) ?? ""] === true,
+    is: (event) => KEYS_THAT_SCROLL[keyOf(event) ?? ""] !== undefined,
   },
   {
     does: "moves nothing",

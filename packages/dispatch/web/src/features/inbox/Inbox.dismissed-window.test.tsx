@@ -158,6 +158,89 @@ describe("the Dismissed window", () => {
     }
   });
 
+  test.each([
+    { acts: "End", focus: "on the list's own box" },
+    { acts: "End, then a wheel", focus: "nowhere" },
+  ] as const)(
+    "beside the reading pane, a focused row that $acts takes out of the window leaves the focus $focus, and nothing scrolls",
+    async ({ acts, focus }) => {
+      const view = openDismissed(() => [dismissedThreads(60)]);
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+        const box = view.box();
+        const mark = markOf(dismissedId(5));
+        act(() => mark.focus());
+        await userEvent.setup().keyboard("{End}");
+        if (acts === "End, then a wheel") fireEvent.wheel(box, { deltaY: 400 });
+        const moves = watchMoves();
+        try {
+          const top = 40 * DISMISSED_STRIDE_PX;
+          await scrollDismissed(box, top);
+          await afterFrameAndTasks();
+          expect(rowIds()).not.toContain(dismissedId(5));
+          expect(document.activeElement).toBe(focus === "nowhere" ? document.body : box);
+          expect(box.scrollTop).toBe(top);
+          expect(moves.focused).toEqual(
+            focus === "nowhere" ? [] : [{ options: { preventScroll: true }, target: box }]
+          );
+          expect(moves.scrolled).toEqual([]);
+        } finally {
+          moves.restore();
+        }
+      } finally {
+        view.close();
+      }
+    }
+  );
+
+  test.each([
+    { key: "Home", pressed: "Home at the top of the list", selected: dismissedId(1) },
+    {
+      key: "ArrowDown",
+      pressed: "an ArrowDown the Inbox takes to step the selection",
+      selected: dismissedId(2),
+    },
+  ] as const)(
+    "beside the reading pane, after $pressed, a write from another tab that takes the focused row out of the window moves the focus nowhere, and nothing scrolls",
+    async ({ key, selected }) => {
+      const loaded = dismissedThreads(60);
+      let held = loaded;
+      const view = openDismissed(() => [held]);
+      try {
+        const focused = dismissedId(5);
+        await waitFor(() => expect(rowIds()).toContain(focused));
+        const box = view.box();
+        const mark = markOf(focused);
+        act(() => mark.focus());
+        await userEvent.setup().keyboard(`{${key}}`);
+        expect(selectedIds()).toEqual([selected]);
+        expect(mark).toHaveFocus();
+        const moved = loaded[4];
+        if (moved === undefined) throw new Error(`${focused} must be in the loaded rows`);
+        held = [
+          ...loaded.filter((thread) => thread !== moved),
+          { ...moved, dismissed_at: "2000-01-01T00:00:00Z" },
+        ];
+        const moves = watchMoves();
+        try {
+          await act(() =>
+            view.client.refetchQueries({ queryKey: dismissedThreadsQuery().queryKey })
+          );
+          await waitFor(() => expect(rowIds()).not.toContain(focused));
+          await afterFrameAndTasks();
+          expect(document.activeElement).toBe(document.body);
+          expect(box.scrollTop).toBe(0);
+          expect(moves.focused).toEqual([]);
+          expect(moves.scrolled).toEqual([]);
+        } finally {
+          moves.restore();
+        }
+      } finally {
+        view.close();
+      }
+    }
+  );
+
   test("in the drawer, a focused row scrolled out of the window leaves the focus on the drawer itself, with no scroll", async () => {
     const view = openDismissed(() => [dismissedThreads(60)], "drawer");
     try {
