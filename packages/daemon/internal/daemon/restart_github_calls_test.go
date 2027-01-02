@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -69,18 +70,23 @@ func (g *countedGitHub) since(n int) []string {
 
 func (r *pauseDaemonRig) awaitBootSettled(t *testing.T, after int64) int64 {
 	t.Helper()
+	return awaitDaemonBootSettled(t, r.pool, r.cfg.Project, after)
+}
+
+func awaitDaemonBootSettled(t *testing.T, pool *store.Pool, project string, after int64) int64 {
+	t.Helper()
 	var boot int64
 	testwait.Eventually(t, "a boot recorded after the earlier one", func() bool {
-		if err := r.pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from daemon_boot where project = $1`, r.cfg.Project).Scan(&boot); err != nil {
+		if err := pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from daemon_boot where project = $1`, project).Scan(&boot); err != nil {
 			t.Fatalf("read the boot's ID: %v", err)
 		}
 		return boot > after
 	})
-	_, booted := (&workflowRuntime{dispatchProject: r.cfg.Project}).bootFact(boot)
-	want := []string{booted, bootPassEvent(r.cfg.Project, boot)}
+	_, booted := (&workflowRuntime{dispatchProject: project}).bootFact(boot)
+	want := []string{booted, bootPassEvent(project, boot)}
 	slices.Sort(want)
 	testwait.Until(t, "the boot fact and the first task roster pass's mark of the boot, each processed", func() ([]string, bool) {
-		got := textRows(t, r.pool, `select event_id from processed_events where source = 'daemon' and event_id = any($1)`, want)
+		got := textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = any($1)`, want)
 		slices.Sort(got)
 		return got, slices.Equal(got, want)
 	})

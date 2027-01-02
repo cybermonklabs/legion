@@ -196,8 +196,6 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_few_items",
-        "cut_nearest_items",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -306,6 +304,17 @@ _PARTS = {
         ["cut_copies"],
         check = _SKIPS_CHECK,
         parallel = 2,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
