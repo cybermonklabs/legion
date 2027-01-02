@@ -87,9 +87,6 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if args.Hostname == "default" {
 		return dispatchGitHubRead{}, core.InputErrorf("hostname", "hostname must name a dedicated Kubernetes service account for broker-backed GitHub reads")
 	}
-	if args.AppPrivateKeySecretName != "" || args.AppPrivateKeySecretKey != "" {
-		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile cannot be used with a GitHub App private key")
-	}
 	for _, repo := range args.MergeWindowRepos {
 		owner, name, _ := strings.Cut(repo, "/")
 		if !target.Matches(owner, name) {
