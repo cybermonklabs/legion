@@ -1,0 +1,15 @@
+Fault: The launch saves its placement with a zero repository ID and pull ID.
+Expect: launch bound .*: got acme/widgets#73 with repository ID 0, pull ID 0 and head
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
+index 1a3b06f64726..2bdea5d6cdc6 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
+@@ -448,7 +448,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
+ 			return nil, core.ErrReportStale
+ 		}
+ 		place.Repository, place.PullRequest, place.Revision = placementRepository, assigned.Number, currentHead
+-		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
++		place.RepositoryID, place.PullID = 0, 0
+ 	} else if reviewInputs {
+ 		pull := workflow.ReviewInputPull(a, place)
+ 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
