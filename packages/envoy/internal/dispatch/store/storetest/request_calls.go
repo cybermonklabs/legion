@@ -371,7 +371,6 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
-	catalogueFileID          = "ca7a0000-0000-4000-8000-000000000008"
 	catalogueDirectPostID    = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
@@ -390,13 +389,8 @@ const (
 	catalogueComponentMembers = `insert into public.issue_component_members (issue_key, project_key, component_id) values ('CAT-1', 'CAT', 'cat-child') on conflict do nothing`
 	catalogueArtifact         = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
-	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
+	catalogueDocumentSearch = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueFile = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
-		values ('` + catalogueFileID + `', 'catalogue-file', 'catalogue-file', 'file', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueFileText = `insert into public.file_text (artifact_id, number, state, text, project_key)
-		values ('` + catalogueFileID + `', 1, 'text', 'catalogueword', 'CAT') on conflict do nothing`
 	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
@@ -411,14 +405,6 @@ const (
 		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
-	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
-		select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
-		from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
-			('document', '` + catalogueFileID + `', 'user', 'a'),
-			('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
-			('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`
-	catalogueSearchItemTerms = `insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
-		values ('issue', 'CAT-1', '{catalogueword}', '{1}', 1, 'catalogue stamp') on conflict do nothing`
 	catalogueEmbedding = `insert into public.embeddings (kind, id, text_snapshot, content_hash)
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
@@ -457,12 +443,6 @@ const (
 	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
 	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 )
-
-var catalogueSearched = []string{
-	catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
-	catalogueFile, catalogueFileText, catalogueAsk,
-	catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
-}
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
 	calls := make([]OwnerFunctionCall, len(statements))

@@ -1041,7 +1041,12 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	}
 
 	proofs["probe_words"] = OwnerFunctionProof{
-		Rows:  catalogueSearched,
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
+			from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+				('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
+				('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`},
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
