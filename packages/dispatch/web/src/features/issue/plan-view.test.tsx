@@ -165,6 +165,9 @@ beforeEach(() => {
         }),
       });
     }),
+    http.get("/api/v1/issues/:key/results", () =>
+      Response.json({ checks: [], issue: KEY, verification_artifact_id: "" })
+    ),
     http.get("/api/v2/issues/:key/tree", async () => {
       treeReads += 1;
       const answer = await tree();

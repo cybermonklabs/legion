@@ -408,6 +408,22 @@ export function treeRowOf(search: string): string | null {
   return conversationIsTree(search) ? new URLSearchParams(search).get(TREE_ROW) : null;
 }
 
+const STATEMENT = "statement";
+
+export function verificationStatementPath(
+  issueKey: string,
+  statementId: string,
+  search: string
+): string {
+  const query = new URLSearchParams(conversationIsTree(search) ? { [CONVERSATION]: "tree" } : {});
+  query.set(STATEMENT, statementId);
+  return `${buildIssuePath({ key: issueKey, kind: "verification" })}?${query.toString()}`;
+}
+
+export function statementOf(search: string): string | null {
+  return new URLSearchParams(search).get(STATEMENT);
+}
+
 const TREE_MODE_KINDS: ReadonlySet<string> = new Set([
   "conversation",
   "spec",

@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
 import { metTile, passedTile, type TileIssue } from "../features/dashboard/tiles";
-import { checkStanding, namedCommit, stateAtCommit } from "../features/issue-page/statement-rules";
 import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
+import { checkStanding, namedCommit, stateAtCommit } from "../lib/check-state";
 
 const masks = Buffer.from(
   readFileSync(new URL("./results-reads-masks.txt", import.meta.url), "utf8").trim(),
