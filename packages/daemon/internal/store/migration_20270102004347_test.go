@@ -2,13 +2,15 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-const projectReleaseClusterVersion = 20270101180224
+const projectReleaseClusterVersion = 20270102004347
 
 func TestMigrationProjectReleaseClusterReadsNoneForEachEarlierReleaseAndItsWayBackDropsTheColumn(t *testing.T) {
 	t.Parallel()
@@ -73,15 +75,24 @@ func TestMigrationProjectReleaseClusterReadsNoneForEachEarlierReleaseAndItsWayBa
 }
 
 // TestMigrationProjectReleaseClusterBootsOnAStoreThatAppliedItsEarlierStamp starts from the store of a build that
-// applied this migration under its earlier stamp, 20261231015014: the column is there, with a release's cluster in
-// it, and schema_version holds that stamp and not this one. Test images of such builds were built by hand-started
-// Release Packages runs. The boot's migration must take that store, keep the release's cluster and leave the stamp
-// it does not know as it is.
+// applied this migration under an earlier stamp, 20261231015014 or 20270101180224: the column is there, with a
+// release's cluster in it, and schema_version holds that stamp and not this one. Test images of such builds were
+// built by hand-started Release Packages runs. The boot's migration must take that store, keep the release's cluster
+// and leave the stamp it does not know as it is.
 func TestMigrationProjectReleaseClusterBootsOnAStoreThatAppliedItsEarlierStamp(t *testing.T) {
 	t.Parallel()
+	for _, earlierStamp := range []int{20261231015014, 20270101180224} {
+		t.Run(strconv.Itoa(earlierStamp), func(t *testing.T) {
+			t.Parallel()
+			bootOnAStoreThatAppliedTheMigrationAs(t, earlierStamp)
+		})
+	}
+}
+
+func bootOnAStoreThatAppliedTheMigrationAs(t *testing.T, earlierStamp int) {
+	t.Helper()
 	ctx := context.Background()
 	st := emptyStore(t)
-	const earlierStamp = 20261231015014
 	exec := func(what, statement string) {
 		t.Helper()
 		if _, err := st.pool.Exec(ctx, statement); err != nil {
@@ -93,10 +104,10 @@ func TestMigrationProjectReleaseClusterBootsOnAStoreThatAppliedItsEarlierStamp(t
 		return rowsAsText(t, st, `select id || ' ' || coalesce(cluster, 'null') from project_releases order by id`)
 	}
 	migrateThrough(t, st, earlierStamp-1)
-	exec("apply the migration as the earlier build applied it", `begin;
+	exec("apply the migration as the earlier build applied it", fmt.Sprintf(`begin;
 alter table project_releases add column cluster text;
-insert into schema_version (version) values (20261231015014);
-commit;`)
+insert into schema_version (version) values (%d);
+commit;`, earlierStamp))
 	exec("record a release as the earlier build records it",
 		`insert into project_releases (project, started_at, bound_at, cluster) values ('legion', now(), now() + interval '1 minute', 'crd-a/legion')`)
 

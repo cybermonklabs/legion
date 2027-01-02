@@ -1,4 +1,4 @@
--- 20270101180224_project_release_cluster.up.sql — the cluster and namespace each project release ran in.
+-- 20270102004347_project_release_cluster.up.sql — the cluster and namespace each project release ran in.
 --
 -- project_releases.cluster names where a release read and deleted the project's Sandboxes: the UID of the Agent
 -- Sandbox CRD (sandboxes.agents.x-k8s.io) that the daemon's boot read in its cluster, a slash, and the daemon's
@@ -9,15 +9,15 @@
 -- earlier release left in that Sandbox: a Sandbox is named for its issue, so only a release in the same cluster and
 -- namespace can have deleted the one the earlier release left.
 --
--- Builds of this change applied the statement as 20261231015014, a stamp no release holds. On a database one of them
--- migrated the column is already there, so the statement adds it only where it is missing, and the boot leaves that
--- stamp's row as it is.
+-- Builds of this change applied the statement as 20261231015014 or 20270101180224, stamps no release holds. On a
+-- database one of them migrated the column is already there, so the statement adds it only where it is missing, and
+-- the boot leaves the row of that build's stamp as it is.
 --
 -- An older daemon neither reads nor writes the column. The way back drops it; run it with every daemon of the
 -- database stopped.
 --
 -- begin;
 -- alter table project_releases drop column if exists cluster;
--- delete from schema_version where version = 20270101180224;
+-- delete from schema_version where version = 20270102004347;
 -- commit;
 alter table project_releases add column if not exists cluster text;
