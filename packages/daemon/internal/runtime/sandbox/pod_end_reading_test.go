@@ -645,6 +645,35 @@ func TestAnIntendedEndThatNeverCameExpiresSoTheNextDeathIsCharged(t *testing.T) 
 	})
 }
 
+func TestTheRuntimeTellsThatItMeansToEndAPodUntilItReadsTheEndOrTheRecordExpires(t *testing.T) {
+	t.Parallel()
+	name := SandboxName(workerToken)
+	act := "the daemon suspended the pod's sandbox to replace it for a launch"
+	t.Run("until it reads the end", func(t *testing.T) {
+		g := runningIssuePod(t)
+		if g.r.MeansToEndPod(recorded) {
+			t.Fatal("the runtime means to end a pod before any act of the daemon's was recorded")
+		}
+		g.r.meanToEndPod(recorded, act)
+		if !g.r.MeansToEndPod(recorded) || g.r.MeansToEndPod("uid-another-pod") || g.r.MeansToEndPod("") {
+			t.Fatal("once the daemon recorded its act, want the runtime to mean to end that pod alone")
+		}
+		g.editPod(name, "the pod store to see the ended pod", func(p *corev1.Pod) { p.Status = endedPodStatus("") })
+		g.awaitEndReading(recorded)
+		if g.r.MeansToEndPod(recorded) {
+			t.Fatal("the runtime still means to end the pod after it read the pod's end")
+		}
+	})
+	t.Run("until the record expires", func(t *testing.T) {
+		g := runningIssuePod(t)
+		g.r.meanToEndPod(recorded, act)
+		g.advance(endReadingRecordLife)
+		if g.r.MeansToEndPod(recorded) {
+			t.Fatalf("the runtime still means to end the pod %s after the record was written", endReadingRecordLife)
+		}
+	})
+}
+
 func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
