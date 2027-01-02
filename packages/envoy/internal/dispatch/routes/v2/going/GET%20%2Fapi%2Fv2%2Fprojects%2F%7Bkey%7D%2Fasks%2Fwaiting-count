@@ -1,1 +1,1 @@
-GET /api/v2/asks
+GET /api/v2/asks?project={key}&waiting_on=me&state=open

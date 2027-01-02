@@ -24,7 +24,8 @@ func (m muxWithout) Handle(pattern string, handler http.Handler) {
 
 func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
-	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects"}
+	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects",
+		"GET /api/v1/issues/{key}/events", "GET /api/v1/issues/{key}/checks", "GET /api/v1/issues/{key}/steps"}
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
@@ -39,6 +40,10 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 		"GET /api/v2/issues/{key}":                   ForPrograms + "GET /api/internal/routes-to-come",
 		"GET /api/v2/projects":                       ForPrograms + "GET /api/internal/openapi",
 		"GET /api/v2/projects/{key}/legion/anything": NoSuccessor,
+		"GET /api/v2/issues/{key}/events":            "GET /api/v2/events?key_to_come={key}",
+		"GET /api/v2/issues/{key}/checks":            "GET /api/v2/issues/{key}?include=check_in,part_to_come",
+		"GET /api/v2/issues/{key}/steps":             "GET /api/v2/issues/{key}?include=check_in",
+		"GET /api/v2/projects/{key}/issues":          "GET /api/v2/issues?project={key}",
 	})
 	const document, ask = "0b6c1e52-7a43-4d1e-9f5b-2c8d7e6a9b10", "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	const list = "its /api/v2 route: "
@@ -55,6 +60,10 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 		{"a route on its way out, whose successor for programs is not served", http.MethodGet, "/issues/CORE-1", "GET /api/v2/issues/CORE-1 in its place. "},
 		{"a route on its way out that programs alone call", http.MethodGet, "/projects", list},
 		{"a route on its way out with no successor", http.MethodGet, "/projects/CORE/legion/anything", list},
+		{"a successor with a key that its route does not take", http.MethodGet, "/issues/CORE-1/events", "GET /api/v2/issues/CORE-1/events in its place. "},
+		{"a successor with a value that its route does not take", http.MethodGet, "/issues/CORE-1/checks", "GET /api/v2/issues/CORE-1/checks in its place. "},
+		{"a successor with a value that its route takes", http.MethodGet, "/issues/CORE-1/steps", "GET /api/v2/issues/{key}?include=check_in in its place. "},
+		{"a successor with a key that its route takes", http.MethodGet, "/projects/CORE/issues", "GET /api/v2/issues?project={key} in its place. "},
 		{"a word in place of an issue's key", http.MethodGet, "/issues/search", list},
 		{"a word of an old route in place of an issue's key", http.MethodGet, "/issues/resolve", list},
 		{"a word in place of an ask's id", http.MethodGet, "/asks/open", list},

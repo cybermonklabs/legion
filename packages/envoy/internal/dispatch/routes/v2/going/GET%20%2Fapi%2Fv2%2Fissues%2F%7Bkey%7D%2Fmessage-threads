@@ -1,1 +1,1 @@
-GET /api/v2/comments
+GET /api/v2/comments?issue={key}

@@ -196,7 +196,6 @@ GET /api/v2/going-requests/{id}/stream
 GET /api/v2/going-runs/{id}
 GET /api/v2/going-runs/{id}/events
 GET /api/v2/going-runs/{id}/plan
-GET /api/v2/handoffs/{id}
 GET /api/v2/issues/{key}/artifacts
 GET /api/v2/issues/{key}/ask-threads
 GET /api/v2/issues/{key}/asks
@@ -390,7 +389,6 @@ POST /api/v1/signins/{id}/revoke
 POST /api/v2/agents/{session_id}/artifacts
 POST /api/v2/agents/{session_id}/comments
 POST /api/v2/agents/{session_id}/messages
-POST /api/v2/artifacts/{id}/approval-requests
 POST /api/v2/artifacts/{id}/asks
 POST /api/v2/artifacts/{id}/comments
 POST /api/v2/artifacts/{id}/restores
@@ -433,7 +431,6 @@ POST /api/v2/me/capability-checks
 POST /api/v2/messages/{id}/deliveries
 POST /api/v2/messages/{id}/replies
 POST /api/v2/projects/{key}/artifacts
-POST /api/v2/projects/{key}/delivery-rank
 POST /api/v2/projects/{key}/legion-outages
 POST /api/v2/rum/forward
 POST /api/v2/search-records/{id}/opened-hits

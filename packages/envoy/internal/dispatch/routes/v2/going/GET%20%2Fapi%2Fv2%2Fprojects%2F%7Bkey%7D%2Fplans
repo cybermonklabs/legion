@@ -1,1 +1,1 @@
-GET /api/v2/issues
+GET /api/v2/issues?project={key}&planned_or_rated=true&include=plan_facts

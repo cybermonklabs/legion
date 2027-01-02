@@ -1,1 +1,1 @@
-GET /api/v2/me/marks
+GET /api/v2/me/marks?kind={kind}&ids={id}

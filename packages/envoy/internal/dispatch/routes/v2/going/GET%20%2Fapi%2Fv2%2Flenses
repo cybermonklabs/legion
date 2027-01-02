@@ -1,1 +1,1 @@
-GET /api/v2/nodes
+GET /api/v2/nodes?on={on}

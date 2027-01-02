@@ -386,6 +386,32 @@ func (schema QuerySchema) Declared() []string {
 	return keys
 }
 
+// Untaken is each part of query that the route does not take: a key that it does not declare, or a key
+// with a value outside its closed set. A value in braces, as in a line of routes/v2, stands for any.
+func (schema QuerySchema) Untaken(query string) []string {
+	var untaken []string
+	for part := range strings.FieldsFuncSeq(query, func(char rune) bool { return char == '&' }) {
+		key, value, _ := strings.Cut(part, "=")
+		if field, declared := schema.Field(key); !declared {
+			untaken = append(untaken, key)
+		} else if !strings.Contains(value, "{") && !field.lists(value) {
+			untaken = append(untaken, part)
+		}
+	}
+	return untaken
+}
+
+func (field QueryField) lists(value string) bool {
+	if field.Kind == QuerySortValue {
+		value = strings.TrimPrefix(value, "-")
+	}
+	values := []string{value}
+	if field.Comma {
+		values = strings.Split(value, ",")
+	}
+	return field.Enum == nil || !slices.ContainsFunc(values, func(value string) bool { return !slices.Contains(field.Enum, value) })
+}
+
 func (schema QuerySchema) Field(key string) (QueryField, bool) {
 	at, found := slices.BinarySearchFunc(schema.Fields, key, func(field QueryField, key string) int {
 		return strings.Compare(field.Key, key)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
@@ -42,10 +43,20 @@ func forCallers(successor string) string {
 }
 
 func (r *router) servesEach(successor string) bool {
-	return !slices.ContainsFunc(strings.Split(strings.TrimPrefix(successor, ForPrograms), SuccessorJoin), func(route string) bool {
-		route, _, _ = strings.Cut(route, "?")
+	return !slices.ContainsFunc(strings.Split(strings.TrimPrefix(successor, ForPrograms), SuccessorJoin), func(named string) bool {
+		route, query, _ := strings.Cut(named, "?")
 		method, address, _ := strings.Cut(route, " ")
-		return r.servedPattern(&http.Request{Method: method, URL: &url.URL{Path: address}}) != route
+		return r.servedPattern(&http.Request{Method: method, URL: &url.URL{Path: address}}) != route || !r.takes(route, query)
+	})
+}
+
+func (r *router) takes(route, query string) bool {
+	return query == "" || slices.ContainsFunc(r.server.V2Routes, func(served core.ApiRoute) bool {
+		if served.Method+" "+served.Pattern != route {
+			return false
+		}
+		schema, err := served.QuerySchema()
+		return err == nil && len(schema.Untaken(query)) == 0
 	})
 }
 

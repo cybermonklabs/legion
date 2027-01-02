@@ -1,1 +1,1 @@
-GET /api/v2/snippets
+GET /api/v2/snippets?repo={owner}/{repo}

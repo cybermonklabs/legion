@@ -15,9 +15,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -34,17 +34,17 @@ var (
 // deployment of this build serves, and to the one address outside /api/ that the API declares.
 func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	t.Parallel()
-	served := map[string][]string{}
+	served := map[string]routing.QuerySchema{}
 	for _, name := range slices.Concat(servedRoutes(t, "/api/v2"), servedRoutes(t, "/api/internal")) {
-		served[name] = nil
+		served[name] = routing.QuerySchema{}
 	}
 	for _, route := range api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks()), nil) {
-		if name := route.Method + " " + route.Pattern; strings.HasPrefix(route.Pattern, "/api/v2") {
-			served[name] = testserver.DeclaredQueryKeys(route)
+		if query, err := route.QuerySchema(); err == nil && strings.HasPrefix(route.Pattern, "/api/v2") {
+			served[route.Method+" "+route.Pattern] = query
 		}
 	}
 	sourceMap := platform.SourceMapRoute(nil)
-	served[sourceMap.Method+" "+sourceMap.Pattern] = nil
+	served[sourceMap.Method+" "+sourceMap.Pattern] = routing.QuerySchema{}
 	for _, fault := range endedRouteFaults(routes.EndedV2Routes, served) {
 		t.Errorf("packages/envoy/internal/dispatch/routes/v2/ended/: %s", fault)
 	}
@@ -54,9 +54,12 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 // fault that it has, or none.
 func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 	t.Parallel()
-	served := map[string][]string{
-		"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil,
-		"GET /pictures/{paint}.png": nil,
+	served := map[string]routing.QuerySchema{
+		"GET /api/v2/paints": {Fields: []routing.QueryField{
+			{Key: "finish", Comma: true, Enum: []string{"gloss", "matt"}}, {Key: "limit"},
+			{Key: "sort", Kind: routing.QuerySortValue, Enum: []string{"made_at"}}, {Key: "widget"},
+		}},
+		"PATCH /api/v2/widgets/{id}": {}, "GET /api/internal/paints": {}, "GET /pictures/{paint}.png": {},
 	}
 	for _, tc := range []struct{ route, line, fault string }{
 		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
@@ -71,6 +74,10 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"GET /api/v2/paint", "GET /pictures/{paint}.jpg", `GET /api/v2/paint names "GET /pictures/{paint}.jpg", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.png?size=1", `GET /api/v2/paint names the query key "size", which GET /pictures/{paint}.png does not take`},
 		{"GET /api/v2/paint", "GET /api/v2/paints?colour={id}", `GET /api/v2/paint names the query key "colour", which GET /api/v2/paints does not take`},
+		{"GET /api/v2/paint", "GET /api/v2/paints?finish=gloss,dry", `GET /api/v2/paint names the query "finish=gloss,dry", whose value GET /api/v2/paints does not take`},
+		{"GET /api/v2/paint", "GET /api/v2/paints?sort=-price", `GET /api/v2/paint names the query "sort=-price", whose value GET /api/v2/paints does not take`},
+		{"GET /api/v2/paint", "GET /api/v2/paints?finish=gloss,matt&sort=-made_at", ""},
+		{"GET /api/v2/paint", "GET /api/v2/paints?finish={finish}", ""},
 		{"POST /api/v2/paint", "PATCH /api/v2/widgets/{id} and POST /api/v2/colours", `POST /api/v2/paint names "POST /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/v2/paints", `GET /api/v2/paint names "GET /api/v2/paints" for programs, which is no /api/internal route`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint" for programs, which this build does not serve`},
@@ -127,7 +134,7 @@ func lostRoutes(listed, served []string, ended map[string]string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(route string) bool { return kept[addressOf(route)] })
 }
 
-func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
+func endedRouteFaults(ended map[string]string, served map[string]routing.QuerySchema) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	mounted := http.NewServeMux()
@@ -158,18 +165,19 @@ func endedRouteFaults(ended map[string]string, served map[string][]string) []str
 		}
 		for _, successor := range strings.Split(line, routes.SuccessorJoin) {
 			name, query, _ := strings.Cut(successor, "?")
-			keys, serves := served[name]
+			schema, serves := served[name]
 			if !serves {
 				fault("%s names %q, which this build does not serve", route, name)
 				continue
 			}
-			asked, err := url.ParseQuery(query)
-			if err != nil {
+			if _, err := url.ParseQuery(query); err != nil {
 				fault("%s names the query %q: %v", route, query, err)
 			}
-			for _, key := range slices.Sorted(maps.Keys(asked)) {
-				if !slices.Contains(keys, key) {
-					fault("%s names the query key %q, which %s does not take", route, key, name)
+			for _, part := range schema.Untaken(query) {
+				if strings.Contains(part, "=") {
+					fault("%s names the query %q, whose value %s does not take", route, part, name)
+				} else {
+					fault("%s names the query key %q, which %s does not take", route, part, name)
 				}
 			}
 		}
