@@ -40,6 +40,8 @@ import (
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
+const stopWaitsForIssue = docs.ShutdownDrainBudget / 3
+
 const (
 	outsideTurnMessage  = outsideTurnLine
 	outsideFenceMessage = outsideFenceLine
@@ -88,23 +90,13 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	signalled := process.Terminate(t)
 	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
-	testwait.Until(t, "Shutdown's settlement to wait for the issue beside the timer's", func() (int, bool) {
-		waiting := process.settlementsUnderWay(t)
-		if waiting < 2 {
-			output := process.Output.String()
-			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
-				if strings.Contains(output, stopped) {
-					t.Fatalf("Shutdown's drain budget stopped its settlement before it waited for the issue (%q, with %d settlements under way)", stopped, waiting)
-				}
-			}
-		}
-		return waiting, waiting == 2
-	})
+	testwait.Quiet(t, "Dispatch's exit", process.Exited, stopWaitsForIssue,
+		"the settlement of the stop waits for the issue in memory, and the profiler, which could show it, ends with SIGTERM. Releasing the lock, the only later action, ends that wait")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with both settlements waiting; exited %v after SIGTERM", time.Since(signalled))
+	t.Logf("held the issue lock for %v of the stop; exited %v after SIGTERM", stopWaitsForIssue, time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 

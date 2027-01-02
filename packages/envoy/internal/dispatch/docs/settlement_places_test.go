@@ -270,11 +270,14 @@ func keepWriting(t *testing.T, database *store.Store, owner store.Owner) (releas
 		}()
 		return knows, answer
 	}
-	stopping, ended := make(chan struct{}), make(chan struct{})
+	stopping, ended, held := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	holds := sync.OnceFunc(func() { close(held) })
 	go func() {
 		defer close(ended)
+		defer holds()
 		_, begun := begin()
 		for tx := <-begun; tx != nil; tx = <-begun {
+			holds()
 			var asked <-chan struct{}
 			select {
 			case <-stopping:
@@ -292,6 +295,7 @@ func keepWriting(t *testing.T, database *store.Store, owner store.Owner) (releas
 	}()
 	release = sync.OnceFunc(func() { close(stopping); <-ended })
 	testcleanup.Add(t, release)
+	testwait.Receive(t, "the first write to hold "+owner.LockKey(), held)
 	return release
 }
 
