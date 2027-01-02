@@ -13,7 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyInternal,
+		Internal:   core.InternalAddress{Programs: []core.Program{core.WebPage}},
 		Sight:      core.SightPathForAPI,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsNewIssueSettings},
 		Description: "Post the search capture's first issue message for automatic delivery to the named session. " +

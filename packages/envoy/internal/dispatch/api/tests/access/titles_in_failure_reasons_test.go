@@ -418,7 +418,8 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
 	for _, route := range api.ServerRoutesForTest(r.Rig.Served) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		// A route under /api/internal answers in the shapes of /api/v2, so the rows of /api/v2 read it.
+		if (strings.HasPrefix(route.Pattern, "/api/v2/") || route.AtInternal()) == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}
@@ -632,7 +633,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/notice-comments" }, map[string]any{
 				"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": map[string]any{"kind": "session", "id": daemon.Session},
 			}, r.plantOnComment, reasonsOnComment)
-		r.create("POST /api/v2/issues/{key}/search-intake", people, func(t *testing.T) string {
+		r.create("POST /api/internal/issues/{key}/search-intake", people, func(t *testing.T) string {
 			apitest.SeedExec(t, r.Rig.Database, "configure the search intake session", `
 				insert into new_issue_settings (label, session, updated_by) values ('', $1, '{}')
 				on conflict (singleton) do update set session = excluded.session`, reasonOpenAgent)
@@ -640,7 +641,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 				insert into duty_holds (name, holder, token, expires_at) values ('dispatch-outbox', gen_random_uuid(), $1, now() + interval '1 day')
 				on conflict (name) do update set token = excluded.token, expires_at = excluded.expires_at`,
 				model.SearchIntakeRelayTokenPrefix+"reasons")
-			return "/api/v2/issues/" + r.SeenWaiting + "/search-intake"
+			return "/api/internal/issues/" + r.SeenWaiting + "/search-intake"
 		}, map[string]any{"body": "A search the reasons capture.", "session": reasonOpenAgent}, r.plantOnMessage, reasonsOnMessage)
 	})
 }

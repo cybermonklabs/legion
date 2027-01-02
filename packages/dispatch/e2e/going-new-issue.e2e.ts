@@ -125,7 +125,7 @@ test("the Search offer retries its first message through an outbox lease gap und
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "it interrupts the test stack's outbox hold");
   await setLiveSessions([plannerSession]);
   await configure({ label, session });
-  const intake = /\/api\/v2\/issues\/CORE-\d+\/search-intake$/;
+  const intake = /\/api\/internal\/issues\/CORE-\d+\/search-intake$/;
   const attempts: KeyedWrite<unknown>[] = [];
   const recovered = Promise.withResolvers<void>();
   await page.route(intake, async (route) => {

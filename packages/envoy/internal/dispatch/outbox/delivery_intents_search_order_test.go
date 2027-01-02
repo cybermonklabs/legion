@@ -86,7 +86,7 @@ func checkAcceptedSearchOrdering(t *testing.T, relayOnly, searchDue bool) {
 		}
 	}
 	searchPost := createdID(t, "automatic Search", dispatchAs(t, rig.handler, http.MethodPost,
-		"/api/v2/issues/"+relayIssue+"/search-intake", map[string]string{"session": session, "body": "A Search result."}))
+		"/api/internal/issues/"+relayIssue+"/search-intake", map[string]string{"session": session, "body": "A Search result."}))
 	search := committed(searchPost, relayIssue, model.IntentReasonSearchIntake, contracts.ControllerDeliverySearch)
 
 	failClaims.Store(true)

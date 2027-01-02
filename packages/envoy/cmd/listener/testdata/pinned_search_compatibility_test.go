@@ -65,7 +65,7 @@ func TestCapturePinnedSearchProducerWithoutGate(t *testing.T) {
 		token, _, err := duty.HoldToken(ctx, database.Pool, "dispatch-outbox")
 		return token, err == nil && strings.HasPrefix(token, model.SearchIntakeRelayTokenPrefix)
 	})
-	response := dispatch.asHuman(t, http.MethodPost, "/api/v2/issues/"+issue+"/search-intake",
+	response := dispatch.asHuman(t, http.MethodPost, "/api/internal/issues/"+issue+"/search-intake",
 		map[string]string{"session": recipient, "body": text})
 	require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
 	body := testwait.Receive(t, "the old Dispatch Search send", captured)

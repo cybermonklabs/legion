@@ -70,7 +70,7 @@ func callerWriteSends() map[string]callerWrite {
 	}
 	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 
-	add("POST /api/v2/issues/{key}/search-intake", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+	add("POST /api/internal/issues/{key}/search-intake", func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into new_issue_settings (label, session, updated_by) values ('', $1, '{}')
@@ -83,7 +83,7 @@ func callerWriteSends() map[string]callerWrite {
 			model.SearchIntakeRelayTokenPrefix+"callers"); err != nil {
 			t.Fatalf("hold the outbox as a relay that reads search intakes: %v", err)
 		}
-		return callerSend{target: "/api/v2/issues/" + tour.Issue(t).Key + "/search-intake",
+		return callerSend{target: "/api/internal/issues/" + tour.Issue(t).Key + "/search-intake",
 			body: map[string]any{"body": "A search the tour captures.", "session": apitest.TourRecipient}}
 	})
 	add("POST /api/v1/comments/{id}/resolve", byID("/api/v1/comments/", "/resolve", comment, nil))

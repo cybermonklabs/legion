@@ -53,7 +53,7 @@ func (c createCall) sendAs(t *testing.T, rig *testserver.StoreWriterRig, fixture
 }
 
 var v2CreateCalls = map[string]createCall{
-	"POST /api/v2/issues/{key}/search-intake": {
+	"POST /api/internal/issues/{key}/search-intake": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 			t.Helper()

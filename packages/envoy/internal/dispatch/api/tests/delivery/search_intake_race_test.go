@@ -41,7 +41,7 @@ import (
 )
 
 func searchIntakePath(issue string) string {
-	return "/api/v2/issues/" + issue + "/search-intake"
+	return "/api/internal/issues/" + issue + "/search-intake"
 }
 
 func awaitSearchIntakeReader(t *testing.T, rig *intentRig) {
@@ -922,8 +922,10 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	}
 }
 
-func TestSearchIntakeUsesTheVersionTwoRoute(t *testing.T) {
-	const session = "s-intake-v2"
+// TestSearchIntakeUsesTheInternalRoute holds the intake to the web page's own address: it is served
+// under /api/internal alone, and /api/v2 and /api/v1 do not serve it.
+func TestSearchIntakeUsesTheInternalRoute(t *testing.T) {
+	const session = "s-intake-internal"
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		session: {capabilities: []string{"aside"}},
 	}, nil)
@@ -939,7 +941,8 @@ func TestSearchIntakeUsesTheVersionTwoRoute(t *testing.T) {
 		version string
 		want    int
 	}{
-		{"v2", http.StatusCreated},
+		{"internal", http.StatusCreated},
+		{"v2", http.StatusNotFound},
 		{"v1", http.StatusNotFound},
 	} {
 		input := map[string]string{"session": session, "body": "Search intake on " + tc.version}

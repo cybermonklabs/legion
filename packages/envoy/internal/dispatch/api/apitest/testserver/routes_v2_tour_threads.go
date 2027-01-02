@@ -266,7 +266,7 @@ func threadsTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
-			Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Status: http.StatusConflict,
+			Method: http.MethodPost, Pattern: "/issues/{key}/search-intake", Internal: true, Status: http.StatusConflict,
 			Setup: on("key", issueKey, nil, map[string]any{
 				"body": "A search with no configured destination.", "session": "",
 			}, alice),

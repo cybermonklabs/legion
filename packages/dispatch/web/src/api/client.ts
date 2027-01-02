@@ -626,6 +626,27 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
+/**
+ * The search bar's first message on the issue it files. POST
+ * /api/internal/issues/{key}/search-intake is the web page's own call, so the public v2
+ * document and its types do not hold it. It answers as POST /api/v2/issues/{key}/messages does.
+ */
+export interface SearchIntakeInput {
+  readonly body: string;
+  readonly session: string;
+}
+
+export function searchIntakeRequest(
+  key: string,
+  input: SearchIntakeInput
+): WriteRequest<Answer<Op<"/api/v2/issues/{key}/messages", "post">>> {
+  return {
+    body: input,
+    method: "POST",
+    path: routeUrl("/api/internal/issues/{key}/search-intake", { key }),
+  };
+}
+
 const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
 
 export function agentMessageRequest(
@@ -2100,12 +2121,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
   }
 
-  createSearchIntakeMessage(
-    key: string,
-    input: Body<"/api/v2/issues/{key}/search-intake", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v2/issues/{key}/search-intake", { key }, input, bounds);
+  createSearchIntakeMessage(key: string, input: SearchIntakeInput, bounds: WriteBounds) {
+    return this.send(searchIntakeRequest(key, input), bounds);
   }
 
   async createAgentMessage(
