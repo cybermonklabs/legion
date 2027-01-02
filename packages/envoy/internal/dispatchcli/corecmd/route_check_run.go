@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
@@ -19,7 +20,7 @@ type routeCheckReport struct {
 }
 
 func runRouteCheck(ctx context.Context, x dispatchcli.Exec, declarations func() []tools.Declaration) error {
-	docs := make(map[tools.Document]routeDocument, 2)
+	docs := make(map[tools.Document]dispatchclient.Document, 2)
 	var problems, unlisted []string
 	for _, doc := range []tools.Document{tools.Public, tools.Internal} {
 		body, served, err := x.OpenAPI(ctx, doc)
@@ -29,7 +30,7 @@ func runRouteCheck(ctx context.Context, x dispatchcli.Exec, declarations func() 
 		case !served:
 			problems = append(problems, fmt.Sprintf("%s is not served.", doc))
 		default:
-			parsed, err := parseRouteDocument(body)
+			parsed, err := dispatchclient.ParseDocument(body)
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("%s: %v", doc, err))
 				continue
@@ -77,7 +78,7 @@ func runRouteCheck(ctx context.Context, x dispatchcli.Exec, declarations func() 
 	return x.Print(clikit.Check, append(body, '\n'), text.String())
 }
 
-func missingRouteMembers(document routeDocument, route tools.Route) []string {
+func missingRouteMembers(document dispatchclient.Document, route tools.Route) []string {
 	label := fmt.Sprintf("%s %s in %s", route.Method, route.Path, route.Document)
 	operation, found := document.Operation(route.Method, route.Path)
 	if !found {

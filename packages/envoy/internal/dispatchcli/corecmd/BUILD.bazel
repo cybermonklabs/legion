@@ -10,7 +10,6 @@ go_library(
         "auth_view.go",
         "auth_view_run.go",
         "route_check.go",
-        "route_check_document.go",
         "route_check_run.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/corecmd",
@@ -18,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire/access",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/cipherclient",
