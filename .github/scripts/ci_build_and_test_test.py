@@ -1037,6 +1037,25 @@ class RecorderTest(LocalBuildStep):
                 self.assertFalse((records / "REDACTION-INCOMPLETE.txt").exists())
                 self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
 
+    def test_shows_each_held_markdown_difference_as_one_warning(self):
+        name = "Show the held differences between the server's and the editor's reading"
+        runner = self.temp / "held differences"
+        runner.mkdir()
+        self.assertEqual(self.step(name, runner).stdout, "")
+        testlogs = runner / "testlogs"
+        (runner / "testlogs-path").write_text(f"{testlogs}\n")
+        self.assertEqual(self.step(name, runner).stdout, "")
+        log = testlogs / "packages/envoy/internal/dispatch/pmdoc/gen/differential_against_base/test.log"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b'judged 2 texts\nHELD reading: 1 text, the shortest "50%0A\\n"\rx\nNEW version: 1 text\n')
+        ran = self.step(name, runner)
+        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+        title = "::warning title=The server and the editor read a text in two ways::"
+        self.assertEqual(ran.stdout, title + 'HELD reading: 1 text, the shortest "50%250A\\n"%0Dx\n')
+        log.write_text("judged 2 texts\n")
+        ran = self.step(name, runner)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, "", ""))
+
     def test_a_base_whose_helper_has_no_sizes_still_bounds_a_stopped_command(self):
         # A pull request's run takes ci-build-and-test.sh from its base. A base from before `sizes` and
         # `publish` accepts only `record`; its Bazel ran here and wrote the published file.
