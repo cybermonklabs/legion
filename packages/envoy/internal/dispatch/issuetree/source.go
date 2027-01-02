@@ -341,7 +341,7 @@ func VisibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
-func visibleTreePosition(position, issue, actor, viewer, held string) string {
+func visibleTreePosition(position, issue, actor, viewer, deleted string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
 		when 'issue' then exists (
@@ -358,7 +358,7 @@ func visibleTreePosition(position, issue, actor, viewer, held string) string {
 			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
 		when 'comment' then exists (
 			select from comments placement_comment where placement_comment.id=` + store.CanonicalUUID(id) + ` and placement_comment.issue_key=` + issue + `
-			and (placement_comment.deleted_at is null or placement_comment.id::text=any(` + held + `))
+			and (` + deleted + `)
 			and ` + refs.VisibleKind("comment", "placement_comment.id::text", actor) + `)
 		when 'ask' then exists (
 			select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` placement_ask where placement_ask.id=` + store.CanonicalUUID(id) + ` and placement_ask.issue_key=` + issue + `
@@ -415,7 +415,7 @@ func visiblePlacement(kind, id, issue, actor, viewer, held string) string {
 	return `exists (
 		with recursive placed(kind,id) as (
 			select initial.kind,initial.id from (values ((` + kind + `)::text,(` + id + `)::text)) initial(kind,id)
-			where ` + visibleTreePosition("initial", issue, actor, viewer, held) + `
+			where ` + visibleTreePosition("initial", issue, actor, viewer, `placement_comment.deleted_at is null or placement_comment.id::text=any(`+held+`)`) + `
 			union
 			select placement_parent.kind,placement_parent.id from placed child
 			cross join lateral (
@@ -439,7 +439,7 @@ func visiblePlacement(kind, id, issue, actor, viewer, held string) string {
 				union all
 				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
 			) placement_parent
-			where ` + visibleTreePosition("placement_parent", issue, actor, viewer, held) + `
+			where ` + visibleTreePosition("placement_parent", issue, actor, viewer, "true") + `
 		)
 		select from placed where kind='issue' and id=` + issue + `)`
 }
