@@ -322,7 +322,7 @@ function useCurrentDocument({
   const [refused, setRefused] = useState<{
     artifactId: string;
     kept: number;
-    notice: string | undefined;
+    notice: string;
   }>();
   const [busy, setBusy] = useState(false);
   const writerDocument = useRef(document);
@@ -393,8 +393,9 @@ function useCurrentDocument({
             writable = false;
             show();
             void outcome.then((refusal) => {
-              if (refusal.dropped > 0) {
-                setRefused({ artifactId, kept: refusal.kept, notice: refusalNotice(refusal) });
+              const notice = refusalNotice(refusal);
+              if (notice !== undefined) {
+                setRefused({ artifactId, kept: refusal.kept, notice });
               }
               if (stopped) return;
               if (refusal.changed) openToSend();
@@ -500,11 +501,6 @@ export function KeptEditsPanel({
   });
   const documentAnswer = answer ?? read.data;
   const recorded = rows === undefined ? undefined : recordedDocument(rows);
-  const dispatchName = useQuery({
-    enabled: shows && recorded === undefined && documentAnswer?.kind === "live",
-    queryFn: () => nameFromDispatch(artifactId),
-    queryKey: ["kept-edits", "name", artifactId],
-  });
   const answerKind = documentAnswer?.kind;
   const answerDeleteCount =
     documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
@@ -518,6 +514,11 @@ export function KeptEditsPanel({
         : { kind: answerKind };
     return keptGroups(rows, said, waitingReadOnly);
   }, [rows, answerKind, answerDeleteCount, waitingReadOnly]);
+  const dispatchName = useQuery({
+    enabled: groups.length > 0 && recorded === undefined && documentAnswer?.kind === "live",
+    queryFn: () => nameFromDispatch(artifactId),
+    queryKey: ["kept-edits", "name", artifactId],
+  });
   const { applied, busy, current, forgetRefusal, refused, unopened } = useCurrentDocument({
     artifactId,
     deleteCount: answerDeleteCount,
