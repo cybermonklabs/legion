@@ -47,6 +47,7 @@ const (
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
+	IdentityAWS           = "aws"
 
 	identityDeviceLogin = "device-login"
 )
@@ -161,14 +162,20 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 			return nil, err
 		}
 		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: HTTPClient()}, nil
+	case IdentityAWS:
+		audience, err := required(getenv, MachineAudienceVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return awsIdentity{audience: audience}, nil
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
 	case identityDeviceLogin:
-		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s or %s",
-			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s, %s or %s",
+			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityAWS)
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityAWS)
 	}
 }
 

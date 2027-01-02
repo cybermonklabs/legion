@@ -367,18 +367,17 @@ type PendingRequest struct {
 }
 
 type Machine struct {
-	Store      *store.Store
-	Policy     *policy.Current
+	Store *store.Store
+	// Policy is the live policy. Every setting that belongs to one policy generation (the store and
+	// its prefixes, BROKER_SIGNIN, the github_app field's three, BROKER_AZURE_LOGIN_SECRET, the
+	// service accounts and enrollers, whether projects are checked) is read off the set an
+	// operation captured from it (policy.Set.Configuration, storeOf, projects) and is no field
+	// here, since this process can switch to another generation while it serves.
+	Policy *policy.Current
+	// Secrets, where a test sets it, answers a release's value reads in place of the store of the
+	// set the release captured (storeOf). cmd/cipherd leaves it nil.
 	Secrets    secretstore.Reader
 	PendingTTL time.Duration
-	// SourcePrefix and SecondSourcePrefix are the prefixes every source of the store begins with
-	// under BROKER_SECRETS_PREFIX and under BROKER_SECRETS_SECOND_PREFIX, as the store answers them
-	// (secretstore.Config.SourcePrefixes), SecondSourcePrefix "" for none: the two the one rule of
-	// a grant's frozen source reads (sourceRule). With SecondSourcePrefix set, a source frozen
-	// under it counts as the source the policy serves under SourcePrefix for the same name and
-	// type, so a store move ends no grant; a release still reads the policy's source alone
-	// (readSource). Nothing else here reads either.
-	SourcePrefix, SecondSourcePrefix string
 	// Audience is BROKER_PUBLIC_URL: the aud a new request object is held to exactly (Create), and
 	// the origin a stored record's object is read back by (record.VerifyStoredRequestObject).
 	Audience string
@@ -428,17 +427,13 @@ type Machine struct {
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
 	// skipped and its request goes to its approver unchecked.
 	NarrowingChecks *ratelimit.Limit
-	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
-	// the service a pod whose projected token proved it runs as that account proves, when its
-	// launcher's service is that one, or a service whose ServiceEnrollers entry lists that one
-	// (serviceOf).
+	// ServicesByAccount, where a test sets it, answers the registered services' accounts in place of
+	// the captured set's own (policy.Attribution, BROKER_SERVICES): for each account, the service a
+	// pod whose projected token proved it runs as that account proves, when its launcher's service
+	// is that one, or a service the policy's service enrollers
+	// (policy.Configuration.ServiceEnrollers) list that one for (serviceOf). cmd/cipherd leaves it
+	// nil.
 	ServicesByAccount map[string]string
-	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a launcher logs in as, answering
-	// the services whose pods it enrols beside its own. A pod whose launcher's service is E asks
-	// as the service S that ServicesByAccount binds its account to where S is E or this lists E=S
-	// (serviceOf), and never as E when S is another service. It is read on every call, as
-	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
-	ServiceEnrollers map[string][]string
 	// Persons is the enroll service whose ActingPerson says whom a pod enrollment acts for now:
 	// the person BROKER_POD_OPERATORS maps the account the enrollment recorded to, or, for a
 	// person's pod of a role namespace (enrolled under podperson.LoginService), the person the
@@ -450,13 +445,6 @@ type Machine struct {
 	// not its login, so changes to the settings or roster take effect on its next call.
 	// Nil maps no pod to a person.
 	Persons *enroll.Service
-	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
-	// and each profile's, needs a person's approval (release), since its minter releases the
-	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
-	// identity that trusts the broker's subject takes. Every other azure-login secret mints a
-	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
-	// Empty holds no secret to it.
-	AzureLoginSecret string
 	// GoogleMintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES
 	// (policy.Configuration.GoogleMintSources), the map the Google minter reads too
 	// (secrets.GoogleServiceAccount.MintSources): each name to the account the minter impersonates
@@ -528,15 +516,21 @@ type Machine struct {
 	// judge does belongs on the requester's path, so the hook must return at once: Consider
 	// starts a goroutine of its own and does.
 	Judge func(PendingRequest)
-	// Projects asks Dispatch whether a project is private, whether a person may see it and what
+	// Projects asks Dispatch, for a decision under a set whose configuration checks projects
+	// (projects), whether a project is private, whether a person may see it and what
 	// kind of member a person is (projectaccess.Client, BROKER_PROJECT_ACCESS_URL), the client
 	// enroll.Service.Projects is. Create, every release, decision and airlock connection read the
 	// member kind of the person a session was made for (restrictedOperator), and a restricted
 	// member's session is denied every secret; a project is read only for a request, release,
 	// decision or airlock connection holding a project-tagged secret (projectFacts). Both are read
-	// before any transaction. nil on a broker with no such client, which asks nothing and serves
-	// no tagged secret (policy.Configuration.ProjectChecks).
+	// before any transaction. nil on a broker neither of whose policies checks projects.
 	Projects projectaccess.Access
+	// ProjectsUnder is the client a decision under set asks, given Projects: the rule that set's
+	// own configuration decides (policy.Configuration.ProjectChecks, ProjectsByPolicy), which
+	// cmd/cipherd wires, since this process can hold the client for its other policy generation
+	// alone. Unset asks Projects under every set. That is the safe side: a question asked too often
+	// can only refuse what the policy would allow, and one left out would allow what it refuses.
+	ProjectsUnder func(set *policy.Set, client projectaccess.Access) projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
 	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
 	// enrollment recorded) or a machine's account to
@@ -548,33 +542,6 @@ type Machine struct {
 	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
 	// only while that entry names the issuer.
 	Issuers []oidc.NamedIssuer
-	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
-	// no person can ever decide a request. Create then denies at once every name whose answer
-	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
-	// nothing for Judge (config.Load refuses a judge beside it), and, when this pod holds the
-	// committed policy head, the sweep denies what a broker with sign-in on left or leaves pending
-	// (denyUndecidable); every name the policy grants at once is granted as ever.
-	SignInOff bool
-	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
-	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
-	GitHubAppFieldOff bool
-	// GitHubAppFieldRequesters is BROKER_GITHUB_APP_FIELD_REQUESTERS as the policy configuration
-	// holds it (policy.Configuration.GitHubAppFieldRequesters): the services and people the
-	// github_app field is answered for, each a registered service's name or a person's lowercase
-	// email, beside a person asking for their own App (gitHubAppFieldServes). Empty answers no
-	// service at all: only that person is answered, so a deployment's own value is what turns the
-	// answer on for its pods. Every other requester is refused, whatever the profiles file would
-	// grant it: a profile with no requesters list is granted to every agent-tier caller, and the
-	// old body hands over a real token outside the airlock, which such a caller's own --target
-	// request never gets.
-	GitHubAppFieldRequesters []string
-	// GitHubAppFieldSecrets is BROKER_GITHUB_APP_FIELD_SECRETS as the policy configuration holds it
-	// (policy.Configuration.GitHubAppFieldSecrets): the stored github-app secrets whose release
-	// the field hands over outside the airlock (gitHubAppFieldSecret), each an agent-secret name.
-	// Empty names none, so the field is answered for no secret at all. The field's answer removes
-	// the profile's proxy block, so this list, and not the requester list, is what says which App
-	// may leave the airlock at all.
-	GitHubAppFieldSecrets []string
 	// Groups is the broker's group reader (groups.Reader), the one the policy's sets carry
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
@@ -780,17 +747,56 @@ type enrollmentRow struct {
 // the one the enrollment was made for (restrictedOperator), so a person's pod that acts for no
 // person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
 // for no person, are never marked.
-func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
-	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
+func (m *Machine) requester(ctx context.Context, q querier, set *policy.Set, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+	return m.requesterFor(ctx, q, set, m.principalOf(set, e), e, facts)
 }
 
-// requesterFor adds live withheld names, restriction facts and the service
-// eligible to request a Google session assertion to the authenticated principal.
-func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
-	if m.rolePodRosterStale(e) {
+// live is the policy set an operation captures, once, and decides under to its end: a second read
+// can answer another generation's. It is nil for a Machine with no policy, which a set's readers
+// answer as the zero configuration.
+func (m *Machine) live() *policy.Set {
+	if m.Policy == nil {
+		return nil
+	}
+	return m.Policy.Get()
+}
+
+// shownSet is the set of a read that shows its caller something, or picks which refusal they are
+// answered, and writes and releases nothing: the one at the committed head (airlockSet), so a person
+// is refused nothing the committed policy shows them, and the one this process publishes where the
+// head cannot be read or reached, so such a read fails for nothing it does not need.
+func (m *Machine) shownSet(ctx context.Context) *policy.Set {
+	if set, err := m.airlockSet(ctx); err == nil {
+		return set
+	}
+	return m.live()
+}
+
+// storeOf is the store a release under set reads a stored value from: the one set's sources were
+// listed from, since a source names a secret of that store alone (policy.Set.Store).
+func (m *Machine) storeOf(set *policy.Set) secretstore.Reader {
+	if m.Secrets != nil {
+		return m.Secrets
+	}
+	return set.Store()
+}
+
+// projects is the client of Dispatch a decision under set asks (ProjectsUnder), nil for one that
+// asks nothing.
+func (m *Machine) projects(set *policy.Set) projectaccess.Access {
+	if m.ProjectsUnder == nil {
+		return m.Projects
+	}
+	return m.ProjectsUnder(set, m.Projects)
+}
+
+// requesterFor adds live withheld names, restriction facts and the verified Google session
+// service to the principal under the policy that decides the request.
+func (m *Machine) requesterFor(ctx context.Context, q querier, set *policy.Set, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+	if m.rolePodRosterStale(set, e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
 	}
-	if e.roster.taken && deref(m.operatorOf(e)) != principal.Person {
+	if e.roster.taken && deref(m.operatorOf(set, e)) != principal.Person {
 		return policy.Requester{}, rosterMoved{}
 	}
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
@@ -801,7 +807,7 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	googleService, _ := m.googleSessionRuntime(e)
+	googleService, _ := m.googleSessionRuntime(set, e)
 	return facts.requester(policy.Requester{
 		Operator: principal.Person, Service: principal.Service, GoogleSessionService: googleService,
 		Withheld: withheld, Restricted: e.Restricted,
@@ -821,41 +827,64 @@ func (rosterMoved) Error() string {
 
 func (rosterMoved) Is(target error) bool { return target == podperson.ErrRosterUnavailable }
 
-// serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
-// and the answer line of a github_app field names (logGitHubAppAnswer).
+// serviceOf is the service enrollment e asks as under set: the one the policy decides under
+// (requester) and the answer line of a github_app field names (logGitHubAppAnswer).
 // A pod's service is the one `BROKER_SERVICES` binds the verified service account the enrollment
 // recorded to, and only while that service is its launcher credential's, or one
-// `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher credential's service
+// `BROKER_SERVICE_ENROLLERS` (policy.Set.EnrolledServices) lists for its launcher credential's service
 // (enroll.PodService, the rule that decides which pods a login launches): a pod a legion-daemon
 // login enrolled under legion-daemon=legion-worker asks as legion-worker, never as
 // legion-daemon. A machine's session's service is its launcher credential's only while
-// `BROKER_VM_SERVICES` lists the account its credential subject names (Subjects' ReadSubject,
-// and the service Exchange lists that account for) for that service. A machine login's service
+// `BROKER_VM_SERVICES` of set lists the account its credential subject names for that service
+// (provedMachine). A machine login's service
 // name is the machine's own claim, which anyone signed in to Dispatch may approve, so the account
 // is what proves the service. Any other session has none, and neither does a pod whose account
 // is bound to no service, or to one that is neither its launcher credential's nor listed for it,
 // nor an enrollment with no recorded subject or no launcher service.
-func (m *Machine) serviceOf(e enrollmentRow) string {
+func (m *Machine) serviceOf(set *policy.Set, e enrollmentRow) string {
 	if e.Subject == nil || e.Service == nil {
 		return ""
 	}
 	switch e.Kind {
 	case "pod":
-		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
+		accounts := m.ServicesByAccount
+		if accounts == nil {
+			accounts = set.Attribution().ServicesByAccount
+		}
+		service, _ := enroll.PodService(accounts, set.EnrolledServices(*e.Service), *e.Service, *e.Subject)
 		return service
 	case "session":
-		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
-			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
-				return *e.Service
-			}
+		if _, proved := m.provedMachine(set, e); proved {
+			return *e.Service
 		}
 	}
 	return ""
 }
 
+// provedMachine is the principal of the machine account a machine's own session e proved, while an
+// exchange entry lists that account and set gives it the service of the login that enrolled e
+// (policy.Attribution.MachineService). The entries are of the machines of every policy generation
+// this process was given, so every reader of one for a session asks this first: an account the
+// committed policy dropped, or moved to another service, proves no service, names no project and
+// answers for no person.
+func (m *Machine) provedMachine(set *policy.Set, e enrollmentRow) (principal string, proved bool) {
+	if e.Kind != "session" || e.Subject == nil || e.Service == nil {
+		return "", false
+	}
+	read := m.Subjects.ReadSubject(*e.Subject)
+	if read.Kind != identity.SubjectMachine {
+		return "", false
+	}
+	listing, listed := m.Exchange.Listed(read.Principal)
+	if !listed || set.Attribution().MachineService(read.Account.Address, listing.Service) != *e.Service {
+		return "", false
+	}
+	return read.Principal, true
+}
+
 // restrictedOperator reports whether Dispatch calls the person e was made for (its operator, the
 // person of the launcher credential that enrolled it) a restricted member
-// (projectaccess.Restricted), asked through m.Projects on no transaction, as the rule
+// (projectaccess.Restricted), asked through the client of set (projects) on no transaction, as the rule
 // internal/cipher/projectaccess states for every caller is: Create asks it before it reads a
 // live grant to reuse, every release before it re-checks the grant, and every airlock proxy
 // connection before it carries anything (AirlockConnection), since the proxy holds a grant's
@@ -884,8 +913,8 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 // and records a restricted member's request as the policy's denial, restricted-member, so no
 // grant is written for it; and so does the model judge's read of the policy (JudgePolicy), which
 // then answers deny before any model is asked.
-func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool, error) {
-	return m.restrictedPerson(ctx, deref(e.Operator))
+func (m *Machine) restrictedOperator(ctx context.Context, set *policy.Set, e enrollmentRow) (bool, error) {
+	return m.restrictedPerson(ctx, set, deref(e.Operator))
 }
 
 // Create takes the session principal the authentication adapter proved (ProvedSession), and reads
@@ -1055,7 +1084,7 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 
 func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string, freshGrant bool) (Request, error) {
 	enrollmentID := principal.Enrollment
-	enr, err := m.enrollment(ctx, enrollmentID)
+	enr, err := m.enrollment(ctx, m.live(), enrollmentID)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1085,10 +1114,11 @@ func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal,
 	if len(obj.Details) == 0 || obj.Details[0].Type != record.KindAgentSecret {
 		return Request{}, fmt.Errorf("%w: this endpoint accepts only agent_secret authorization_details", record.ErrRequestInvalid)
 	}
-	if m.Projects != nil {
-		if err := record.CheckReasonProjects(obj.Reason); err != nil {
-			return Request{}, err
-		}
+	// createDeciding holds the reason to this again, under the set it decides by. Here it refuses
+	// before the request object's jti is spent, by the committed policy. Only a reason over the cap
+	// asks which one that is, since the answer is a read of the database.
+	if err := record.CheckReasonProjects(obj.Reason); err != nil && m.projects(m.shownSet(ctx)) != nil {
+		return Request{}, err
 	}
 	if narrowing != nil {
 		if err := checkNarrowedObject(obj, names); err != nil {
@@ -1148,36 +1178,63 @@ type createDecisionOptions struct {
 // if it finds that request gone after locking.
 func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
-	set := m.Policy.Get()
+	set := m.live()
+	reread := false
 	type answered struct {
+		principal         SessionPrincipal
 		enr               enrollmentRow
 		set               *policy.Set
 		facts, candidates projectFacts
 	}
 	got, err := settled(m.expectCredential(ctx, enr, names, set), func(ctx context.Context) (answered, error) {
-		got := answered{enr: enr}
+		got := answered{principal: principal, enr: enr}
 		var err error
-		if got.enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
+		if got.enr.Restricted, err = m.restrictedOperator(ctx, set, got.enr); err != nil {
 			return answered{}, err
 		}
-		if got.set, err = m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get()); err != nil {
-			return answered{}, err
+		captured := set
+		if !reread {
+			set, err = m.rereadMissing(ctx, enrollmentID, names, captured)
+			if err != nil {
+				return answered{}, err
+			}
+			reread = true
 		}
+		if narrowing != nil && set.Configuration().GitHubAppFieldOff {
+			return answered{}, ErrGitHubAppFieldRefused
+		}
+		if m.projects(set) != nil {
+			if err := record.CheckReasonProjects(obj.Reason); err != nil {
+				return answered{}, err
+			}
+		}
+		if !set.SharesInputs(captured) {
+			if got.enr.Restricted, err = m.restrictedOperator(ctx, set, got.enr); err != nil {
+				return answered{}, err
+			}
+		}
+		if got.principal.under == nil || !set.SharesInputs(got.principal.under) {
+			got.enr.roster = m.rosterRead(set, got.enr)
+			got.principal.Person, got.principal.under = deref(m.operatorOf(set, got.enr)), set
+		}
+		got.principal.Service = m.serviceOf(set, got.enr)
+		got.set = set
 		for _, name := range names {
 			if m.Policy.PendingValue(got.set, name) {
 				return answered{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
 			}
 		}
-		got.facts, err = m.projectFactsFor(ctx, principal, got.enr, names, got.set)
+		ctx = m.expectCredential(ctx, got.enr, names, got.set)
+		got.facts, err = m.projectFactsFor(ctx, got.principal, got.enr, names, got.set)
 		if err == nil && narrowing != nil {
-			got.candidates, err = m.projectFactsFor(ctx, principal, got.enr, append([]string{names[0]}, got.set.ProfilesOf(names[0])...), got.set)
+			got.candidates, err = m.projectFactsFor(ctx, got.principal, got.enr, append([]string{names[0]}, got.set.ProfilesOf(names[0])...), got.set)
 		}
 		return got, err
 	})
 	if err != nil {
 		return Request{}, err
 	}
-	enr, set = got.enr, got.set
+	principal, enr, set = got.principal, got.enr, got.set
 	facts := got.facts
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
@@ -1279,7 +1336,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err != nil {
 		return Request{}, err
 	}
-	if err := m.factsHeld(facts); err != nil {
+	if err := m.factsHeld(set, facts); err != nil {
 		return Request{}, err
 	}
 	e, err := m.evaluate(set, names, requester, obj.Reason)
@@ -1370,7 +1427,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		r.googleSessionService = requester.GoogleSessionService
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
-		r.notify = m.responsiblePerson(enr, requester, assignee)
+		r.notify = m.responsiblePerson(set, enr, requester, assignee)
 	}
 	if e.state == "pending" {
 		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL).UTC().Truncate(time.Microsecond)
@@ -1739,7 +1796,7 @@ type denial struct{ name, reason string }
 
 // evaluate is the policy's answer for each of names to requester, read against the request's own
 // reason. A name whose outcome would be an approval is denied instead when nobody could be asked:
-// policy.ReasonSignInOff when the broker signs nobody in (SignInOff), and otherwise
+// policy.ReasonSignInOff when set's broker signs nobody in (BROKER_SIGNIN=off), and otherwise
 // policy.ReasonNoReason when reason is empty once trimmed, since nobody is asked to approve work
 // the record does not describe.
 func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Requester, reason string) (evaluation, error) {
@@ -1747,7 +1804,7 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 	noReason := strings.TrimSpace(reason) == ""
 	denied := false
 	for _, name := range names {
-		d, err := m.requestDecision(set, name, requester)
+		d, err := requestDecision(set, name, requester)
 		if err != nil {
 			return evaluation{}, err
 		}
@@ -1783,9 +1840,9 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 	return e, nil
 }
 
-func (m *Machine) requestDecision(set *policy.Set, name string, requester policy.Requester) (policy.Decision, error) {
+func requestDecision(set *policy.Set, name string, requester policy.Requester) (policy.Decision, error) {
 	d, err := set.Evaluate(name, requester)
-	if d.Outcome == policy.Approval && m.SignInOff {
+	if d.Outcome == policy.Approval && set.Configuration().SignInOff {
 		d.Outcome = policy.Deny
 		d.Reason = policy.ReasonSignInOff
 	}
@@ -2052,22 +2109,40 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // private project it cannot see, whoever owns it, and ErrProjectAccessUnavailable when Dispatch
 // could not say (HideRequestFromSession): so ErrNotOwner says only that a request exists in a
 // project the caller sees.
+//
+// Whose request it is rests on the policy where a person's pod made it or cancels it (owner), and so
+// does the rule that hides one, so it runs under the set at the committed head and its transaction
+// holds that head (beginHeld), as a dismissal does: a cancel an activation overtakes writes nothing
+// and runs again under the new policy (fenced), and a process that cannot reach the committed policy
+// answers policy.ErrPolicyStale.
 func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID *string) error {
-	if err := m.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
+	_, err := fenced(ctx, m, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, m.cancel(ctx, id, enrollmentID, sessionID)
+	})
+	return err
+}
+
+// cancel is one run of Cancel under the committed policy.
+func (m *Machine) cancel(ctx context.Context, id, enrollmentID string, sessionID *string) error {
+	set, err := m.airlockSet(ctx)
+	if err != nil {
 		return err
 	}
-	tx, err := m.Store.Pool.Begin(ctx)
+	if err := m.hideRequestFromSession(ctx, set, id, enrollmentID); err != nil {
+		return err
+	}
+	tx, err := m.beginHeld(ctx, set)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	var state, requestEnrollment, requestSession, callerEnrollmentSession string
-	owner, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text, coalesce(`+storedRequestSession+`, '')
+	owner, err := m.scanOwner(set, tx.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, r.enrollment_id::text, coalesce(`+storedRequestSession+`, '')
 		from requests r join enrollments e on e.id = r.enrollment_id where r.id=$1 for update of r`, id), &state, &requestEnrollment, &requestSession)
 	if err != nil {
 		return err
 	}
-	caller, err := m.scanOwner(tx.QueryRow(ctx, `select `+ownerColumns("e")+`, coalesce(e.session_id, '') from enrollments e where e.id=$1`, enrollmentID), &callerEnrollmentSession)
+	caller, err := m.scanOwner(set, tx.QueryRow(ctx, `select `+ownerColumns("e")+`, coalesce(e.session_id, '') from enrollments e where e.id=$1`, enrollmentID), &callerEnrollmentSession)
 	if err != nil {
 		return err
 	}
@@ -2203,24 +2278,40 @@ type Dismissal struct {
 // ErrTerminal before it reads one. Two dismissals of one record meet on the table's primary key:
 // the first's insert returns the row it wrote, and the second inserts nothing and reads the first
 // one's row back.
+//
+// Who may see a record is the policy's (whether projects are checked, and the project each secret is
+// tagged with), so it runs under the set at the committed head and its transaction holds that head
+// (beginHeld): one an activation overtakes writes nothing and runs again under the new policy
+// (fenced), and a process that cannot reach the committed policy answers policy.ErrPolicyStale.
 func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
+	return fenced(ctx, m, func(ctx context.Context) (Dismissal, error) {
+		return m.dismiss(ctx, recordID, login)
+	})
+}
+
+// dismiss is one run of Dismiss under the committed policy.
+func (m *Machine) dismiss(ctx context.Context, recordID, login string) (Dismissal, error) {
+	set, err := m.airlockSet(ctx)
+	if err != nil {
+		return Dismissal{}, err
+	}
 	login = record.CanonicalLogin(login)
 	type answered struct {
 		personal bool
 		standing approverStanding
 	}
 	got, err := settled(ctx, func(ctx context.Context) (answered, error) {
-		facts, err := m.hideUnseenRecord(ctx, recordID, login)
+		facts, err := m.hideUnseenRecord(ctx, set, recordID, login)
 		if err != nil {
 			return answered{}, err
 		}
 		var personal bool
-		if facts.kind == record.KindLauncherCredential && m.Projects != nil {
+		if facts.kind == record.KindLauncherCredential && m.projects(set) != nil {
 			if personal, err = m.personalLogin(ctx, recordID); err != nil {
 				return answered{}, err
 			}
 		}
-		return answered{personal, m.dismissApproves(ctx, login, facts, personal)}, nil
+		return answered{personal, m.dismissApproves(ctx, set, login, facts, personal)}, nil
 	})
 	switch {
 	case err != nil:
@@ -2228,7 +2319,7 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	case got.standing.unread != nil:
 		return Dismissal{}, got.standing.unread
 	}
-	tx, err := m.Store.Pool.Begin(ctx)
+	tx, err := m.beginHeld(ctx, set)
 	if err != nil {
 		return Dismissal{}, err
 	}
@@ -2304,15 +2395,15 @@ func dismissAdmits(groups record.Groups, approver, login string) bool {
 // login to, which the transaction refuses whatever it is, so a group read that comes to admit login
 // between the two reads admits nothing unasked. A machine with no client of Dispatch asks nothing,
 // and every approver stands as the record names it.
-func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) approverStanding {
+func (m *Machine) dismissApproves(ctx context.Context, set *policy.Set, login string, facts rowFacts, personal bool) approverStanding {
 	approver := deref(facts.approver)
 	switch {
-	case m.Projects == nil || !approverRow(facts.kind, approver, login, personal):
+	case m.projects(set) == nil || !approverRow(facts.kind, approver, login, personal):
 		return approverStanding{approves: true}
 	case !dismissAdmits(m.Groups, approver, login):
 		return approverStanding{}
 	}
-	approves, err := m.approvesSecrets(ctx, login)
+	approves, err := m.approvesSecrets(ctx, set, login)
 	if err != nil {
 		return approverStanding{unread: err}
 	}
@@ -2348,7 +2439,7 @@ const SignInOffActor = "broker:signin-off"
 // pending-requests. The requests stay pending, left to the pods at the head.
 const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, since this pod is behind the committed policy head; they are left to the pods at the head"
 
-// denyUndecidable is the sweep's half of SignInOff: Create writes no request pending on a broker
+// denyUndecidable is the sweep's half of BROKER_SIGNIN=off: Create writes no request pending on a broker
 // that signs nobody in, but the database can hold ones a broker with sign-in on wrote, before a
 // restart with sign-in off or in a roll between the two settings. Each one this broker would list
 // for its approver (PendingForApprover: its signed request verifies for this broker's own
@@ -2385,10 +2476,10 @@ const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, 
 // it expires. Each denial records the wake its session is owed. A grant made before stays as it
 // was: off decides nothing new, it takes nothing back.
 func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
-	if !m.SignInOff {
+	set := m.live()
+	if !set.Configuration().SignInOff {
 		return nil
 	}
-	set := m.Policy.Get()
 	rows, err := m.Store.Pool.Query(ctx, pendingRecordsQuery)
 	if err != nil {
 		return err
@@ -3127,8 +3218,13 @@ const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_pr
 // the enrollments of the logins it ends (enroll.Service.RevokePersonSubject), so an attempt that
 // waited for the revoke holds nothing the revoke waits for.
 func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, approve bool, who decider) (_ Decision, moved bool, _ error) {
-	set := m.Policy.Get()
-	pre, err := m.readRowFacts(ctx, decisionKey, recordID)
+	set := m.live()
+	if set.Configuration().SignInOff && !who.isJudge() {
+		// This policy signs nobody in and serves no page to decide on, so a page opened under the
+		// one before it decides nothing: the record is one no page holds, as it is after a restart.
+		return Decision{}, false, pgx.ErrNoRows
+	}
+	pre, err := m.readRowFacts(ctx, set, decisionKey, recordID)
 	if err != nil {
 		return Decision{}, false, err
 	}
@@ -3137,14 +3233,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		deciderUnread                 error
 		facts                         projectFacts
 	}
-	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), who.login, nil, pre.sessionProjects, pre.reason)
+	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), set, who.login, nil, pre.sessionProjects, pre.reason)
 	reads, cancel := m.decisionReads(asks, who)
 	defer cancel()
 	got, err := settled(reads, func(ctx context.Context) (answered, error) {
 		var got answered
 		var err error
 		if approve || who.isJudge() && who.denial == DeniedByCheck {
-			if got.restricted, err = m.restrictedOperator(ctx, pre.holder); err != nil {
+			if got.restricted, err = m.restrictedOperator(ctx, set, pre.holder); err != nil {
 				return answered{}, err
 			}
 		}
@@ -3154,7 +3250,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 		got.facts, err = m.decisionFacts(ctx, recordID, approve, who, pre, set)
 		if err == nil && !who.isJudge() {
-			got.deciderRestricted, got.deciderUnread = m.restrictedPerson(ctx, record.CanonicalLogin(who.login))
+			got.deciderRestricted, got.deciderUnread = m.restrictedPerson(ctx, set, record.CanonicalLogin(who.login))
 		}
 		return got, err
 	})
@@ -3291,11 +3387,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		for i, secret := range requested {
 			names[i] = secret.name
 		}
-		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, got.facts, set, names)
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(set, enr), enr, got.facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}
-		if err := m.factsHeld(got.facts); err != nil {
+		if err := m.factsHeld(set, got.facts); err != nil {
 			return Decision{}, false, err
 		}
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
@@ -3701,8 +3797,12 @@ func (m *Machine) verifyChain(ctx context.Context, set *policy.Set, grantID stri
 // as for a grant id no grant has, pgx.ErrNoRows, when the grant touches a private project it cannot
 // see, and ErrProjectAccessUnavailable when Dispatch could not say (hideGrantFromSession): so
 // ErrNotYours says only that a grant exists in a project the caller sees.
+//
+// No policy decides the write: the session that holds the grant is the only one the owner check lets
+// past, and hideGrantFromSession answers it from the grant's row alone. The policy picks which
+// refusal every other session gets, so that read is shownSet's.
 func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string, sessionID *string) error {
-	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); err != nil {
+	if err := m.hideGrantFromSession(ctx, m.shownSet(ctx), grantID, enrollmentID); err != nil {
 		return err
 	}
 	tx, err := m.Store.Pool.Begin(ctx)
@@ -3741,8 +3841,8 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 }
 
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
-// The row carries the one roster reading the decision that reads it rests on (rosterRead).
-func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
+// The row carries the one roster reading under set the decision that reads it rests on (rosterRead).
+func (m *Machine) enrollment(ctx context.Context, set *policy.Set, id string) (enrollmentRow, error) {
 	var e enrollmentRow
 	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,''), c.subject from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
@@ -3751,7 +3851,7 @@ func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, err
 	if err != nil {
 		return e, err
 	}
-	e.roster = m.rosterRead(e)
+	e.roster = m.rosterRead(set, e)
 	return e, nil
 }
 
@@ -3826,14 +3926,14 @@ type rosterReading struct {
 	snapshot podperson.RosterSnapshot
 }
 
-// rosterDecides reports whether a role namespace's roster group decides whom e acts for: e is a
-// person's pod (personPodGrant) whose login is the person pods' own (podperson.LoginService), of
-// the account its token proved, and BROKER_POD_OPERATORS names no person for that account. An
-// account that setting names is the setting's, whatever any roster says
-// (enroll.Service.PersonOf), so no reading is taken for it and no roster refuses it.
-func (m *Machine) rosterDecides(e enrollmentRow) bool {
+// rosterDecides reports whether a role namespace's roster group decides whom e acts for under set: e
+// is a person's pod (personPodGrant) whose login is the person pods' own (podperson.LoginService), of
+// the account its token proved, and BROKER_POD_OPERATORS names no person for that account under set
+// (enroll.Service.PodOperator). An account that setting names is the setting's, whatever any roster
+// says (enroll.Service.PersonOf), so no reading is taken for it and no roster refuses it.
+func (m *Machine) rosterDecides(set *policy.Set, e enrollmentRow) bool {
 	return personPodGrant(e) && e.Subject != nil && deref(e.Service) == podperson.LoginService &&
-		m.Persons != nil && record.CanonicalLogin(m.Persons.PodOperators[*e.Subject]) == ""
+		m.Persons != nil && m.Persons.PodOperator(set, *e.Subject) == ""
 }
 
 // rosterRead takes the one roster reading a decision about e rests on, where that decision reads
@@ -3844,8 +3944,8 @@ func (m *Machine) rosterDecides(e enrollmentRow) bool {
 // from a fresh read and the next from a stale one, which would answer a roster that said nothing
 // about the person as a pod that acts for nobody. A row the roster decides nothing about
 // (rosterDecides) takes no reading and asks the group reader nothing.
-func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
-	if !m.rosterDecides(e) {
+func (m *Machine) rosterRead(set *policy.Set, e enrollmentRow) rosterReading {
+	if !m.rosterDecides(set, e) {
 		return rosterReading{}
 	}
 	issuer, _ := oidc.IssuerName(m.Issuers, e.Issuer)
@@ -3854,9 +3954,9 @@ func (m *Machine) rosterRead(e enrollmentRow) rosterReading {
 
 // readRoster takes the one roster reading of each row a statement has just scanned (rosterRead),
 // so every check the decision then makes reads that reading and not the group reader.
-func (m *Machine) readRoster(rows ...*enrollmentRow) {
+func (m *Machine) readRoster(set *policy.Set, rows ...*enrollmentRow) {
 	for _, row := range rows {
-		row.roster = m.rosterRead(*row)
+		row.roster = m.rosterRead(set, *row)
 	}
 }
 
@@ -3865,33 +3965,34 @@ func (m *Machine) readRoster(rows ...*enrollmentRow) {
 // A row that carries none — one a caller read without rosterRead, or built by hand — is read here,
 // so no check goes without an answer; two checks of such a row read the roster twice, as every
 // check did before a row carried a reading.
-func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
+func (m *Machine) rosterOf(set *policy.Set, e enrollmentRow) (podperson.RosterSnapshot, bool) {
 	if e.roster.taken {
 		return e.roster.snapshot, true
 	}
-	if !m.rosterDecides(e) {
+	if !m.rosterDecides(set, e) {
 		return podperson.RosterSnapshot{}, false
 	}
-	return m.rosterRead(e).snapshot, true
+	return m.rosterRead(set, e).snapshot, true
 }
 
 // unmappedPersonPod reports whether enr is a person's pod (personPodGrant) that does not act for
-// its operator any more. For a person's pod of a role namespace the decision's one roster reading
-// answers it (rosterOf): the pod acts for its operator exactly while that reading admits them
-// (podperson.RosterSnapshot.Err). For every other pod the enroll service's ActingPerson (Persons)
-// of the account, the login service, the issuer and the operator the enrollment recorded must name
-// that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
-// are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
-// other enrollment. requester and owner both read this one test, so the person a pod asks as and
-// the person whose requests it may read or cancel cannot differ.
-func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
+// its operator any more under set. For a person's pod of a role namespace the decision's one
+// roster reading answers it (rosterOf): the pod acts for its operator exactly while that reading
+// admits them (podperson.RosterSnapshot.Err). For every other pod the enroll service's ActingPerson
+// (Persons) of the account, the login service, the issuer and the operator the enrollment recorded
+// must name that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS'
+// accounts, the entries set applies (enroll.Service.PodOperator), are read there and ask no roster.
+// Otherwise the pod acts for no person. It is false for every other enrollment. requester and owner
+// both read this one test, so the person a pod asks as and the person whose requests it may read or
+// cancel cannot differ.
+func (m *Machine) unmappedPersonPod(set *policy.Set, enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false
 	}
 	if m.Persons == nil || enr.Subject == nil {
 		return true
 	}
-	if snapshot, rostered := m.rosterOf(enr); rostered {
+	if snapshot, rostered := m.rosterOf(set, enr); rostered {
 		return snapshot.Err() != nil
 	}
 	issuer, _ := oidc.IssuerName(m.Issuers, enr.Issuer)
@@ -3899,7 +4000,7 @@ func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if enr.Service != nil {
 		service = *enr.Service
 	}
-	acting := m.Persons.ActingPerson(issuer, service, *enr.Subject, *enr.Operator)
+	acting := m.Persons.ActingPerson(set, issuer, service, *enr.Subject, *enr.Operator)
 	return acting == "" || acting != record.CanonicalLogin(*enr.Operator)
 }
 

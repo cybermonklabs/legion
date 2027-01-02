@@ -1,0 +1,16 @@
+# proxy-leaf-any-host: an authority signs a leaf for any host it is asked for, so under a mounted
+# root, which constrains no name, one policy generation's authority signs for the other's hosts.
+# must fail: TestEachGenerationSignsForItsOwnHostsAlone
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/ca.go
++++ b/packages/envoy/internal/cipher/proxy/ca.go
+@@ -575,7 +575,7 @@
+ 	if err := s.ended(now); err != nil {
+ 		return nil, err
+ 	}
+-	if !proxyrules.HostBound(a.hosts, host) {
++	if false && !proxyrules.HostBound(a.hosts, host) {
+ 		return nil, fmt.Errorf("the policy this certificate authority signs for binds no host %s, so it signs no certificate for it", host)
+ 	}
+ 	held, kept := a.leaves[host]

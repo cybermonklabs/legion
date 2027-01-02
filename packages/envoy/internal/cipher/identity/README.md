@@ -16,13 +16,14 @@ token, a GitHub workflow run's token, an AWS role's token.
    (`cipher_no_aws_roles` for `aws`, since `cipher_no_aws` leaves out the AWS Secrets Manager store):
    its kind; its rank, the order the broker reads the providers' settings and asks them its
    questions in; its listingRank, the order its listed identities join the exchange's policy and
-   the order the providers are built in; its zero configuration and its loader; and the account
-   readers and account form where its settings name an account.
+   the order the providers are built in; its zero configuration and its loader; the account
+   readers and account form where its settings name an account; and `taskRole` where an account can
+   be the role of one service's tasks, which the entries of fan-out and the read service then take.
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
-   A provider that registers a token type lists a trade of each; one whose tokens the exchange does
-   not take, as `aws`, registers none and lists none.
+   A provider that registers a token type lists a trade of each; one that registers none, as `aws`
+   does at a broker that takes roles at the hub alone, lists none.
 4. Add a `go_vet_cipher_no_<kind>` target for the kind to `packages/envoy/BUILD.bazel`, beside
    the others, with nothing to add elsewhere: CI runs it on pushes to `main` and on the merge bot's
    staging pushes when a change reaches it, and on a pull request that changes the Bazel package

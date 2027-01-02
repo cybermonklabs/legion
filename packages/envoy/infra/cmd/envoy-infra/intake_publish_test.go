@@ -20,14 +20,16 @@ import (
 
 func TestIntakeResendUsesTheNativeWorkPublishResult(t *testing.T) {
 	for _, row := range []struct {
-		name      string
-		reply     codes.Code
-		oversized bool
+		name            string
+		reply           codes.Code
+		oversized       bool
+		wantPublishes   int32
+		wantAckAttempts int
 	}{
-		{name: "written before failed queue acknowledgement refused"},
-		{name: "definite rejection", reply: codes.PermissionDenied},
-		{name: "unknown outcome", reply: codes.Unavailable},
-		{name: "oversized before the wire call", oversized: true},
+		{name: "written before failed queue acknowledgement refused", wantPublishes: 1, wantAckAttempts: 1},
+		{name: "definite rejection", reply: codes.PermissionDenied, wantPublishes: 1, wantAckAttempts: 0},
+		{name: "unknown outcome", reply: codes.Unavailable, wantPublishes: 1, wantAckAttempts: 0},
+		{name: "oversized before the wire call", oversized: true, wantPublishes: 0, wantAckAttempts: 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := resendFixture(t, "push", time.Now().Add(-time.Hour))
@@ -50,31 +52,40 @@ func TestIntakeResendUsesTheNativeWorkPublishResult(t *testing.T) {
 			if row.oversized {
 				item.message.Attributes["extra"] = strings.Repeat("x", 2048)
 			}
-			source := &resendTestQueue{t: t, batch: []queue.Taken{item}}
+			work := &resendObservedPublish{}
+			taken := &resendObservedAcknowledgement{Taken: item, work: work}
+			source := &resendTestQueue{t: t, batch: []queue.Taken{taken}}
 			open := func(ctx context.Context, address string) (queue.Queue, error) {
 				if address == failed {
 					return source, nil
 				}
-				return queue.Open(ctx, address)
+				q, err := queue.Open(ctx, address)
+				if err != nil || address != other {
+					return q, err
+				}
+				work.Queue = q
+				work.Closer = q.(io.Closer)
+				return work, nil
 			}
 			var stdout, stderr bytes.Buffer
 			code := runIntake(t.Context(), []string{"resend"}, &stdout, &stderr, open)
 			if code != 1 || item.confirmed || item.pause != 10*time.Minute {
 				t.Fatalf("resend exited %d, confirmed %t, gave back for %v", code, item.confirmed, item.pause)
 			}
-			wantError := "could not verify a write to the other queue"
-			if row.reply == codes.OK && !row.oversized {
-				wantError = "written to the other queue but could not confirm it in the failed queue"
+			if taken.attempts != row.wantAckAttempts {
+				t.Fatalf("failed-queue acknowledgment attempts = %d, want %d", taken.attempts, row.wantAckAttempts)
 			}
-			if !strings.Contains(stderr.String(), wantError) {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), wantError)
+			if taken.beforeWorkWrite {
+				t.Error("attempted failed-queue acknowledgment before the work publish was confirmed")
 			}
-			wantCalls := int32(1)
-			if row.oversized {
-				wantCalls = 0
+			if got := publishes.Load(); got != row.wantPublishes {
+				t.Errorf("wire publishes = %d, want %d", got, row.wantPublishes)
 			}
-			if publishes.Load() != wantCalls {
-				t.Fatalf("wire publishes = %d, want %d", publishes.Load(), wantCalls)
+			if !strings.Contains(stderr.String(), `"delivery-example"`) {
+				t.Errorf("stderr = %q, want delivery ID %q", &stderr, "delivery-example")
+			}
+			if !strings.Contains(stdout.String(), " http_422)") {
+				t.Errorf("stdout = %q, want failure reason %q", &stdout, "http_422")
 			}
 		})
 	}
@@ -94,6 +105,35 @@ func TestIntakeResendCanAcknowledgeAfterALateWorkPublish(t *testing.T) {
 			t.Fatalf("confirmed publish lost its acknowledgement budget: exit %d, confirmed %t, pause %v, stderr %q", exit, item.confirmed, item.pause, &stderr)
 		}
 	})
+}
+
+type resendObservedPublish struct {
+	queue.Queue
+	io.Closer
+	written bool
+}
+
+func (q *resendObservedPublish) Put(ctx context.Context, message delivery.Message) error {
+	err := q.Queue.Put(ctx, message)
+	if err == nil {
+		q.written = true
+	}
+	return err
+}
+
+type resendObservedAcknowledgement struct {
+	queue.Taken
+	work            *resendObservedPublish
+	attempts        int
+	beforeWorkWrite bool
+}
+
+func (item *resendObservedAcknowledgement) Confirm(ctx context.Context) error {
+	item.attempts++
+	if !item.work.written {
+		item.beforeWorkWrite = true
+	}
+	return item.Taken.Confirm(ctx)
 }
 
 type resendLatePublish struct{ queue.Queue }

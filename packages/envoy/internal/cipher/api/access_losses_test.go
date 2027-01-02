@@ -143,6 +143,10 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 	t.Parallel()
 	limited := newLoss(signInAda, "")
 	limited.Limited = true
+	revoked := newLoss("", "")
+	revoked.AgentToken = uuid.NewString()
+	agents := personIn(signInAda, "ACME")
+	agents.AgentToken = revoked.AgentToken
 	const endedBefore = "ada in ACME, ended before"
 	for _, form := range []struct {
 		name   string
@@ -151,12 +155,13 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 		grants []string
 		count  accesscount.Name
 	}{
-		{"a person in a project", newLoss(signInAda, "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME"},
+		{"a person in a project", newLoss(signInAda, "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME", "ada's agent token in ACME"},
 			[]string{"ada's result in ACME"}, accesscount.Person(signInAda)},
-		{"a person who is limited", limited, []string{"ada in ACME", "ada in ACME and OTHER", "ada in OTHER", "ada without a project", "ada reads ACME",
+		{"an agent token", revoked, []string{"ada's agent token in ACME"}, nil, accesscount.AgentToken(revoked.AgentToken)},
+		{"a person who is limited", limited, []string{"ada in ACME", "ada in ACME and OTHER", "ada in OTHER", "ada without a project", "ada reads ACME", "ada's agent token in ACME",
 			"a machine held for ada in ACME", "a machine held for ada in capitals", "a machine held for ada reads OTHER"},
 			[]string{"ada's result in ACME", "ada's approval"}, accesscount.Person(signInAda)},
-		{"a project", newLoss("", "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME", "bob in ACME", "a service in ACME",
+		{"a project", newLoss("", "ACME"), []string{"ada in ACME", "ada in ACME and OTHER", "ada reads ACME", "ada's agent token in ACME", "bob in ACME", "a service in ACME",
 			"a machine held for ada in ACME", "a machine held for bob in ACME"},
 			[]string{"ada's result in ACME"}, accesscount.Project("ACME")},
 	} {
@@ -177,7 +182,8 @@ func TestANoteEndsWhatItNamesOnce(t *testing.T) {
 			l.token(t, "a machine held for ada in capitals", oauthwire.Scope, machineIn("Ada@Example.com", "OTHER"))
 			l.token(t, "a machine held for ada reads OTHER", oauthwire.ScopeRead, machineIn(signInAda, "OTHER"))
 			l.token(t, "a machine held for bob in ACME", oauthwire.Scope, machineIn(lossBob, "ACME"))
-			before := l.token(t, endedBefore, oauthwire.Scope, personIn(signInAda, "ACME"))
+			l.token(t, "ada's agent token in ACME", oauthwire.Scope, agents)
+			before := l.token(t, endedBefore, oauthwire.Scope, agents)
 			expired := l.token(t, "ada in ACME, expired", oauthwire.Scope, personIn(signInAda, "ACME"))
 			l.grant(t, "ada's result in ACME", personIn(signInAda, "ACME"))
 			l.grant(t, "bob's result in OTHER", personIn(lossBob, "OTHER"))
@@ -256,10 +262,12 @@ func TestAnOddNoteHoldsUpNoOther(t *testing.T) {
 	l.token(t, "a service without a project", oauthwire.Scope, serviceIn())
 	limited, noID, both := newLoss("", "ACME"), newLoss("", "ACME"), newLoss(lossBob, "ACME")
 	limited.Limited, noID.ID, both.Limited = true, "the third", true
+	noToken, tokenAndProject := newLoss("", ""), newLoss("", "ACME")
+	noToken.AgentToken, tokenAndProject.AgentToken = "one", uuid.NewString()
 	longLimited := newLoss(longName(t), "")
 	longLimited.Limited = true
 	l.told(t, newLoss("", "UNKNOWN"), newLoss("carol example.com, twice", ""), newLoss("  ", "ACME"), newLoss("\t", ""), newLoss("", ""),
-		newLoss(lossBob+"\x00", ""), newLoss("", "ACME\x00"), limited, noID, both,
+		newLoss(lossBob+"\x00", ""), newLoss("", "ACME\x00"), limited, noID, both, noToken, tokenAndProject,
 		newLoss(longName(t), ""), longLimited, newLoss("", longName(t)), newLoss(signInAda, "ACME"))
 	wantNames(t, "live after odd losses and one of ada in ACME", l.live(t),
 		[]string{"ada in OTHER", "bob in ACME", "a service in ACME", "a service without a project"})

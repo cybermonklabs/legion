@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func programsOnNewServers() []program {
@@ -43,7 +45,7 @@ func programsOnNewServers() []program {
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
-			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
+			right: natslayout.OperatorAtNative(), reads: []string{native.MailboxStream}},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
@@ -52,12 +54,6 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
 	return programs
-}
-
-func operatorWithoutLeadMoves() natsgrant.Permissions {
-	right, moves := natsgrant.HeldClientsOperator(), natsgrant.StepDown().Publish
-	right.Publish = slices.DeleteFunc(right.Publish, func(call string) bool { return slices.Contains(moves, call) })
-	return right
 }
 
 func storeAccounts() []string {
@@ -104,6 +100,11 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 			conn := s.requireIn(t, s.native.url(), p)
 			if got := accountOf(t, s.native.connections(t), p); got != p.account {
 				t.Errorf("it stands in %s on the new servers, want %s", got, p.account)
+			}
+			if p.kind == config.NATSOperator && p.user == natscred.ServiceUser {
+				if err := ask(t, conn, "$JS.API.STREAM.LEADER.STEPDOWN."+native.MailboxStream, ""); err == nil {
+					t.Error("the operator in CLIENTS can move the native mailbox leader")
+				}
 			}
 			for _, store := range nativeStores() {
 				for _, call := range callsOn(p.right, store) {

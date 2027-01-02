@@ -152,7 +152,11 @@ func rightWriters() []rightWriter {
 			},
 			write: func(ctx context.Context, s *oauthstore.Store) error {
 				return inOneTransaction(ctx, s, func(ctx context.Context) error {
-					if err := s.LockDelegationActor(ctx, daemonToken); err != nil {
+					lockActor, err := s.HoldDelegationActor(ctx, daemonToken)
+					if err != nil {
+						return err
+					}
+					if err := lockActor(); err != nil {
 						return err
 					}
 					return s.CreateAccessTokenSession(ctx, "minted", minted)

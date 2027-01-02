@@ -14,6 +14,8 @@ source "$SCRIPT_DIR/lib/pg-url.sh"
 source "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/await.sh
 source "$SCRIPT_DIR/lib/await.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/policy-activation.sh
+source "$SCRIPT_DIR/lib/policy-activation.sh"
 await_as airlock-check '; see %s'
 
 usage() {
@@ -95,8 +97,6 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-check-$CHECK_ID.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 STACK_STANDS_PID=""
-STACK_BROKER_PID=""
-STACK_BROKER_LOG=""
 EXTRA_BROKER_PIDS=()
 HELPER_PIDS=()
 
@@ -224,11 +224,8 @@ start_stack() {
 	await "the stack" "$STACK_LOG" "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_PID"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
-	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
-	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
+	rig_banner_brokers "$STACK_LOG"
 	STACK_STANDS_PID="$(sed -n 's/^  dev-airlock-stands: *pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
-	STACK_BROKER_PID="$(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG" | head -n 1)"
-	STACK_BROKER_LOG="$(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' "$STACK_LOG" | head -n 1)"
 	STACK_DB_NAME="$(sed -n 's/^dev-airlock: created isolated database \([a-z0-9_]*\).*/\1/p' "$STACK_LOG" | head -n 1)"
 	if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ] && [[ "$DEV_BROKER_POSTGRES_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
 		STACK_DB_URL="${BASH_REMATCH[1]}/${STACK_DB_NAME}${BASH_REMATCH[3]:-}"
@@ -258,7 +255,7 @@ stop_stack() {
 }
 
 broker_env() {
-	broker_env_of "$STACK_BROKER_PID" "$@"
+	broker_env_of "${BROKER_PIDS[0]}" "$@"
 }
 
 start_extra_broker() {
@@ -1390,17 +1387,14 @@ k7_broker() {
 	HELPER_PIDS+=("$front_pid")
 	await "k7's proxy front" "$d/proxy-front.log" 'front listening addr=' "$front_pid"
 	K7_PROXY_URL="$(jq -r .url "$d/proxy-front.json")"
+	policy_candidate_pool "$d/profiles.json" && policy_roll "$d/profiles.json" || return 1
+	K7_PUBLIC_URL="http://127.0.0.1:0"
 	broker_env \
-		BROKER_PROFILES_FILE="$d/profiles.json" \
 		BROKER_LISTEN_ADDR="127.0.0.1:0" \
-		BROKER_PUBLIC_URL="http://127.0.0.1:0" \
+		BROKER_PUBLIC_URL="$K7_PUBLIC_URL" \
 		BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_AIRLOCK_PROXY_URL="$K7_PROXY_URL" \
 		BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0"
-	K7_CONSUMER_WORK_DIR="$d" k7_consumer_ca_policy || {
-		echo "airlock-check: the ca stand at $PROXY_CA_URL refused the policy of k7's profiles file" >&2
-		exit 1
-	}
 	: >"$d/broker.log"
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
@@ -1502,6 +1496,7 @@ check_k7() {
 	expect "S got the fake value in each client's call"
 	expect "the command's exit status is 3, and the CLI's stderr has the line agent-secrets: NAME from …"
 	expect "the negative control, the same runs with a CLI built without the change, shows no call through the proxy port"
+	expect "the stack reaches this check's profile generation by an activation, with every broker serving it and none answering 503 POLICY_STALE"
 
 	K7_GH_DIR=""
 	if [ -n "${LEGION_GH_PATH:-}" ] && [ -x "${LEGION_GH_PATH:-}" ]; then
@@ -1515,8 +1510,17 @@ check_k7() {
 	observe "the consumers, fetched from sjawhar/dotfiles at main: $K7_FETCHED"
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_add_fixtures
-	k7_broker
-	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), profile generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
+	local switched="the stack reaches this check's profile generation by an activation: every broker serves it with no restart, and the stack's own brokers go on deciding under it"
+	if ! k7_broker || ! policy_request "$WORK_DIR/k7/profiles.json" "$AGENT_SECRETS_URL" "$K7_PUBLIC_URL" || ! policy_activate; then
+		fail "$switched — $POLICY_WHY"
+		stop_stack
+		return
+	fi
+	observe "this check's own broker is the stack's first broker's environment with its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port). It and the stack's brokers started at the stack's profile generation $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE") and held generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json"), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), as their candidate"
+	observe "the activation's receipt: $POLICY_RECEIPT"
+	if reread_all AIRLOCK_DEMO_TOKEN; then
+		pass "$switched — $POLICY_SERVING; each of the stack's ${#BROKER_API_ADDRS[@]} broker(s) then answered a reread of AIRLOCK_DEMO_TOKEN 200"
+	fi
 
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_write_pulumi
@@ -1655,29 +1659,13 @@ k8_copies() {
 		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
 }
 
-k8_settings_json() {
-	local name entry value
-	while IFS= read -r name; do
-		[ -n "$name" ] || continue
-		value=""
-		for entry in "${BROKER_ENV[@]}"; do
-			[[ "$entry" == "$name="* ]] && value="${entry#"$name="}"
-		done
-		printf '%s\0%s\0' "$name" "$value"
-	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
-}
-
 k8_descriptor() {
-	local status=0 said digest=""
-	said="$("$BROKER_BIN" policy-config descriptor --settings-json "$1" 2>&1 >"$2")" || status=$?
-	said="$(printf '%s' "$said" | tail -n 1)"
-	[ "$status" -ne 0 ] || digest="$(jq -er '.digest | strings' "$2" 2>/dev/null)" || digest=""
-	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${digest:-none}"
-	if [ -n "$digest" ]; then
-		return 0
-	fi
-	fail "the stack broker's settings give the descriptor every copy's run compares — policy-config descriptor exited $status${said:+ saying '$said'}, and its descriptor holds no digest"
-	return 1
+	local status=0
+	broker_env
+	policy_descriptor "$1" || status=1
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: ${POLICY_CONFIGURATION:-none}"
+	[ "$status" = 0 ] || fail "the stack broker's settings give the descriptor every copy's run compares — $POLICY_WHY"
+	return "$status"
 }
 
 k8_names() {
@@ -1743,10 +1731,7 @@ check_k8() {
 	k8_untagged "$d/secrets.json" aws >"$d/secrets-aws-untagged.json"
 	local aws_tagged
 	aws_tagged="$(jq -r '[.[] | select(.annotations.proxy == "aws") | .name] | length' "$d/secrets.json")"
-	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
-	broker_env
-	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
-	k8_descriptor "$d/policy-settings.json" "$d/descriptor.json" || {
+	k8_descriptor "$d" || {
 		stop_stack
 		return
 	}
@@ -2330,7 +2315,7 @@ check_k47() {
 		k47_log_mark
 		k47_steps "$label" "$name" all
 		k47_run "$label" "$name" 1h "secret $name sends the Admin API's three allowed requests and three it refuses"
-		k47_await_lines "$label" "$STACK_BROKER_PID" "$STACK_BROKER_LOG" "${K47_ALLOWED_CALLS[@]}"
+		k47_await_lines "$label" "${BROKER_PIDS[0]}" "${BROKER_LOGS[0]}" "${K47_ALLOWED_CALLS[@]}"
 		k47_log_since >"$d/log-$label.jsonl"
 		records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-$label.json"
 		records anthropic-token | jq --argjson n "$exchange_mark" '.[$n:]' >"$d/exchange-$label.json"
@@ -2404,7 +2389,7 @@ check_k47() {
 		printf '%s|%s' "$NO_PROXY" "$no_proxy"
 	)"
 	awaited
-	k47_await_lines parent "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
+	k47_await_lines parent "${BROKER_PIDS[0]}" "${BROKER_LOGS[0]}" get
 	k47_read_out parent
 	parent_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-parent.json"
@@ -2424,7 +2409,7 @@ check_k47() {
 		k47_run other AIRLOCK_DEMO_TOKEN 30m "a parent whose NO_PROXY names api.anthropic.com, with a grant of another kind, calls it" >/dev/null 2>&1
 	)
 	awaited
-	k47_await_lines other "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
+	k47_await_lines other "${BROKER_PIDS[0]}" "${BROKER_LOGS[0]}" get
 	k47_read_out other
 	other_lines="$(k47_log_since | jq -Rc 'fromjson? | objects | select(.host == "api.anthropic.com")' | wc -l | tr -d ' ')"
 	records anthropic | jq --argjson n "$api_mark" '.[$n:]' >"$d/api-other.json"
@@ -2463,7 +2448,7 @@ check_k47() {
 	wait "$pid"
 	for i in "${!HELPER_PIDS[@]}"; do [ "${HELPER_PIDS[i]}" != "$pid" ] || unset "HELPER_PIDS[i]"; done
 	awaited
-	k47_await_lines fresh "$STACK_BROKER_PID" "$STACK_BROKER_LOG" get
+	k47_await_lines fresh "${BROKER_PIDS[0]}" "${BROKER_LOGS[0]}" get
 	k47_read_out fresh
 	curl -sS -X POST -H 'Content-Type: application/json' --data '{"expires_in": 3600}' "$AIRLOCK_ANTHROPIC_ANSWER_URL" >/dev/null
 	fresh_lines="$(k47_log_since | k47_lines "$AIRLOCK_ANTHROPIC_NARROWED_SECRET")"

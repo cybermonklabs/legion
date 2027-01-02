@@ -8,6 +8,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
@@ -30,6 +31,12 @@ func (p *Provider) platformOrigin(tokenType string, token map[string]any) (oauth
 			return oauthstore.Origin{}, errors.New("the token names no account (email)")
 		}
 		return oauthstore.Origin{Account: account, Issued: issued.Unix()}, nil
+	case oauthwire.SubjectTokenTypeAWS:
+		role, err := awsoidc.RoleFromVerifiedClaims(token)
+		if err != nil {
+			return oauthstore.Origin{}, err
+		}
+		return oauthstore.Origin{Account: role.ARN, Issued: role.IssuedAt.Unix()}, nil
 	case oauthwire.SubjectTokenTypePerson:
 		return oauthstore.Origin{Own: oauthstore.OwnSignIn}, nil
 	case oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeJWT:

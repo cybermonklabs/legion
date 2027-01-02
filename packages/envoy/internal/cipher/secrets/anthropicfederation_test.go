@@ -109,7 +109,6 @@ func newFederationRig(t *testing.T) *federationRig {
 	r := &federationRig{iam: ciphertokentest.NewIAMStand(t), anthropic: newAnthropicStand(t), registry: metrics.New(), now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	identity := &ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: r.iam.Server.URL}
 	r.minter = &secrets.AnthropicFederation{
-		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
 		IdentityToken: identity.Read,
 		TokenURL:      r.anthropic.server.URL + "/v1/oauth/token",
 		Retry:         secrets.NewRetry(r.registry),
@@ -130,9 +129,12 @@ func (r *federationRig) advance(d time.Duration) {
 	r.now = r.now.Add(d)
 }
 
+// federationAccounts is the policy's BROKER_SERVICE_ACCOUNT_SECRETS in these tests.
+var federationAccounts = map[string]string{"FED_ADMIN": federationAccount}
+
 func (r *federationRig) mint(t *testing.T, value string) (secrets.Minted, error) {
 	t.Helper()
-	return r.minter.Mint(t.Context(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: value})
+	return r.minter.Mint(t.Context(), underAccounts(federationAccounts, secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: value}))
 }
 
 func TestTheFederationGrantMintsTheBoundAccountsIdentityToken(t *testing.T) {
@@ -319,14 +321,13 @@ func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 	t.Cleanup(iam.Close)
 	anthropic := newAnthropicStand(t)
 	minter := &secrets.AnthropicFederation{
-		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
 		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: iam.URL}).Read,
 		TokenURL:      anthropic.server.URL + "/v1/oauth/token",
 	}
 	var done sync.WaitGroup
 	for range 2 {
 		done.Go(func() {
-			if _, err := minter.Mint(context.Background(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: federationValue(federationAccount, "")}); err != nil {
+			if _, err := minter.Mint(context.Background(), underAccounts(federationAccounts, secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: federationValue(federationAccount, "")})); err != nil {
 				t.Errorf("Mint: %v", err)
 			}
 		})
@@ -346,7 +347,7 @@ func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 
 func TestAFederationSecretBoundToNoAccountReleasesNothing(t *testing.T) {
 	r := newFederationRig(t)
-	if _, err := r.minter.Mint(t.Context(), secrets.MintRequest{Name: "UNBOUND", Source: "UNBOUND", Value: federationValue(federationAccount, "")}); !errors.Is(err, secrets.ErrMintNotBound) {
+	if _, err := r.minter.Mint(t.Context(), underAccounts(federationAccounts, secrets.MintRequest{Name: "UNBOUND", Source: "UNBOUND", Value: federationValue(federationAccount, "")})); !errors.Is(err, secrets.ErrMintNotBound) {
 		t.Fatalf("Mint of an unbound secret = %v, want ErrMintNotBound", err)
 	}
 	if _, err := r.mint(t, federationValue("someone-else@example-project.iam.gserviceaccount.com", "")); !errors.Is(err, secrets.ErrMintNotBound) {
@@ -366,7 +367,7 @@ func TestAFederationSecretBoundToNoAccountReleasesNothing(t *testing.T) {
 	}
 	unread := *r.minter
 	unread.IdentityToken = nil
-	if minted, err := unread.Mint(t.Context(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", Value: federationValue(federationAccount, "")}); !errors.Is(err, secrets.ErrMintUpstream) || minted.Value != "" {
+	if minted, err := unread.Mint(t.Context(), underAccounts(federationAccounts, secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", Value: federationValue(federationAccount, "")})); !errors.Is(err, secrets.ErrMintUpstream) || minted.Value != "" {
 		t.Fatalf("Mint with no identity-token reader = %+v, %v; want ErrMintUpstream and no value", minted, err)
 	}
 	if asked := r.iam.Requests(); len(asked) != 0 {
@@ -384,7 +385,7 @@ func TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding(t *testing.T) {
 		{Name: "FED_ADMIN_READ", Source: "FED_ADMIN"},
 	} {
 		req.Type, req.HumanTier, req.Value = "anthropic-federation", true, federationValue(federationAccount, "")
-		if minted, err := r.minter.Mint(t.Context(), req); err != nil || minted.Value != federationToken {
+		if minted, err := r.minter.Mint(t.Context(), underAccounts(federationAccounts, req)); err != nil || minted.Value != federationToken {
 			t.Fatalf("Mint of %s, of %s = %+v, %v; want the token, minted under %s's binding", req.Name, req.Source, minted, err, req.Source)
 		}
 	}
@@ -394,7 +395,7 @@ func TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding(t *testing.T) {
 		{Name: "FED_ADMIN", Source: "UNBOUND"},
 	} {
 		req.Type, req.HumanTier, req.Value = "anthropic-federation", true, federationValue(federationAccount, "")
-		_, err := r.minter.Mint(t.Context(), req)
+		_, err := r.minter.Mint(t.Context(), underAccounts(federationAccounts, req))
 		if !errors.Is(err, secrets.ErrMintNotBound) || !strings.Contains(err.Error(), req.Name) || !strings.Contains(err.Error(), "UNBOUND") {
 			t.Fatalf("Mint of %s, of %s = %v; want ErrMintNotBound naming both", req.Name, req.Source, err)
 		}

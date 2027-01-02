@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -57,15 +56,13 @@ func issueKeyOfClaim(claim string) string {
 // is everyone's. Create calls this once, as it makes the request, and stores the answer
 // (credential_requests.notify), so a request made before the pod stopped acting for its person
 // keeps the Inbox it was listed in.
-func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assignee string) string {
+func (m *Machine) responsiblePerson(set *policy.Set, e enrollmentRow, req policy.Requester, assignee string) string {
 	person := req.Operator
 	if person == "" {
 		switch e.Kind {
 		case "session":
-			if e.Subject != nil {
-				if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
-					person, _, _ = m.Exchange.MappedProjects(read.Principal)
-				}
+			if machine, proved := m.provedMachine(set, e); proved {
+				person, _, _ = m.Exchange.MappedProjects(machine)
 			}
 		case "pod":
 			person = assignee

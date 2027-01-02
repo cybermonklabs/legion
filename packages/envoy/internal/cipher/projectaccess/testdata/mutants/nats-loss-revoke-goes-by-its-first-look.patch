@@ -5,17 +5,17 @@
 # must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
 --- a/packages/envoy/internal/cipher/requests/revoke_approver.go
 +++ b/packages/envoy/internal/cipher/requests/revoke_approver.go
-@@ -76,13 +76,13 @@
+@@ -95,13 +95,13 @@
  		standing approverStanding
  	}
  	for attempt := 1; ; attempt++ {
 -		got, err := settled(ctx, func(ctx context.Context) (answered, error) {
 +		got, err := func(ctx context.Context) (answered, error) {
- 			judged, err := m.hideUnseenGrant(ctx, grantID, login)
+ 			judged, err := m.hideUnseenGrant(ctx, set, grantID, login)
  			if err != nil {
  				return answered{}, err
  			}
- 			return answered{judged, m.revokeApproves(ctx, login, judged)}, nil
+ 			return answered{judged, m.revokeApproves(ctx, set, login, judged)}, nil
 -		})
 +		}(ctx)
  		unread := got.standing.unread

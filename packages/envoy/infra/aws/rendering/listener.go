@@ -2,12 +2,16 @@ package rendering
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -42,6 +46,14 @@ type ListenerEnv struct {
 	SenderMessageBurst      *int
 	Settings                core.ListenerConfig
 	WebhookSettings         core.ListenerWebhooks
+
+	OidcIssuer        string
+	OidcAudience      string
+	OidcAccounts      []string
+	AwsOidcIssuer     string
+	AwsOidcAudience   string
+	AwsOidcRoles      []string
+	DispatchPrincipal string
 }
 
 func (e ListenerEnv) Check() error {
@@ -61,7 +73,11 @@ func (e ListenerEnv) Check() error {
 	if e.NatsReplicas > bus.MaxReplicas {
 		return core.InputErrorf("natsReplicas", "natsReplicas %d is above %d, the most copies NATS keeps", e.NatsReplicas, bus.MaxReplicas)
 	}
-	return config.Check()
+	if err := config.Check(); err != nil {
+		return err
+	}
+	_, err = e.identityVariables()
+	return err
 }
 
 func (e ListenerEnv) webhooks() core.ListenerWebhooks {
@@ -90,7 +106,107 @@ func (e ListenerEnv) Variables() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(variables, webhooks...), nil
+	identity, err := e.identityVariables()
+	if err != nil {
+		return nil, err
+	}
+	variables = append(variables, webhooks...)
+	return append(variables, identity...), nil
+}
+
+func (e ListenerEnv) identityVariables() ([]string, error) {
+	projectedIssuer := strings.TrimSpace(e.OidcIssuer)
+	projectedAudience := strings.TrimSpace(e.OidcAudience)
+	switch {
+	case projectedIssuer == "" && (e.OidcIssuer != "" || e.OidcAudience != "" || len(e.OidcAccounts) != 0):
+		return nil, core.InputErrorf("oidcIssuer", "oidcIssuer is required for projected token authentication")
+	case projectedIssuer != "" && projectedAudience == "":
+		return nil, core.InputErrorf("oidcAudience", "oidcAudience is required with oidcIssuer")
+	}
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", projectedIssuer)
+	if err != nil {
+		return nil, core.InputErrorf("oidcIssuer", "%v", err)
+	}
+	named := len(issuers) != 0 && issuers[0].Name != ""
+	awsIssuer := strings.TrimSpace(e.AwsOidcIssuer)
+	for _, issuer := range issuers {
+		u, err := url.Parse(issuer.URL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+			return nil, core.InputErrorf("oidcIssuer", "each oidcIssuer entry requires an absolute HTTP or HTTPS URL")
+		}
+		if issuer.URL == awsIssuer {
+			return nil, core.InputErrorf("awsOidcIssuer", "awsOidcIssuer must name a different issuer from oidcIssuer")
+		}
+	}
+	for i, account := range e.OidcAccounts {
+		if !listenerProjectedAccount(account, issuers, named) {
+			field := fmt.Sprintf("oidcAccounts[%d]", i)
+			return nil, core.InputErrorf(field, "%s must be one Kubernetes service account subject for a bare issuer or one subject=issuer entry for a named issuer", field)
+		}
+	}
+
+	awsAudience := strings.TrimSpace(e.AwsOidcAudience)
+	switch {
+	case awsIssuer == "" && (e.AwsOidcIssuer != "" || e.AwsOidcAudience != "" || len(e.AwsOidcRoles) != 0):
+		return nil, core.InputErrorf("awsOidcIssuer", "awsOidcIssuer is required for AWS role authentication")
+	case awsIssuer != "" && awsAudience == "":
+		return nil, core.InputErrorf("awsOidcAudience", "awsOidcAudience is required with awsOidcIssuer")
+	case awsIssuer != "" && len(e.AwsOidcRoles) == 0:
+		return nil, core.InputErrorf("awsOidcRoles", "awsOidcRoles must list at least one IAM role with awsOidcIssuer")
+	}
+	if awsIssuer != "" {
+		if err := awsoidc.IssuerRefusal("awsOidcIssuer", awsIssuer); err != nil {
+			return nil, core.InputErrorf("awsOidcIssuer", "%v", err)
+		}
+	}
+	for i, role := range e.AwsOidcRoles {
+		if !awsoidc.ValidRoleARN(role) {
+			field := fmt.Sprintf("awsOidcRoles[%d]", i)
+			return nil, core.InputErrorf(field, "%s must be an exact IAM role ARN", field)
+		}
+	}
+
+	var env []string
+	if projectedIssuer != "" {
+		env = append(env, "ENVOY_OIDC_ISSUER="+projectedIssuer, "ENVOY_OIDC_AUDIENCE="+projectedAudience)
+		if len(e.OidcAccounts) != 0 {
+			env = append(env, "ENVOY_OIDC_ACCOUNTS="+strings.Join(e.OidcAccounts, ","))
+		}
+	}
+	if awsIssuer != "" {
+		roles := strings.Join(e.AwsOidcRoles, ",")
+		if slices.ContainsFunc(e.AwsOidcRoles, func(role string) bool { return strings.Contains(role, ",") }) {
+			roles = core.PyJSON(e.AwsOidcRoles, core.PyJSONOptions{})
+		}
+		env = append(env, "ENVOY_OIDC_AWS_ISSUER="+awsIssuer, "ENVOY_OIDC_AWS_AUDIENCE="+awsAudience,
+			"ENVOY_OIDC_AWS_ROLES="+roles)
+	}
+	if principal := strings.TrimSpace(e.DispatchPrincipal); principal != "" {
+		switch {
+		case slices.Contains(e.AwsOidcRoles, principal), slices.Contains(e.OidcAccounts, principal):
+		case !named && len(issuers) != 0 && len(e.OidcAccounts) == 0 && listenerProjectedAccount(principal, issuers, false):
+		default:
+			return nil, core.InputErrorf("dispatchPrincipal", "dispatchPrincipal must name a role or projected subject the listener admits")
+		}
+		env = append(env, "ENVOY_DISPATCH_PRINCIPAL="+principal)
+	}
+	return env, nil
+}
+
+func listenerProjectedAccount(account string, issuers []oidc.NamedIssuer, named bool) bool {
+	if account == "" || strings.Contains(account, ",") || strings.ContainsFunc(account, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return false
+	}
+	if named {
+		subject, name, ok := strings.Cut(account, "=")
+		return ok && subject != "" && !awsoidc.ValidRoleARN(subject) &&
+			slices.ContainsFunc(issuers, func(issuer oidc.NamedIssuer) bool { return issuer.Name == name })
+	}
+	rest, prefixed := strings.CutPrefix(account, "system:serviceaccount:")
+	namespace, name, found := strings.Cut(rest, ":")
+	return prefixed && found && namespace != "" && name != "" && !strings.Contains(name, ":")
 }
 
 func (e ListenerEnv) config() (core.ListenerConfig, error) {

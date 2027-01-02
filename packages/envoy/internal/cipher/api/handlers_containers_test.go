@@ -6,15 +6,20 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -78,6 +83,82 @@ func TestAPersonStoresTheirOwnContainerAndTheBrokerServesIt(t *testing.T) {
 	}
 	if stored, _ := ts.Secrets.Get(policytest.ID("githubtoken.sami")); stored.Value != "token-two" || stored.Tags[policy.TagTier] != policy.TierHuman {
 		t.Fatalf("after the second store the container holds %q at %s, want token-two at human tier", stored.Value, stored.Tags[policy.TagTier])
+	}
+}
+
+func TestAContainerWriteChecksTheHoldAfterActivationDuringItsBody(t *testing.T) {
+	t.Parallel()
+	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", containerKindsSetting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const file = `{"profiles": [], "kinds": ` + containerKinds + `, "namespaces": ["legion"]}`
+	const name, value = "githubtoken.sami", "fixture-container-token"
+	const path = "/v1/operator/containers/" + name
+	for _, row := range []struct {
+		name string
+		held bool
+	}{
+		{"held", true},
+		{"unheld", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+			access := projectaccess.New(dispatch.URL, projectaccesstest.StaticAccount(dispatch.Token), nil)
+			next := memory.New()
+			ts := newProfiledTestServer(t, file, func(d *api.Deps) {
+				access.Keep(d.Enroll.Store, nil, nil)
+				d.Hold = hold.New(hold.Config{Access: access})
+				d.Machine.Projects, d.Machine.ProjectsUnder = access, requests.ProjectsByPolicy
+				first := d.Policy.Get().Head.ProfileGeneration
+				oldWriter := memory.NewWriter(d.Machine.Secrets.(*memory.Store), policytest.Prefix)
+				nextWriter := memory.NewWriter(next, policytest.Prefix)
+				d.PersonContainers = api.PersonContainers{Domain: "example.com", Kinds: kinds}
+				d.StoreOf = func(set *policy.Set) api.StoreSettings {
+					if set.Head.ProfileGeneration == first {
+						return api.StoreSettings{Prefix: policytest.Prefix, Writer: oldWriter}
+					}
+					return api.StoreSettings{Prefix: policytest.Prefix, Writer: nextWriter}
+				}
+			})
+			credID, key := ts.mintLauncherCredential(t, testApprover, "example-host-devbox-a")
+			dispatch.SetHeld(testApprover, row.held)
+			current := ts.deps.Policy
+			first := current.Get()
+			if first.Configuration().ProjectChecks {
+				t.Fatal("the initial policy checks projects")
+			}
+			activate := ts.holdNext(t, file, next, func(c *policy.Configuration) { c.ProjectChecks = true })
+			body := &overtakenBody{Reader: strings.NewReader(`{"value":"` + value + `"}`), activate: activate}
+			signed, err := proof.SignLauncher(key, credID, http.MethodPut, ts.URL+path, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+path, body)
+			r.Header.Set("Proof", signed)
+			w := httptest.NewRecorder()
+			ts.handler.ServeHTTP(w, r)
+
+			if set := current.Get(); set.Head.ProfileGeneration != first.Head.ProfileGeneration+1 || !set.Configuration().ProjectChecks {
+				t.Fatalf("the request did not reach the activated policy that checks projects: generation %d, checks %t", set.Head.ProfileGeneration, set.Configuration().ProjectChecks)
+			}
+			id := policytest.ID(name)
+			if _, written := ts.Secrets.Get(id); written {
+				t.Error("the write reached the previous policy's store")
+			}
+			stored, written := next.Get(id)
+			if row.held {
+				expectRefused(t, "the held operator's container write", testApprover, w.Code, w.Body.Bytes())
+				if written {
+					t.Error("the write of the held operator reached the new policy's store")
+				}
+				return
+			}
+			if w.Code != http.StatusOK || !written || stored.Value != value {
+				t.Errorf("the unheld operator's write = %d %s, stored %t; want 200 and the fixture value in the new policy's store", w.Code, w.Body.Bytes(), written)
+			}
+		})
 	}
 }
 

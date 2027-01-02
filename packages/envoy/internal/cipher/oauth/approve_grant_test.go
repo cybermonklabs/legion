@@ -17,14 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 const testProxyRoot = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"
 
+var approveEntryDigest = strings.Repeat("ab", 32)
+
+// servedAt is a capability's Entry that serves it under digest at host whatever the policy.
+func servedAt(digest, host string) func(*policy.Set) (oauth.MintedEntry, bool) {
+	return func(*policy.Set) (oauth.MintedEntry, bool) {
+		return oauth.MintedEntry{Digest: digest, Hosts: []string{host}}, true
+	}
+}
+
 func approveSettings() *oauth.ApproveSettings {
 	return &oauth.ApproveSettings{
-		EntryDigest: strings.Repeat("ab", 32),
-		ProxyURL:    "http://proxy.test:3128", ProxyRoots: func() string { return testProxyRoot }, Host: "dispatch.test",
+		Entry:    servedAt(approveEntryDigest, "dispatch.test"),
+		ProxyURL: "http://proxy.test:3128", ProxyRoots: func() string { return testProxyRoot },
 	}
 }
 
@@ -75,7 +85,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 		t.Fatalf("the grant by its placeholder's hash = %+v, %v", byHash, err)
 	}
 	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Claims.Person != person ||
-		grant.EntryDigest != approveSettings().EntryDigest {
+		grant.EntryDigest != approveEntryDigest {
 		t.Fatalf("the grant = %+v; want the scope approve, session ada-box-1, %s and the entry digest", grant, person)
 	}
 	pod := newKey(t)

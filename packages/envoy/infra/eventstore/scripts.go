@@ -21,7 +21,7 @@ q() {
 }
 trap 'exit 0' TERM INT
 while :; do
-	if [ "$(q "SELECT count() FROM system.databases WHERE name = '{{.Database}}'" 2>/dev/null)" = 0 ]; then
+	if {{if .Join}}[ "$(q "SELECT count() FROM system.zookeeper WHERE path = '/clickhouse/databases' AND name = '{{.Database}}'" 2>/dev/null)" = 1 ] && {{end}}[ "$(q "SELECT count() FROM system.databases WHERE name = '{{.Database}}'" 2>/dev/null)" = 0 ]; then
 		q "CREATE DATABASE IF NOT EXISTS {{.Database}} ENGINE = Replicated('/clickhouse/databases/{{.Database}}', '{shard}', '{replica}')" &&
 			echo "access-sync: created the database {{.Database}}"
 	fi
@@ -38,14 +38,24 @@ done
 `))
 
 func AccessSync() string {
+	return renderAccessSync(false)
+}
+
+// AccessSyncJoining waits for the primary to publish database metadata before creating a replica.
+func AccessSyncJoining() string {
+	return renderAccessSync(true)
+}
+
+func renderAccessSync(join bool) string {
 	var out bytes.Buffer
 	if err := accessSync.Execute(&out, struct {
 		Seconds, NativePort                           int
 		Database, Reader, DispatchReader              string
 		RoleReader, RoleDispatchReader, RoleBusWriter string
+		Join                                          bool
 	}{
 		AccessSyncSeconds, NativePort, Database, ReaderUser, DispatchReaderUser,
-		eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter,
+		eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter, join,
 	}); err != nil {
 		panic(err)
 	}

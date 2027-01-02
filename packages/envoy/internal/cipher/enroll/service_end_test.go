@@ -43,7 +43,7 @@ func newEndRig(t *testing.T) endRig {
 	r := newPodRig(t)
 	r.svc.Skew = endSkew
 	r.svc.Policy = fleets(map[string]string{machineAccountEmail: machineFleet, neighbourAccount: machineFleet})
-	r.svc.ServiceEnrollers = map[string][]string{machineFleet: {podLoginService}}
+	listEnrollers(t, r.svc, map[string]string{machineFleet: podLoginService})
 	return endRig{podRig: r, tokens: oauthstore.New(r.svc.Store.Pool)}
 }
 
@@ -52,6 +52,7 @@ func (r endRig) on(t *testing.T, pool *pgxpool.Pool) endRig {
 	other := serviceOn(t, &store.Store{Pool: pool})
 	other.Skew, other.Policy, other.Pod, other.Issuers = r.svc.Skew, r.svc.Policy, r.svc.Pod, r.svc.Issuers
 	other.ServiceLogins, other.ServicesByAccount = r.svc.ServiceLogins, r.svc.ServicesByAccount
+	other.Live = r.svc.Live
 	return endRig{podRig: podRig{svc: other, issuer: r.issuer, key: r.key}, tokens: oauthstore.New(pool)}
 }
 
@@ -661,9 +662,9 @@ func TestWhatAnEndEnds(t *testing.T) {
 		_, err = r.svc.Store.Pool.Exec(t.Context(), `update enrollments set created_at = now() + interval '1 minute' where id = $1`, enrolledLater.ID)
 		require.NoError(t, err)
 		goingOn := r.grantWithAPassword(t, enrolledLater)
-		machine := r.svc.Subjects.MachinePrincipal(machineAccountEmail)
+		machine := "google:" + machineAccountEmail
 		for session, registrar := range map[string]string{
-			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": r.svc.Subjects.MachinePrincipal(neighbourAccount),
+			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": "google:" + neighbourAccount,
 		} {
 			_, err := r.tokens.RegisterPaneSession(t.Context(), oauthstore.PaneRegistrant{Machine: registrar, Person: "ada@example.com"}, session, "key-of-"+session, 1)
 			require.NoError(t, err)

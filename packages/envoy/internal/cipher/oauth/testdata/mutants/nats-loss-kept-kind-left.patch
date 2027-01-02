@@ -7,13 +7,13 @@
 # must fail: TestWhileDispatchCannotBeAskedAPersonToldLimitedIsRefused
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -125,9 +125,6 @@
+@@ -153,9 +153,6 @@
  	// every trade that the locks waited for.
  	var batch pgx.Batch
  	batch.Queue(lossPlans)
 -	if len(limited) > 0 {
 -		batch.Queue(limitMembers, limited, limitedAt)
 -	}
- 	for _, statement := range endLost {
+ 	for _, statement := range endGrants {
  		batch.Queue(statement, ids, persons, projects)
  	}

@@ -179,6 +179,66 @@ func TestLoginLevelLoopAnswersWhatALeftQueueHolds(t *testing.T) {
 	}
 }
 
+func TestLoginLevelLoopDropsPastThePendingByteLimitThenDrainsOnClose(t *testing.T) {
+	t.Parallel()
+	const queued, payloadBytes = 64, 1 << 20
+	const countLimit = queued + 2
+	_, url := testnats.StartConfig(t, "jetstream {}\nmax_payload: 1048576\n", []string{"-js"}, true)
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	answered := make(chan int, countLimit+1)
+	hub, conn := hubOver(t, countLimit, func(msg *nats.Msg) {
+		if msg.Data[0] == 0 {
+			close(entered)
+			<-release
+		}
+		answered <- int(msg.Data[0])
+	}, url)
+	level, err := hub.Subscribe(natslevel.Queue(1))
+	require.NoError(t, err)
+	sub := level.(*natsSub)
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
+	sender := testnats.Connect(t, url)
+	defer sender.Close()
+
+	require.NoError(t, sender.Publish(authSubject, []byte{0}))
+	testwait.Receive(t, "the first delivery to block", entered)
+	payload := make([]byte, payloadBytes)
+	for index := 1; index < queued; index++ {
+		payload[0] = byte(index)
+		require.NoError(t, sender.Publish(authSubject, payload))
+	}
+	const encodedHeaderBytes = len("NATS/1.0\r\nTest: bytes\r\n\r\n")
+	payload[0] = queued
+	last := nats.NewMsg(authSubject)
+	last.Header.Set("Test", "bytes")
+	last.Data = payload[:len(payload)-encodedHeaderBytes]
+	require.NoError(t, sender.PublishMsg(last))
+	require.NoError(t, sender.Publish(authSubject, []byte{queued + 1}))
+
+	type pending struct{ messages, bytes, dropped int }
+	got := testwait.Until(t, "NATS to admit or drop the message over the byte limit", func() (pending, bool) {
+		dropped, err := sub.sub.Dropped()
+		require.NoError(t, err)
+		messages, bytes, err := sub.sub.Pending()
+		require.NoError(t, err)
+		return pending{messages, bytes, dropped}, dropped > 0 || messages > queued
+	})
+	require.Equal(t, 1, got.dropped, "the count limit has room for the overflow message")
+	require.Equal(t, queued, got.messages)
+	require.Equal(t, 64<<20, got.bytes)
+
+	conn.Close()
+	unblock()
+	testwait.Receive(t, "the queue's reader to end", sub.ended)
+	require.Len(t, answered, queued+1)
+	for index := range queued + 1 {
+		require.Equal(t, index, <-answered)
+	}
+	require.Equal(t, 1, hub.countDropped())
+}
+
 // TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost holds the subscription out of what nats.go
 // sends again on its next connection. The hub reads as connected only once nats.go's callback has
 // run, so a loss counts only after that.
@@ -346,7 +406,7 @@ func TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal(t *testing
 	for index := range got {
 		got[index] = testwait.Receive(t, "a request that waited", answered)
 	}
-	require.ElementsMatch(t, want, got)
+	require.Equal(t, want, got)
 }
 
 func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {

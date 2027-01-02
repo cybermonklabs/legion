@@ -17,7 +17,11 @@ import (
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,9 +72,9 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 	if listing, listed := openIdentities(t, cfg).Policy().Listed("google:" + exampleVMAccount); !listed || listing.Service != "example-fleet" {
 		t.Fatalf("the policy's listing of %s = %+v, %t; want it listed for example-fleet", exampleVMAccount, listing, listed)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	if want := map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(m.ServicesByAccount, want) {
-		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
+	loader := policyLoader(cfg, nil, memory.New(), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{})
+	if got, want := loader.Attribution.ServicesByAccount, map[string]string{"system:serviceaccount:example:example-sa": "example-service"}; !maps.Equal(got, want) {
+		t.Fatalf("the policy the request Machine decides under attributes the accounts %v, want %v", got, want)
 	}
 }
 
@@ -104,13 +108,13 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	if err != nil || off == nil || off.reader != nil {
 		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want a holder with no reader", off, err)
 	}
-	policy := openIdentities(t, cfg).Policy()
+	listed := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
-		if person, _, _ := policy.MappedProjects("google:" + account); person != want {
+		if person, _, _ := listed.MappedProjects("google:" + account); person != want {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off.reader, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, off.reader, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
@@ -124,7 +128,7 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 	if err != nil || dispatch == nil || dispatch.reader == nil || dispatch.reader.BaseURL != cfg.JudgeDispatchURL || dispatch.reader.HTTP == nil {
 		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch.reader, nil)
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, dispatch.reader, nil)
 	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch.reader {
 		t.Fatalf("request Machine's Assignees = %#v; want the one read of Dispatch judgeDispatch built, %p", m.Assignees, dispatch.reader)
 	}
@@ -239,5 +243,63 @@ func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 	}
 	if audience, ok := published(t, apiCallerOnly); ok {
 		t.Fatalf("a broker whose only Google caller is an API account publishes google_exchange_audience %q; want none, since no machine can trade a token there", audience)
+	}
+}
+
+func TestBrokerStartsWithADeferredGoogleMachineIntrospector(t *testing.T) {
+	t.Parallel()
+	const (
+		active       = "example-active@example-project.iam.gserviceaccount.com"
+		deferred     = "example-deferred@example-project.iam.gserviceaccount.com"
+		added        = "example-added@example-project.iam.gserviceaccount.com"
+		fixedSession = "example-fixed-session"
+	)
+	databaseURL := storetest.URL(t)
+	binary := buildBroker(t)
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "google-key")
+	secretsFile := writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": []}`))
+	candidateSettings := settingsFile(t, binary, map[string]string{
+		"BROKER_SECRETS_STORE":       "memory",
+		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
+		"BROKER_MEMORY_SECRETS_FILE": secretsFile,
+		"BROKER_VM_SERVICES":         "example-fleet=" + deferred + " example-added=" + added,
+	})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + secretsFile,
+		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"generation": 1, "profiles": []}`),
+		"BROKER_CANDIDATE_PROFILES_FILE=" + profilesFile(t, `{"generation": 2, "profiles": []}`),
+		"BROKER_CANDIDATE_POLICY_SETTINGS_FILE=" + candidateSettings,
+		"BROKER_GOOGLE_OIDC_ISSUER=" + issuer.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE=example-vm-audience",
+		"BROKER_VM_SERVICES=example-fleet=" + active,
+		"BROKER_VM_EXCHANGE_ACCOUNTS=" + active + "=EXAMPLE=ada@example.com=" + fixedSession +
+			" " + deferred + "=EXAMPLE=ada@example.com=" + fixedSession + " " + added + "=EXAMPLE=ada@example.com",
+		"BROKER_EXCHANGE_INTROSPECTORS=google:" + active + "=nats google:" + deferred + "=nats google:" + added + "=nats",
+	}})
+	log := testwait.Until(t, "the broker to finish OAuth startup", func() (string, bool) {
+		log := broker.Log()
+		if faults := recordsWith(log, "broker: fatal", nil); len(faults) != 0 {
+			t.Fatalf("broker failed before it could serve: %v", faults)
+		}
+		return log, len(recordsWith(log, "machine login device grant", nil)) != 0
+	})
+	requireHealthy(t, broker.Addr)
+	if warning := recordsWith(log, candidateFixedMessage, nil); !strings.Contains(log, "BROKER_VM_SERVICES="+deferred) || len(warning) != 1 {
+		t.Fatalf("boot did not defer the replacement machine %s:\n%s", deferred, log)
+	}
+	got := map[string]string{}
+	for _, binding := range recordsWith(log, "introspection binding", nil) {
+		account, _ := binding["account"].(string)
+		readers, _ := binding["introspectors"].(string)
+		got[account] = readers
+	}
+	want := map[string]string{active: "nats", added: "nats"}
+	if !maps.Equal(got, want) {
+		t.Errorf("process introspectors = %v, want %v", got, want)
 	}
 }

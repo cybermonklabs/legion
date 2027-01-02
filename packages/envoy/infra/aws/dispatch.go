@@ -76,20 +76,21 @@ type DispatchArgs struct {
 	Tailnet    *DispatchTailnetArgs    `pulumi:"tailnet,optional"`
 	PrivateDns *DispatchPrivateDnsArgs `pulumi:"privateDns,optional"`
 
-	AgentTokenSecretArn               pulumi.StringInput  `pulumi:"agentTokenSecretArn,optional"`
-	SigningKeySecretArn               pulumi.StringInput  `pulumi:"signingKeySecretArn,optional"`
-	GithubAppPemSecretArn             pulumi.StringInput  `pulumi:"githubAppPemSecretArn,optional"`
-	GithubAppClientId                 string              `pulumi:"githubAppClientId,optional"`
-	SignInClientSecretArn             pulumi.StringInput  `pulumi:"signInClientSecretArn,optional"`
-	SignIn                            *DispatchSignInArgs `pulumi:"signIn,optional"`
-	Broker                            *DispatchBrokerArgs `pulumi:"broker,optional"`
-	AlarmTopicArn                     pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	AlarmTopicEncryption              string              `pulumi:"alarmTopicEncryption,optional"`
-	RunningTaskAlarm                  *bool               `pulumi:"runningTaskAlarm,optional"`
-	BackupSchedule                    string              `pulumi:"backupSchedule,optional"`
-	BackupScheduleBoundaryDescription string              `pulumi:"backupScheduleBoundaryDescription,optional"`
-	TaskSecurityGroupDescription      string              `pulumi:"taskSecurityGroupDescription,optional"`
-	StartService                      *bool               `pulumi:"startService,optional"`
+	AgentTokenSecretArn               pulumi.StringInput   `pulumi:"agentTokenSecretArn,optional"`
+	SigningKeySecretArn               pulumi.StringInput   `pulumi:"signingKeySecretArn,optional"`
+	GithubAppPemSecretArn             pulumi.StringInput   `pulumi:"githubAppPemSecretArn,optional"`
+	GithubAppClientId                 string               `pulumi:"githubAppClientId,optional"`
+	SignInClientSecretArn             pulumi.StringInput   `pulumi:"signInClientSecretArn,optional"`
+	SignIn                            *DispatchSignInArgs  `pulumi:"signIn,optional"`
+	Broker                            *DispatchBrokerArgs  `pulumi:"broker,optional"`
+	Airlock                           *DispatchAirlockArgs `pulumi:"airlock,optional"`
+	AlarmTopicArn                     pulumi.StringInput   `pulumi:"alarmTopicArn,optional"`
+	AlarmTopicEncryption              string               `pulumi:"alarmTopicEncryption,optional"`
+	RunningTaskAlarm                  *bool                `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule                    string               `pulumi:"backupSchedule,optional"`
+	BackupScheduleBoundaryDescription string               `pulumi:"backupScheduleBoundaryDescription,optional"`
+	TaskSecurityGroupDescription      string               `pulumi:"taskSecurityGroupDescription,optional"`
+	StartService                      *bool                `pulumi:"startService,optional"`
 }
 
 type DispatchPeerArgs struct {
@@ -166,6 +167,17 @@ type DispatchBrokerArgs struct {
 
 func (a *DispatchBrokerArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchBroker") }
 
+type DispatchAirlockArgs struct {
+	BrokerUrl              pulumi.StringInput `pulumi:"brokerUrl"`
+	ProxyUrl               pulumi.StringInput `pulumi:"proxyUrl"`
+	ProxySecurityGroupId   pulumi.StringInput `pulumi:"proxySecurityGroupId,optional"`
+	CaCertificateSecretArn pulumi.StringInput `pulumi:"caCertificateSecretArn"`
+	CaCertificateKmsKeyArn pulumi.StringInput `pulumi:"caCertificateKmsKeyArn,optional"`
+	Audience               string             `pulumi:"audience"`
+}
+
+func (a *DispatchAirlockArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "DispatchAirlock") }
+
 type DispatchEventStoreArgs struct {
 	Url                     pulumi.StringInput `pulumi:"url"`
 	SchemaUser              pulumi.StringInput `pulumi:"schemaUser"`
@@ -189,6 +201,7 @@ type Dispatch struct {
 	TaskSecurityGroupId          pulumi.StringOutput      `pulumi:"taskSecurityGroupId"`
 	Region                       pulumi.StringOutput      `pulumi:"region"`
 	ExecutionRoleArn             pulumi.StringOutput      `pulumi:"executionRoleArn"`
+	TaskRoleArn                  pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	DatabaseName                 pulumi.StringOutput      `pulumi:"databaseName"`
 	DatabaseCredentialsSecretArn pulumi.StringOutput      `pulumi:"databaseCredentialsSecretArn"`
 	AlarmTopicArn                pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -235,11 +248,12 @@ func (s dispatchSettings) physical(part string) string {
 func (s dispatchSettings) logical(part string) string { return s.name + "-" + part }
 
 var (
-	dispatchImageShape  = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
-	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
-	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
-	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
+	dispatchImageShape    = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	githubAppClientIdRe   = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
+	identifierRe          = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	peerKeyRe             = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	leadingMajorRe        = regexp.MustCompile(`^[0-9]+`)
+	dispatchAirlockKeyArn = regexp.MustCompile(`^arn:aws(-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$`)
 )
 
 func officialPostgresBelow17(image string) bool {
@@ -400,6 +414,29 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if b := args.Broker; b != nil && !strings.HasPrefix(b.Url, "https://") {
 		return dispatchSettings{}, core.InputErrorf("broker.url", "broker.url %q is not an https URL", b.Url)
 	}
+	if a := args.Airlock; a != nil {
+		for _, field := range []struct {
+			name  string
+			value pulumi.StringInput
+		}{
+			{"airlock.brokerUrl", a.BrokerUrl},
+			{"airlock.proxyUrl", a.ProxyUrl},
+			{"airlock.caCertificateSecretArn", a.CaCertificateSecretArn},
+		} {
+			if field.value == nil {
+				return dispatchSettings{}, core.InputErrorf(field.name, "%s is required with airlock", field.name)
+			}
+		}
+		if err := core.CheckAWSRoleTokenAudience("airlock.audience", strings.TrimSpace(a.Audience)); err != nil {
+			return dispatchSettings{}, err
+		}
+		if a.ProxySecurityGroupId != nil && args.VpcId == nil {
+			return dispatchSettings{}, core.InputErrorf("airlock.proxySecurityGroupId", "airlock.proxySecurityGroupId requires vpcId and subnetIds in the Airlock's VPC")
+		}
+		if err := checkDispatchAirlockInputs(a); err != nil {
+			return dispatchSettings{}, err
+		}
+	}
 	if es := args.EventStore; es != nil {
 		for _, in := range []struct {
 			input string
@@ -501,6 +538,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
+func dispatchAirlockOrigin(field, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return "", core.InputErrorf(field, "%s must be an HTTPS origin without credentials, a path, a query, or a fragment", field)
+	}
+	return strings.TrimSuffix(raw, "/"), nil
+}
+
 func refuseEventStoreValues(storeURL, schemaUser string, readUser *string) error {
 	raw := strings.TrimSpace(storeURL)
 	u, err := url.Parse(raw)
@@ -566,9 +613,11 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
 	held := pulumi.String("").ToStringOutput()
 	comp.ServiceName = held
+	comp.TaskRoleArn = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
+		comp.TaskRoleArn = b.roles.task.Arn
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

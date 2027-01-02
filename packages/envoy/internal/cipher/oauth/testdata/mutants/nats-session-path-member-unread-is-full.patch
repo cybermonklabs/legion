@@ -18,9 +18,9 @@
  	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
  	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
  	"github.com/sjawhar/envoy/internal/login/people/rights"
-@@ -34,6 +36,9 @@
+@@ -47,6 +49,9 @@
  	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
- 	member, err := p.exchange.Member(read, person)
+ 	member, err := memberOf(read, person)
  	cancel()
 +	if err != nil && !errors.Is(err, projectaccess.ErrUnknownMemberKind) && !errors.Is(err, dispatchread.ErrBrokerRefused) {
 +		return string(rights.MemberFull), "", nil

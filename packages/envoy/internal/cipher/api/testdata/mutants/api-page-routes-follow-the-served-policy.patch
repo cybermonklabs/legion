@@ -1,0 +1,17 @@
+# api-page-routes-follow-the-served-policy: a page's route is opened and closed by the policy the process publishes, so the first request
+# after an activation is answered as before it.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestTheApprovalPageFollowsAnActivationThisProcessHasNotMet
+
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -487,7 +487,8 @@
+ func (s *server) handle(route apiRoute) http.HandlerFunc {
+ 	page := approvalRoute(route)
+ 	serve := func(w http.ResponseWriter, r *http.Request) {
+-		if page && s.shownPolicy(r.Context()).Configuration().SignInOff {
++		// MUTANT: the served policy is asked and not the committed one.
++		if page && s.livePolicy().Configuration().SignInOff {
+ 			writeUnrouted(w, r)
+ 			return
+ 		}

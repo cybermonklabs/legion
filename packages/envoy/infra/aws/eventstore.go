@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ebs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ssm"
@@ -41,6 +40,9 @@ type EventStoreArgs struct {
 	AvailabilityZone  pulumi.StringInput `pulumi:"availabilityZone,optional"`
 	Clients           []TaskClientArgs   `pulumi:"clients,optional"`
 	IngressCidrBlocks []string           `pulumi:"ingressCidrBlocks,optional"`
+
+	ReplicaSubnetIds []pulumi.StringInput `pulumi:"replicaSubnetIds,optional"`
+	ReplicaCount     *int                 `pulumi:"replicaCount,optional"`
 
 	InstanceType string             `pulumi:"instanceType,optional"`
 	AmiId        pulumi.StringInput `pulumi:"amiId,optional"`
@@ -77,11 +79,17 @@ type EventStore struct {
 	SubnetId                        pulumi.StringOutput `pulumi:"subnetId"`
 	LogGroupName                    pulumi.StringOutput `pulumi:"logGroupName"`
 	RoleArn                         pulumi.StringOutput `pulumi:"roleArn"`
+	BackupBucket                    pulumi.StringOutput `pulumi:"backupBucket"`
+	BackupPrefix                    pulumi.StringOutput `pulumi:"backupPrefix"`
+	ReplicaHttpUrl                  pulumi.StringOutput `pulumi:"replicaHttpUrl"`
+	ReplicaNativeAddress            pulumi.StringOutput `pulumi:"replicaNativeAddress"`
+	ReplicaInstanceId               pulumi.StringOutput `pulumi:"replicaInstanceId"`
 }
 
 type eventStoreSettings struct {
 	instanceType, logGroupName   string
 	diskSizeGb, logRetentionDays int
+	replicaCount                 int
 }
 
 var imageByDigest = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
@@ -126,13 +134,39 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 		diskSizeGb:       orInt(args.DiskSizeGb, defaultEventStoreDiskSizeGb),
 		logRetentionDays: orInt(args.LogRetentionDays, defaultLogRetentionDays),
 	}
+	switch len(args.ReplicaSubnetIds) {
+	case 0:
+		s.replicaCount = orInt(args.ReplicaCount, 1)
+		if s.replicaCount != 1 {
+			return eventStoreSettings{}, core.InputErrorf("replicaCount", "replicaCount needs replicaSubnetIds to place a second ClickHouse server")
+		}
+	case eventstore.KeeperReplicas - 1:
+		if args.SubnetId == nil {
+			return eventStoreSettings{}, core.InputErrorf("replicaSubnetIds", "replicaSubnetIds needs vpcId and subnetId for the primary")
+		}
+		for i, subnet := range args.ReplicaSubnetIds {
+			if subnet == nil {
+				return eventStoreSettings{}, core.InputErrorf("replicaSubnetIds", "replicaSubnetIds[%d] must name a subnet", i)
+			}
+		}
+		s.replicaCount = orInt(args.ReplicaCount, 2)
+		if s.replicaCount != 1 && s.replicaCount != 2 {
+			return eventStoreSettings{}, core.InputErrorf("replicaCount", "replicaCount must be 1 or 2")
+		}
+	default:
+		return eventStoreSettings{}, core.InputErrorf("replicaSubnetIds", "replicaSubnetIds needs exactly two additional subnets in distinct availability zones in vpcId")
+	}
 	if s.diskSizeGb < 10 || s.diskSizeGb > 16384 {
 		return eventStoreSettings{}, core.InputErrorf("diskSizeGb", "diskSizeGb %d is not a size the data volume takes, 10 to 16384 GiB", s.diskSizeGb)
 	}
 	if err := checkRoleSettings(true, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
 		return eventStoreSettings{}, err
 	}
-	if err := checkRoleNames(name, []string{"-instance-role"}, args.NamePrefix); err != nil {
+	suffixes := []string{"-instance-role"}
+	if len(args.ReplicaSubnetIds) != 0 {
+		suffixes = append(suffixes, "-keeper-1-instance-role", "-replica-instance-role")
+	}
+	if err := checkRoleNames(name, suffixes, args.NamePrefix); err != nil {
 		return eventStoreSettings{}, err
 	}
 	if err := refuseServiceTag(args.BaseTags); err != nil {
@@ -188,15 +222,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		waits = append(waits, rule)
 	}
 
-	eni, err := ec2.NewNetworkInterface(ctx, name+"-eni", &ec2.NetworkInterfaceArgs{
-		SubnetId:       subnet,
-		SecurityGroups: pulumi.StringArray{group},
-		Description:    pulumi.String("The event store " + name),
-		Tags:           tags,
-	}, child...)
-	if err != nil {
-		return nil, err
-	}
 	var zone pulumi.StringOutput
 	switch {
 	case args.AvailabilityZone != nil:
@@ -206,13 +231,11 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	default:
 		zone = ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnet}, invoke).AvailabilityZone()
 	}
-	volume, err := ebs.NewVolume(ctx, name+"-data", &ebs.VolumeArgs{
-		AvailabilityZone: zone,
-		Size:             pulumi.Int(s.diskSizeGb),
-		Type:             pulumi.String("gp3"),
-		Encrypted:        pulumi.Bool(true),
-		Tags:             tags,
-	}, withOpts(child, pulumi.Protect(true), pulumi.RetainOnDelete(true))...)
+	snapshot, err := newEventStoreDataSnapshot(ctx, name, args, tags, child, invoke)
+	if err != nil {
+		return nil, err
+	}
+	primary, err := newEventStoreMachine(ctx, name, "The event store "+name, subnet, zone, group, snapshot, s.diskSizeGb, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -232,78 +255,106 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	}
 	waits = append(waits, roleWaits...)
 
-	userData := pulumi.All(volume.ID(), args.NatsUrls, args.NatsSeedSecretArn, logins.busWriter.secretArn, logGroup.Name, region,
-		logins.usersXML()).ApplyT(func(v []any) (string, error) {
-		readerEnv, err := eventstore.ReaderEnv(v[1].([]string), eventStoreSeedMount,
-			eventStoreServer+":"+strconv.Itoa(eventstore.NativePort))
-		if err != nil {
-			return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
-		}
-		return eventStoreHost{
-			name:           name,
-			volumeID:       string(v[0].(pulumi.ID)),
-			diskSizeGb:     s.diskSizeGb,
-			image:          args.Image,
-			readerImage:    args.ReaderImage,
-			readerEnv:      readerEnv,
-			seedSecret:     v[2].(string),
-			passwordSecret: v[3].(string),
-			logGroup:       v[4].(string),
-			region:         v[5].(string),
-			usersXML:       v[6].(string),
-		}.userData()
-	}).(pulumi.StringOutput)
-
-	instanceOpts := []pulumi.ResourceOption{
-		pulumi.DependsOn(waits),
-		pulumi.DeleteBeforeReplace(true),
-	}
-	if args.AmiId == nil {
-		instanceOpts = append(instanceOpts, pulumi.IgnoreChanges([]string{"ami"}))
-	}
-	instance, err := ec2.NewInstance(ctx, name+"-instance", &ec2.InstanceArgs{
-		Ami:                eventStoreAmi(ctx, name, args.AmiId, s.instanceType, invoke),
-		InstanceType:       pulumi.String(s.instanceType),
-		IamInstanceProfile: profile.Name,
-		PrimaryNetworkInterface: ec2.InstancePrimaryNetworkInterfaceArgs{
-			NetworkInterfaceId: eni.ID(), DeleteOnTermination: pulumi.Bool(false),
-		},
-		MetadataOptions: ec2.InstanceMetadataOptionsArgs{
-			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"), HttpPutResponseHopLimit: pulumi.Int(1),
-		},
-		MaintenanceOptions: ec2.InstanceMaintenanceOptionsArgs{AutoRecovery: pulumi.String("default")},
-		RootBlockDevice: ec2.InstanceRootBlockDeviceArgs{
-			VolumeType: pulumi.String("gp3"), VolumeSize: pulumi.Int(eventStoreRootGb), Encrypted: pulumi.Bool(true),
-			DeleteOnTermination: pulumi.Bool(true), Tags: tags,
-		},
-		UserDataBase64:          userData,
-		UserDataReplaceOnChange: pulumi.Bool(true),
-		Tags:                    tags,
-	}, withOpts(child, instanceOpts...)...)
+	bucket, backupWaits, err := newEventStoreBackup(ctx, name, role, tags, child)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ec2.NewVolumeAttachment(ctx, name+"-data-attachment", &ec2.VolumeAttachmentArgs{
-		DeviceName:                  pulumi.String(eventStoreDataDevice),
-		InstanceId:                  instance.ID(),
-		VolumeId:                    volume.ID(),
-		StopInstanceBeforeDetaching: pulumi.Bool(true),
-	}, withOpts(child, pulumi.DeleteBeforeReplace(true))...); err != nil {
-		return nil, err
+	waits = append(waits, backupWaits...)
+	backupURL := pulumi.Sprintf("https://%s/%s", bucket.BucketRegionalDomainName, eventStoreBackupPrefix)
+	ami := eventStoreAmi(ctx, name, args.AmiId, s.instanceType, invoke)
+	keeperHosts := pulumi.StringArray{}.ToStringArrayOutput()
+	var replicaPlace eventStorePlacement
+	if len(args.ReplicaSubnetIds) != 0 {
+		ensemble, err := newEventStoreEnsemble(ctx, name, args, network.vpcId, group, ami, snapshot, s, tags, child, invoke)
+		if err != nil {
+			return nil, err
+		}
+		keeperHosts, replicaPlace = ensemble.hosts, ensemble.replica
+		waits = append(waits, ensemble.waits...)
 	}
 
-	comp.HttpUrl = pulumi.Sprintf("http://%s:%d", eni.PrivateIp, eventstore.HTTPPort)
-	comp.NativeAddress = pulumi.Sprintf("%s:%d", eni.PrivateIp, eventstore.NativePort)
+	start := func(machine eventStoreMachine, hostRole *iam.Role, hostProfile *iam.InstanceProfile, standby bool,
+		hostWaits []pulumi.Resource, waitFor ...pulumi.Resource,
+	) (*ec2.Instance, *ssm.Association, error) {
+		config := pulumi.All(machine.volume.ID(), args.NatsUrls, args.NatsSeedSecretArn, logins.busWriter.secretArn, logGroup.Name, region,
+			logins.usersXML(), machine.eni.PrivateIp, keeperHosts, backupURL).ApplyT(func(v []any) (string, error) {
+			readerEnv, err := eventstore.ReaderEnv(v[1].([]string), eventStoreSeedMount, eventStoreServer+":"+strconv.Itoa(eventstore.NativePort))
+			if err != nil {
+				return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
+			}
+			return eventStoreHost{
+				name:           machine.name,
+				volumeID:       string(v[0].(pulumi.ID)),
+				diskSizeGb:     s.diskSizeGb,
+				image:          args.Image,
+				readerImage:    args.ReaderImage,
+				readerEnv:      readerEnv,
+				seedSecret:     v[2].(string),
+				passwordSecret: v[3].(string),
+				logGroup:       v[4].(string),
+				region:         v[5].(string),
+				usersXML:       v[6].(string),
+				address:        v[7].(string),
+				keeperHosts:    v[8].([]string),
+				backupURL:      v[9].(string),
+				standby:        standby,
+			}.commandDocument()
+		}).(pulumi.StringOutput)
+		dependencies := append(slices.Clone(waits), hostWaits...)
+		instance, attachment, err := machine.start(ctx, s.instanceType, ami, hostProfile.Name, args.AmiId == nil, tags, child, dependencies)
+		if err != nil {
+			return nil, nil, err
+		}
+		dependencies = append(append(dependencies, attachment), waitFor...)
+		association, err := newEventStoreAssociation(ctx, machine.name, instance, hostRole, config, args.SsmSessions, tags, child, dependencies)
+		return instance, association, err
+	}
+	instance, primaryConfig, err := start(primary, role, profile, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	comp.ReplicaHttpUrl = pulumi.String("").ToStringOutput()
+	comp.ReplicaNativeAddress = pulumi.String("").ToStringOutput()
+	comp.ReplicaInstanceId = pulumi.String("").ToStringOutput()
+	if s.replicaCount == 2 {
+		replica, err := newEventStoreMachine(ctx, name+"-replica", "A replica of the event store "+name,
+			replicaPlace.subnet, replicaPlace.zone, group, snapshot, s.diskSizeGb, tags, child)
+		if err != nil {
+			return nil, err
+		}
+		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, replica.name, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
+		if err != nil {
+			return nil, err
+		}
+		readBackups, err := newInlinePolicy(ctx, replica.name+"-instance-backups-read", replicaRole.Name, bucket.Arn.ApplyT(func(arn string) string {
+			return policyDocument(allow("s3:ListBucket", arn), allow("s3:GetObject", arn+"/"+eventStoreBackupPrefix+"*"))
+		}).(pulumi.StringOutput), child)
+		if err != nil {
+			return nil, err
+		}
+		instance, _, err := start(replica, replicaRole, replicaProfile, true, append(replicaWaits, readBackups), primaryConfig)
+		if err != nil {
+			return nil, err
+		}
+		comp.ReplicaHttpUrl = pulumi.Sprintf("http://%s:%d", replica.eni.PrivateIp, eventstore.HTTPPort)
+		comp.ReplicaNativeAddress = pulumi.Sprintf("%s:%d", replica.eni.PrivateIp, eventstore.NativePort)
+		comp.ReplicaInstanceId = instance.ID().ToStringOutput()
+	}
+
+	comp.HttpUrl = pulumi.Sprintf("http://%s:%d", primary.eni.PrivateIp, eventstore.HTTPPort)
+	comp.NativeAddress = pulumi.Sprintf("%s:%d", primary.eni.PrivateIp, eventstore.NativePort)
 	comp.SchemaUser, comp.SchemaPassword, comp.SchemaPasswordSecretArn = logins.schema.outputs()
 	comp.ReaderUser, comp.ReaderPassword, comp.ReaderPasswordSecretArn = logins.reader.outputs()
 	comp.DispatchReaderUser, comp.DispatchReaderPassword, comp.DispatchReaderPasswordSecretArn = logins.dispatchReader.outputs()
 	comp.InstanceId = instance.ID().ToStringOutput()
-	comp.VolumeId = volume.ID().ToStringOutput()
+	comp.VolumeId = primary.volume.ID().ToStringOutput()
 	comp.SecurityGroupId = group
 	comp.VpcId, _ = network.exported()
 	comp.SubnetId = subnet
 	comp.LogGroupName = logGroup.Name
 	comp.RoleArn = role.Arn
+	comp.BackupBucket = bucket.ID().ToStringOutput()
+	comp.BackupPrefix = pulumi.String(eventStoreBackupPrefix).ToStringOutput()
 	return comp, nil
 }
 
@@ -372,19 +423,7 @@ func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, i
 func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput,
 	tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (*iam.Role, *iam.InstanceProfile, []pulumi.Resource, error) {
-	path := cmp.Or(args.IamPath, "/")
-	roleArgs := &iam.RoleArgs{
-		AssumeRolePolicy: pulumi.String(trustPolicy("ec2.amazonaws.com")),
-		Path:             pulumi.String(path),
-		Tags:             tags,
-	}
-	if args.PermissionsBoundaryArn != nil {
-		roleArgs.PermissionsBoundary = args.PermissionsBoundaryArn
-	}
-	if args.NamePrefix != "" {
-		roleArgs.NamePrefix = pulumi.String(args.NamePrefix)
-	}
-	role, err := iam.NewRole(ctx, name+"-instance-role", roleArgs, child...)
+	role, profile, waits, err := newEventStoreManagedHost(ctx, name, args, tags, child)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -401,15 +440,25 @@ func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, p
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	waits := []pulumi.Resource{role, read, logs}
-	if args.SsmSessions {
-		attachment, err := iam.NewRolePolicyAttachment(ctx, name+"-instance-role-policy-0", &iam.RolePolicyAttachmentArgs{
-			Role: role.Name, PolicyArn: pulumi.String(string(iam.ManagedPolicyAmazonSSMManagedInstanceCore)),
-		}, child...)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		waits = append(waits, attachment)
+	return role, profile, append(waits, read, logs), nil
+}
+
+func newEventStoreManagedHost(ctx *pulumi.Context, name string, args *EventStoreArgs, tags pulumi.StringMap,
+	child []pulumi.ResourceOption,
+) (*iam.Role, *iam.InstanceProfile, []pulumi.Resource, error) {
+	path := cmp.Or(args.IamPath, "/")
+	roleArgs := &iam.RoleArgs{
+		AssumeRolePolicy:    pulumi.String(trustPolicy("ec2.amazonaws.com")),
+		Path:                pulumi.String(path),
+		Tags:                tags,
+		PermissionsBoundary: args.PermissionsBoundaryArn,
+	}
+	if args.NamePrefix != "" {
+		roleArgs.NamePrefix = pulumi.String(args.NamePrefix)
+	}
+	role, err := iam.NewRole(ctx, name+"-instance-role", roleArgs, child...)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role.Name, Path: pulumi.String(path), Tags: tags,
@@ -417,5 +466,5 @@ func newEventStoreRole(ctx *pulumi.Context, name string, args *EventStoreArgs, p
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return role, profile, append(waits, profile), nil
+	return role, profile, []pulumi.Resource{role, profile}, nil
 }

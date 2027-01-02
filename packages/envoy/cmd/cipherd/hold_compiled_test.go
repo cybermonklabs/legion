@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const bob = "bob@example.com"
@@ -103,6 +105,7 @@ type holdRig struct {
 	airlock         []string
 	profiles        string
 	generation      int64
+	settings        []string
 	booted          []string
 	upstream        *holdUpstream
 	client          *ciphertest.Client
@@ -176,18 +179,19 @@ func (r *holdRig) env(holdOn bool) []string {
 func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	t.Helper()
 	if r.broker != nil {
-		r.broker.Terminate(t)
-		if err := r.broker.AwaitExit(t); err != nil {
-			t.Fatalf("the broker at %s exited %v when stopped:\n%s", r.broker.Addr, err, r.broker.Log())
-		}
+		r.broker.stop(t)
 	}
-	env := r.env(holdOn)
-	if r.booted != nil && !slices.Equal(env, r.booted) {
+	settings := r.env(holdOn)
+	raises := r.booted != nil && !slices.Equal(settings, r.settings)
+	if raises {
 		r.generation++
 	}
-	r.booted = env
-	profiles := "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, r.profiles, r.generation))
-	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: append(slices.Clone(env), profiles, r.f.giveUp)})
+	env := append(slices.Clone(settings), "BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, r.profiles, r.generation)), r.f.giveUp)
+	if raises {
+		raiseGeneration(t, r.f.served, r.booted, env)
+	}
+	r.settings, r.booted = settings, env
+	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: env})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.client.UIToken = r.f.dispatchToken(t)
@@ -465,4 +469,67 @@ func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	const deadlineBoot = "with BROKER_HOLD_REQUIRES_DEADLINE=true and Dispatch holding ada"
 	r.expectAtEachPlace(t, deadlineBoot, heldAda, true)
 	r.expectAtEachPlace(t, deadlineBoot, servedBob, false)
+}
+
+func TestTheCompiledBrokerKeepsProjectAnswersDuringStop(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newHoldRig(t)
+	r.boot(t, true)
+	r.launcher = r.pods.LogIn(approvalLauncherService, approvalLauncherAccount)
+	person := &holdPerson{login: ada, deploySecret: approvalSecretName, airlockSecret: "ADA_AIRLOCK"}
+	r.equip(t, person)
+	db := connectToBroker(t, r.databaseURL)
+	const standing = `select not_held_until from person_standing where person = $1`
+	var previous *time.Time
+	testwait.Until(t, "the initial person standing to be stored", func() (string, bool) {
+		err := db.QueryRow(ctx, standing, person.login).Scan(&previous)
+		return fmt.Sprint(err), err == nil
+	})
+	deadline := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	r.dispatch.SetNotHeldUntil(person.login, deadline)
+	r.boot(t, true)
+
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, standing+` for update`, person.login).Scan(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if previous != nil && previous.Equal(deadline) {
+		t.Fatal("the refreshed deadline was already stored before the request")
+	}
+	if got := r.tradeTheMachineToken(t, person); got.outcome != answeredServed {
+		t.Fatalf("the request must answer before its standing is stored: %s", got.said)
+	}
+	testwait.Until(t, "the answered request's standing write to wait on the row lock", func() (string, bool) {
+		var waiting bool
+		err := tx.QueryRow(ctx, `select exists (
+			select from pg_stat_activity
+			where datname = current_database() and query like 'insert into person_standing %'
+			and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waiting)
+		return fmt.Sprintf("waiting=%t, error=%v", waiting, err), err == nil && waiting
+	})
+
+	r.broker.Terminate(t)
+	r.broker.AwaitRecord(t, "broker shutting down", nil)
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	<-timer.C
+	if records := recordsWith(r.broker.Log(), answer.PolicyEndedMessage, nil); len(records) != 0 {
+		t.Fatalf("the broker ended its answers while the standing write was still blocked:\n%s", r.broker.Log())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.broker.AwaitRecord(t, answer.PolicyEndedMessage, map[string]any{"all_ended": true})
+	if err := r.broker.AwaitExit(t); err != nil {
+		t.Fatalf("broker stop: %v\n%s", err, r.broker.Log())
+	}
+	var stored *time.Time
+	if err := db.QueryRow(ctx, standing, person.login).Scan(&stored); err != nil || stored == nil || !stored.Equal(deadline) {
+		t.Fatalf("the broker stopped with standing deadline %v, read error %v; want %v", stored, err, deadline)
+	}
 }

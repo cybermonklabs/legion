@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/store/policy_revisions.go
++++ b/packages/envoy/internal/cipher/store/policy_revisions.go
+@@ -91,7 +91,7 @@
+ 			if !head.Admits(candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest) {
+ 				return configurationRefusal(candidate, head)
+ 			}
+-			if candidate.ProfileGeneration > head.ProfileGeneration {
++			if false {
+ 				return fmt.Errorf("%w: this candidate is generation %d and the head at revision %d is generation %d",
+ 					policyrev.ErrActivationRequired, candidate.ProfileGeneration, head.Revision, head.ProfileGeneration)
+ 			}

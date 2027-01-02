@@ -1,0 +1,16 @@
+# proxy-broken-request-sent-again: every request whose send failed is decided and sent again, one its
+# service may have acted on included.
+# must fail: TestARequestItsTransportWouldSendAgainIsDecidedAgain
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/send.go
++++ b/packages/envoy/internal/cipher/proxy/send.go
+@@ -184,7 +184,7 @@
+ func (s *Server) refusedSend(ctx context.Context, check *lastcheck.Check) (again bool, status int, code, why string) {
+ 	err, _ := check.Refusal()
+ 	if err == nil {
+-		return false, 0, "", ""
++		return true, 0, "", "" // MUTANT: whatever the transport itself would do.
+ 	}
+ 	return s.unsentAnswer(ctx, err)
+ }

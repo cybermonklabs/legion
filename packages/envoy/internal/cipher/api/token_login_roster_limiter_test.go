@@ -44,7 +44,6 @@ func withRoster(t *testing.T, cluster podperson.Cluster, groups *rosterLimiterGr
 		d.Enroll.Persons = &podperson.Persons{
 			Issuer: "first", Rosters: map[string]string{"engineering": rosterGroup},
 			Domain: "example.com", Audiences: []string{podAudience}, Cluster: cluster, Groups: groups,
-			Named: map[string]string{},
 		}
 	}
 }

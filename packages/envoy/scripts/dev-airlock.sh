@@ -22,6 +22,11 @@ one proxy front, and an enrolled pod session - and prints the exports a check ne
 With DEV_AIRLOCK_PROXIED_GITHUB=1, GitHub's names reach the stack's stand. Request
 GITHUB_ROUTED_TEST for the two-installation App or GITHUB_PUBLIC_TEST for the stored token.
 
+SIGUSR1 rolls the brokers, once, so that each holds $AIRLOCK_DIR/candidate-profiles.json, the
+profiles file of the next generation, ready beside the one it serves, with its certificates from
+the pool $PROXY_CANDIDATE_CA_POOL. They switch to it once an activation request at
+$AIRLOCK_DIR/activation-request.json has committed.
+
   --keep-values     BROKER_AIRLOCK_TEST_KEEP_VALUES=true, check k5's negative control
   --no-kind         BROKER_AIRLOCK_TEST_NO_KIND=true, check k6's negative control
   --idle-seconds N  BROKER_AIRLOCK_IDLE_SECONDS, between 10 and 3600; check k9's control sets 60
@@ -75,6 +80,9 @@ STANDS_LOG="$WORK_DIR/stands.log"
 DEV_BROKER_OUT="$WORK_DIR/dev-broker.out"
 DEV_BROKER_LOG="$WORK_DIR/dev-broker.log"
 PROFILES_FILE="$WORK_DIR/profiles.json"
+CANDIDATE_FILE="$WORK_DIR/candidate-profiles.json"
+MOUNTED_CANDIDATE=""
+ACTIVATION_REQUEST_FILE="$WORK_DIR/activation-request.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
 KEY_DIR="$WORK_DIR/session-key"
@@ -89,6 +97,7 @@ PROXY_BACKENDS="$WORK_DIR/proxy-backends"
 CLOCK_OFFSET_FILE="$WORK_DIR/clock-offset"
 TRUST_FILE="$WORK_DIR/trust.pem"
 CA_POOL="projects/example-project/locations/us-west1/caPools/proxy"
+CANDIDATE_CA_POOL="projects/example-project/locations/us-west1/caPools/proxy-next"
 
 SECRETS_PREFIX="example/agent-secrets/"
 SERVICE="legion-daemon"
@@ -196,12 +205,13 @@ API_FRONT_PID=""
 PROXY_FRONT_PID=""
 FRONT_PID=""
 BROKER_PIDS=()
+RETIRING_PIDS=()
 CREATED_DB=false
 
 cleanup() {
   local pid
   await_stop_line
-  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
+  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "${RETIRING_PIDS[@]+"${RETIRING_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
@@ -544,9 +554,12 @@ start_broker() {
   BROKER_AZURE_LOGIN_SECRET="$AZURE_SECRET" \
   BROKER_SERVICE_ACCOUNT_SECRETS="$ANTHROPIC_NARROWED_SECRET=$ANTHROPIC_NARROWED_ACCOUNT $ANTHROPIC_KIND_SECRET=$ANTHROPIC_KIND_ACCOUNT" \
   BROKER_PROFILES_FILE="$PROFILES_FILE" \
+  BROKER_CANDIDATE_PROFILES_FILE="$MOUNTED_CANDIDATE" \
+  BROKER_POLICY_ACTIVATION_FILE="$ACTIVATION_REQUEST_FILE" \
   BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
   BROKER_AIRLOCK_PROXY_URL="$PROXY_FRONT_URL" \
   BROKER_PROXY_CA_POOL="$CA_POOL" \
+  BROKER_CANDIDATE_PROXY_CA_POOL="${MOUNTED_CANDIDATE:+$CANDIDATE_CA_POOL}" \
   BROKER_PROXY_TEST_CA_URL="$CA_URL" \
   BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="$CLOCK_OFFSET_FILE" \
   BROKER_AIRLOCK_IDLE_SECONDS="$IDLE_SECONDS" \
@@ -577,28 +590,71 @@ start_broker() {
 BROKER_LOGS=()
 BROKER_API_ADDRS=()
 BROKER_PROXY_ADDRS=()
-for n in $(seq 1 "$BROKER_COUNT"); do
-  log="$WORK_DIR/broker$n.log"
-  BROKER_LOGS[n]="$log"
-  echo "dev-airlock: starting broker $n of $BROKER_COUNT..." >&2
-  start_broker "$n" "$log"
-done
-for n in $(seq 1 "$BROKER_COUNT"); do
-  await_message "broker $n" "${BROKER_LOGS[n]}" 'airlock proxy listening' "${BROKER_PIDS[n]}"
-  await_until "broker $n's intermediate from dev-airlock-stands' CA stand" \
-    "broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}" \
-    dev-airlock-stands "$STANDS_PID" "$STANDS_LOG" \
-    -- log_record "${BROKER_LOGS[n]}" message 'proxy intermediate'
-  BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
-  BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
-  if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
-    echo "dev-airlock: broker $n logged no API or proxy address" >&2
-    exit 1
-  fi
-done
+# start_brokers LOG_SUFFIX
+start_brokers() {
+  local n log
+  for n in $(seq 1 "$BROKER_COUNT"); do
+    log="$WORK_DIR/broker$n$1.log"
+    BROKER_LOGS[n]="$log"
+    echo "dev-airlock: starting broker $n of $BROKER_COUNT..." >&2
+    start_broker "$n" "$log"
+  done
+  for n in $(seq 1 "$BROKER_COUNT"); do
+    await_message "broker $n" "${BROKER_LOGS[n]}" 'airlock proxy listening' "${BROKER_PIDS[n]}"
+    await_until "broker $n's intermediate from dev-airlock-stands' CA stand" \
+      "broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}" \
+      dev-airlock-stands "$STANDS_PID" "$STANDS_LOG" \
+      -- log_record "${BROKER_LOGS[n]}" message 'proxy intermediate'
+    BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
+    BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
+    if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then
+      echo "dev-airlock: broker $n logged no API or proxy address" >&2
+      exit 1
+    fi
+  done
+}
 
-printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
-printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
+front_brokers() {
+  printf '%s\n' "${BROKER_API_ADDRS[@]}" >"$API_BACKENDS"
+  printf '%s\n' "${BROKER_PROXY_ADDRS[@]}" >"$PROXY_BACKENDS"
+}
+
+broker_lines() {
+  local n
+  for n in "${!BROKER_PIDS[@]}"; do
+    echo "  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
+  done
+}
+
+healthy() { curl -sf --max-time 10 -o /dev/null "http://$1/healthz"; }
+
+# roll_brokers replaces the brokers as a deployment's rollout does: each new one serves the profile
+# generation the database is at and holds CANDIDATE_FILE ready, and the old ones stop once the new
+# ones take traffic. It activates nothing: lib/policy-activation.sh publishes the request for that.
+roll_brokers() {
+  local n pid
+  if [ ! -s "$CANDIDATE_FILE" ]; then
+    echo "dev-airlock: rolled no broker, since $CANDIDATE_FILE is absent or empty" >&2
+    return
+  fi
+  echo "dev-airlock: rolling the brokers onto the candidate $CANDIDATE_FILE..." >&2
+  RETIRING_PIDS=("${BROKER_PIDS[@]}")
+  MOUNTED_CANDIDATE="$CANDIDATE_FILE"
+  start_brokers -rolled
+  for n in "${!BROKER_PIDS[@]}"; do
+    await_until "broker $n to answer /healthz 200" "broker $n" "${BROKER_PIDS[n]}" "${BROKER_LOGS[n]}" -- healthy "${BROKER_API_ADDRS[n]}"
+  done
+  front_brokers
+  for pid in "${RETIRING_PIDS[@]}"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  RETIRING_PIDS=()
+  printf '%s\ndev-airlock: rolled the brokers onto the candidate %s\n' "$(broker_lines)" "$CANDIDATE_FILE"
+}
+
+start_brokers ""
+front_brokers
 
 HEALTHZ_WATCHED=("the API front" "$API_FRONT_PID" "$API_FRONT_LOG")
 for n in "${!BROKER_PIDS[@]}"; do
@@ -630,13 +686,8 @@ AGENT_SECRETS_URL="$API_FRONT_URL" AGENT_SECRETS_KEY_DIR="$KEY_DIR" \
 RENEW_PID=$!
 echo "dev-airlock: renewing pod session $ENROLLMENT_ID's lease (agent-secrets renew, pid $RENEW_PID, log $RENEW_LOG)" >&2
 
-BROKER_BANNER=""
-for n in $(seq 1 "$BROKER_COUNT"); do
-  if [ -n "$BROKER_BANNER" ]; then
-    BROKER_BANNER+=$'\n'
-  fi
-  BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
-done
+trap roll_brokers USR1
+BROKER_BANNER="$(broker_lines)"
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
 BROKER_BANNER+=$'\n'"  dev-airlock-stands:  pid $STANDS_PID, log $STANDS_LOG"
 
@@ -655,6 +706,7 @@ dev-airlock: ready.
   export PROXY_STANDS_CA_KEY_FILE=$(printf %q "$CA_KEY_FILE")
   export PROXY_CA_URL=$CA_URL
   export PROXY_CA_POOL=$CA_POOL
+  export PROXY_CANDIDATE_CA_POOL=$CANDIDATE_CA_POOL
   export PROXY_CLOCK_OFFSET_FILE=$(printf %q "$CLOCK_OFFSET_FILE")
   export AIRLOCK_PROFILES_FILE=$(printf %q "$PROFILES_FILE")
   export AIRLOCK_MEMORY_SECRETS_FILE=$(printf %q "$MEMORY_SECRETS_FILE")
@@ -801,4 +853,9 @@ $BROKER_BANNER
   airlock's stack and the one to export.
 EOF
 
-wait "${BROKER_PIDS[1]}"
+# A roll interrupts this wait and puts other brokers in BROKER_PIDS. The stack ends when broker 1 does.
+while :; do
+  status=0
+  wait "${BROKER_PIDS[1]}" || status=$?
+  kill -0 "${BROKER_PIDS[1]}" 2>/dev/null || exit "$status"
+done

@@ -60,7 +60,7 @@ func pendingPageQuery(follows, start, direction string) string {
 // on until it holds one, and is empty only where none follows. The last page names no next one. The
 // cursor goes to the approver as it is, so it names a record that the page shows and never a hidden one.
 func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, page PendingPage) ([]PendingSummary, *PendingCursor, error) {
-	login := record.CanonicalLogin(approver)
+	login, set := record.CanonicalLogin(approver), m.shownSet(ctx)
 	approvers := append([]string{login, record.AnyoneApprover}, m.groupApprovers(login, true)...)
 	query := newestPendingPageQuery
 	if page.OldestFirst {
@@ -81,11 +81,11 @@ func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, s
 		}
 		var last PendingCursor
 		found := 0
-		read, seen, err := m.readPending(rows, login, false, &last.RequestedAt, &last.RecordID, &found)
+		read, seen, err := m.readPending(set, rows, login, false, &last.RequestedAt, &last.RecordID, &found)
 		if err != nil {
 			return nil, nil, err
 		}
-		visible, err := m.visiblePending(own, approver, read, seen)
+		visible, err := m.visiblePending(own, set, approver, read, seen)
 		if err != nil {
 			return nil, nil, err
 		}

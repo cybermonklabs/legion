@@ -191,12 +191,13 @@ func (r *Registry) PodPrincipal(account string) string {
 	return r.pods.Principal(account)
 }
 
-// MachinePrincipal is the principal of the machine account whose address is account, or "" while no provider
-// logs machines in.
+// MachinePrincipal returns the first launcher provider's nonempty principal for the account.
 func (r *Registry) MachinePrincipal(account string) string {
 	for _, p := range r.providers {
 		if launcher, ok := p.(LauncherProvider); ok {
-			return launcher.Principal(account)
+			if principal := launcher.Principal(account); principal != "" {
+				return principal
+			}
 		}
 	}
 	return ""

@@ -3,15 +3,15 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -274,12 +274,12 @@
+@@ -280,12 +280,12 @@
  		fatal(err)
- 		defer holdPool.Close()
+ 		release = append(release, holdPool.Close)
  	}
 +	fatal(login.start(ctx))
  	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
  		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
  		fatal(err)
- 		defer endsPool.Close()
+ 		release = append(release, endsPool.Close)
  	}
 -	fatal(login.start(ctx))
  	holdFloor := &signedrecord.Floor{}

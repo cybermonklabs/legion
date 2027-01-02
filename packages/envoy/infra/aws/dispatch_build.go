@@ -15,6 +15,8 @@ import (
 	"github.com/pulumi/pulumi-command/sdk/go/command/local"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 const dispatchPort = 8766
@@ -147,6 +149,20 @@ func (b *dispatchBuild) newTaskGroup() error {
 	b.groupRules = append(b.groupRules, egress)
 	for _, p := range b.args.Peers {
 		if err := b.peerRules(p.Key, p.SecurityGroupId.ToStringOutput(), p.Port, p.IngressLogicalName); err != nil {
+			return err
+		}
+	}
+	if a := b.args.Airlock; a != nil && a.ProxySecurityGroupId != nil {
+		proxyGroup := a.ProxySecurityGroupId.ToStringOutput().ApplyT(func(id string) (string, error) {
+			if strings.TrimSpace(id) == "" {
+				return "", core.InputErrorf("airlock.proxySecurityGroupId", "airlock.proxySecurityGroupId must name the Airlock load balancer's security group")
+			}
+			return id, nil
+		}).(pulumi.StringOutput)
+		if err := b.groupRule("egress-to-airlock", "egress", b.taskGroup, proxyGroup, brokerProxyPort); err != nil {
+			return err
+		}
+		if err := b.groupRule("airlock-ingress-from-dispatch", "ingress", proxyGroup, b.taskGroup, brokerProxyPort); err != nil {
 			return err
 		}
 	}

@@ -30,7 +30,8 @@ import (
 type PathSettings struct {
 	// Tell is asked for each token that the exchange gives a session, once the token is stored: it
 	// stores what the session's program can run and who stands behind the session. Its error never
-	// fails the token request.
+	// fails the token request. IssueSessionToken asks it before its token is stored, so there it stores
+	// nothing (sessionpath.TokenRequest.StoresNothing), and its error refuses the token.
 	Tell func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error)
 	// Stored answers the path of a login's session as it is stored now, and why the hub gives the
 	// session's program no mail with the login's token now.

@@ -252,13 +252,9 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 }
 
 // TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests: an approval records
-// the entry it was given under (decidedUnder) and leaves the request's policy version as the
-// request was written under, so a profiles file that rolls from one entry to another while the
-// card waits, is approved under the second, and then rolls back to the first brings the live
-// version back to the request's own. The release compares each name's fingerprint all the same,
-// whatever the version says: what the person approved was the second entry, and the first, which
-// may be the wider, is not what was granted. The grant ends for good, as any other moved entry
-// ends it.
+// the entry it was given under. Restoring the original profiles in a later generation restores
+// their served-secret version. The release still compares the fingerprint recorded at approval.
+// The grant ends for good when that fingerprint no longer matches.
 func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t *testing.T) {
 	t.Parallel()
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
@@ -267,7 +263,7 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
-	written := m.PolicyVersion()
+	written := m.Policy.Get()
 
 	rollProfiles(t, m, two)
 	decided, err := m.ApplyDecision(t.Context(), *pending.RecordID, true, fixtureOperator)
@@ -275,8 +271,10 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 		t.Fatalf("ApplyDecision = %+v, %v; want a grant", decided, err)
 	}
 	rollProfiles(t, m, one)
-	if got := m.PolicyVersion(); got != written {
-		t.Fatalf("the policy version after the roll back = %q; want the request's own %q, which is the case this row is about", got, written)
+	restored := m.Policy.Get()
+	if restored.Version != written.Version || restored.Head.ProfileGeneration != 2 {
+		t.Fatalf("the restored policy has version %q and generation %d; want the request's version %q in generation 2",
+			restored.Version, restored.Head.ProfileGeneration, written.Version)
 	}
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) || release.Values != nil {
 		t.Fatalf("Values under the entry the request was made under, not the one it was approved under = %v, %v; want ErrGrantNotLive and no value", release.Values, err)

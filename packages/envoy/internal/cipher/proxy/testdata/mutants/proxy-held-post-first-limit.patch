@@ -1,13 +1,12 @@
 # must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -811,7 +811,8 @@
- 		switch {
- 		case !held:
- 			return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
--		case !info.takesValue() || !name.Limited:
-+		// MUTANT: the private project's limit the call started with is checked.
-+		case !info.takesValue() || !info.grant.Names[chosen.name].Limited:
- 		case !info.grant.Names[chosen.name].Limited && call.leaving:
- 			return &cutCall{http.StatusForbidden, codeChannelNotAllowed, limitGained}
- 		case !info.grant.Names[chosen.name].Limited:
+@@ -979,7 +979,7 @@
+ 	switch {
+ 	case !held:
+ 		return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
+-	case !checkChannel || !info.takesValue() || !name.Limited:
++	case !checkChannel || !info.takesValue() || !info.grant.Names[chosen.name].Limited:
+ 	case !info.grant.Names[chosen.name].Limited && call.leaving:
+ 		return &cutCall{http.StatusForbidden, codeChannelNotAllowed, limitGained}
+ 	case !info.grant.Names[chosen.name].Limited:

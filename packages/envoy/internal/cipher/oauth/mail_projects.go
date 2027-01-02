@@ -58,7 +58,11 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 		}
 	}
 	verdicts := make([]mailProjectAnswer, len(distinct))
-	if p.exchange.Projects != nil {
+	var access projectaccess.Access
+	if len(distinct) != 0 {
+		access, _, _ = p.dispatch(ctx)
+	}
+	if access != nil {
 		read, cancel := projectaccess.ReadContext(ctx, time.Second, exchangeReadReserve)
 		defer cancel()
 		settle := func(i int, answer projectaccess.Answer, err error, current bool) {
@@ -75,7 +79,7 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 		kept.SetLimit(4)
 		for i, key := range distinct {
 			kept.Go(func() error {
-				answer, err := projectaccess.KeptMailAccess(stored, p.exchange.Projects, key.project, key.person)
+				answer, err := projectaccess.KeptMailAccess(stored, access, key.project, key.person)
 				settle(i, answer, err, false)
 				return nil
 			})
@@ -87,7 +91,7 @@ func (p *Provider) mailProjects(ctx context.Context, answers []IntrospectionResu
 		for i, key := range distinct {
 			checking.Go(func() error {
 				if read.Err() == nil {
-					answer, checked, err := projectaccess.LiveMailAccess(read, p.exchange.Projects, key.project, key.person)
+					answer, checked, err := projectaccess.LiveMailAccess(read, access, key.project, key.person)
 					settle(i, answer, err, checked)
 				}
 				return nil

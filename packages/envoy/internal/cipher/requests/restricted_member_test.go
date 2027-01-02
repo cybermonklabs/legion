@@ -624,8 +624,8 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				}
 
 				change.apply(m.Persons.PodOperators, pod.of.account)
-				if row, err := m.enrollment(ctx, enr); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != pod.of.person {
-					t.Fatalf("after %s, enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", change.name, enr, row, err, deref(m.operatorOf(row)), pod.of.person)
+				if row, err := m.enrollment(ctx, m.live(), enr); err != nil || m.operatorOf(m.live(), row) != nil || deref(row.Operator) != pod.of.person {
+					t.Fatalf("after %s, enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", change.name, enr, row, err, deref(m.operatorOf(m.live(), row)), pod.of.person)
 				}
 				dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
 					outsider:        projectaccess.MemberRestricted,

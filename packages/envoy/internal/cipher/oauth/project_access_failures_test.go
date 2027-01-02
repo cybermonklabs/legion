@@ -11,16 +11,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -249,5 +256,64 @@ func TestATradeWithoutItsCountsIsRefusedInItsOwnWords(t *testing.T) {
 				t.Errorf("the trade without its counts asked Dispatch %d times, want none", calls)
 			}
 		})
+	}
+}
+
+// The first policy asks Dispatch nothing, so the trade reads its counts only once the second one has overtaken it.
+func TestATradeThatAPolicyOvertakesIsRefusedWithoutItsCounts(t *testing.T) {
+	t.Parallel()
+	d, clk := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person), &activatingClock{Clock: clock.Real()}
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.Exchange.ProjectsUnder, c.Exchange.Clock = requests.ProjectsByPolicy, clk
+	}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
+	d.keepsIn(f.fixture)
+	st, secrets := &store.Store{Pool: f.pool}, memory.New(policytest.Secret("KEY", policy.OwnerShared, policy.TierAgent, "v"))
+	loader := func(generation int, checks bool) policy.Loader {
+		loader := policytest.Loader(secrets)
+		loader.Configuration.ProjectChecks = checks
+		loader.Profiles = policytest.Profiles(t, fmt.Sprintf(`{"generation":%d,"profiles":[]}`, generation))
+		return policytest.Bind(loader, st)
+	}
+	serving, err := policy.NewCurrentOn(t.Context(), loader(1, false), 24*time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := loader(2, true)
+	next, err := policy.NewCandidateOn(t.Context(), second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving.HoldCandidate(t.Context(), next, nil)
+	oauth.SetPolicy(f.provider, serving)
+	clk.activate = func() {
+		if err := policytest.ActivateGeneration(context.Background(), second, st, nil); err != nil {
+			t.Errorf("activate generation 2: %v", err)
+		}
+	}
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	form, key := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t)
+
+	// The counts are not read while this stands, and a trade whose transaction shares them waits for its end.
+	held, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := held.Exec(t.Context(), `lock table access_counts in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	var status int
+	var body map[string]any
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		status, body = f.exchange(t, form, key)
+	}()
+	testwait.Receive(t, "the refusal of a trade that began no second transaction", answered)
+	expectTrade(t, "the overtaken trade without its counts", status, body, http.StatusServiceUnavailable, "temporarily_unavailable",
+		"How often access was lost could not be read; try again.")
+	if generation := serving.Get().Head.ProfileGeneration; generation != 2 {
+		t.Errorf("the broker serves generation %d once the trade is refused, want 2", generation)
 	}
 }

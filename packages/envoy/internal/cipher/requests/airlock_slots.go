@@ -30,11 +30,11 @@ import (
 // grant.used row. GitHub says whether an installation reaches a repository the scope names only to
 // a token request, so that refusal is the proxy's to answer, at the grant's first call.
 func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked grantRelease, g requestedSecret, served policy.Secret) (released releasedName, handled bool, err error) {
-	secretType, source, minted, err := m.readSource(g, served)
+	secretType, source, minted, err := readSource(sourceRuleOf(checked.set), g, served)
 	if err != nil || !minted {
 		return releasedName{}, false, nil
 	}
-	if err := m.azureApproval(g, served, secretType); err != nil {
+	if err := azureApproval(checked.set, g, served, secretType); err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	reader := m.Minters[secretType].Metadata
@@ -48,7 +48,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	}
 	metadata, err := reader(ctx, request)
 	if err != nil {
-		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, m.typeRefused(ctx, g.name, secretType, version, err))
+		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, m.typeRefused(ctx, checked.set, g.name, secretType, version, err))
 	}
 	released = releasedName{name: g.name, secretType: served.Type(), gitHubValue: gitHubValueOf(served), leftOut: metadata.LeftOut}
 	if scope != nil {

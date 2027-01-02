@@ -1,0 +1,16 @@
+# proxy-end-line-unnumbered: the line that a policy ended a tunnel names no process and no number, so
+# a reader that lost it takes the tunnel for an answered request.
+# must fail: TestShutdownWaitsForTheLineOfATunnelThePolicyEnded
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -425,7 +425,7 @@
+ func (s *Server) closeUnread(u *unreadCall, why *cutCall) {
+ 	go func() {
+ 		fields := append(dialFields(u.grant, u.host, "", ""), "code", why.code, "reason", why.why)
+-		s.log.Info(unreadEndedMessage, append(answer.ClipFields(fields), s.completions.EndFields()...)...)
++		s.log.Info(unreadEndedMessage, answer.ClipFields(fields)...) // MUTANT: the line has no place in the count.
+ 		s.answering.end()
+ 		u.end(why)
+ 	}()

@@ -3,12 +3,13 @@
 # must fail: TestStopWaitsForARereadRunAfterItsAnswer
 --- a/packages/envoy/cmd/cipherd/boot.go
 +++ b/packages/envoy/cmd/cipherd/boot.go
-@@ -182,7 +182,7 @@
- 	if err := <-metricsDrained; err != nil {
+@@ -763,8 +763,8 @@
  		s.Log.Warn("broker: metrics shutdown", "error", err)
  	}
--	if err := s.WaitKept(shutdownCtx); err != nil {
-+	if err := shutdownCtx.Err(); err != nil {
- 		s.Log.Warn("broker: an answer of Dispatch's about a person was still being stored when the shutdown's budget ran out", "error", err)
+ 	if s.WaitKept != nil {
+-		if err, _ := waitDrained(shutdownCtx, drainBeside(shutdownCtx, s.WaitKept)); err != nil {
++		if err := shutdownCtx.Err(); err != nil {
+ 			s.Log.Warn("broker: an answer of Dispatch's about a person was still being stored when the shutdown's budget ran out", "error", err)
+ 		}
  	}
- 	s.EndServing()
+ 	if s.Answered != nil {
