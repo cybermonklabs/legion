@@ -73,7 +73,16 @@ func EndsAt(kind, id string) (kinds, ids []string) {
 var (
 	itemBlockKinds = blockKindList()
 	blockNodeKinds = blockKindList("block")
+	itemNodeKinds  = `(` + store.QuoteLiterals(itemKindNames()) + `)`
 )
+
+func itemKindNames() []string {
+	names := make([]string, len(itemKinds))
+	for index, item := range itemKinds {
+		names[index] = string(item)
+	}
+	return names
+}
 
 func blockKindList(kinds ...string) string {
 	listed := slices.Clone(kinds)

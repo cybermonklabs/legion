@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}/reference-summary` reads the newest mentions of an issue alone instead
+  of every link, so it answers in less time for an issue with thousands of them. `total` counts the
+  mentions of a direction up to 100. Past 100 it is 101, and the new field `total_is_least` is
+  `true`. The pages behind it, `relation=mentions_out` and `relation=mentions_in` of
+  `GET /api/v2/issues/{key}/references`, still answer the exact number.
+time: 2027-01-02T07:30:00Z
+custom:
+    Issue: INFRA-7284

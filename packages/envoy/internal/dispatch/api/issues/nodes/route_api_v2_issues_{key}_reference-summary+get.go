@@ -18,8 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each {deliberate, mentions}. deliberate is every node that a link of a kind other than mentions joins to the issue " +
 			"or to its own content, in either direction, in the order of the node's kind, then its id. mentions is a page of the " +
 			"other nodes, {items, total, limit, offset}: the 50 with the newest link in either direction, newest first, then by the node's kind and " +
-			"id, and the count of all. GET /api/v2/issues/{key}/references?relation=mentions_out, or mentions_in, answers the " +
-			"rest in that order. Each row is {node, name, kinds, via}, as that route answers it. A node that links to the issue " +
+			"id. total counts all of them up to 100. Past 100 it is always 101, and total_is_least is true: there are at least so many. " +
+			"The mentions of the other direction change neither. GET /api/v2/issues/{key}/references?relation=mentions_out, or mentions_in, answers the " +
+			"rest in that order, with the exact count. Each row is {node, name, kinds, via}, as that route answers it. A node that links to the issue " +
 			"and is linked from it is a row of links alone, with also_references true. " +
 			"mentions=false answers no mention, and mentions is null: the answer then says nothing of them, neither that there are any nor that " +
 			"there are none. Its rows are of the links set on purpose alone, so a node that a mention joins too is the same row " +

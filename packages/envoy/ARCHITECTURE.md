@@ -1305,9 +1305,17 @@ The six share one module, which pins their dependency versions, and one image; t
   `graphstore.StoredLinkKind` and `graphstore.FactKindSQL` translate between the two, where a statement meets `text_links` and where an answer leaves the server.
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
-  Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
-  The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) is the exception: three partial indexes hold only the links set on purpose, so that read does not grow with the mentions that comments make.
-  They decide it from the loaders' own statements: each loader says which node a row of its statement is (`nodeLoad.identity`), and the summary selects that alone from the statement.
+  A page finds every link of the issue and decides on every node, so its work grows with the issue's mentions; loading does not.
+  The summary first finds which nodes the newest links join, and applies no rule to them (`refs.newestClosure`).
+  It then reads the links of those nodes alone, and it is done when no link that it did not read can be newer than the last mention that it lists.
+  That holds because a link is never later than the last version or edit of the text that holds it: a writer of `text_links.created_at` keeps it so.
+  A node can stand under more than one address: a block under the one that it moved from, and an issue under its retired document.
+  So the summary asks for the links of a node under each of them.
+  Where the first read leaves too much out, it reads eight times as far once more, and then every link.
+  A reader who sees few of the nodes that the first read found gets every link at once, since the wider read would seldom be enough.
+  It counts to 100 and then says only that there are more: a number past that would take a read of every link.
+  The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) reads only the links set on purpose, which three partial indexes hold, so it does not grow with the mentions that comments make.
+  All of them decide which nodes the reader sees from the loaders' own statements: each loader says which node a row of its statement is (`nodeLoad.identity`), and the summary selects that alone from the statement.
   So a kind's access rule stands in one place, and a new loader states its identity or the summary refuses its kind.
   A row that does not load fails the answers that hold it, and every other answer still counts it.
   All statements of one answer read one snapshot, what the reader may read among them, so a count and its rows agree, and neither the issue nor a row stands under a grant the reader lost before.

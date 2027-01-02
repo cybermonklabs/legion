@@ -289,6 +289,8 @@ const EdgesTag = "/* refs.Edges */"
 // readEdgeRows reads the rows a query lists, the links of text_links and the edges of graph_ties. A
 // read of a message, or of a block of one, is the read of the comment, or the comment's block, with
 // the same id (MovedPostTarget). The statement it sends opens with `select` and then EdgesTag.
+// The arm over the node itself (nodeEdges) reads the edges that the tables of comments, asks,
+// documents and components hold from those tables, by their keys, and the others from graph_ties.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is

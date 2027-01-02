@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment, an ask and a
@@ -47,6 +48,9 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		document, fixture.issue, post); err != nil {
 		t.Fatalf("mention the issue and a former message in a block of a document: %v", err)
 	}
+	if err := testdb.ExecSetupMaintenance(t.Context(), fixture.database.Pool, "vacuum (analyze) text_links"); err != nil {
+		t.Fatal(err)
+	}
 	request := storetest.Request(t, fixture.database)
 	judged, sent := storetest.WithOwnRequestStatements(t.Context())
 	everyProject := func(string) bool { return true }
@@ -69,6 +73,18 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		"the summary of an issue's references": func(ctx context.Context, q *store.Pool) (any, error) {
 			out, in, err := ClosureSummary(ctx, q, who, fixture.issue, everyProject, 20, referencedByOrigins)
 			return []DirectionSummary{out, in}, err
+		},
+		"the nodes of an issue's newest links": func(ctx context.Context, q *store.Pool) (any, error) {
+			ends, err := readLinkEnds(ctx, q, fixture.issue, firstReach)
+			return []int{len(ends.deliberate), len(ends.out), len(ends.in), len(ends.former)}, err
+		},
+		"the links out of an issue to some nodes": func(ctx context.Context, q *store.Pool) (any, error) {
+			asked := nodeSet{}
+			for _, one := range nodes[1:] {
+				asked.add([2]string{one.kind, one.in})
+			}
+			rows, err := readAskedLinks(ctx, q, who, fixture.issue, asked, false)
+			return len(rows), err
 		},
 		"the links of an issue set on purpose": func(ctx context.Context, q *store.Pool) (any, error) {
 			out, in, err := ClosureDeliberate(ctx, q, who, fixture.issue, everyProject, referencedByOrigins)

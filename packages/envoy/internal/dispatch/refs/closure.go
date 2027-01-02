@@ -135,6 +135,25 @@ func declaredPointerTargets(alias, address string) string {
 
 func closureViewerParam() string { return closureViewer }
 
+const askedNodes = `given (kind, id) as (select * from unnest($4::text[], $5::text[])),
+		retiring (issue_key) as (
+			select g.id from given g where g.kind = 'issue'
+			union
+			select a.issue_key from given g
+			join artifacts a on a.ref_key = g.id
+			join artifact_retirements r on r.artifact_id = a.id
+			where g.kind = 'artifact' and a.issue_key is not null
+		),
+		asked (kind, id) as materialized (
+			select g.kind, g.id from given g
+			union select 'issue', i.issue_key from retiring i
+			union select 'artifact', a.ref_key from retiring i
+			join artifacts a on a.issue_key = i.issue_key
+			join artifact_retirements r on r.artifact_id = a.id
+		)`
+
+func askedViewerParam() string { return "$6" }
+
 const (
 	linkTime   = `r.created_at`
 	noLinkTime = `null::timestamptz`
@@ -146,17 +165,21 @@ const (
 )
 
 var (
-	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, everyKind) })
-	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, everyKind) })
-	heldLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, everyKind) })
+	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, everyKind, false) })
+	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, everyKind, false) })
+	heldLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, everyKind, false) })
 
-	timedLinksOutQuery    = sync.OnceValue(func() string { return linksOut(linkTime, everyKind) })
-	timedLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, linkTime, everyKind) })
-	heldTimedLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, linkTime, everyKind) })
+	timedLinksOutQuery    = sync.OnceValue(func() string { return linksOut(linkTime, everyKind, false) })
+	timedLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, linkTime, everyKind, false) })
+	heldTimedLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, linkTime, everyKind, false) })
 
-	deliberateLinksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, onPurpose) })
-	deliberateLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, onPurpose) })
-	heldDeliberateLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, onPurpose) })
+	deliberateLinksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, onPurpose, false) })
+	deliberateLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, onPurpose, false) })
+	heldDeliberateLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, onPurpose, false) })
+
+	askedLinksOutQuery    = sync.OnceValue(func() string { return linksOut(linkTime, everyKind, true) })
+	askedLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, linkTime, everyKind, true) })
+	heldAskedLinksInQuery = sync.OnceValue(func() string { return linksIn(askedViewerParam, linkTime, everyKind, true) })
 )
 
 type closureStatements struct{ out, in, heldIn func() string }
@@ -167,7 +190,7 @@ var (
 	deliberateClosureLinks = closureStatements{deliberateLinksOutQuery, deliberateLinksInQuery, heldDeliberateLinksInQuery}
 )
 
-func linksOut(created, kinds string) string {
+func linksOut(created, kinds string, asked bool) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	sources := []string{`select 'artifact', o.id, o.ref_key from own_documents o where o.visible`}
 	for _, item := range itemKinds {
@@ -179,8 +202,25 @@ func linksOut(created, kinds string) string {
 		sources = append(sources, `select '`+string(item)+`', o.id, '`+string(item)+`/' || o.id from `+own+` o where o.visible`)
 	}
 	const address = `s.address || '#' || r.block_id`
+	askedCTE, askedNode := "", ""
+	links := `select r.kind, r.to_kind, r.to_id, s.kind, s.id::text, r.created_at
+			from sources s
+			cross join lateral (
+				select r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at from text_links r
+				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
+				and ` + linkCounts(closureParameters, "r", address, `block_pointer_targets(`+address+`, r.kind)`) + `
+				offset 0
+			) r`
+	elsewhere := `(f.node_kind, f.node_id) not in (select x.kind, x.id from own x where x.id is not null)`
+	if asked {
+		askedCTE, links = askedNodes+`,
+		`, askedLinksOut(created, kinds)
+		askedNode = `
+			  and (r.to_kind not in ` + blockNodeKinds + ` or (` + targetNode + `) in (select a.kind, a.id from asked a))`
+		elsewhere = `true`
+	}
 	return `
-		with own_documents as (
+		with ` + askedCTE + `own_documents as (
 			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
 			from artifacts a where a.issue_key = $1
 		),
@@ -196,14 +236,7 @@ func linksOut(created, kinds string) string {
 			union all select s.kind, s.id::text from sources s where s.kind <> 'artifact'
 		),
 		links (kind, to_kind, to_id, via_kind, via_id, created_at) as (
-			select r.kind, r.to_kind, r.to_id, s.kind, s.id::text, r.created_at
-			from sources s
-			cross join lateral (
-				select r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at from text_links r
-				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
-				and ` + linkCounts(closureParameters, "r", address, `block_pointer_targets(`+address+`, r.kind)`) + `
-				offset 0
-			) r
+			` + links + `
 		),
 		far (node_kind, node_id, kind, via_kind, via_id, address, created_at) as (
 			select ` + targetNode + `, r.kind, r.via_kind, r.via_id, r.to_kind = 'artifact', r.created_at
@@ -214,24 +247,78 @@ func linksOut(created, kinds string) string {
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
 			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
 		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
-			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
-		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select x.kind, x.id from own x where x.id is not null)`, movedDocument)
+			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)` + askedNode + `
+		)` + oneRowPerNode(elsewhere, movedDocument)
+}
+
+const hashedOnce = ` is true`
+
+func askedLinksOut(created, kinds string) string {
+	parts := []string{`select 'block', ` + nodeIDRange(`a.id`) + ` from asked a where a.kind = 'artifact'`}
+	ownTexts := []string{`select 'artifact', o.id from own_documents o where o.visible`}
+	seenText := `case r.from_kind`
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		parts = append(parts, `select '`+graphstore.StoredLinkKind(item.BlockKind())+`', `+nodeIDRange(`'`+string(item)+`/' || a.id`)+` from asked a where a.kind = '`+string(item)+`'`)
+		ownTexts = append(ownTexts, `select '`+string(item)+`', x.id from `+tables.items+` x where x.issue_key = $1`)
+		seenText += ` when '` + string(item) + `' then ` + unhiddenKind(string(item), `r.from_id::text`, closureSeen)
+	}
+	parts = append(parts, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || a.id`)+` from asked a where a.kind = '`+string(ItemComment)+`'`)
+	columns := `select r.from_kind, r.from_id, r.block_id, r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at from text_links r`
+	return `select r.kind, r.to_kind, r.to_id, r.from_kind, r.from_id::text, r.created_at
+			from (
+				select r.*, case r.from_kind when 'artifact' then (select o.ref_key from own_documents o where o.id = r.from_id)
+					else r.from_kind || '/' || r.from_id end || '#' || r.block_id as address
+				from (
+					select r.* from (
+						select ` + graphstore.StoredLinkKindSQL("a.kind") + ` as kind, a.id from asked a
+						union all select '` + string(ItemMessage) + `', a.id from asked a where a.kind = '` + string(ItemComment) + `'
+					) a
+					cross join lateral (` + columns + `
+						where r.to_kind = a.kind and r.to_id collate "C" = a.id` + kinds + `
+						offset 0
+					) r
+					union all
+					select r.* from (
+						` + strings.Join(parts, `
+						union all `) + `
+						offset 0
+					) part (kind, low, high)
+					cross join lateral (` + columns + `
+						where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = part.kind
+						  and r.to_id collate "C" >= part.low and r.to_id collate "C" < part.high` + kinds + `
+						offset 0
+					) r
+				) r
+				where ((r.from_kind, r.from_id) in (
+					` + strings.Join(ownTexts, `
+					union all `) + `
+				))` + hashedOnce + `
+				offset 0
+			) r
+			where ` + linkCounts(closureParameters, "r", `r.address`, `block_pointer_targets(r.address, r.kind)`) + ` and ` + seenText + ` else true end`
 }
 
 const citingBlock = `holder.ref_key || '#' || r.block_id`
 
-func linksInto(at linkParameters, created, kinds string) string {
+func linksInto(at linkParameters, created, kinds string, asked bool) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
 		`select 'issue', ` + at.issue + `::text where ` + unhiddenKind("issue", at.issue+`::text`, at.seen),
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
+	seenTarget := `case r.to_kind`
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
+		seen := unhiddenKind(string(item), `x.id::text`, at.seen)
+		if asked {
+			seen = `true`
+			seenTarget += ` when '` + string(item) + `' then ` + unhiddenKind(string(item), `r.to_id`, at.seen)
+		}
 		ownItems = append(ownItems, own+` as (
-			select x.id from `+tables.items+` x where x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
+			select x.id from `+tables.items+` x where x.issue_key = `+at.issue+` and `+seen+`
 		)`)
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+graphstore.StoredLinkKind(item.BlockKind())+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
@@ -243,8 +330,61 @@ func linksInto(at linkParameters, created, kinds string) string {
 				left join artifacts holder on r.from_kind = 'artifact' and r.block_id <> '' and holder.id = r.from_id
 				where ` + linkCounts(at, "r", `case r.from_kind when 'artifact' then holder.ref_key else r.from_kind || '/' || r.from_id end || '#' || r.block_id`,
 		declaredPointerTargets("r", citingBlock)) + kinds
+	links := `
+			select r.from_kind, r.from_id, r.kind, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id, r.created_at
+			from keys k
+			cross join lateral (` + linked + ` and r.to_kind = k.kind and r.to_id collate "C" = any(k.ids)
+				offset 0
+			) r
+			union all
+			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id, r.created_at
+			from (
+				select r.*, g.via_kind, g.via_id
+				from ranges g
+				cross join lateral (` + linked + ` and r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
+					and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high
+					offset 0
+				) r
+				offset 0
+			) r
+			where ` + ownBlock(at, `r.to_kind`, `r.to_id`)
+	askedCTE := ""
+	if asked {
+		seenTarget += ` when '` + string(ItemMessage) + `' then ` + unhiddenKind(string(ItemComment), `r.to_id`, at.seen)
+		askedCTE = askedNodes + `,
+		`
+		links = `
+			select r.from_kind, r.from_id, r.kind,
+				case when r.to_kind = 'block' then 'artifact' when r.to_kind in ('` + string(ItemMessage) + `', '` + ItemMessage.BlockKind() + `') then '` + string(ItemComment) + `'
+				     else regexp_replace(r.to_kind, '_block$', '') end,
+				case when r.to_kind = 'block' then split_part(r.to_id, '#', 1)
+				     when r.to_kind in ` + itemBlockKinds + ` then split_part(split_part(r.to_id, '#', 1), '/', 2) else r.to_id end,
+				r.created_at
+			from (
+				select r.*
+				from (
+					select 'artifact', a.id from asked k join artifacts a on a.ref_key = k.id where k.kind = 'artifact'
+					union all select k.kind, case when pg_input_is_valid(k.id, 'uuid') then k.id::uuid end from asked k where k.kind in ` + itemNodeKinds + `
+					offset 0
+				) source (kind, id)
+				cross join lateral (
+					select r.from_kind, r.from_id, r.block_id, r.kind, r.to_kind, r.to_id from text_links r
+					where r.from_kind = source.kind and r.from_id = source.id
+					  and ((r.to_kind, case when r.to_kind in ` + blockNodeKinds + ` then split_part(r.to_id, '#', 1) || '#' else r.to_id end)
+						in (select t.kind, t.id from targets t union all select '` + string(ItemMessage) + `', o.id::text from own_comments o
+							union all select g.kind, g.low from ranges g))` + hashedOnce + `
+					offset 0
+				) held
+				cross join lateral (` + linked + ` and r.from_kind = held.from_kind and r.from_id = held.from_id
+					and r.block_id = held.block_id and r.kind = held.kind and r.to_kind = held.to_kind and r.to_id = held.to_id
+					offset 0
+				) r
+				offset 0
+			) r
+			where case when r.to_kind in ` + blockNodeKinds + ` then ` + ownBlock(at, `r.to_kind`, `r.to_id`) + ` else ` + seenTarget + ` else true end end`
+	}
 	return `
-		with own_documents as (
+		with ` + askedCTE + `own_documents as (
 			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, at.seen) + ` as visible
 			from artifacts a where a.issue_key = ` + at.issue + `
 		),
@@ -266,24 +406,7 @@ func linksInto(at linkParameters, created, kinds string) string {
 			union all
 			`) + `
 		),
-		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (
-			select r.from_kind, r.from_id, r.kind, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id, r.created_at
-			from keys k
-			cross join lateral (` + linked + ` and r.to_kind = k.kind and r.to_id collate "C" = any(k.ids)
-				offset 0
-			) r
-			union all
-			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id, r.created_at
-			from (
-				select r.*, g.via_kind, g.via_id
-				from ranges g
-				cross join lateral (` + linked + ` and r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
-					and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high
-					offset 0
-				) r
-				offset 0
-			) r
-			where ` + ownBlock(at, `r.to_kind`, `r.to_id`) + `
+		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (` + links + `
 		)`
 }
 
@@ -294,7 +417,7 @@ func linksInto(at linkParameters, created, kinds string) string {
 // that Closure reads, without those to a node that the reader may not see. The caller tests what the
 // reader may see of the items themselves.
 func ReferencingItems(issue, seen, kinds string) string {
-	return linksInto(linkParameters{issue: issue, seen: seen, kinds: kinds}, linkTime, everyKind) + `,
+	return linksInto(linkParameters{issue: issue, seen: seen, kinds: kinds}, linkTime, everyKind, false) + `,
 		referencing_items (kind, id, referenced_at) as (
 			select l.from_kind, l.from_id::text, max(l.created_at)
 			from links l
@@ -307,12 +430,12 @@ func ReferencingItems(issue, seen, kinds string) string {
 		)`
 }
 
-func linksIn(viewer func() string, created, kinds string) string {
+func linksIn(viewer func() string, created, kinds string, asked bool) string {
 	readable := ""
 	if viewer != nil {
 		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
 	}
-	return linksInto(closureParameters, created, kinds) + `,
+	return linksInto(closureParameters, created, kinds, asked) + `,
 		far (node_kind, node_id, kind, via_kind, via_id, created_at) as (
 			select r.node_kind, r.node_id, r.kind, r.via[1], r.via[2], r.created_at
 			from (

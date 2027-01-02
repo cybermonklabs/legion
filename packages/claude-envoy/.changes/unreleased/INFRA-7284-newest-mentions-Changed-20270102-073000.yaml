@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch read --issue <KEY>` no longer names how many mentions an issue has where they are more than 100. It prints `the newest 50 are listed here, and there are more`, and the command that reads the rest.
+time: 2027-01-02T07:30:00.000000000Z
+custom:
+    Issue: INFRA-7284

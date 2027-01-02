@@ -13,7 +13,7 @@
     "mentions": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PageOfReferenceSummaryRowV2"
+          "$ref": "#/components/schemas/NewestMentionsV2"
         },
         {
           "type": "null"
