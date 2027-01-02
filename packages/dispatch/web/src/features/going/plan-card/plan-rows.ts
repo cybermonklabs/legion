@@ -85,6 +85,7 @@ export interface RowView {
         readonly title: string;
       }
     | undefined;
+  readonly read: readonly ValueView[];
   readonly row: number;
   readonly sentence: readonly Part[];
   readonly spec: string | undefined;
@@ -757,6 +758,7 @@ function classView(
     kept: false,
     needs: row.needs ?? [],
     newIssue: undefined,
+    read: [],
     row: row.row,
     spec: undefined,
     summary: undefined,
@@ -781,6 +783,7 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
+      const given = valuesOf(valuesOf(row.arguments).body);
       const document = callDocument(after, valuesOf(row.was));
       const hidden =
         document === undefined || (document.suggested && document.summary === undefined)
@@ -796,6 +799,9 @@ function classView(
         ...base,
         diff: document?.diff ?? [],
         kept: row.undoable === false,
+        read: values
+          .filter((value) => value.in === "body" && !(value.name in given))
+          .map((value) => reader.valueView(row, value, undefined, before)),
         sentence: [
           text(verb ?? (head === undefined ? (row.says ?? "") : head || "Change")),
           ...named,
