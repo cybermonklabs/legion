@@ -30,7 +30,15 @@ go_binary(
 
 go_test(
     name = "search-copy-measure_test",
-    size = "small",
-    srcs = ["measure_test.go"],
+    size = "medium",
+    srcs = [
+        "empty_database_test.go",
+        "measure_test.go",
+    ],
     embed = [":search-copy-measure_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
 )
