@@ -920,7 +920,7 @@ func TestBuildWatchKeepsARemovedJobsCompletionUntilItsResultIsSaved(t *testing.T
 		return errors.New("the journal's database is unreachable")
 	}
 	r.jr.mu.Unlock()
-	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err == nil || !refused {
+	if _, err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err == nil || !refused {
 		t.Fatalf("control: the save of the verdict whose result append is refused: error %v, refused %t; want the refusal", err, refused)
 	}
 	retry := r.read()
@@ -928,7 +928,7 @@ func TestBuildWatchKeepsARemovedJobsCompletionUntilItsResultIsSaved(t *testing.T
 		t.Fatalf("the read after the verdict's save failed: state %v (%s), losses %+v; want the same passed verdict from the completions the watch kept",
 			retry.State, retry.Reason, r.jr.kinds(BuildJobLost))
 	}
-	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, retry.forDecision(), r.now, false); err != nil {
+	if _, err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, retry.forDecision(), r.now, false); err != nil {
 		t.Fatalf("the save of the verdict after the retry: %v", err)
 	}
 	if results := r.jr.kinds(BuildResult); len(results) != 1 || results[0].Result != "passed" {
@@ -1146,7 +1146,7 @@ func TestBuildWatchKeepsOnlyARunItReadsOfTheManagerJobsARelistLacks(t *testing.T
 	if read.State != BuildPassed {
 		t.Fatalf("control: the first run's parts: state %v (%s); want passed", read.State, read.Reason)
 	}
-	if err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err != nil {
+	if _, err := r.tester.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), r.now, false); err != nil {
 		t.Fatalf("the save of the first run's verdict: %v", err)
 	}
 	var finished []string
