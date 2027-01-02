@@ -163,7 +163,7 @@ var jobs = [...]struct {
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
-	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
+	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker", "search-word-changes"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{search.BM25CountsFillLease, search.SearchWordCountsFillLease}},
 	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},

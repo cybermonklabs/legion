@@ -593,6 +593,9 @@ func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 	const text = "fathom gannet soundings"
 	picks := func() [3]searchkit.RelatedTerms {
 		t.Helper()
+		if err := database.ApplySearchWordChanges(ctx); err != nil {
+			t.Fatalf("add the changes of the word counts: %v", err)
+		}
 		return [3]searchkit.RelatedTerms{
 			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.DropUnheldTermsForTest),
 			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.PriceUnheldTerms),

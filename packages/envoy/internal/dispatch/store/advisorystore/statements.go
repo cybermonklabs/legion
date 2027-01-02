@@ -121,6 +121,7 @@ const (
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
+	searchWordChangesSQL     = `select pg_advisory_xact_lock(hashtext('dispatch-search-word-changes'), 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`

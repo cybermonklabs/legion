@@ -343,7 +343,7 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 	seedSearchItemsTheLimitEnds(t, database, 0, "slow", "first", "second")
 	var leaseAtMove []bool
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 			if !strings.HasPrefix(sql, "update search_items_queue set id = default") {
 				return
 			}
@@ -562,7 +562,7 @@ func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
 
 			var commitInBatch atomic.Bool
 			worker := startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 					if strings.Contains(sql, "insert into search_items ") && commitInBatch.CompareAndSwap(true, false) {
 						if err := late.Commit(ctx); err != nil {
 							t.Errorf("commit the open write while the batch runs: %v", err)
@@ -713,7 +713,7 @@ func TestOneRetryHoldsTheSearchItemsLockForOneTimeLimit(t *testing.T) {
 
 			var atRetry atomic.Bool
 			worker := startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 					if !strings.Contains(sql, "idle_in_transaction_session_timeout") || !atRetry.Load() {
 						return
 					}
@@ -811,7 +811,7 @@ func TestARetryThatEmptiesTheListStartsItsWaitNew(t *testing.T) {
 	defer joining.Rollback(ctx)
 	var atRetry atomic.Bool
 	worker := startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 			if strings.Contains(sql, takesAListedItem) && atRetry.CompareAndSwap(true, false) {
 				if err := joining.Commit(ctx); err != nil {
 					t.Errorf("commit the other item's row as the retry begins: %v", err)
@@ -853,7 +853,7 @@ func TestAListedItemIsTriedBetweenTwoFullBatches(t *testing.T) {
 	var waitEnds atomic.Bool
 	var leftAtTry atomic.Int64
 	worker = startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string, _ []any) {
 			switch {
 			case strings.Contains(sql, "insert into search_items ") && waitEnds.CompareAndSwap(true, false):
 				worker.fake.Advance(3 * time.Second)

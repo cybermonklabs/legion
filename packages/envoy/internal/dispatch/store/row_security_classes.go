@@ -456,6 +456,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from"},
+	"search_word_changes":                  {Class: RowSecurityServer, Holds: "what one statement changed of how many items of a project hold a word", Surface: "relationships", Activated: true},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
 	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true},
 	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},

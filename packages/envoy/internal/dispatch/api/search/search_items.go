@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -71,8 +72,42 @@ import (
 // (store.SearchItemsQueue): a row joined it, or another process wrote one. After a read that failed
 // before a batch, any row counts as new. A pass that another process's batch refused leaves both waits
 // as they were. ctx ending is how the loop stops and is no failure.
+//
+// Beside that loop a second one adds the changes of the word counts, which each batch leaves as open
+// rows of search_word_changes, to the totals (store.TryApplySearchWordChanges). No batch waits for it.
+// A pass gets slower while a transaction holds an old snapshot, because it writes the frequent words'
+// totals, whose old versions then stay. So the loop rests after a pass for searchWordChangesRest times
+// as long as the pass took, which keeps the passes of a process below a tenth of one processor.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
+	var changes sync.WaitGroup
+	changes.Go(func() { runSearchWordChangesOn(ctx, clock.Real(), database) })
+	defer changes.Wait()
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
+}
+
+const searchWordChangesRest = 10
+
+func runSearchWordChangesOn(ctx context.Context, c clock.Clock, database *store.Store) {
+	retry := duty.Backoff{First: searchkit.SearchItemsWorkerRetry, Max: searchkit.SearchItemsWorkerRetryMax}
+	for ctx.Err() == nil {
+		began := c.Now()
+		added, wait, err := database.TryApplySearchWordChanges(ctx, store.SearchWordChangesEvery)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			slog.Error("dispatch: the search items worker could not add the search word changes to the totals; it tries again at its retry", "error", err)
+			wait = retry.Next()
+		default:
+			retry.Reset()
+			if added > 0 {
+				wait = max(wait, searchWordChangesRest*c.Now().Sub(began))
+			}
+		}
+		if c.Sleep(ctx, wait) != nil {
+			return
+		}
+	}
 }
 
 type searchItemsDrain int
@@ -206,10 +241,10 @@ const SearchWordCountsFillLease = "search-word-counts-fill"
 //
 // The walk (store.FillSearchWordCounts) runs under SearchWordCountsFillLease at each look that finds a
 // project on the counts' list: the migration lists every project once, and a recount by hand or a
-// statement that finds a count wrong lists one while the server runs. A failed walk is logged, and the
+// pass that finds a count wrong lists one while the server runs. A failed walk is logged, and the
 // next look goes on from the cursors its committed batches left. The first look that finds the list
 // empty, at the start and after each walk, writes searchWordCountsListEmptyLine with how many times in
-// all a statement listed a project again, so that line says whether the triggers ever kept a count
+// all a pass listed a project again, so that line says whether the triggers ever kept a count
 // wrong.
 //
 // It reopens the fill once, at its start, where the stored counts carry another fingerprint. After

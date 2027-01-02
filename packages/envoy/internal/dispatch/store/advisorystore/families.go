@@ -323,6 +323,13 @@ var (
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
 	}
+	SearchWordChanges = Row{
+		Name: "search-word-changes", Key: pair(hashName("dispatch-search-word-changes"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The pass that adds the open rows of search_word_changes to the totals of the search word counts, and a recount that deletes both for a project.",
+		Why:           "A pass reads the open rows and then adds them. A second pass, or a recount, that committed in between would leave them added twice.",
+		KeyCapturedAt: "6a21339c",
+		Statements:    []Statement{{Exclusive, Transaction, searchWordChangesSQL}},
+	}
 	SearchItems = Row{
 		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
