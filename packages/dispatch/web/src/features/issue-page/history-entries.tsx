@@ -349,11 +349,16 @@ function HistoryThread({
               ?.focus();
           }}
           onSent={(reply) => {
-            setReplying(null);
             if (root.kind === "message") {
+              const box = thread.current;
+              if (box?.contains(document.activeElement) === true) {
+                box.querySelector<HTMLElement>(`[data-history-reply="${replying}"]`)?.focus();
+              }
+              setReplying(null);
               setLanding(reply);
               return;
             }
+            setReplying(null);
             if (phone) drawer?.setOpen(false, "reader");
             navigate(
               `${buildIssuePath({ key: issueKey, kind: "threads", record: root.id })}${keptThreadsSwitch(search)}`,
