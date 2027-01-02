@@ -106,8 +106,9 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		pending = &pendingTaskIssue{}
 	}
 	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
-	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
-	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+	dependencyChanged := hint.Kind == report.TaskDependencyChangedEvent
+	discoverOutside := local && (dependencyChanged || hint.BySession)
+	refreshRank := local && (dependencyChanged || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
 	coalesce := hint.Reload && replayGuard == nil
 	if coalesce && pending.reload != nil {
@@ -4466,17 +4467,26 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 }
 
 func (w *workflowRuntime) tellTaskReturnRefused(ctx context.Context, saved store.SavedTaskTake, teamIssue, reason string) error {
+	return w.tellArchitectOnce(ctx, teamIssue, "task-return-refused", saved.RequestID,
+		fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason))
+}
+
+func (w *workflowRuntime) tellArchitectOnce(ctx context.Context, teamIssue, source, id, body string, with ...func(context.Context, pgx.Tx) error) error {
 	worker, err := claim.NewToken(w.projectID, teamIssue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		first, err := w.records.MarkProcessed(ctx, tx, "task-return-refused", saved.RequestID)
+		first, err := w.records.MarkProcessed(ctx, tx, source, id)
 		if err != nil || !first {
 			return err
 		}
-		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker),
-			Body: fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason)}, w.clockNow())
+		for _, write := range with {
+			if err := write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker), Body: body}, w.clockNow())
 		if err != nil {
 			return err
 		}
