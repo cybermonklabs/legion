@@ -1374,7 +1374,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
 			b.Repository, b.Revision = delivery.Repository, delivery.Revision
 		}
-		return b
+		return b, nil
 	}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	followRename := attempt.PreparedPlacement == nil && opening != nil && opening.RepositoryID > 0 && opening.PullID > 0
@@ -1399,7 +1399,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if attempt.Definition.MergeOf != "" {
 		b.Repository = slot.TakeRepository
-		return b
+		return b, nil
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
 	if opening != nil {

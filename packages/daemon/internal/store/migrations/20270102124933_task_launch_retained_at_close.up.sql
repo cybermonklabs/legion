@@ -5,6 +5,6 @@
 --
 -- begin;
 -- alter table task_agent_launches drop column if exists retained_at_verified_close;
--- delete from schema_version where version = 20261231215734;
+-- delete from schema_version where version = 20270102124933;
 -- commit;
 alter table task_agent_launches add column retained_at_verified_close timestamptz;

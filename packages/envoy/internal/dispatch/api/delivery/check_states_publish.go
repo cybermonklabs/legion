@@ -393,8 +393,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
-	if taskWorkflow && len(marks) != 0 && beforeTasks.Plan.TaskForm() && beforeTasks.Open {
-		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, beforeTasks, serial+1)
+	if taskWorkflow && len(marks) != 0 && tasks.Plan.TaskForm() && tasks.Open {
+		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, tasks, serial+1)
 		if err != nil {
 			return settled, err
 		}

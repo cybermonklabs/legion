@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +158,7 @@ func (s *Server) bindApprovedTaskChecks(ctx context.Context, q core.Queryer, cal
 		if err := matchAuthoredCheckMerger(ctx, q, plan, task, merger); err != nil {
 			return err
 		}
-		resolved, err := s.ResolveCheckRows(ctx, q, plan.Issue, caller, check.Reference)
+		resolved, err := (&results.Server{Server: s.Server}).ResolveCheckRows(ctx, q, plan.Issue, caller, check.Reference)
 		if err != nil {
 			var refusal *apicode.Refused
 			if errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {

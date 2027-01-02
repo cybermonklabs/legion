@@ -10,7 +10,7 @@ import (
 // OpenBeforeExplicitMergeUpgrade clones a current Dispatch store with the explicit merge migration pending.
 func OpenBeforeExplicitMergeUpgrade(t testing.TB) *store.Store {
 	t.Helper()
-	return OpenWithout(t, 20261231080953)
+	return OpenWithout(t, 20270102124931)
 }
 
 // ActivateNamedMergeFixture certifies an isolated database whose only reader is the in-process test server.

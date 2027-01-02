@@ -4331,7 +4331,7 @@ func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispa
 	var ordinary any
 	if teamIssue != snapshot.Issue {
 		take := dispatch.TaskTake{TeamIssue: attempt.TeamIssue, DependencyInputs: slot.DependencyInputs}
-		if repo, err := outsideTaskRepository(snapshot, attempt.Definition); err == nil {
+		if repo, err := outsideTaskRepository(snapshot, attempt.Definition, slot.TakeRepository); err == nil {
 			take.Capability = &dispatch.TaskCapability{Repository: repo.String(), Role: attempt.Definition.Role}
 		}
 		ordinary = take

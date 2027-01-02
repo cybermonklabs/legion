@@ -649,8 +649,8 @@ func testOutsideMergerTakeRepository(t *testing.T, duty string, authored bool) {
 			t.Fatalf("cannot find the held merger's slot %s", grant.Task)
 		}
 		attempt := dispatch.WorkflowAttempt{TaskKey: grant.Task, TeamIssue: team, Definition: definition}
-		binding := taskLaunchBinding(newer, attempt, slot, store.SavedTaskLaunch{}, "merger")
-		if binding.Repository != "acme/source" || binding.PullRequest != 0 {
+		binding, err := taskLaunchBinding(newer, attempt, slot, store.SavedTaskLaunch{}, "merger")
+		if err != nil || binding.Repository != "acme/source" || binding.PullRequest != 0 {
 			t.Fatalf("the merger's launch binding = %+v, want repository acme/source and Dispatch's pull selection", binding)
 		}
 	}
