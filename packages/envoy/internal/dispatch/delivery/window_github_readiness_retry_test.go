@@ -368,6 +368,67 @@ func TestTheReadinessRepairsOwnReadWakesNobody(t *testing.T) {
 	}
 }
 
+// TestAHeadWriteThatOpensAPullRequestTheSweepLeftOwedWakesTheRepair: the sweep reads #7 of
+// acme/widgets while Dispatch holds no open head of it, either no head at all or a closed one, and
+// GitHub has not yet computed its conflict result, so the read owes the repair another read
+// (Retry). The repair reads only open pull requests, so it reads nothing and asks for no later run.
+// The head write that then records #7 as open wakes the repair. A second write of that open head,
+// and the first open head of a pull request whose read owes nothing, wake nobody.
+//
+// Fails where a head write that opens a pull request wakes no repair, which leaves #7 without a
+// conflict result until the next sweep.
+func TestAHeadWriteThatOpensAPullRequestTheSweepLeftOwedWakesTheRepair(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mergeable, held string
+		owed                  bool
+	}{
+		{"no head", "UNKNOWN", `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`, true},
+		{"closed head", "UNKNOWN", `update pull_request_heads set state = 'closed' where repo = 'acme/widgets' and number = 7`, true},
+		{"nothing owed", "MERGEABLE", `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, "base")}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if tag, err := r.pool.Exec(ctx, tc.held); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("setup: leave #7 with no open head: %v, %d rows", err, tag.RowsAffected())
+			}
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if owed := readinessRetryOwed(t, r, "acme/widgets", 7); owed != tc.owed {
+				t.Fatalf("setup: the sweep's read of %s owes the repair a read: %t, want %t", tc.mergeable, owed, tc.owed)
+			}
+			reads := readinessReadsOfSeven(fake)
+			if next, err := r.refreshGitHubReadiness(ctx); err != nil || !next.IsZero() || readinessReadsOfSeven(fake) != reads {
+				t.Fatalf("control: with no open head of #7 the repair read it %d times or asks to run again at %v: %v",
+					readinessReadsOfSeven(fake)-reads, next, err)
+			}
+			conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", 7, "main")
+			var open bool
+			if err := r.pool.QueryRow(ctx, `select state = 'open' from pull_request_heads where repo = 'acme/widgets' and number = 7`).Scan(&open); err != nil || !open {
+				t.Fatalf("setup: the head write left #7 open: %t, %v", open, err)
+			}
+			if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); (len(got) > 0) != tc.owed {
+				t.Fatalf("the head write that opens #7 woke the repair %d times, want a wake: %t", len(got), tc.owed)
+			}
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", 7, "main")
+			if got := notificationsBeforeMarker(t, ctx, r.pool, conn, MergeWindowRefreshChannel); len(got) != 0 {
+				t.Fatalf("a second write of the open head of #7 woke the repair %d times, want none", len(got))
+			}
+			if next, err := r.refreshGitHubReadiness(ctx); tc.owed && (err != nil || next.IsZero()) {
+				t.Fatalf("control: once #7 is open the repair that its wake runs asks for no later run: %v", err)
+			}
+		})
+	}
+}
+
 func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconcile) (mergewindow.PullRequest, mergewindow.Readiness) {
 	t.Helper()
 	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
