@@ -1170,7 +1170,7 @@ function TimelineChart({
             label={TIMELINE_WORDS.time_shown}
             onChange={setZoom}
             parts={ZOOM_PARTS}
-            size="compact"
+            size="page"
             value={zoom}
           />
         </span>
@@ -1185,7 +1185,7 @@ function TimelineChart({
             narrow={narrow}
             onChange={setSince}
             parts={SINCE_PARTS}
-            size="compact"
+            size="page"
             value={since}
           />
         </span>

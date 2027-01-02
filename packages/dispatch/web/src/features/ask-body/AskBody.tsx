@@ -1144,7 +1144,7 @@ export function AskBody({
           onRetry={
             answerFailure.retryable ? () => submitGuard.retryLast("answer", mutation) : undefined
           }
-          refusal={resendHold}
+          refused={resendHold ?? undefined}
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (

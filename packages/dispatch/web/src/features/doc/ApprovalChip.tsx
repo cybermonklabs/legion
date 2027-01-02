@@ -737,7 +737,7 @@ export function ApprovalChip({
                   }
                 : undefined
             }
-            refusal={retryable ? readsRefusal : null}
+            refused={(retryable ? readsRefusal : null) ?? undefined}
             retrying={pending}
           />
         </div>

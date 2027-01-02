@@ -9,6 +9,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { issueCheckInQuery } from "../../../api/check-ins";
 import { whoAmIQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
+import { MoreMenu } from "../../../components/MoreMenu";
 import { comment, issue } from "../../margin/margin-fixture";
 import { agentsQuery } from "../../refs/agent-registry";
 import { commentQuery } from "../../refs/reference-target";
@@ -210,6 +211,22 @@ test("a check-in move that lands after More closes leaves focus in the reply box
   }
 });
 
+function openMore(...threadIds: readonly string[]): ReactNode {
+  const actions = threadIds.map((threadId) => ({
+    children: (
+      <CheckInMoreSection
+        close={() => undefined}
+        issueKey={issue.key}
+        onChooseAgent={() => undefined}
+        threadId={threadId}
+      />
+    ),
+    id: threadId,
+    kind: "section" as const,
+  }));
+  return <MoreMenu actions={actions} onOpenChange={() => undefined} open />;
+}
+
 function holdRefusal(part: ReactNode, live: typeof checkIn | null) {
   const answer = Promise.withResolvers<void>();
   const sent: unknown[] = [];
@@ -294,15 +311,7 @@ test("Save of a check-in's question says Saving… while it is out, and Save aga
 });
 
 test("the schedule pressed for a new check-in says that it saves, and the others keep their words", async () => {
-  const held = holdRefusal(
-    <CheckInMoreSection
-      close={() => undefined}
-      issueKey={issue.key}
-      onChooseAgent={() => undefined}
-      threadId="comment-2"
-    />,
-    null
-  );
+  const held = holdRefusal(openMore("comment-2"), null);
   try {
     const pressed = screen.getByRole("menuitem", { name: "Every 2 hours" });
     await pressHeld(held.user, pressed, {
@@ -321,18 +330,7 @@ test("the schedule pressed for a new check-in says that it saves, and the others
 });
 
 test("while a schedule is saved for one thread, another thread's rows are held with their own words", async () => {
-  const held = holdRefusal(
-    ["comment-2", "comment-3"].map((threadId) => (
-      <CheckInMoreSection
-        close={() => undefined}
-        issueKey={issue.key}
-        key={threadId}
-        onChooseAgent={() => undefined}
-        threadId={threadId}
-      />
-    )),
-    null
-  );
+  const held = holdRefusal(openMore("comment-2", "comment-3"), null);
   try {
     const [here, elsewhere] = screen.getAllByRole("menuitem", { name: "Every 2 hours" });
     if (here === undefined || elsewhere === undefined) throw new Error("No row in one thread");

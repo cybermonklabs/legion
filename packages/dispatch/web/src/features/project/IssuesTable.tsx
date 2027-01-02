@@ -557,9 +557,7 @@ export function IssuesTable({
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
   const handFocusOn = useHandOn<HTMLElement>((left) =>
-    left.isConnected || failed || !focusLost()
-      ? undefined
-      : stopUnlessPressed(left, sectionRef.current)
+    left.isConnected || !focusLost() ? undefined : stopUnlessPressed(left, sectionRef.current)
   );
   const refreshLine = useCallback(
     (line: HTMLDivElement | null) =>

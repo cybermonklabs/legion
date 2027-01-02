@@ -506,7 +506,7 @@ export function ApprovalRequestReview({
           <QueryError
             message={failure.message}
             onRetry={() => submitGuard.retryLast("approve", approve)}
-            refusal={hold}
+            refused={hold ?? undefined}
             retrying={pending}
           />
         </div>

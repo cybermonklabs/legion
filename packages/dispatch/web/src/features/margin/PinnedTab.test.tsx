@@ -955,7 +955,7 @@ test.each([
       }
     );
     try {
-      await waitFor(() => expect(result.current.pinnedAsksStatus?.error).toBe(refused));
+      await waitFor(() => expect(result.current.pinned?.error).toBe(refused));
     } finally {
       unmount();
       client.clear();

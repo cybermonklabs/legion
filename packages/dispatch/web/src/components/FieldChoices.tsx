@@ -34,7 +34,7 @@ interface Listed {
   readonly normalize: (value: string) => string;
   readonly options: readonly string[];
   readonly read: ButtonRead | undefined;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 function withChosen(

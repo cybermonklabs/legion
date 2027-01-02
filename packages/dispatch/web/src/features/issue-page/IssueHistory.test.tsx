@@ -764,8 +764,11 @@ test("a history that holds an entry does not say it holds none", async () => {
   }
 });
 
-test.each([401, 403])(
-  "a later read of the activity that Dispatch refuses with %d puts its error in the place of the entries, and Retry brings them back",
+test.each([
+  [401, "Retry"],
+  [403, "with no Retry, a later read"],
+] as const)(
+  "a later read of the activity that Dispatch refuses with %d puts its error in the place of the entries, and %s brings them back",
   async (status) => {
     const user = userEvent.setup();
     let readLog = async (): Promise<DispatchEvent[]> => [claim(2), claim(1)];
@@ -783,7 +786,12 @@ test.each([401, 403])(
       expect(drawnIds()).toEqual([]);
 
       readLog = async () => [claim(2), claim(1)];
-      await user.click(history.getByRole("button", { name: CONTROL_LABELS.retry }));
+      const retry = history.queryByRole("button", { name: CONTROL_LABELS.retry });
+      if (status === 401) await user.click(found(retry, "Retry after a 401"));
+      else {
+        expect(retry).toBeNull();
+        await act(() => queryClient.refetchQueries({ queryKey: HISTORY_LOG }));
+      }
       await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
       expect(history.queryByText(ANSWER_LINES.history_unreadable)).toBeNull();
     } finally {

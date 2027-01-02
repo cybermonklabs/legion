@@ -565,7 +565,7 @@ test("Retry loading issues pressed with no network is held, and reads once when 
     await afterFrameAndTasks();
     expect(heldNotDisabled(retry, "Retry loading issues")).toBe(true);
     await user.keyboard("{Enter}");
-    expect(focusedName()).toBe("Retrying…");
+    expect(focusedName()).toBe("Retrying… loading issues");
     expect(listing).not.toHaveBeenCalled();
   } finally {
     await act(async () => onlineManager.setOnline(true));
@@ -653,7 +653,7 @@ test("a listing refused in the background while the focus stands on its Retry le
   const readAgain = () => act(() => client.invalidateQueries({ queryKey: ["issues"] }));
   listing.mockRejectedValueOnce(new ApiError(503, { code: "TEST", error: "no" }));
   await readAgain();
-  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  const retry = await screen.findByRole("button", { name: "Retry" });
   act(() => retry.focus());
   listing.mockRejectedValueOnce(new ApiError(403, { code: "TEST", error: "no" }));
   await readAgain();

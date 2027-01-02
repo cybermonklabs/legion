@@ -14,6 +14,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   createProjectDocument,
   deleteComment,
@@ -76,11 +77,11 @@ import { seedReplyNesting, seedReviewList } from "./issue-layout-seed";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { expectOpeningLanded, nodeRow, nodeRows } from "./issue-page-g";
 import { branchMoreRows, openPreset } from "./issue-page-i";
-import { planChart } from "./issue-page-k";
+import { putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { seedTimedPlan } from "./issue-page-plan-chart";
 import { backToList, loadThreads, openRow, recordEntry, threadRow } from "./issue-page-threads";
 import { openInboxDrawer } from "./pick-writes";
+import { planFixture } from "./plan-fixture";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -1368,13 +1369,25 @@ const PAGE_KEYS: Record<
       };
     },
   },
-  "j in the plan's chart": {
+  "j in the plan's timeline": {
     keys: ["j"],
     open: async (page) => {
       await withIssuePage(page.context(), "alice");
-      const { key } = await seedTimedPlan();
-      await page.goto(`/issues/${key}/plan`);
-      const focused = planChart(page).locator("[data-plan-bar-row]:focus");
+      await createProject({ key: "CORE", name: "Core" });
+      const { key } = await createIssue({ project: "CORE", title: "A plan of three tasks" });
+      const plan = planFixture("plan-tasks-a-sized-chain-of-three", key);
+      const { artifact } = await createIssueArtifact(key, {
+        content: plan.markdown,
+        name: "plan.md",
+      });
+      const tasks = plan.tasks.map(({ id, needs }) => ({
+        id,
+        needs: [...needs],
+        steps: ["implementer"],
+      }));
+      await putPlan(key, tasks, artifact.id);
+      await page.goto(`/issues/${key}/plan#b-t1`);
+      const focused = page.locator("[data-timeline-task]:focus");
       await expect(focused, "the opened view places the focus").toHaveCount(1);
       await leaveTheFocusOnTheBody(page);
       return () => expect(focused).toHaveCount(1);
