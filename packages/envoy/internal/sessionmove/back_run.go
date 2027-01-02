@@ -653,7 +653,7 @@ func (b *back) seeEnd(ctx context.Context) *Result {
 	}
 	b.isEnded, b.unseen = true, false
 	last := entries.last()
-	if last == nil || last.Kind() == listentry.MoveEnd || last.Kind() == listentry.OwnEnd || last.stay() >= b.record.Change.Place {
+	if !lacksEnd(last, b.record.Change) {
 		return nil
 	}
 	b.say("end", "the log has lost the end of its list on native, so that list ends once more")

@@ -222,19 +222,19 @@ func (r *run) checkTheRight(ctx context.Context) *Result {
 }
 
 func (r *run) mayWrite(ctx context.Context) *Result {
-	for {
-		err := r.Records.Writable(ctx, r.Session)
-		switch {
-		case err == nil:
-			return nil
-		case ctx.Err() != nil:
-			return r.end(ctx, nil)
-		case isRecordFault(err):
-			result := r.refuse(ctx, recordFault(err))
-			return &result
-		}
-		r.waits(ctx, "the records", err, retry)
+	err := r.firstRead(ctx, "the records", func() error { return r.Records.Writable(ctx, r.Session) }, isRecordFault)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return r.end(ctx, nil)
 	}
+	why := recordFault(err)
+	if !isRecordFault(err) {
+		why.Text = "the hub did not answer a write to the records: " + err.Error()
+	}
+	result := r.refuse(ctx, why)
+	return &result
 }
 
 func (r *run) takeOver(ctx context.Context) Result {

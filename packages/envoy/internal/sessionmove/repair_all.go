@@ -169,7 +169,7 @@ func (a *everyone) readStores(ctx context.Context, more map[string]Path) error {
 			a.sessions = append(a.sessions, &oneOfAll{session: name, path: more[name]})
 		}
 	}
-	return sideBySide(ctx, readsAtOnce, a.sessions, a.readOne)
+	return cmp.Or(sideBySide(ctx, readsAtOnce, a.sessions, a.readOne), ctx.Err())
 }
 
 func keysOf(paths map[string]Path) func(yield func(string) bool) {
@@ -479,7 +479,7 @@ func (a *everyone) repairRecords(ctx context.Context) Result {
 	aside := a.setAside(ctx)
 	broken := a.those(func(s *oneOfAll) bool {
 		verdict, against := judge(s.session, s.path, s.entry, s.last)
-		return s.unread != nil || against != nil || verdict != isInOrder || isOwing(s.entry.Record, a.Clock.Now())
+		return s.unread != nil || against != nil || verdict != isInOrder || isOwing(s.entry.Record, s.last, a.Clock.Now())
 	})
 	a.say("read", fmt.Sprintf("%d sessions, and the records of %d are not in order", len(a.sessions), len(broken)))
 	running, stop := context.WithCancel(ctx)

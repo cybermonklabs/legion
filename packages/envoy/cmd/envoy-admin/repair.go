@@ -34,8 +34,9 @@ const repairUsage = `usage: envoy-admin session repair <session> [flags]
   --check                 Write nothing, and say what the command would do.
   --all                   Each session that has a record of a move, a list in the
                           log or a changed path.
-  --without <session>     With --all: leave out a session that you have set aside.
-                          Give the flag once for each.
+  --without <session>     With --all: set a session aside. Its record then says
+                          unknown, also where it is in order, and neither side
+                          serves it. Give the flag once for each.
 
 It repairs a session whose record of a move is damaged, is missing, says unknown
 or is behind the sign-in service. Afterwards the side serves the session that the

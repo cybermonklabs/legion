@@ -204,7 +204,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |
 | `no_right` | Give the login the grant `natsgrant.SessionMove` at the hub. |
 | `no_hub` | The hub did not answer or refused the login, so the record was not read. Check `--servers` and the token, and run the command again. |
-| `record_unread` | The hub did not answer the read of the record. Run the command again. If it stays, look at the hub. |
+| `record_unread` | The hub did not answer a read of the record or a write to it. Run the command again. If it stays, look at the hub. |
 | `write_unanswered` | The hub did not answer the write of the record, and the write can still go through. Run the command again. |
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
 | `record_not_returned` | The store is damaged. Recover it before you move a session. |

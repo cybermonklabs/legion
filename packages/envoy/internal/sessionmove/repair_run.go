@@ -82,7 +82,7 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 	case against != nil:
 		return refuse(*against)
 	case found == isInOrder:
-		result := r.inOrder(ctx, path, entry)
+		result := r.inOrder(ctx, path, entry, entries.last())
 		return &result, false
 	case r.repair.oldPathEnded && newest != nil && newest.Side == native.SideLegacy:
 		return refuse(Reason{"old_path_ended", fmt.Sprintf("the sign-in service names %s, and the old path has ended, so nobody knows what came after. %s", changeWords(newest), setAsideWords)})
@@ -175,9 +175,14 @@ func (r *run) goOnToEnd(ctx context.Context) Result {
 	return r.goOn(ctx)
 }
 
-func (r *run) inOrder(ctx context.Context, path Path, entry Entry) Result {
+func (r *run) inOrder(ctx context.Context, path Path, entry Entry, last *ListEntry) Result {
 	r.To, r.record, r.revision = entry.Record.To, entry.Record, entry.Revision
-	if r.Check && isOwing(entry.Record, r.Clock.Now()) {
+	if r.Check && isOwing(entry.Record, last, r.Clock.Now()) {
+		if lacksEnd(last, entry.Record.Change) {
+			r.record = withStart(r.record, func(_ *native.TransferStart, back *native.TransferBack) {
+				back.EndOwed = &native.TransferEndOwed{Stay: last.stay()}
+			})
+		}
 		return r.wouldBe()
 	}
 	settled := Result{Code: ExitDone}
@@ -255,7 +260,7 @@ func (r *run) firstPath(ctx context.Context) (path Path, unread *Reason) {
 }
 
 func (r *run) gather(ctx context.Context, path Path, entry Entry, entries ListEntries) (evidence, *Reason) {
-	e := evidence{session: r.Session, path: path, entry: entry}
+	e := evidence{session: r.Session, path: path, entry: entry, oldPathEnded: r.repair.oldPathEnded}
 	isDenied := func(err error) bool { return errors.Is(err, ErrDenied) }
 	b := &back{run: r}
 	err := r.firstRead(ctx, nativeStores, func() (err error) {

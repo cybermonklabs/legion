@@ -452,6 +452,7 @@ func TestARepairNamesASessionWhoseAgentHearsNothing(t *testing.T) {
 	}{
 		"a way back whose letter was not sent":     {damaged(neverMoved, told(0)), native.SideLegacy, letter},
 		"a way back whose letter was sent":         {damaged(neverMoved, told(2)), native.SideLegacy, ""},
+		"a consumer that is being changed":         {damaged(neverMoved, func(n *nativeSide) { n.changing = true }), native.SideLegacy, letter},
 		"a session that got native without a move": {damaged(pathIsSet(neverMoved, native.SideNative)), native.SideNative, mail},
 	} {
 		n := tc.side(t)
@@ -514,6 +515,31 @@ func TestARepairThatMayNotWriteGivesThePathNoNewLink(t *testing.T) {
 	}
 }
 
+func TestAHubThatAnswersNoWriteEndsARepairBeforeItsFirstOne(t *testing.T) {
+	t.Parallel()
+	const silent = "Nothing was written.\n  record_unread: the hub did not answer a write to the records: no answer\n"
+	n := damaged(onNative)(t)
+	w := newWorld(t)
+	n.unwritten, w.unwritten = errDown, errDown
+	for name, end := range map[string]struct {
+		*world
+		output
+	}{
+		"the repair":            {n.world, n.repairs(context.Background(), sessionmove.Repair{})},
+		"the dry run of a move": {w, w.run(context.Background(), sessionmove.Command{Check: true})},
+	} {
+		if waited := end.clock.Now().Sub(morning); end.Code != sessionmove.ExitRefused || waited < 3*time.Minute || end.Fences != 0 || !strings.HasSuffix(end.Text, silent) {
+			t.Errorf("%s ended with %d after %s and %d new links, and said\n%s", name, end.Code, waited, end.Fences, end.Text)
+		}
+	}
+	s := newStack(t, map[string]*nativeSide{"ses_silent": damaged(onNative)(t), "ses_well": damaged(onNative)(t)})
+	s.each["ses_silent"].unwritten = errDown
+	out := s.repairs(context.Background(), sessionmove.RepairAll{})
+	if !strings.HasPrefix(out.Text, "repaired: 1 record. Left: 1.\n  left ses_silent: refused: ") || !strings.HasSuffix(out.Text, silent[len("Nothing was written.\n"):]) {
+		t.Errorf("the run for all ended with %d and\n%s", out.Code, out.Text)
+	}
+}
+
 func TestARecordOfASessionThatTheOldPathCannotNameIsRepaired(t *testing.T) {
 	t.Parallel()
 	const id = "team/worker"
@@ -543,11 +569,13 @@ func TestARepairWaitsForTheLoginsOfTheOtherSide(t *testing.T) {
 
 func TestARepairWithoutAStoredPathNeedsNoNewLink(t *testing.T) {
 	t.Parallel()
-	n := damaged(neverMoved, func(n *nativeSide) { n.Path, n.Link = sessionmove.PathNone, "" })(t)
-	out := n.repairs(context.Background(), sessionmove.Repair{})
-	requireText(t, "the repair", out.Text, "repaired: legacy serves ses_moved. It goes on where it was.\n")
-	if n.Fences != 0 {
-		t.Errorf("it asked for %d new links", n.Fences)
+	for ended, lines := range map[bool]string{false: "", true: "  its mail on legacy does not come along. Tell its agent that messages may be missing\n"} {
+		n := damaged(neverMoved, func(n *nativeSide) { n.Path, n.Link = sessionmove.PathNone, "" })(t)
+		out := n.repairs(context.Background(), sessionmove.Repair{OldPathEnded: ended})
+		requireText(t, fmt.Sprintf("the repair, and the old path has ended: %t", ended), out.Text, "repaired: legacy serves ses_moved. It goes on where it was.\n"+lines)
+		if n.Fences != 0 {
+			t.Errorf("it asked for %d new links", n.Fences)
+		}
 	}
 }
 
