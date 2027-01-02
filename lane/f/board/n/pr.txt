@@ -1,0 +1,9 @@
+//:gazelle_test
+//packages/contracts:bun_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+//packages/envoy:go_vet_linux
+//packages/envoy:go_vet_darwin
+//packages/envoy/checks/dead-code:deadcode_test
+//packages/envoy/checks/dead-code:unused_test
+//:changelog_fragments_test

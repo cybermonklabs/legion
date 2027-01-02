@@ -1,0 +1,19 @@
+311fac6db3e779aff91a687ad39f41ff7cc42155
+packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+
+Auto-merging docs/site/src/content/docs/dispatch/for-agents.md
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/cmd/dispatch/BUILD.bazel
+Auto-merging packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+Auto-merging packages/envoy/internal/dispatch/api/legion/route_api_v2_legion_admission-blocks+get.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/access/sight_walk_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/issues/display_trees_routes_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/parts.bzl
+Auto-merging packages/envoy/internal/dispatch/api/tests/routes/conditional_reads_test.go

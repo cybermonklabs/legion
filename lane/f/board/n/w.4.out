@@ -1,0 +1,34 @@
+RUN INFRA-10462/drop-board 02975d05d1b3286b2995e16aab0f58ac616f9cc6
+## w.4.log 7 failed
+= //packages/envoy/internal/dispatch/api/tests/sight:limited_walk_1_test
+    --- FAIL: TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1 (39.83s)
+        sight_walk_test.go:298: NOT COMPLETE: part 1 of 12, 38 of 38 rows: it ended at its writes
+        sight_walk_test.go:537: the walk stops at PATCH /api/v2/issues/{key}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_1_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 (38.88s)
+        sight_walk_test.go:298: NOT COMPLETE: part 1 of 12, 38 of 38 rows: it ended at its writes
+        sight_walk_test.go:537: the walk stops at PATCH /api/v1/issues/{key}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_2_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2 (40.06s)
+        sight_walk_test.go:298: NOT COMPLETE: part 2 of 12, 18 of 18 rows: it ended at its writes
+        sight_walk_test.go:537: the walk stops at PUT /api/v2/comments/{id}/body: the time limit of the test binary is near, and the server's own checks give up from here on
+        sight_walk_test.go:360: row security: 211 of 475 tables have it, and the server's pool runs as postgres, which bypasses it: true
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_5_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5 (51.67s)
+        sight_walk_test.go:298: NOT COMPLETE: part 5 of 12, 61 of 76 rows: it ended at GET /api/v1/issues/{key}
+        sight_walk_test.go:477: the walk stops at GET /api/v1/issues/{key}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_7_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7 (40.31s)
+        sight_walk_test.go:298: NOT COMPLETE: part 7 of 12, 53 of 71 rows: it ended at GET /api/v1/asks/{id}
+        sight_walk_test.go:477: the walk stops at GET /api/v1/asks/{id}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_8_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8 (39.79s)
+        sight_walk_test.go:298: NOT COMPLETE: part 8 of 12, 71 of 76 rows: it ended at GET /api/v1/messages/{id}
+        sight_walk_test.go:477: the walk stops at GET /api/v1/messages/{id}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_9_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart9 (45.48s)
+        sight_walk_test.go:298: NOT COMPLETE: part 9 of 12, 64 of 74 rows: it ended at GET /api/v1/issues/{key}/comments
+        sight_walk_test.go:477: the walk stops at GET /api/v1/issues/{key}/comments: the time limit of the test binary is near, and the server's own checks give up from here on
+Executed 26 out of 26 tests: 19 tests pass and 7 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T112901Z-02975d05d1b3-29ea/run-record.json generation 1798890955181964 size 2640 sha256 9a3d55735404fe557a80a1a0
+legion-remote-test: usage: 918 s, mean 4.51 cores, busiest minute 7.64 cores, memory peak 21.47 GiB (the test container cgroup), anon 11.28 GiB, file 18.96 GiB at the memory peak, test data on the nod

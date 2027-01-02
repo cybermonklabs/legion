@@ -1,0 +1,106 @@
+TestABoardIsNotServedWhenTheVisibilityCannotBeRead	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestABoardReadAgainWithNothingMovedSendsNothing	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go
+TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject	packages/envoy/internal/dispatch/api/tests/legion/legion_live_access_test.go
+TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker	packages/envoy/internal/dispatch/api/tests/checks/e3_delivery_epoch_test.go
+TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go
+TestACloseThatRetitlesReachesAnOpenLegionBoard	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestAFailedBoardReadLeavesTheHubHearingEvents	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestALegionBoardCountsNoHiddenIssue	packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go
+TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot	packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go
+TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot	packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go
+TestALegionBoardsSnapshotAndDeltasLandOnItsGET	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestALegionCardReadsAWorkerInATurnFromItsInTurn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestALegionCardSaysWhatItsSlotHolds	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestALegionCardSaysWhyItWaits	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked	packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go
+TestALegionViewNamesItsProjectAndNothingElse	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestALimitedMembersBoardShowsNoNumberOfAHiddenProject	packages/envoy/internal/dispatch/api/tests/legion/legion_board_viewer_filter_test.go
+TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestALiveBoardShowsACardOnceItsProjectTurnsPublic	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestAPIOnlyBootReadsTheEventStoreWithoutSchemaCredentials	packages/envoy/cmd/dispatch/event_store_roles_test.go
+TestAPlaceCountsEveryKeyTheLineNamesAsOneIssuesReadDoes	packages/envoy/internal/dispatch/legion/waiting_line_test.go
+TestAPrivateProjectsBoardAsksTheEventStoreForNothing	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAPrivateProjectsBoardOpensForAMemberItListsAndNotForAnother	packages/envoy/internal/dispatch/api/tests/legion/legion_live_access_test.go
+TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAPublicBoardAsksTheEventStoreForNothingOfAPrivateCard	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAPublicProjectsBoardShowsTheEventStoresNumbers	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAPublicProjectsNumbersStayWholeBesideAPrivateCard	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestARootInAcceptingHoldsItsSlotForAChildAtAStep	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAWaitingChangeMarksABoardThatIsBeingRead	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go
+TestAnIssueAtAStepIsOnTheStepColumn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go
+TestAnIssueFilingsChangeRecomputesNoView	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go
+TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go
+TestAnOpenLegionBoardFollowsAParentWithNoCard	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+TestAnOpenLiveBoardFollowsItsProjectsVisibility	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject	packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go
+TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestCardWaitingAnswersOneReasonPerWait	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestColumnAnswersTheQueueForEachStateOfTheWaitingLine	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestEachAppliedBatchWakesTheProjectsBoard	packages/envoy/internal/dispatch/legion/intake_test.go
+TestEachPhaseIsInOneColumn	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestEachProjectsDaemonAnswersItsOwnLegionBoard	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestEachProjectsLegionBoardIsItsOwn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestEachWholeReadIsAnnouncedToTheOpenBoards	packages/envoy/internal/dispatch/legion/whole_read_test.go
+TestJudgeBodyFailsTheHeadArmAboveTheFirstPayloadBound	packages/envoy/internal/dispatch/legion/legionbench/cmd/drive_test.go
+TestLegionIssueAndBoardKeepEqualDependencySpellings	packages/envoy/internal/dispatch/api/tests/issues/issue_relation_legion_test.go
+TestLegionObservationsAreHeldToSightInBatches	packages/envoy/internal/dispatch/api/tests/legion/legion_observations_privacy_test.go
+TestLegionObservationsAreReadFromOneSnapshot	packages/envoy/internal/dispatch/api/tests/legion/legion_observations_privacy_test.go
+TestLegionObservationsHoldToTheGrantsOfTheirOwnSnapshot	packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go
+TestLegionObservationsNameNothingHidden	packages/envoy/internal/dispatch/api/tests/legion/legion_observations_privacy_test.go
+TestLegionObservationsProcess	packages/envoy/cmd/dispatch/legion_observations_process_test.go
+TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestReadRecomputesReadsTheTextAndTheJSONLine	packages/envoy/internal/dispatch/legion/legionbench/cmd/drive_test.go
+TestSlotUseAnswersOneUsePerSlotState	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestTheBoardClimbsThroughPhaseWorkWhereNothingClosed	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestTheBoardDropsWhatTheNewestReadNoLongerCarries	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheBoardPutsADeepChainInTheTreeOfItsTopLegionIssue	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestTheBoardReadsPhaseWorkUnderASessionsNewestTitle	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestTheBoardStopsBelowAnIssueThatIsNoLegionIssue	packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go
+TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject	packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go
+TestTheLegionBoardHeaderGivesTheDaemonsP0Holders	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheLegionBoardOfAProjectWithNoDaemonIsRefused	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheLegionBoardPutsEachIssueInOneColumn	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheLegionBoardReadCarriesNoETag	packages/envoy/internal/dispatch/api/tests/routes/conditional_reads_test.go
+TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheMergingColumnHoldsMergingAndAwaitingMerge	packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go
+TestTheSocketAnswersABoardsSubscribeWithASnapshot	packages/envoy/internal/dispatch/api/tests/conversations/live_socket_test.go
+TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn	packages/envoy/internal/dispatch/legion/board_rules_test.go
+TestTreeRootStopsOnACycleRatherThanAtADepthCap	packages/envoy/internal/dispatch/legion/tree_test.go
+TestTreeRootWalksWhileTheIssueAboveIsLegions	packages/envoy/internal/dispatch/legion/tree_test.go
+TestWhatTheLegionViewSendsForEachChange	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go
+a catch-up case uses main at its moment, and refuses a different commit with both in its record	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+a catch-up case whose main at its moment is refused builds no parser	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+a catch-up case with %s is not staged, and its present row names the read	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+a legion view	packages/contracts/src/live.test.ts
+rebuild	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild refuses a catch-up case with %s, naming the reason in its record	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case at the microsecond before its earliest act, and refuses any other time, naming both instants and the act, before it reads anything else	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case from the daemon	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose issues in the workflow outside the owner	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose issues that left its owned issues stand out of the workflow or under an owned issue at the moment, beside other events of their logs	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose owned issues	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose owner	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose owner its %s holds out of the workflow, with an issue in the workflow under it outside its tree	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose resting-root notice came at the time of the owner	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a catch-up case whose resting-root notice came before the owner	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+rebuild stages a root catch-up with %s as its recorded gates	packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+the read of main	packages/pi-legion/scripts/skill-scenarios/main-at.test.ts

@@ -1,0 +1,2 @@
+//packages/envoy/cmd/dispatch:dispatch_event_wakes_test
+//packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test

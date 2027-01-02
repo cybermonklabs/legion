@@ -1,0 +1,179 @@
+Performing inexact rename detection:   2% (168/6260)Performing inexact rename detection:   3% (188/6260)Performing inexact rename detection:   4% (252/6260)Performing inexact rename detection:   5% (316/6260)Performing inexact rename detection:   6% (376/6260)Performing inexact rename detection:   7% (440/6260)Performing inexact rename detection:   8% (504/6260)Performing inexact rename detection:   8% (552/6260)Performing inexact rename detection:   9% (564/6260)Performing inexact rename detection:  10% (628/6260)Performing inexact rename detection:  11% (692/6260)Performing inexact rename detection:  12% (752/6260)Performing inexact rename detection:  13% (816/6260)Performing inexact rename detection:  14% (880/6260)Performing inexact rename detection:  15% (940/6260)Performing inexact rename detection:  15% (944/6260)Performing inexact rename detection:  16% (1004/6260)Performing inexact rename detection:  17% (1068/6260)Performing inexact rename detection:  18% (1128/6260)Performing inexact rename detection:  19% (1192/6260)Performing inexact rename detection:  20% (1252/6260)Performing inexact rename detection:  21% (1316/6260)Performing inexact rename detection:  22% (1380/6260)Performing inexact rename detection:  22% (1416/6260)Performing inexact rename detection:  23% (1440/6260)Performing inexact rename detection:  24% (1504/6260)Performing inexact rename detection:  25% (1568/6260)Performing inexact rename detection:  26% (1628/6260)Performing inexact rename detection:  27% (1692/6260)Performing inexact rename detection:  28% (1756/6260)Performing inexact rename detection:  29% (1816/6260)Performing inexact rename detection:  29% (1872/6260)Performing inexact rename detection:  30% (1880/6260)Performing inexact rename detection:  31% (1944/6260)Performing inexact rename detection:  32% (2004/6260)Performing inexact rename detection:  33% (2068/6260)Performing inexact rename detection:  34% (2132/6260)Performing inexact rename detection:  35% (2192/6260)Performing inexact rename detection:  36% (2256/6260)Performing inexact rename detection:  36% (2268/6260)Performing inexact rename detection:  37% (2320/6260)Performing inexact rename detection:  38% (2380/6260)Performing inexact rename detection:  39% (2444/6260)Performing inexact rename detection:  40% (2504/6260)Performing inexact rename detection:  41% (2568/6260)Performing inexact rename detection:  42% (2632/6260)Performing inexact rename detection:  43% (2692/6260)Performing inexact rename detection:  44% (2756/6260)Performing inexact rename detection:  45% (2820/6260)Performing inexact rename detection:  46% (2880/6260)Performing inexact rename detection:  47% (2944/6260)Performing inexact rename detection:  48% (3008/6260)Performing inexact rename detection:  49% (3068/6260)Performing inexact rename detection:  50% (3132/6260)Performing inexact rename detection:  51% (3196/6260)Performing inexact rename detection:  52% (3256/6260)Performing inexact rename detection:  52% (3296/6260)Performing inexact rename detection:  53% (3320/6260)Performing inexact rename detection:  54% (3384/6260)Performing inexact rename detection:  55% (3444/6260)Performing inexact rename detection:  56% (3508/6260)Performing inexact rename detection:  57% (3572/6260)Performing inexact rename detection:  58% (3632/6260)Performing inexact rename detection:  59% (3696/6260)Performing inexact rename detection:  60% (3756/6260)Performing inexact rename detection:  61% (3820/6260)Performing inexact rename detection:  62% (3884/6260)Performing inexact rename detection:  63% (3944/6260)Performing inexact rename detection:  64% (4008/6260)Performing inexact rename detection:  65% (4072/6260)Performing inexact rename detection:  66% (4132/6260)Performing inexact rename detection:  66% (4156/6260)Performing inexact rename detection:  67% (4196/6260)Performing inexact rename detection:  68% (4260/6260)Performing inexact rename detection:  69% (4320/6260)Performing inexact rename detection:  70% (4384/6260)Performing inexact rename detection:  71% (4448/6260)Performing inexact rename detection:  72% (4508/6260)Performing inexact rename detection:  73% (4572/6260)Performing inexact rename detection:  74% (4636/6260)Performing inexact rename detection:  75% (4696/6260)Performing inexact rename detection:  76% (4760/6260)Performing inexact rename detection:  77% (4824/6260)Performing inexact rename detection:  77% (4876/6260)Performing inexact rename detection:  78% (4884/6260)Performing inexact rename detection:  79% (4948/6260)Performing inexact rename detection:  80% (5008/6260)Performing inexact rename detection:  81% (5072/6260)Performing inexact rename detection:  82% (5136/6260)Performing inexact rename detection:  83% (5196/6260)Performing inexact rename detection:  84% (5260/6260)Performing inexact rename detection:  85% (5324/6260)Performing inexact rename detection:  86% (5384/6260)Performing inexact rename detection:  87% (5448/6260)Performing inexact rename detection:  88% (5512/6260)Performing inexact rename detection:  89% (5572/6260)Performing inexact rename detection:  90% (5636/6260)Performing inexact rename detection:  91% (5700/6260)Performing inexact rename detection:  92% (5760/6260)Performing inexact rename detection:  93% (5824/6260)Performing inexact rename detection:  94% (5888/6260)Performing inexact rename detection:  94% (5904/6260)Performing inexact rename detection:  95% (5948/6260)Performing inexact rename detection:  96% (6012/6260)Performing inexact rename detection:  97% (6076/6260)Performing inexact rename detection:  98% (6136/6260)Performing inexact rename detection:  99% (6200/6260)Performing inexact rename detection: 100% (6260/6260)Performing inexact rename detection: 100% (6260/6260), done.
+Auto-merging bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv
+CONFLICT (content): Merge conflict in bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv
+Auto-merging bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv
+CONFLICT (content): Merge conflict in bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv
+Auto-merging bazel/casecap/fragments/packages/envoy/internal/dispatch/legion/legion_test.tsv
+Auto-merging bazel/slow-tests.tsv
+Auto-merging bazel/test-case-exceptions.tsv
+CONFLICT (content): Merge conflict in bazel/test-case-exceptions.tsv
+Auto-merging bazel/test-size-exceptions.tsv
+Auto-merging docs/site/src/content/docs/dispatch/delivery.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/delivery.md
+Auto-merging docs/site/src/content/docs/dispatch/for-agents.md
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md
+Auto-merging packages/contracts/scripts/gen-go-daemon-state.ts
+CONFLICT (content): Merge conflict in packages/contracts/scripts/gen-go-daemon-state.ts
+Auto-merging packages/contracts/src/dispatch-api-live.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/dispatch-api-live.ts
+Auto-merging packages/contracts/src/live.test.ts
+CONFLICT (content): Merge conflict in packages/contracts/src/live.test.ts
+Auto-merging packages/dispatch/e2e/delivery-live-probe.ts
+CONFLICT (content): Merge conflict in packages/dispatch/e2e/delivery-live-probe.ts
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/cmd/dispatch/BUILD.bazel
+Auto-merging packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go
+Auto-merging packages/envoy/dispatchwire/live/frames.go
+CONFLICT (content): Merge conflict in packages/envoy/dispatchwire/live/frames.go
+Auto-merging packages/envoy/dispatchwire/live_error.go
+CONFLICT (content): Merge conflict in packages/envoy/dispatchwire/live_error.go
+Auto-merging packages/envoy/infra/docs/gcp-dispatch-inputs.md
+Auto-merging packages/envoy/internal/dispatch/api/access/live_subscriptions.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/access/live_subscriptions.go
+Auto-merging packages/envoy/internal/dispatch/api/apicode/legion_codes.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/delivery_live_hub.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/legion_state.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_fixtures.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/sight_calls.go
+Auto-merging packages/envoy/internal/dispatch/api/core/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_issues_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_legion_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_legion_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_view.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_view.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go
+Auto-merging packages/envoy/internal/dispatch/api/core/legion_issue.go
+Auto-merging packages/envoy/internal/dispatch/api/core/live_frames.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/live_frames.go
+Auto-merging packages/envoy/internal/dispatch/api/core/server.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/server.go
+Auto-merging packages/envoy/internal/dispatch/api/legion/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/openapi_tables.go
+Auto-merging packages/envoy/internal/dispatch/api/testdata/caller_answers/legion.json
+Auto-merging packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+Auto-merging packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
+Auto-merging packages/envoy/internal/dispatch/api/tests/access/auth_gates_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/access/sight_reads_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/access/sight_shown_at_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/access/sight_walk_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/issues/display_trees_routes_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go deleted in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) and modified in HEAD.  Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go deleted in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) and modified in HEAD.  Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go deleted in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) and modified in HEAD.  Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go deleted in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) and modified in HEAD.  Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_issue_socket_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_live_access_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/parts.bzl
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/parts.bzl
+Auto-merging packages/envoy/internal/dispatch/api/tests/projects/issue_resolved_priority_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/projects/issue_resolved_priority_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/rest/refusal_bytes_test.go
+Auto-merging packages/envoy/internal/dispatch/legion/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/legion/board_rules.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/board_rules.go
+Auto-merging packages/envoy/internal/dispatch/legion/daemon_state_contract_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/daemon_state_contract_test.go
+Auto-merging packages/envoy/internal/dispatch/legion/golden_state_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/golden_state_test.go
+Auto-merging packages/envoy/internal/dispatch/legion/intake_test.go
+Auto-merging packages/envoy/internal/dispatch/legion/issue.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/issue.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/legionbench/standin.go deleted in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) and modified in HEAD.  Version HEAD of packages/envoy/internal/dispatch/legion/legionbench/standin.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/legion/legiontest/legiontest.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/legiontest/legiontest.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/metrics/breakdown.go deleted in HEAD and modified in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list).  Version 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) of packages/envoy/internal/dispatch/legion/metrics/breakdown.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/metrics/compute_test.go deleted in HEAD and modified in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list).  Version 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) of packages/envoy/internal/dispatch/legion/metrics/compute_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/metrics/main_reads_oracle_test.go deleted in HEAD and modified in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list).  Version 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) of packages/envoy/internal/dispatch/legion/metrics/main_reads_oracle_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/metrics/population.go deleted in HEAD and modified in 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list).  Version 0dfb7c07c92 (refactor(dispatch): delete the Legion board and the observations list) of packages/envoy/internal/dispatch/legion/metrics/population.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/legion/observations.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/observations.go
+Auto-merging packages/envoy/internal/dispatch/legion/session_title.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/session_title.go
+Auto-merging packages/envoy/internal/dispatch/legion/state_wire_generated.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/state_wire_generated.go
+Auto-merging packages/envoy/internal/dispatch/legion/store.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/store.go
+Auto-merging packages/envoy/internal/dispatch/legion/whole_read.go
+Auto-merging packages/envoy/internal/dispatch/legion/whole_read_test.go
+Auto-merging packages/envoy/internal/dispatch/routes/router_test.go
+Auto-merging packages/envoy/internal/dispatch/telemetry/REFERENCE.md
+Auto-merging packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+error: could not apply 0dfb7c07c92... refactor(dispatch): delete the Legion board and the observations list
+hint: after resolving the conflicts, mark the corrected paths
+hint: with 'git add <paths>' or 'git rm <paths>'
+hint: Disable this message with "git config advice.mergeConflict false"
+Recorded preimage for 'bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv'
+Recorded preimage for 'bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv'
+Recorded preimage for 'bazel/test-case-exceptions.tsv'
+Recorded preimage for 'docs/site/src/content/docs/dispatch/delivery.md'
+Recorded preimage for 'docs/site/src/content/docs/dispatch/running-dispatch.md'
+Recorded preimage for 'packages/contracts/scripts/gen-go-daemon-state.ts'
+Recorded preimage for 'packages/contracts/src/dispatch-api-live.ts'
+Recorded preimage for 'packages/contracts/src/live.test.ts'
+Recorded preimage for 'packages/dispatch/e2e/delivery-live-probe.ts'
+Recorded preimage for 'packages/envoy/dispatchwire/live/frames.go'
+Recorded preimage for 'packages/envoy/dispatchwire/live_error.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/access/live_subscriptions.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/BUILD.bazel'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/bridge_legion_testhooks.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/delivery_live_hub.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/delivery_live_hub_view.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/live_frames.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/core/server.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_issue_facts_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/parts.bzl'
+Recorded preimage for 'packages/envoy/internal/dispatch/api/tests/projects/issue_resolved_priority_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/board_rules.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/daemon_state_contract_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/golden_state_test.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/issue.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/legiontest/legiontest.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/observations.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/session_title.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/state_wire_generated.go'
+Recorded preimage for 'packages/envoy/internal/dispatch/legion/store.go'

@@ -1,0 +1,8 @@
+RUN INFRA-10462/drop-live-legion 256be5fd98c0ee8682c72d1a44ea1717c3ddd20a
+## live2.a.log 0 failed
+//packages/envoy/cmd/dispatch:dispatch_openapi_document_test    FAILED TO BUILD
+//packages/envoy/internal/dispatch/legion/legionbench:legionbench_test FAILED TO BUILD
+ERROR: /work/src/bazel/postgres/BUILD.bazel:171:18: Building the migrated PostgreSQL snapshot //bazel/postgres:dispatch_snapshot failed: (Exit 1): bash failed: error executing PostgresSnapshot command
+Executed 14 out of 16 tests: 14 tests pass and 2 fail to build.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T055131Z-256be5fd98c0-7a6f/run-record.json generation 1798870194173595 size 1499 sha256 b0aeb9f973fe7641e65aa935
+legion-remote-test: usage: 702 s, mean 9.11 cores, busiest minute 14.95 cores, memory peak 26.29 GiB (the test container cgroup), anon 16.59 GiB, file 23.73 GiB at the memory peak, test data on the no

@@ -1,0 +1,5 @@
+RUN INFRA-10462/drop-board a4629ee1dcf481220db67f46fda442ac144d3af0
+## u.2.log 0 failed
+Executed 19 out of 19 tests: 19 tests pass.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T085005Z-a4629ee1dcf4-2c38/run-record.json generation 1798881127568598 size 2569 sha256 a53f9ffe1c288dacb9b85854
+legion-remote-test: usage: 632 s, mean 8.54 cores, busiest minute 13.87 cores, memory peak 26.92 GiB (the test container cgroup), anon 8.59 GiB, file 26.82 GiB at the memory peak, test data on the nod

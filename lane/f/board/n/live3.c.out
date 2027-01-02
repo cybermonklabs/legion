@@ -1,0 +1,22 @@
+RUN INFRA-10462/drop-live-legion 585142975eef914c9be8f0c8348f0da9096ac1e0
+## live3.c.log 2 failed
+= //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2
+    --- FAIL: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_that_quotes_what_its_agent_answered_on_a_credential_of_a_private_project,_before_it_moved (3.8
+        session_copy_protected_projects_test.go:338: testwait: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_that_quotes_what_its_agent_answered_on_a_credential_of_a_private_project,_before_it_moved: 
+    --- FAIL: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_from_an_agent_of_a_private_project_to_an_agent_that_no_store_holds (4.29s)
+    --- FAIL: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_between_agents_of_two_hidden_projects (3.81s)
+        session_copy_protected_projects_test.go:338: testwait: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_between_agents_of_two_projects_while_each_is_public: gave up waiting for the notice hub's f
+    --- FAIL: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_between_agents_of_two_projects_while_each_is_public (3.95s)
+        session_copy_protected_projects_test.go:338: testwait: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_that_quotes_one_from_an_agent_of_a_private_project: gave up waiting for the notice hub's fi
+    --- FAIL: TestACopyForASessionNamesTheHiddenProjectsOfItsItem/a_direct_post_that_quotes_one_from_an_agent_of_a_private_project (4.27s)
+= //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_3
+    --- FAIL: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_agent's_project_becomes_the_first_private_one_and_lists_the_caller (2.46s)
+    --- FAIL: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_same_with_the_caller_listed,_before_the_server_hears_of_it (5.56s)
+    --- FAIL: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_agent_begins_to_work_on_a_project_of_the_caller (2.31s)
+        agent_answers_after_wait_test.go:148: testwait: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_agent_begins_to_work_on_a_project_of_the_caller: gave up waiting for the notice hub's first connection 
+    --- FAIL: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_same,_before_the_server_hears_of_it (4.39s)
+    --- FAIL: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_agent_begins_to_work_on_a_hidden_project (4.76s)
+        agent_answers_after_wait_test.go:155: testwait: TestAnAgentsAnswerReachesOnlyACallerWhoStillSeesTheAgent/the_agent_begins_to_work_on_a_hidden_project: gave up waiting for the next request that waits for the agent
+Executed 16 out of 16 tests: 14 tests pass and 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T064656Z-585142975eef-7261/run-record.json generation 1798874313555845 size 1592 sha256 7a583553279f715ed4a47b67
+legion-remote-test: usage: 1078 s, mean 6.34 cores, busiest minute 15.52 cores, memory peak 30.97 GiB (the test container cgroup), anon 12.31 GiB, file 31.28 GiB at the memory peak, test data on the n

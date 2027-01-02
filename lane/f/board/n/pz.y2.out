@@ -1,0 +1,13 @@
+RUN INFRA-10462/scratch-board-y2 fe76fbfeef0b2baa2c0dc6073f5d848150760fd3
+## pz.y2.log 1 failed
+= //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+    --- FAIL: TestPhaseWorkFollowsTheNewestTitleOfASession (0.72s)
+        legion_phase_work_test.go:43: of [INFRA-861 INFRA-862] the issues [INFRA-861] carry Legion phase work, want [INFRA-862]
+        legion_phase_work_test.go:40: of [INFRA-861 INFRA-862] the issues [] carry Legion phase work, want [INFRA-861]
+    --- FAIL: TestAnIssuesLegionReadSaysWhetherAWorkerIsInATurn (0.69s)
+    --- FAIL: TestAnIssuesLegionReadDropsWhatTheNewestReadNoLongerCarries (0.83s)
+        legion_issue_daemon_test.go:126: INFRA-2's state = {Phase:testing PhaseSince:2027-01-02 05:56:23.054506 +0000 UTC PhaseStartSeen:false Roles:[{Role:tester State:working}] Slot:<nil> WaitingLine:<nil> BlockedBy:[]
+    time=2027-01-02T05:55:48.249Z level=INFO msg="dispatch: request" method=GET route=/api/v2/agents path=/api/v2/agents caller_kind=user caller=alice host=127.0.0.1:39259 address=127.0.0.1 peer=127.0
+Executed 1 out of 1 test: 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T054511Z-fe76fbfeef0b-a407/run-record.json generation 1798869767232420 size 920 sha256 0d3fd3ee9d663b61826bb2e35
+legion-remote-test: usage: 512 s, mean 5.60 cores, busiest minute 12.74 cores, memory peak 12.67 GiB (the test container cgroup), anon 4.57 GiB, file 16.83 GiB at the memory peak, test data on the nod

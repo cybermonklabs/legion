@@ -1,0 +1,12 @@
+RUN INFRA-10462/drop-board bfb7bd325e21d9fa05487d5b4b66e44f38b748dc
+## p3.pd_00.log 1 failed
+= //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
+    --- FAIL: TestDispatchReadPrintsEveryLinkSetOnPurpose/on_a_server_without_the_summary (10.28s)
+        issue_read_references_cli_test.go:253: the read asked for the summary 4 times and for the whole list 0 times, want once each
+        issue_read_references_cli_test.go:251: dispatch read exits 0 and prints
+    --- FAIL: TestDispatchReadPrintsEveryLinkSetOnPurpose/beside_few_mentions (10.83s)
+        issue_read_references_cli_test.go:227: the read of the summary prints
+    --- FAIL: TestDispatchReadPrintsEveryLinkSetOnPurpose (0.00s)
+Executed 37 out of 37 tests: 36 tests pass and 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T044810Z-bfb7bd325e21-f2e8/run-record.json generation 1798867144585135 size 3521 sha256 1295c540c4f4b8cf490bea46
+legion-remote-test: usage: 666 s, mean 8.60 cores, busiest minute 13.12 cores, memory peak 22.87 GiB (the test container cgroup), anon 10.33 GiB, file 21.41 GiB at the memory peak, test data on the no

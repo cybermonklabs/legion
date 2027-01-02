@@ -1,0 +1,13 @@
+RUN INFRA-10462/drop-board e175d789e2340703c1f4c416140ad2bcb156bb27
+## q.r1.log 2 failed
+= //packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test
+    --- FAIL: TestAHundredEventsReachEachActingReaderWithinASecond (40.53s)
+        event_wakes_test.go:376: testwait: TestAHundredEventsReachEachActingReaderWithinASecond: gave up waiting for the snapshot of view 0 13.455s before the test binary's deadline; last read: {at:{wall:1403498418203587
+        event_wakes_test.go:368: seeded BOARD19: 6 issues, 1 open, from 2026-12-30T18:30:09Z to 2027-01-02T07:30:09Z
+        event_wakes_test.go:368: seeded BOARD18: 6 issues, 1 open, from 2026-12-30T18:30:09Z to 2027-01-02T07:30:09Z
+= //packages/envoy/cmd/dispatch:dispatch_event_wakes_test
+    --- FAIL: TestARolledBackWriteGivesNoReaderWork (40.54s)
+        event_wakes_test.go:444: testwait: TestARolledBackWriteGivesNoReaderWork: gave up waiting for the snapshot of view 0 13.455s before the test binary's deadline; last read: {at:{wall:14034984213639324306 ext:325503
+Executed 4 out of 4 tests: 2 tests pass and 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T072026Z-e175d789e234-f3ee/run-record.json generation 1798875346707900 size 1042 sha256 919e173ac7a3946bdd1b006d
+legion-remote-test: usage: 426 s, mean 7.92 cores, busiest minute 13.82 cores, memory peak 23.05 GiB (the test container cgroup), anon 6.81 GiB, file 24.29 GiB at the memory peak, test data on the nod

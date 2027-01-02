@@ -1,0 +1,3 @@
+//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test
+//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_issues_test
+//packages/envoy/internal/dispatch/api/tests/rest:capability_matrix_posts_test

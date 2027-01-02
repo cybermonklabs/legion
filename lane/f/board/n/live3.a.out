@@ -1,0 +1,4 @@
+RUN INFRA-10462/drop-live-legion 585142975eef914c9be8f0c8348f0da9096ac1e0
+## live3.a.log 0 failed
+Executed 16 out of 16 tests: 16 tests pass.
+legion-remote-test: usage: 630 s, mean 9.80 cores, busiest minute 15.55 cores, memory peak 25.90 GiB (the test container cgroup), anon 15.82 GiB, file 24.47 GiB at the memory peak, test data on the no

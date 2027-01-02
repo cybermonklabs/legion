@@ -1,0 +1,5 @@
+RUN INFRA-10462/scratch-live c992fe5ef7ff98efc54308b076ca66862eabf0d3
+## rv.log 0 failed
+Executed 36 out of 36 tests: 36 tests pass.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T100842Z-c992fe5ef7ff-b65e/run-record.json generation 1798886714404127 size 3128 sha256 c6af331ba9853c624408d683
+legion-remote-test: usage: 1498 s, mean 7.76 cores, busiest minute 14.74 cores, memory peak 37.36 GiB (the test container cgroup), anon 12.84 GiB, file 31.30 GiB at the memory peak, test data on the n

@@ -1,0 +1,5 @@
+RUN INFRA-10462/drop-live-legion f7cdc74d9fda06cecf6800603816d3a4761af43f
+## live4.w.log 0 failed
+Executed 2 out of 2 tests: 2 tests pass.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T075549Z-f7cdc74d9fda-712e/run-record.json generation 1798877728750263 size 885 sha256 4a4f93af9b86b97011b60ed3e
+legion-remote-test: usage: 357 s, mean 5.82 cores, busiest minute 8.10 cores, memory peak 18.29 GiB (the test container cgroup), anon 5.85 GiB, file 20.59 GiB at the memory peak, test data on the node

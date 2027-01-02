@@ -1,0 +1,18 @@
+RUN INFRA-10462/drop-board e175d789e2340703c1f4c416140ad2bcb156bb27
+## q.s.log 3 failed
+= //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+    --- FAIL: TestEachRouteRunsOnTheRequestPoolOrIsListed (0.71s)
+        request_pool_routes_test.go:33: GET /api/v2/projects/{key}/legion/observations has a file and is no route: delete testdata/owner-pool-routes/GET%20%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Fobservations
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_1_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 (39.81s)
+        sight_walk_test.go:298: NOT COMPLETE: part 1 of 12, 39 of 39 rows: it ended at its writes
+        sight_walk_test.go:537: testwait: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1: gave up waiting for the server's detached work to end 13.25s before the test binary's deadline
+        sight_walk_test.go:477: /api/v1/agents/01a0e090-4848-7473-acc5-0000000d15ea/answers as shared-token answers otherwise than at a made-up name, so both are asked again alone: "{\"session_id\":\"<id>\",\"since\":\"<
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_2_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2 (20.48s)
+        sight_walk_test.go:568: part 2 of 12 compared 0 calls with what HIDDEN's own daemon is shown
+        sight_walk_test.go:566: part 2 of 12 compared no call that shows the member a row of HIDDEN with what HIDDEN's own daemon is shown
+        sight_walk_test.go:561: part 2 of 12 walked 14 rows and left out 3 test hooks
+Executed 32 out of 32 tests: 29 tests pass and 3 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T072033Z-e175d789e234-59e8/run-record.json generation 1798875844233626 size 3108 sha256 641f34134c5aa5e10a7fe264
+legion-remote-test: usage: 923 s, mean 8.20 cores, busiest minute 13.30 cores, memory peak 28.73 GiB (the test container cgroup), anon 16.23 GiB, file 21.06 GiB at the memory peak, test data on the no

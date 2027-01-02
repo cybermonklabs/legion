@@ -1,0 +1,7 @@
+//packages/envoy/internal/dispatch/api/tests/sight:limited_walk_1_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_1_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_2_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_5_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_7_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_8_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_9_test

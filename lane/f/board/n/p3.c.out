@@ -1,0 +1,36 @@
+RUN INFRA-10462/drop-board ca77b80cabf6bc8ade02b2722e3557ea69cbda38
+## p3.c.log 3 failed
+= //packages/contracts:bun_test
+    (fail) index.ts keeps every name main exports, and reads a frame as main does [0.78ms]
+    (fail) index.ts keeps every name main exports, and reads a frame as main does [0.78ms]
+        error: regenerate export-surface.main.json only for a rename main has taken
+= //packages/envoy/internal/dispatch/legion:legion_contract_test
+    --- FAIL: TestDaemonStateSchemasMatchProducer (0.09s)
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/workerState: missing producer field
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/workerInTurn: missing producer field
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/lastMovedAt: missing producer field
+    --- FAIL: TestDaemonStateDecoderMatchesProducerContract/state.json (0.00s)
+        daemon_state_contract_test.go:390: state.json/issues/LEGION-218/tasks/0/lastMovedAt: unexpected frozen member
+    --- FAIL: TestDaemonStateDecoderMatchesProducerContract (0.13s)
+    --- FAIL: TestDaemonStateContractRejectsFixtureFieldDrift/schema_valid_frozen_value (0.02s)
+        daemon_state_contract_test.go:890: state.json/issues/LEGION-220/tasks/0/lastMovedAt: unexpected frozen member
+    --- FAIL: TestDaemonStateContractRejectsFixtureFieldDrift (0.10s)
+= //packages/envoy/internal/dispatch/legion:legion_test_shard_1
+    --- FAIL: TestDaemonStateSchemasMatchProducer (0.18s)
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/workerState: missing producer field
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/workerInTurn: missing producer field
+        daemon_state_contract_test.go:66: state.schema.json/definitions/ApiTaskView/properties/lastMovedAt: missing producer field
+    --- FAIL: TestDaemonStateDecoderMatchesProducerContract/state.json (0.00s)
+        daemon_state_contract_test.go:390: state.json/issues/LEGION-208/tasks/0/workerState: unexpected frozen member
+    --- FAIL: TestDaemonStateDecoderMatchesProducerContract (0.20s)
+    --- FAIL: TestDaemonStateContractRejectsFixtureFieldDrift/schema_valid_frozen_value (0.01s)
+        daemon_state_contract_test.go:890: state.json/issues/LEGION-210/tasks/0/workerInTurn: unexpected frozen member
+    --- FAIL: TestDaemonStateContractRejectsFixtureFieldDrift (0.12s)
+(pass) HTTP Stop no-answer cause projection: undefined [0.16ms]
+(pass) HTTP Stop no-answer cause projection: undefined cause [0.13ms]
+(pass) HTTP Stop no-answer cause projection: undefined code [0.14ms]
+(pass) HTTP Stop no-answer cause projection: undefined error [0.13ms]
+(pass) a mail whose fields are undefined is written as the empty one [0.25ms]
+Executed 19 out of 19 tests: 16 tests pass and 3 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T040309Z-ca77b80cabf6-8f21/run-record.json generation 1798864420582975 size 2745 sha256 39b71175ef11042893d6b81f
+legion-remote-test: usage: 1007 s, mean 6.69 cores, busiest minute 13.10 cores, memory peak 33.03 GiB (the test container cgroup), anon 13.16 GiB, file 30.74 GiB at the memory peak, test data on the n

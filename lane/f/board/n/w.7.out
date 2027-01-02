@@ -1,0 +1,13 @@
+RUN INFRA-10462/drop-board 02975d05d1b3286b2995e16aab0f58ac616f9cc6
+## w.7.log 2 failed
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_1_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 (39.84s)
+        sight_walk_test.go:298: NOT COMPLETE: part 1 of 12, 38 of 38 rows: it ended at its writes
+        sight_walk_test.go:537: the walk stops at PATCH /api/v2/issues/{key}: the time limit of the test binary is near, and the server's own checks give up from here on
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_walk_7_test
+    --- FAIL: TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7 (39.78s)
+        sight_walk_test.go:298: NOT COMPLETE: part 7 of 12, 61 of 71 rows: it ended at GET /api/v1/issues/{key}/messages/{id}
+        sight_walk_test.go:469: the walk stops at GET /api/v1/issues/{key}/messages/{id}: the time limit of the test binary is near, and the server's own checks give up from here on
+Executed 7 out of 7 tests: 5 tests pass and 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T115640Z-02975d05d1b3-4ce3/run-record.json generation 1798891745604591 size 1263 sha256 5409268f2a818630ed56f05a
+legion-remote-test: usage: 343 s, mean 5.77 cores, busiest minute 9.61 cores, memory peak 19.14 GiB (the test container cgroup), anon 12.43 GiB, file 15.12 GiB at the memory peak, test data on the nod

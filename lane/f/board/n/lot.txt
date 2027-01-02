@@ -1,0 +1,825 @@
+==================== Test output for //packages/envoy/internal/dispatch/api/tests/delivery:live_on_time_test:
+14:37:53.127956 Assigning port 43705 to @@//bazel/postgres:server_dispatch
+14:37:53.127983 Assigning port 43705 to @@//bazel/postgres:server_dispatch
+14:37:53.147016 Starting @@//bazel/postgres:server_dispatch []
+14:37:53.155470 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:53.229060 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:53.445422 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:53.496835 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:53.706302 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:53.768818 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:53.980191 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:54.028486 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:54.230549 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:54.330557 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:54.550535 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:54.655600 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:54.779949 @@//bazel/postgres:server_dispatch> PostgreSQL: using memory: /dev/shm/legion-test-servers-1000/512.7OBctGTS
+14:37:54.858178 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:54.939486 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:55.148918 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:55.247062 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:55.456790 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:55.536686 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:55.737932 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:55.852871 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:56.054135 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:56.136626 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:56.342611 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:56.454572 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - no response
+14:37:56.657299 CMD Healthchecking @@//bazel/postgres:server_dispatch (pid 704769) : @@//bazel/postgres:pg_ready 43705 +postgres+postgresql_x86_64/bin/pg_isready
+14:37:56.772920 @@//bazel/postgres:server_dispatch? 127.0.0.1:43705 - accepting connections
+14:37:56.801018 @@//bazel/postgres:server_dispatch healthy!
+
+Target                                    Critical Path Contribution
+@@//bazel/postgres:server_dispatch        3.653944732s
+
+14:37:56.801319 Executing test: /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/29147/execroot/_main/bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/api/tests/delivery/live_on_time_test.runfiles/_main/packages/envoy/internal/dispatch/api/tests/delivery/live_on_time_test_run, --check packages/envoy/scripts/database_skips_check packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_/delivery_test_inner -test.paniconexit0 -test.run ^(TestAHubActsOnACommittedEventWhileALowerWriteIsOpen|TestAHubActsWhileAWriteHoldsTheChangeLog|TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen|TestASlowViewDelaysNoOther)$
+
+dispatch api tests: the default logger writes to /mnt/legion-bazel-sandbox/bazel-sandbox.e4b238e63f5095f7318fbf639c8727ded4d5698d281174e6dd0fdc973101f5aa/processwrapper-sandbox/29147/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatch/api/tests/delivery/live_on_time_test/test.outputs/dispatch-api-default-logger-3733111524.log
+testdb: took 9 of 62 test connection slots on 127.0.0.1:43705 after 1ms; slot key 7725804948914438145-6ffd70c5d02d906a5496bd2a6f844dde9084263cacaeba6a2b526848e05a58d0
+=== RUN   TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+=== PAUSE TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+=== NAME  
+=== RUN   TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+=== PAUSE TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+=== NAME  
+=== RUN   TestAHubActsWhileAWriteHoldsTheChangeLog
+=== PAUSE TestAHubActsWhileAWriteHoldsTheChangeLog
+=== NAME  
+=== RUN   TestASlowViewDelaysNoOther
+=== PAUSE TestASlowViewDelaysNoOther
+=== NAME  
+=== CONT  TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+storetest: Open's template dispatch_shared_v1_7c019847b809c539_a942b37ccfaf on 127.0.0.1:43705 found in 1.48s (Bazel snapshot)
+=== CONT  TestASlowViewDelaysNoOther
+=== CONT  TestAHubActsWhileAWriteHoldsTheChangeLog
+=== CONT  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+=== RUN   TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start
+=== PAUSE TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+=== RUN   TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+=== PAUSE TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+=== CONT  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+=== CONT  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start
+storetest: the sweep of the databases that ended runs left ended (run cc84a4bba54a361c, pid 705542): 0 dropped, 0 kept, 0 failed
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+    delivery_live_hub_events_test.go:126: storetest: dispatch_test_run_cc84a4bba54a361c_35bce03c9651815f cloned from dispatch_shared_v1_7c019847b809c539_a942b37ccfaf in 703ms
+=== NAME  TestASlowViewDelaysNoOther
+    delivery_live_hub_events_test.go:388: storetest: dispatch_test_run_cc84a4bba54a361c_8c1847a389bc12ce cloned from dispatch_shared_v1_7c019847b809c539_a942b37ccfaf in 740ms
+=== NAME  TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+    delivery_live_hub_events_test.go:46: storetest: dispatch_test_run_cc84a4bba54a361c_80c00a07f6238a6f cloned from dispatch_shared_v1_7c019847b809c539_a942b37ccfaf in 773ms
+=== NAME  TestAHubActsWhileAWriteHoldsTheChangeLog
+    delivery_live_hub_events_test.go:197: storetest: dispatch_test_run_cc84a4bba54a361c_8db78ac61788de15 cloned from dispatch_shared_v1_7c019847b809c539_a942b37ccfaf in 774ms
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+    time=2027-01-01T14:38:04.386Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=17895784448 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+    time=2027-01-01T14:38:04.460Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=17895784448 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestASlowViewDelaysNoOther
+    time=2027-01-01T14:38:04.464Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=17895784448 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestAHubActsWhileAWriteHoldsTheChangeLog
+    time=2027-01-01T14:38:04.498Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=17895784448 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start
+    delivery_live_hub_events_test.go:126: storetest: dispatch_test_run_cc84a4bba54a361c_c496481aa3baeeb4 cloned from dispatch_shared_v1_7c019847b809c539_a942b37ccfaf in 1.407s
+    time=2027-01-01T14:38:05.067Z level=INFO msg="dispatch: document rooms' limits" read_budget_bytes=268435456 open_documents_limit_bytes=17895784448 open_documents_limit_set=false max_doc_connections=1000
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it
+    time=2027-01-01T14:38:05.821Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=134 bytes=232 db_ms=128 db_calls=19 db_wait_ms=1 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:05.829Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUB/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=7 bytes=223 db_ms=5 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestAHubActsOnACommittedEventWhileALowerWriteIsOpen
+    time=2027-01-01T14:38:05.849Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=207 bytes=232 db_ms=190 db_calls=19 db_wait_ms=10 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:05.875Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUB/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=26 bytes=223 db_ms=24 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestASlowViewDelaysNoOther
+    time=2027-01-01T14:38:05.899Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=175 bytes=234 db_ms=170 db_calls=19 db_wait_ms=1 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestAHubActsWhileAWriteHoldsTheChangeLog
+    time=2027-01-01T14:38:05.907Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=194 bytes=232 db_ms=175 db_calls=19 db_wait_ms=3 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:05.917Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUB/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=9 bytes=223 db_ms=6 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestASlowViewDelaysNoOther
+    time=2027-01-01T14:38:05.927Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=28 bytes=234 db_ms=18 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:05.959Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=31 bytes=234 db_ms=23 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:05.989Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=29 bytes=234 db_ms=26 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:06.015Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=25 bytes=234 db_ms=14 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:06.042Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUBA/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=26 bytes=224 db_ms=24 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start
+    time=2027-01-01T14:38:06.100Z level=INFO msg="dispatch: request" method=POST route=/api/v1/projects path=/api/v1/projects caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=201 elapsed_ms=167 bytes=231 db_ms=163 db_calls=19 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:06.120Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUB/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=19 bytes=223 db_ms=17 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestASlowViewDelaysNoOther
+    time=2027-01-01T14:38:06.606Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUBB/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=33 bytes=223 db_ms=26 db_calls=10 db_wait_ms=1 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:06.781Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUBC/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=7 bytes=224 db_ms=4 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:06.928Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUBD/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=10 bytes=224 db_ms=7 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestAHubActsWhileAWriteHoldsTheChangeLog
+    delivery_live_hub_events_test.go:220: on time: an event while a write holds the change log, in the hub that ran before on the view took 292ms against its 1s deadline, 81ms held up, -789ms late on its own (slack 0s)
+    time=2027-01-01T14:38:07.084Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUB-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=16 bytes=432 db_ms=13 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestASlowViewDelaysNoOther
+    time=2027-01-01T14:38:07.118Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/projects/{key}/legion/daemon path=/api/v1/projects/HUBE/legion/daemon caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=3 bytes=224 db_ms=2 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+=== NAME  TestAHubActsWhileAWriteHoldsTheChangeLog
+    delivery_live_hub_events_test.go:223: on time: an event while a write holds the change log, in a hub that started meanwhile on the view took 363ms against its 1s deadline, 94ms held up, -731ms late on its own (slack 0s)
+    time=2027-01-01T14:38:07.568Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUB-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=7 bytes=434 db_ms=4 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+--- PASS: TestAHubActsWhileAWriteHoldsTheChangeLog (4.05s)
+=== NAME  TestASlowViewDelaysNoOther
+    delivery_live_hub_events_test.go:431: on time: the change of view 1 beside a view whose read is held took 400ms against its 1s deadline, 60ms held up, -660ms late on its own (slack 0s)
+    delivery_live_hub_events_test.go:431: on time: the change of view 2 beside a view whose read is held took 350ms against its 1s deadline, 48ms held up, -697ms late on its own (slack 0s)
+    delivery_live_hub_events_test.go:431: on time: the change of view 3 beside a view whose read is held took 352ms against its 1s deadline, 49ms held up, -697ms late on its own (slack 0s)
+    delivery_live_hub_events_test.go:431: on time: the change of view 4 beside a view whose read is held took 355ms against its 1s deadline, 51ms held up, -696ms late on its own (slack 0s)
+    time=2027-01-01T14:38:08.119Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUBB-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=28 bytes=437 db_ms=25 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:08.141Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUBC-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=14 bytes=437 db_ms=11 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:08.154Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUBD-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=6 bytes=437 db_ms=4 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:08.167Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUBE-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=11 bytes=437 db_ms=8 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+    time=2027-01-01T14:38:08.178Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/legion path=/api/v1/issues/HUBA-4/legion caller_kind=user caller=alice host=example.com address=192.0.2.1 peer=192.0.2.1 user_agent="" status=200 elapsed_ms=8 bytes=434 db_ms=4 db_calls=10 db_wait_ms=0 roster_wait_ms=0 horizon_wait_ms=0 github_calls=0 commit=""
+--- PASS: TestASlowViewDelaysNoOther (4.66s)
+panic: test timed out after 43.479s
+	running tests:
+		TestAHubActsOnACommittedEventWhileALowerWriteIsOpen (43s)
+		TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_before_the_start (43s)
+		TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen/reset_between_the_start's_floor_and_its_read_of_the_events_above_it (43s)
+
+goroutine 413 [running]:
+testing.(*M).startAlarm.func1()
+	GOROOT/src/testing/testing.go:2961 +0x605
+created by time.goFunc
+	GOROOT/src/time/sleep.go:182 +0x45
+
+goroutine 1 [chan receive]:
+testing.tRunner.func1()
+	GOROOT/src/testing/testing.go:2144 +0x9ae
+testing.tRunner(0xc0002d0908, 0xc0035a0f40)
+	GOROOT/src/testing/testing.go:2201 +0x256
+testing.runTests({0x0, 0x0}, {0x0, 0x0}, 0xc00065c690, {0x1069a3a0, 0x159, 0x159}, {0xc2c60c7dbb93e78f, 0xb2b331fd3, ...})
+	GOROOT/src/testing/testing.go:2742 +0x9ea
+testing.(*M).Run(0xc00138cc80)
+	GOROOT/src/testing/testing.go:2602 +0xf45
+github.com/sjawhar/envoy/testwait.Run(0xc00138cc80)
+	packages/envoy/testwait/run.go:114 +0x425
+github.com/sjawhar/envoy/internal/testwait.Run(0xc00138cc80)
+	packages/envoy/internal/testwait/run.go:9 +0x27
+github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest.Main.1()
+	packages/envoy/internal/dispatch/mergewindow/mergewindowtest/template.go:71 +0x2f
+github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest.Run(0xc0035a14b0)
+	packages/envoy/internal/dispatch/mergewindow/mergewindowtest/template.go:85 +0xcb
+github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest.Main(...)
+	packages/envoy/internal/dispatch/mergewindow/mergewindowtest/template.go:71
+github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver.runTests.func1.1()
+	packages/envoy/internal/dispatch/api/apitest/testserver/server.go:121 +0x5f
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.RunEagerFrom.func1(0x85b4625?)
+	packages/envoy/internal/dispatch/store/storetest/storetest.go:1686 +0x2f
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.runPackage.func1()
+	packages/envoy/internal/dispatch/store/storetest/storetest.go:1740 +0x39
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.UnderWriteOracle(0xc0035a16f0)
+	packages/envoy/internal/dispatch/store/storetest/write_oracle_testhooks.go:49 +0x184
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.runPackage(0x0, 0x0, 0xc0035a17b0, 0xc0035a17c0)
+	packages/envoy/internal/dispatch/store/storetest/storetest.go:1740 +0x33f
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.RunEagerFrom(0xc0011065f0, {0x0, 0x0, 0x0}, {0x0, 0x0, 0x0})
+	packages/envoy/internal/dispatch/store/storetest/storetest.go:1686 +0x153
+github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver.runTests.func1()
+	packages/envoy/internal/dispatch/api/apitest/testserver/server.go:121 +0x26b
+github.com/sjawhar/envoy/internal/cmdtest.Run(0xc00241fb00)
+	packages/envoy/internal/cmdtest/cmdtest.go:45 +0x135
+github.com/sjawhar/envoy/listenerservertest.Run(...)
+	packages/envoy/listenerservertest/listenerservertest.go:70
+github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver.runTests(0xc00138cc80, 0x856fe58, {0x0, 0x0, 0x0})
+	packages/envoy/internal/dispatch/api/apitest/testserver/server.go:117 +0x6c5
+github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver.RunTests(...)
+	packages/envoy/internal/dispatch/api/apitest/testserver/server.go:82
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestMain.func1()
+	packages/envoy/internal/dispatch/api/tests/delivery/main_test.go:15 +0x3c
+github.com/sjawhar/envoy/internal/cmdtest.Run(0xc00241fcb8)
+	packages/envoy/internal/cmdtest/cmdtest.go:45 +0x135
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestMain(0xc00138cc80)
+	packages/envoy/internal/dispatch/api/tests/delivery/main_test.go:15 +0x59
+main.main()
+	bazel-out/k8-fastbuild-ST-5094b7b39048/bin/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_/testmain.go:829 +0x60c
+
+goroutine 52 [chan receive]:
+github.com/sjawhar/envoy/internal/dispatch/accesslog.(*Lines).run(0xc0001df6c0)
+	packages/envoy/internal/dispatch/accesslog/lines.go:197 +0xd9
+created by github.com/sjawhar/envoy/internal/dispatch/accesslog.NewLines in goroutine 1
+	packages/envoy/internal/dispatch/accesslog/lines.go:108 +0x2ff
+
+goroutine 67 [syscall]:
+os/signal.signal_recv()
+	GOROOT/src/runtime/sigqueue.go:152 +0x98
+os/signal.loop()
+	GOROOT/src/os/signal/signal_unix.go:23 +0x1d
+created by os/signal.Notify.func2.1 in goroutine 1
+	GOROOT/src/os/signal/signal.go:164 +0x47
+
+goroutine 36 [IO wait]:
+internal/poll.runtime_pollWait(0x7e215ab09800, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc009fced20, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc009fced00, {0xc006b28000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc009fced00, {0xc006b28000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc008553448, {0xc006b28000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc00a3a76b0, {0xc006b28000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc00855d840, {0xc006b28000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc0063270e0, {0xc006b28000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc0063270e0}, {0xc006b28000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc00a3afd10, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc006b3a008)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc0011ec108)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc0011ec108)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveMessage(0xc0011ec2c8)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:3072 +0x3e
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveBindComplete(0xc0011ec2c8, {0x103b29b, 0xe})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2995 +0x4c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResultsQueryStatement(0xc0011ec2c8)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2858 +0x85
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResults(0xc0011ec2c8)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2758 +0x10c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).GetResults(0xc0011ec2c8)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2736 +0x109
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Exec(0xc0056438b0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:342 +0x4b0
+github.com/sjawhar/envoy/internal/dispatch/store.Queued.Exec.func1({0x855d348, 0xc005e1a720})
+	packages/envoy/internal/dispatch/store/writebatch.go:113 +0x5a
+github.com/sjawhar/envoy/internal/dispatch/store.batchOver.func1({0x855d608, 0xc0056438b0})
+	packages/envoy/internal/dispatch/store/tx_refusals.go:55 +0x52
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Close(0xc0056438b0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:479 +0x4eb
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).send(0xc00063a8c0, {0x855b608, 0xc0004682d0}, {0x8565fa0, 0xc00a358b40})
+	packages/envoy/internal/dispatch/store/writebatch.go:232 +0xe8f
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).Send(0xc00063a8c0, {0x855b608, 0xc0004682d0}, {0x8565fa0, 0xc00a358b40})
+	packages/envoy/internal/dispatch/store/writebatch.go:170 +0x2f0
+github.com/sjawhar/envoy/internal/dispatch/store.RunWrite({0x855b608, 0xc0004682d0}, {0x8565fa0, 0xc00a358b40}, 0xc001a7dd38)
+	packages/envoy/internal/dispatch/store/writebatch.go:327 +0x277
+github.com/sjawhar/envoy/internal/dispatch/events.(*Broker).Append(_, {_, _}, {_, _}, {0x0, 0x0, 0x0, 0xc006e8a020, {0x0, ...}, ...})
+	packages/envoy/internal/dispatch/events/broker.go:119 +0x15a
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.beginHubChange(0xc0002d0d88, 0xc0047f4908, 0xc000a4ac40, {0x1013e34, 0x3}, {0x123468d, 0x5e}, {0xc006845800, 0x3, 0x3})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:74 +0x81c
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.commitHubChange(0xc0002d0d88, 0xc0047f4908, 0xc000a4ac40, {0x1013e34, 0x3}, {0x1029f77, 0xb})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:87 +0x269
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(0xc0002d0d88)
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:62 +0x2fc
+testing.tRunner(0xc0002d0d88, 0x856f2b0)
+	GOROOT/src/testing/testing.go:2195 +0x21d
+created by testing.(*T).Run in goroutine 1
+	GOROOT/src/testing/testing.go:2260 +0xb13
+
+goroutine 37 [chan receive]:
+testing.tRunner.func1()
+	GOROOT/src/testing/testing.go:2144 +0x9ae
+testing.tRunner(0xc0002d0fc8, 0x856f2e0)
+	GOROOT/src/testing/testing.go:2201 +0x256
+created by testing.(*T).Run in goroutine 1
+	GOROOT/src/testing/testing.go:2260 +0xb13
+
+goroutine 82 [IO wait]:
+internal/poll.runtime_pollWait(0x7e215ab09000, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc00764d3a0, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc00764d380, {0xc006e32000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc00764d380, {0xc006e32000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc0024488c8, {0xc006e32000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc008567b48, {0xc006e32000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc0063fe740, {0xc006e32000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc0093459e0, {0xc006e32000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc0093459e0}, {0xc006e32000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc006e2c870, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc0063c7688)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc001475188)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc001475188)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveMessage(0xc001475348)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:3072 +0x3e
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveBindComplete(0xc001475348, {0x103b29b, 0xe})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2995 +0x4c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResultsQueryStatement(0xc001475348)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2858 +0x85
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResults(0xc001475348)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2758 +0x10c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).GetResults(0xc001475348)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2736 +0x109
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Exec(0xc0063ebd10)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:342 +0x4b0
+github.com/sjawhar/envoy/internal/dispatch/store.Queued.Exec.func1({0x855d348, 0xc0063d9ca0})
+	packages/envoy/internal/dispatch/store/writebatch.go:113 +0x5a
+github.com/sjawhar/envoy/internal/dispatch/store.batchOver.func1({0x855d608, 0xc0063ebd10})
+	packages/envoy/internal/dispatch/store/tx_refusals.go:55 +0x52
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Close(0xc0063ebd10)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:479 +0x4eb
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).send(0xc000581340, {0x855b608, 0xc00090ecd0}, {0x8565fa0, 0xc009ebbb30})
+	packages/envoy/internal/dispatch/store/writebatch.go:232 +0xe8f
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).Send(0xc000581340, {0x855b608, 0xc00090ecd0}, {0x8565fa0, 0xc009ebbb30})
+	packages/envoy/internal/dispatch/store/writebatch.go:170 +0x2f0
+github.com/sjawhar/envoy/internal/dispatch/store.RunWrite({0x855b608, 0xc00090ecd0}, {0x8565fa0, 0xc009ebbb30}, 0xc007a9da10)
+	packages/envoy/internal/dispatch/store/writebatch.go:327 +0x277
+github.com/sjawhar/envoy/internal/dispatch/events.(*Broker).Append(_, {_, _}, {_, _}, {0x0, 0x0, 0x0, 0xc0063d9a90, {0x0, ...}, ...})
+	packages/envoy/internal/dispatch/events/broker.go:119 +0x15a
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.beginHubChange(0xc00067b448, 0xc004707208, 0xc006790180, {0x1013e34, 0x3}, {0x123468d, 0x5e}, {0xc006e2c540, 0x3, 0x3})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:74 +0x81c
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.commitHubChange(0xc00067b448, 0xc004707208, 0xc006790180, {0x1013e34, 0x3}, {0x1029f77, 0xb})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:87 +0x269
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen.func1(0xc00067b448)
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:162 +0xd25
+testing.tRunner(0xc00067b448, 0xc000c04000)
+	GOROOT/src/testing/testing.go:2195 +0x21d
+created by testing.(*T).Run in goroutine 37
+	GOROOT/src/testing/testing.go:2260 +0xb13
+
+goroutine 83 [IO wait]:
+internal/poll.runtime_pollWait(0x7e2161d32a00, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc00764cd20, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc00764cd00, {0xc0063e0000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc00764cd00, {0xc0063e0000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc0024485a0, {0xc0063e0000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc008566f18, {0xc0063e0000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc009eb1e40, {0xc0063e0000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc009345200, {0xc0063e0000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc009345200}, {0xc0063e0000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc00639cde0, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc0063c6488)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc001474688)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc001474688)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveMessage(0xc001474848)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:3072 +0x3e
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).receiveBindComplete(0xc001474848, {0x103b29b, 0xe})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2995 +0x4c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResultsQueryStatement(0xc001474848)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2858 +0x85
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).getResults(0xc001474848)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2758 +0x10c
+github.com/jackc/pgx/v5/pgconn.(*Pipeline).GetResults(0xc001474848)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:2736 +0x109
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Exec(0xc0068d4280)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:342 +0x4b0
+github.com/sjawhar/envoy/internal/dispatch/store.Queued.Exec.func1({0x855d348, 0xc006766680})
+	packages/envoy/internal/dispatch/store/writebatch.go:113 +0x5a
+github.com/sjawhar/envoy/internal/dispatch/store.batchOver.func1({0x855d608, 0xc0068d4280})
+	packages/envoy/internal/dispatch/store/tx_refusals.go:55 +0x52
+github.com/jackc/pgx/v5.(*pipelineBatchResults).Close(0xc0068d4280)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/batch.go:479 +0x4eb
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).send(0xc000581260, {0x855b608, 0xc00090ed20}, {0x8565fa0, 0xc009ebb950})
+	packages/envoy/internal/dispatch/store/writebatch.go:232 +0xe8f
+github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).Send(0xc000581260, {0x855b608, 0xc00090ed20}, {0x8565fa0, 0xc009ebb950})
+	packages/envoy/internal/dispatch/store/writebatch.go:170 +0x2f0
+github.com/sjawhar/envoy/internal/dispatch/store.RunWrite({0x855b608, 0xc00090ed20}, {0x8565fa0, 0xc009ebb950}, 0xc004a1da10)
+	packages/envoy/internal/dispatch/store/writebatch.go:327 +0x277
+github.com/sjawhar/envoy/internal/dispatch/events.(*Broker).Append(_, {_, _}, {_, _}, {0x0, 0x0, 0x0, 0xc0063d8730, {0x0, ...}, ...})
+	packages/envoy/internal/dispatch/events/broker.go:119 +0x15a
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.beginHubChange(0xc00067b688, 0xc004707d48, 0xc0000fecc0, {0x1013e34, 0x3}, {0x123468d, 0x5e}, {0xc00639ca80, 0x3, 0x3})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:74 +0x81c
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.commitHubChange(0xc00067b688, 0xc004707d48, 0xc0000fecc0, {0x1013e34, 0x3}, {0x1029f77, 0xb})
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:87 +0x269
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen.func1(0xc00067b688)
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:162 +0xd25
+testing.tRunner(0xc00067b688, 0xc000c04080)
+	GOROOT/src/testing/testing.go:2195 +0x21d
+created by testing.(*T).Run in goroutine 37
+	GOROOT/src/testing/testing.go:2260 +0xb13
+
+goroutine 84 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00063a380)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 36
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 118 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc0047700e0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 83
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 154 [IO wait]:
+internal/poll.runtime_pollWait(0x7e215ab09600, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc005d763a0, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc005d76380, {0xc00965e000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc005d76380, {0xc00965e000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc006822178, {0xc00965e000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc00961e228, {0xc00965e000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc00962a200, {0xc00965e000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc009652060, {0xc00965e000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc009652060}, {0xc00965e000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc0096267b0, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc009660008)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc00103d088)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc00103d088)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*PgConn).WaitForNotification(0xc00103d088, {0x855b640, 0xc0014ef810})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:1256 +0x52a
+github.com/jackc/pgx/v5.(*Conn).WaitForNotification(0xc009654000, {0x855b640, 0xc0014ef810})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/conn.go:431 +0x170
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).listen(0xc006c83ec8, {0x855b608, 0xc00961a370})
+	packages/envoy/internal/pglisten/listener.go:96 +0x7f0
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).Run(0xc006c83ec8, {0x855b608, 0xc00961a370})
+	packages/envoy/internal/pglisten/listener.go:54 +0x70
+github.com/sjawhar/envoy/internal/pglisten.(*Hub).Run(0xc00963a000, {0x855b608, 0xc00961a370})
+	packages/envoy/internal/pglisten/hub.go:116 +0x5e5
+github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil.func2()
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:84 +0xac
+created by github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil in goroutine 82
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:82 +0x1e5
+
+goroutine 119 [select]:
+github.com/sjawhar/envoy/internal/dispatch/docs.(*compactionQueue).run(0xc0010ad360, {0x855b608, 0xc00031eff0})
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:266 +0x252
+created by github.com/sjawhar/envoy/internal/dispatch/docs.startCompactionQueue in goroutine 83
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:207 +0x387
+
+goroutine 103 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc0047ae0e0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 36
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 183 [IO wait]:
+internal/poll.runtime_pollWait(0x7e2161d32e00, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc0059787a0, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc005978780, {0xc006968000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc005978780, {0xc006968000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc0067889c0, {0xc006968000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc0019c70c8, {0xc006968000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc00694a040, {0xc006968000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc002fc50e0, {0xc006968000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc002fc50e0}, {0xc006968000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc00664da10, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc0047a5208)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc00102ec08)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc00102ec08)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*PgConn).WaitForNotification(0xc00102ec08, {0x855b640, 0xc0014ef6c0})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:1256 +0x52a
+github.com/jackc/pgx/v5.(*Conn).WaitForNotification(0xc00669f2c0, {0x855b640, 0xc0014ef6c0})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/conn.go:431 +0x170
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).listen(0xc004653ec8, {0x855b608, 0xc002123e00})
+	packages/envoy/internal/pglisten/listener.go:96 +0x7f0
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).Run(0xc004653ec8, {0x855b608, 0xc002123e00})
+	packages/envoy/internal/pglisten/listener.go:54 +0x70
+github.com/sjawhar/envoy/internal/pglisten.(*Hub).Run(0xc009833860, {0x855b608, 0xc002123e00})
+	packages/envoy/internal/pglisten/hub.go:116 +0x5e5
+github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil.func2()
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:84 +0xac
+created by github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil in goroutine 36
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:82 +0x1e5
+
+goroutine 58 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00464a0e0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 48
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 104 [select]:
+github.com/sjawhar/envoy/internal/dispatch/docs.(*compactionQueue).run(0xc0018205a0, {0x855b608, 0xc000c08050})
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:266 +0x252
+created by github.com/sjawhar/envoy/internal/dispatch/docs.startCompactionQueue in goroutine 36
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:207 +0x387
+
+goroutine 153 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00961c0e0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 82
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 155 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00961c1c0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 154
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 65 [select]:
+github.com/sjawhar/envoy/internal/dispatch/docs.(*compactionQueue).run(0xc0067a20a0, {0x855b608, 0xc006792320})
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:266 +0x252
+created by github.com/sjawhar/envoy/internal/dispatch/docs.startCompactionQueue in goroutine 82
+	packages/envoy/internal/dispatch/docs/compaction_queue.go:207 +0x387
+
+goroutine 252 [select]:
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).intake(0xc000602150, 0xc006322620)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:169 +0x289
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func1()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x39
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 36
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+
+goroutine 64 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00464a1c0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 82
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 141 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00464a000)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 162
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 152 [select]:
+github.com/sjawhar/envoy/internal/testwait.StartStallMeter.func1()
+	packages/envoy/internal/testwait/stall.go:69 +0x1e5
+created by github.com/sjawhar/envoy/internal/testwait.StartStallMeter in goroutine 82
+	packages/envoy/internal/testwait/stall.go:64 +0x1fa
+
+goroutine 184 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00063a7e0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 183
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 228 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc00464a380)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 126
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 246 [select]:
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).work(0xc000156700, 0xc006322460)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go:20 +0xfd
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func2()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x39
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 83
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+
+goroutine 231 [select]:
+github.com/sjawhar/envoy/internal/testwait.StartStallMeter.func1()
+	packages/envoy/internal/testwait/stall.go:69 +0x1e5
+created by github.com/sjawhar/envoy/internal/testwait.StartStallMeter in goroutine 83
+	packages/envoy/internal/testwait/stall.go:64 +0x1fa
+
+goroutine 232 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc000580fc0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 83
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 233 [IO wait]:
+internal/poll.runtime_pollWait(0x7e2161d33600, 0x72)
+	GOROOT/src/runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0xc00764cc20, 0x72, 0x0)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:84 +0xb1
+internal/poll.(*pollDesc).waitRead(...)
+	GOROOT/src/internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0xc00764cc00, {0xc0063c4000, 0x2000, 0x2000})
+	GOROOT/src/internal/poll/fd_unix.go:170 +0x499
+net.(*netFD).Read(0xc00764cc00, {0xc0063c4000, 0x2000, 0x2000})
+	GOROOT/src/net/fd_posix.go:68 +0x4b
+net.(*conn).Read(0xc002448520, {0xc0063c4000, 0x2000, 0x2000})
+	GOROOT/src/net/net.go:196 +0xad
+github.com/sjawhar/envoy/internal/dispatch/store.(*pooledSocket).Read(0xc008566b88, {0xc0063c4000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/request_abort.go:271 +0x62
+github.com/jackc/pgx/v5/pgconn/internal/bgreader.(*BGReader).Read(0xc009eb1c40, {0xc0063c4000, 0x2000, 0x2000})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/internal/bgreader/bgreader.go:117 +0x2cf
+github.com/sjawhar/envoy/internal/dispatch/store/advisorystore.(*writeClock).Read(0xc0093450e0, {0xc0063c4000, 0x2000, 0x2000})
+	packages/envoy/internal/dispatch/store/advisorystore/writeclock.go:104 +0x62
+io.ReadAtLeast({0x8521560, 0xc0093450e0}, {0xc0063c4000, 0x2000, 0x2000}, 0x5)
+	GOROOT/src/io/io.go:335 +0xc7
+github.com/jackc/pgx/v5/pgproto3.(*chunkReader).Next(0xc00639c8d0, 0x5)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/chunkreader.go:80 +0x82f
+github.com/jackc/pgx/v5/pgproto3.(*Frontend).Receive(0xc0063c6008)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgproto3/frontend.go:313 +0x85
+github.com/jackc/pgx/v5/pgconn.(*PgConn).peekMessage(0xc001474108)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:699 +0x1f8
+github.com/jackc/pgx/v5/pgconn.(*PgConn).receiveMessage(0xc001474108)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:725 +0x165
+github.com/jackc/pgx/v5/pgconn.(*PgConn).WaitForNotification(0xc001474108, {0x855b640, 0xc000df6930})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgconn/pgconn.go:1256 +0x52a
+github.com/jackc/pgx/v5.(*Conn).WaitForNotification(0xc002a51680, {0x855b640, 0xc000df6930})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/conn.go:431 +0x170
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).listen(0xc007d17ec8, {0x855b608, 0xc001a1d680})
+	packages/envoy/internal/pglisten/listener.go:96 +0x7f0
+github.com/sjawhar/envoy/internal/pglisten.(*Listener).Run(0xc007d17ec8, {0x855b608, 0xc001a1d680})
+	packages/envoy/internal/pglisten/listener.go:54 +0x70
+github.com/sjawhar/envoy/internal/pglisten.(*Hub).Run(0xc0092a7790, {0x855b608, 0xc001a1d680})
+	packages/envoy/internal/pglisten/hub.go:116 +0x5e5
+github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil.func2()
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:84 +0xac
+created by github.com/sjawhar/envoy/internal/dispatch/api/apitest.(*NoticeHub).RunUntil in goroutine 83
+	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go:82 +0x1e5
+
+goroutine 234 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc0005810a0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 233
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 245 [select]:
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_test_inner_test.TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen.func1.3({0x855b5d0, 0xc009353a40}, 0xc0064aeba0?)
+	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:149 +0xc6
+github.com/sjawhar/envoy/internal/dispatch/store/storetest.(*StatementGate).TraceQueryStart(0xc00639c210, {0x855b5d0, 0xc009353a40}, 0xc006730000, {{0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1}})
+	packages/envoy/internal/dispatch/store/storetest/traced.go:340 +0x222
+github.com/jackc/pgx/v5/multitracer.(*Tracer).TraceQueryStart(0xc005a0b4a0, {0x855b5d0, 0xc009353a40}, 0xc006730000, {{0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1}})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/multitracer/tracer.go:60 +0x103
+github.com/jackc/pgx/v5.(*Conn).Query(0xc006730000, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/conn.go:762 +0x183
+github.com/jackc/pgx/v5/pgxpool.(*Conn).Query(0xc0064b35d8, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/conn.go:90 +0x112
+github.com/sjawhar/envoy/internal/dispatch/store.queryOn({0x855b5d0, 0xc009353a40}, 0xc000580fc0, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	packages/envoy/internal/dispatch/store/pool.go:236 +0x18e
+github.com/sjawhar/envoy/internal/dispatch/store.baseConn.Query({0xc004a4d8f0?}, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	packages/envoy/internal/dispatch/store/pool.go:224 +0x165
+github.com/sjawhar/envoy/internal/dispatch/asof.decorator.Query({{0x8565f30?, 0xc004a4d8f0?}}, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	packages/envoy/internal/dispatch/asof/decorator.go:37 +0x4ca
+github.com/sjawhar/envoy/internal/dispatch/store.(*Pool).query(0xc001d4d908, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	packages/envoy/internal/dispatch/store/pool.go:2186 +0xff
+github.com/sjawhar/envoy/internal/dispatch/store.(*Pool).Query(0xc001d4d908, {0x855b5d0, 0xc009353a40}, {0x119ab2a, 0x3b}, {0xc0064aeba0, 0x1, 0x1})
+	packages/envoy/internal/dispatch/store/pool.go:2179 +0xe6
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).eventLogStart(0xc000156700, {0x855b5d0, 0xc009353a40})
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go:55 +0x49a
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).seedEvents(0xc000156700, 0xc006322460)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go:29 +0x70
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).untilRead(0xc000156700, 0xc006322460, 0xc006a25ec0)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:182 +0xbf
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).intake(0xc000156700, 0xc006322460)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:164 +0xc9
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func1()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x39
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 83
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+
+goroutine 182 [select]:
+github.com/sjawhar/envoy/internal/testwait.StartStallMeter.func1()
+	packages/envoy/internal/testwait/stall.go:69 +0x1e5
+created by github.com/sjawhar/envoy/internal/testwait.StartStallMeter in goroutine 36
+	packages/envoy/internal/testwait/stall.go:64 +0x1fa
+
+goroutine 90 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc0047ae700)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 83
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 81 [select]:
+github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck(0xc0047710a0)
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:523 +0x1cc
+github.com/jackc/pgx/v5/pgxpool.NewWithConfig.func5()
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:350 +0xc8
+created by github.com/jackc/pgx/v5/pgxpool.NewWithConfig in goroutine 82
+	external/gazelle++go_deps+com_github_jackc_pgx_v5/pgxpool/pool.go:347 +0xc1d
+
+goroutine 247 [select]:
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).followAccess(0xc000156700, {0x855b608, 0xc0061f5630})
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_access.go:10 +0x112
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func3()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x47
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 83
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+
+goroutine 253 [select]:
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).work(0xc000602150, 0xc006322620)
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go:46 +0x45b
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func2()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x39
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 36
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+
+goroutine 254 [select]:
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).followAccess(0xc000602150, {0x855b608, 0xc0061f5bd0})
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub_access.go:10 +0x112
+github.com/sjawhar/envoy/internal/dispatch/api/core.(*DeliveryHub).startLocked.func3()
+	packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:400 +0x47
+github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch.func1()
+	packages/envoy/internal/dispatch/duty/work.go:77 +0x7c
+created by github.com/sjawhar/envoy/internal/dispatch/duty.(*Work).launch in goroutine 36
+	packages/envoy/internal/dispatch/duty/work.go:75 +0xc8
+2027/01/01 14:38:47 case cap: unfinished Go cases: TestAHubActsOnACommittedEventWhileALowerWriteIsOpen, TestAHubThatStartsInAResetLogShowsAnEventThatWasOpen
+14:38:47.174345 Test duration: 50.373005989s
+14:38:47.174388 Encountered error during test run: exit status 2
+14:38:47.174589 Stopping @@//bazel/postgres:server_dispatch
+14:38:47.174608 Waiting up to 10s for @@//bazel/postgres:server_dispatch to stop gracefully
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+external/bazel_tools/tools/test/test-setup.sh: line 411: file: command not found
+================================================================================
+[30,421 / 30,477] 130 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2; 402s ... (56 actions, 5 running)
+[30,421 / 30,477] 130 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_4; 405s ... (56 actions, 6 running)
+[30,422 / 30,477] 131 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_4; 407s ... (55 actions, 5 running)
+[30,422 / 30,477] 131 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 410s ... (55 actions, 6 running)
+[30,423 / 30,477] 132 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 412s ... (54 actions, 5 running)
+[30,423 / 30,477] 132 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 415s ... (54 actions, 6 running)
+[30,424 / 30,477] 133 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 417s ... (53 actions, 5 running)
+[30,424 / 30,477] 133 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 426s ... (53 actions, 5 running)
+[30,424 / 30,477] 133 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 430s ... (53 actions, 6 running)
+[30,426 / 30,477] 135 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 432s ... (51 actions, 4 running)
+[30,426 / 30,477] 135 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 436s ... (51 actions, 5 running)
+[30,427 / 30,477] 136 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 438s ... (50 actions, 4 running)
+[30,427 / 30,477] 136 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 447s ... (50 actions, 4 running)
+[30,427 / 30,477] 137 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 461s ... (50 actions, 4 running)
+[30,429 / 30,477] 138 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 463s ... (48 actions, 4 running)
+[30,429 / 30,477] 138 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 472s ... (48 actions, 4 running)
+[30,429 / 30,477] 138 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 496s ... (48 actions, 5 running)
+[30,430 / 30,477] 139 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 497s ... (47 actions, 5 running)
+[30,431 / 30,477] 140 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 499s ... (46 actions, 4 running)
+[30,431 / 30,477] 140 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 509s ... (46 actions, 4 running)
+[30,431 / 30,477] 140 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 511s ... (46 actions, 5 running)
+[30,432 / 30,477] 141 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 513s ... (45 actions, 4 running)
+[30,432 / 30,477] 142 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 515s ... (45 actions, 4 running)
+[30,433 / 30,477] 142 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:contracts_test; 517s ... (44 actions, 4 running)
+[30,433 / 30,477] 142 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2; 521s ... (44 actions, 5 running)
+[30,434 / 30,477] 143 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2; 523s ... (43 actions, 4 running)
+[30,434 / 30,477] 143 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test; 526s ... (43 actions, 5 running)
+[30,437 / 30,477] 146 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 527s ... (40 actions, 4 running)
+[30,437 / 30,477] 146 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 536s ... (40 actions, 5 running)
+[30,438 / 30,477] 147 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 537s ... (39 actions, 4 running)
+[30,438 / 30,477] 147 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 547s ... (39 actions, 4 running)
+[30,438 / 30,477] 148 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 562s ... (39 actions, 4 running)
+[30,439 / 30,477] 148 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 564s ... (38 actions, 3 running)
+[30,439 / 30,477] 149 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 569s ... (38 actions, 3 running)
+[30,440 / 30,477] 149 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3; 571s ... (37 actions, 3 running)
+[30,440 / 30,477] 149 / 186 tests, 18 failed; [Sched] Testing //packages/envoy/internal/dispatch/api/tests/issues:issues_test; 571s ... (37 actions, 4 running)
+FAIL: //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test (Exit 1) (see /work/cache/bazel/_bazel_bun/2bd5314ca2b4b740fe4d36ea875ee902/execroot/_main/bazel-out/k8-fastbuild/testlogs/packages/envoy/internal/dispatch/api/tests/access/hidden_targets_test/test.log)
+INFO: From Testing //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test:

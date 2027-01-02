@@ -1,0 +1,21 @@
+RUN INFRA-10462/scratch-board-y1 3b94185832c92322602310194f616b02d661ad98
+## pz.y1.log 2 failed
+= //packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+    --- FAIL: TestALegionIssueReadHoldsItsIssueToTheGrantsOfItsOwnSnapshot (0.66s)
+        snapshot_grants_legion_test.go:154: the read that lost its project exposes "Snapshot issue daemon failure marker": {"key":"BRK-1","project":"BRK","number":1,"title":"Snapshot issue title marker","status":"triage"
+        snapshot_grants_legion_test.go:154: the read that lost its project exposes "implementing": {"key":"BRK-1","project":"BRK","number":1,"title":"Snapshot issue title marker","status":"triage","priority":null,"resolv
+        snapshot_grants_legion_test.go:154: the read that lost its project exposes "Snapshot issue title marker": {"key":"BRK-1","project":"BRK","number":1,"title":"Snapshot issue title marker","status":"triage","priorit
+= //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+    --- FAIL: TestEachRouteRunsOnTheRequestPoolOrIsListed (1.10s)
+        request_pool_routes_test.go:33: GET /api/v2/projects/{key}/legion/observations has a file and is no route: delete testdata/owner-pool-routes/GET%20%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Fobservations
+    --- FAIL: TestEachEndedV2RouteNamesAServedSuccessor (2.69s)
+    time=2027-01-02T05:54:54.372Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/59e64c39-d98f-4762-bdac-a3184a2ec1fb caller_kind=user caller=alice h
+    time=2027-01-02T05:54:54.402Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/59e64c39-d98f-4762-bdac-a3184a2ec1fb caller_kind=user caller=alice h
+    time=2027-01-02T05:54:54.417Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/59e64c39-d98f-4762-bdac-a3184a2ec1fb caller_kind=user caller=alice h
+    time=2027-01-02T05:54:54.432Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/59e64c39-d98f-4762-bdac-a3184a2ec1fb caller_kind=user caller=alice h
+    time=2027-01-02T05:54:54.460Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/59e64c39-d98f-4762-bdac-a3184a2ec1fb caller_kind=user caller=alice h
+    time=2027-01-02T05:54:57.032Z level=INFO msg="dispatch: request" method=GET route=/api/v2/asks/{id}/rewrite path=/api/v2/asks/2f899084-3cff-4a99-903d-c627c20bc3b6/rewrite caller_kind=user caller=a
+    time=2027-01-02T05:54:59.239Z level=INFO msg="dispatch: request" method=GET route=/api/v2/definitions/{id} path=/api/v2/definitions/147fbfd9-b608-4d58-a689-5eb6595ecaca caller_kind=user caller=ali
+Executed 2 out of 2 tests: 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T054510Z-3b94185832c9-fad5/run-record.json generation 1798869632128754 size 913 sha256 e8298df2a6c7a4bab24192aa5
+legion-remote-test: usage: 343 s, mean 5.97 cores, busiest minute 14.61 cores, memory peak 11.74 GiB (the test container cgroup), anon 4.12 GiB, file 16.61 GiB at the memory peak, test data on the nod

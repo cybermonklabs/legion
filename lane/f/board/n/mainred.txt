@@ -1,0 +1,2 @@
+//packages/envoy/internal/dispatch/legion:legion_contract_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1

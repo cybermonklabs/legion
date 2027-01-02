@@ -1,0 +1,14 @@
+RUN INFRA-10462/scratch-board-y3 394e69150ab358216f80ce4de6e21e6700fcef82
+## w.6.log 1 failed
+= //packages/envoy/internal/dispatch/api/tests/sight:live_visibility_test
+    --- FAIL: TestALegionViewIsJudgedForEachCredentialOfOnePerson/the_token_opens_first (1.66s)
+        live_visibility_test.go:357: frame = {Type:snapshot Sub:issue Seq:0 ChangedAt:<nil> Body:{"issue":"BRAVO-1","project":"BRAVO","configured":true,"state":{"phase":"planning","phase_since":"2027-01-02T10:42:45.03991
+    --- FAIL: TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews (1.78s)
+        live_visibility_test.go:357: frame = {Type:snapshot Sub:issue Seq:0 ChangedAt:<nil> Body:{"issue":"BRAVO-1","project":"BRAVO","configured":true,"state":{"phase":"planning","phase_since":"2027-01-02T10:42:45.03992
+    --- FAIL: TestALegionViewIsJudgedForEachCredentialOfOnePerson/the_browser_opens_first (1.80s)
+    --- FAIL: TestALegionViewIsJudgedForEachCredentialOfOnePerson (0.00s)
+    --- FAIL: TestAReaderGetsTheLiveEventsItMayReadAndNoOther/the_Legion_view_of_BRAVO's_issue (0.01s)
+        live_visibility_test.go:271: frame = {Type:snapshot Sub:issue Seq:0 ChangedAt:<nil> Body:{"issue":"BRAVO-1","project":"BRAVO","configured":true,"state":{"phase":"planning","phase_since":"2027-01-02T10:42:45.04015
+Executed 1 out of 1 test: 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T112907Z-394e69150ab3-2c8a/run-record.json generation 1798890337278353 size 920 sha256 fe7317c7003ed2099bdef86b9
+legion-remote-test: usage: 381 s, mean 5.26 cores, busiest minute 12.39 cores, memory peak 9.88 GiB (the test container cgroup), anon 3.07 GiB, file 12.39 GiB at the memory peak, test data on the node

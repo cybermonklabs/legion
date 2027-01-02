@@ -1,0 +1,6 @@
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_check_result_before_attempts_test
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_delivery_ledger_requests_test
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_delivery_ledger_views_test
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_node_changed_audience_test
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_public_view_isolation_derived_test
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_visit_lists_test

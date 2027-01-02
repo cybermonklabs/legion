@@ -1,0 +1,17 @@
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/delivery:live_on_time_test
+//packages/envoy/internal/dispatch/api/tests/delivery:no_database_test
+//packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test
+//packages/envoy/internal/dispatch/api/tests/legion:board_visibility_test
+//packages/envoy/internal/dispatch/api/tests/legion:contracts_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/legion:no_database_test
+//packages/envoy/internal/dispatch/api/tests/sight:live_visibility_test
+//packages/envoy/internal/dispatch/legion:legion_contract_test

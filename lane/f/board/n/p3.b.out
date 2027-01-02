@@ -1,0 +1,26 @@
+RUN INFRA-10462/drop-board ca77b80cabf6bc8ade02b2722e3557ea69cbda38
+## p3.b.log 3 failed
+= //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1
+    --- FAIL: TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller/v1/joined_while_it_runs (2.36s)
+    --- FAIL: TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller/v2/joined_while_it_runs (2.47s)
+    --- FAIL: TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller/v2/looked_up_once_it_ended (2.80s)
+    --- FAIL: TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller/v1/looked_up_once_it_ended (2.52s)
+    --- FAIL: TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller (0.00s)
+= //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+    --- FAIL: TestAnIssuesLegionReadSaysWhetherAWorkerIsInATurn (0.90s)
+        legion_issue_daemon_test.go:269: GET /api/v1/issues/INFRA-1/legion: status=404 body=404 page not found
+= //packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+    --- FAIL: TestALegionIssueReadHoldsItsIssueToTheGrantsOfItsOwnSnapshot/v1 (1.05s)
+        snapshot_grants_test.go:63: storetest: dispatch_test_run_af0c9416057bb361_28b12d39596237c2 cloned from dispatch_shared_v1_8690665d2952b71e_a942b37ccfaf in 150ms
+    --- FAIL: TestALegionIssueReadHoldsItsIssueToTheGrantsOfItsOwnSnapshot (0.00s)
+    time=2027-01-02T04:21:24.939Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ad26f7aa-7e47-4626-a3bf-8ca721b1ae7c caller_kind=user caller=alice h
+    time=2027-01-02T04:21:25.009Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ad26f7aa-7e47-4626-a3bf-8ca721b1ae7c caller_kind=user caller=alice h
+    time=2027-01-02T04:21:25.035Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ad26f7aa-7e47-4626-a3bf-8ca721b1ae7c caller_kind=user caller=alice h
+    time=2027-01-02T04:21:25.060Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ad26f7aa-7e47-4626-a3bf-8ca721b1ae7c caller_kind=user caller=alice h
+    time=2027-01-02T04:21:25.134Z level=INFO msg="dispatch: request" method=GET route=/api/v2/artifacts/{id} path=/api/v2/artifacts/ad26f7aa-7e47-4626-a3bf-8ca721b1ae7c caller_kind=user caller=alice h
+    time=2027-01-02T04:21:28.284Z level=INFO msg="dispatch: request" method=GET route=/api/v2/asks/{id}/rewrite path=/api/v2/asks/1d516f92-ae28-4bde-9885-ea61d9722cc2/rewrite caller_kind=user caller=a
+    time=2027-01-02T04:21:30.512Z level=INFO msg="dispatch: request" method=GET route=/api/v2/definitions/{id} path=/api/v2/definitions/e4f9cfa2-d914-4c27-9c54-98cb48c7d651 caller_kind=user caller=ali
+    time=2027-01-02T04:26:36.680Z level=INFO msg="dispatch: request" method=GET route=/api/v2/agents path=/api/v2/agents caller_kind=user caller=alice host=127.0.0.1:44519 address=127.0.0.1 peer=127.0
+Executed 15 out of 15 tests: 12 tests pass and 3 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T040308Z-ca77b80cabf6-0161/run-record.json generation 1798864420459194 size 1885 sha256 b6b636f661a44d1de0abfb6e
+legion-remote-test: usage: 961 s, mean 4.90 cores, busiest minute 8.56 cores, memory peak 18.33 GiB (the test container cgroup), anon 6.71 GiB, file 16.80 GiB at the memory peak, test data on the node

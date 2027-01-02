@@ -1,0 +1,14 @@
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/issues:no_database_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6

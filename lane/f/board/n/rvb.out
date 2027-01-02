@@ -1,0 +1,11 @@
+RUN INFRA-10462/scratch-live-break e7e5fa9f0778acaa9e4bae9251c83cdd3bb0dd82
+## rvb.log 2 failed
+= //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2
+    OVER ITS TIME CAP //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2: ["TestFinishedTaskWindowStopsAfterEnoughPositionalTasks"] took 60.916822873 s; cap 60 s (default)
+= //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3
+    --- FAIL: TestAnIssuesViewWhoseReadFailedIsReadAgainFiveSecondsLater (192.55s)
+        delivery_live_hub_events_test.go:392: testwait: TestAnIssuesViewWhoseReadFailedIsReadAgainFiveSecondsLater: gave up waiting for the view's next read, five seconds after the one that failed armed for 2027-01-02T12
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2: ["TestFinishedTaskWindowStopsAfterEnoughPositionalTasks"] took 60.916822873 s; cap 60 s (default)
+Executed 12 out of 12 tests: 10 tests pass and 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T100843Z-e7e5fa9f0778-d60d/run-record.json generation 1798885588206962 size 1794 sha256 6025ac4acd0d968b42381a6e
+legion-remote-test: usage: 636 s, mean 5.79 cores, busiest minute 14.53 cores, memory peak 14.74 GiB (the test container cgroup), anon 6.06 GiB, file 17.90 GiB at the memory peak, test data on the nod

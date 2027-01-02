@@ -1,0 +1,882 @@
+M	.dependency-cruiser-known-feature-cycles.json
+M	.dependency-cruiser.json
+M	bazel/casecap/fragments/packages/daemon/internal/daemon/daemon_test.tsv
+M	bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/search/search_test.tsv
+M	bazel/slow-tests.tsv
+M	bazel/test-case-exceptions.tsv
+M	bazel/test-size-exceptions.tsv
+M	biome.json
+M	docs/kubernetes/anatomy-of-a-sandbox-pod.md
+M	docs/kubernetes/selecting-the-store.md
+M	docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md
+M	docs/kubernetes/what-cloudsql-iam-puts-in-a-pod.md
+M	docs/site/src/content/docs/broker/concepts.md
+M	docs/site/src/content/docs/dispatch/envoy.md
+M	docs/site/src/content/docs/dispatch/merge-bot.md
+M	docs/site/src/content/docs/dispatch/running-dispatch.md
+M	docs/site/src/content/docs/dispatch/server/background-loops.md
+M	docs/site/src/content/docs/dispatch/server/ci-backfill.md
+M	docs/site/src/content/docs/dispatch/server/merge-window.md
+M	docs/site/src/content/docs/dispatch/server/processes.md
+M	docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md
+M	docs/site/src/content/docs/dispatch/server/rewrite-and-define.md
+M	docs/site/src/content/docs/legion/troubleshooting.md
+M	docs/testing/gos-package-deadline.md
+M	packages/claude-envoy/ARCHITECTURE.md
+M	packages/claude-envoy/tests/channel-session-harness.ts
+M	packages/claude-envoy/tests/envoy-channel-server.test.ts
+A	packages/contracts/.changes/unreleased/INFRA-7182-capability-checks-Removed-20270101-005000.yaml
+M	packages/contracts/ARCHITECTURE.md
+M	packages/contracts/fixtures/envoy-native/dispatch-endpoints.json
+M	packages/contracts/schemas/dispatch-frame.schema.json
+D	packages/contracts/schemas/dispatch-openapi-v2/components/schemas/CapabilityCheckAnswer.json
+D	packages/contracts/schemas/dispatch-openapi-v2/components/schemas/CapabilityCheckRequest.json
+D	packages/contracts/schemas/dispatch-openapi-v2/components/schemas/CapabilityGapAnswer.json
+D	packages/contracts/schemas/dispatch-openapi-v2/components/schemas/CapabilityStepAnswer.json
+M	packages/contracts/schemas/dispatch-openapi-v2/components/schemas/SessionAnswerAsk.json
+M	packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fanswers.json
+M	packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrite.json
+M	packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrites.json
+D	packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fcapability-checks.json
+M	packages/contracts/src/dispatch-api-comments.ts
+M	packages/contracts/src/dispatch-api-constants.ts
+M	packages/contracts/src/envoy-dispatch-endpoints.ts
+M	packages/contracts/src/envoy-native-session-list.ts
+A	packages/daemon/.changes/unreleased/INFRA-10512-stop-grace-Changed-20270101-082255.yaml
+A	packages/daemon/.changes/unreleased/INFRA-9179-todo-readmit-owed-pass-Fixed-20261231-030221.yaml
+M	packages/daemon/cmd/legion/worker_shim.go
+M	packages/daemon/internal/admit/admit.go
+M	packages/daemon/internal/admit/owed_pass.go
+A	packages/daemon/internal/admit/retained_listing_count_test.go
+A	packages/daemon/internal/admit/retained_listing_isolation_test.go
+M	packages/daemon/internal/answer/peer_test.go
+M	packages/daemon/internal/config/actors_test.go
+M	packages/daemon/internal/config/config_test.go
+M	packages/daemon/internal/config/keytable.go
+M	packages/daemon/internal/config/kubernetes_test.go
+M	packages/daemon/internal/daemon/daemon.go
+M	packages/daemon/internal/daemon/daemon_configuration.go
+A	packages/daemon/internal/daemon/native_listing_done_child_todo_test.go
+M	packages/daemon/internal/daemon/native_listing_held_proof_test.go
+M	packages/daemon/internal/daemon/owed_pass.go
+M	packages/daemon/internal/daemon/owed_pass_test.go
+A	packages/daemon/internal/daemon/retained_relist.go
+A	packages/daemon/internal/daemon/retained_relist_daemon_test.go
+A	packages/daemon/internal/daemon/retained_relist_read_test.go
+A	packages/daemon/internal/daemon/retained_relist_test.go
+M	packages/daemon/internal/daemon/task_admission.go
+A	packages/daemon/internal/daemon/task_ci_retro_merger_test.go
+M	packages/daemon/internal/daemon/workflow.go
+M	packages/daemon/internal/daemon/workflow_lifecycle.go
+M	packages/daemon/internal/omprpc/omprpc.go
+M	packages/daemon/internal/omprpc/omprpc_test.go
+M	packages/daemon/internal/runtime/sandbox/sandbox.go
+M	packages/daemon/internal/sessionproxy/BUILD.bazel
+M	packages/daemon/internal/sessionproxy/connector_test.go
+M	packages/daemon/internal/sessionproxy/connector_tls_timeout_test.go
+M	packages/daemon/internal/shim/BUILD.bazel
+M	packages/daemon/internal/shim/drain_test.go
+A	packages/daemon/internal/shim/omp_exit_store_test.go
+M	packages/daemon/internal/shim/shim.go
+M	packages/daemon/internal/supervise/pod_session_pacing_test.go
+M	packages/design/consumer/controls.e2e.ts
+M	packages/design/src/ui/Count.test.tsx
+M	packages/design/src/ui/Count.tsx
+A	packages/dispatch/e2e/details-folded-card.e2e.ts
+M	packages/dispatch/e2e/file-views-media.e2e.ts
+M	packages/dispatch/e2e/github-bodies.multiprocess.e2e.ts
+M	packages/dispatch/e2e/harness-postgres.ts
+M	packages/dispatch/e2e/issue-header-sidebar.e2e.ts
+M	packages/dispatch/e2e/issue-page-p.e2e.ts
+M	packages/dispatch/web/src/__tests__/setup.ts
+D	packages/dispatch/web/src/components/Badge.tsx
+M	packages/dispatch/web/src/components/list/IssueCard.tsx
+M	packages/dispatch/web/src/features/agent-view/live-views.ts
+M	packages/dispatch/web/src/features/agents/broadcast-plan.ts
+M	packages/dispatch/web/src/features/ask-body/ask-body-words.ts
+M	packages/dispatch/web/src/features/conversation/composer-send-reason.ts
+M	packages/dispatch/web/src/features/conversation/send-request.ts
+M	packages/dispatch/web/src/features/conversation/unsent-drafts.ts
+M	packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx
+M	packages/dispatch/web/src/features/inbox/AskThread.tsx
+M	packages/dispatch/web/src/features/inbox/DraftsNotKept.tsx
+M	packages/dispatch/web/src/features/inbox/answer-drafts.ts
+M	packages/dispatch/web/src/features/inbox/draft-restore.test.tsx
+M	packages/dispatch/web/src/features/inbox/question-shaped-answer.ts
+M	packages/dispatch/web/src/features/inbox/reply-drafts.ts
+M	packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+M	packages/dispatch/web/src/features/issue-threads/MessageBox.tsx
+M	packages/dispatch/web/src/features/margin/ThreadCard.test.tsx
+M	packages/dispatch/web/src/features/margin/ThreadCard.tsx
+M	packages/dispatch/web/src/features/project/issues-table-columns.tsx
+M	packages/dispatch/web/src/features/refs/AgentName.tsx
+M	packages/dispatch/web/src/features/refs/RefPreview.tsx
+M	packages/dispatch/web/src/features/shell/DeploymentResilience.test.tsx
+M	packages/dispatch/web/src/features/threads/quote-reply.test.ts
+M	packages/dispatch/web/src/features/threads/quote-reply.ts
+R099	packages/dispatch/web/src/features/inbox/draft-store.test.ts	packages/dispatch/web/src/features/writes/draft-store.test.ts
+R098	packages/dispatch/web/src/features/inbox/draft-store.ts	packages/dispatch/web/src/features/writes/draft-store.ts
+A	packages/dispatch/web/src/lib/own-words.test.ts
+A	packages/dispatch/web/src/lib/own-words.ts
+A	packages/envoy-client/.changes/unreleased/INFRA-8632-topic-not-stored-Added-20270101-031500.yaml
+M	packages/envoy-client/ARCHITECTURE.md
+M	packages/envoy-client/README.md
+M	packages/envoy-client/src/__tests__/delivery.test.ts
+M	packages/envoy-client/src/__tests__/dispatch-cli.test.ts
+M	packages/envoy-client/src/__tests__/dispatch-token-files.test.ts
+M	packages/envoy-client/src/__tests__/native-session-call-bound.test.ts
+A	packages/envoy-client/src/__tests__/native-session-ci.test.ts
+M	packages/envoy-client/src/__tests__/native-session-clear.test.ts
+M	packages/envoy-client/src/__tests__/native-session-full-record.test.ts
+M	packages/envoy-client/src/__tests__/native-session-link-frames.test.ts
+M	packages/envoy-client/src/__tests__/native-session-link.test.ts
+M	packages/envoy-client/src/host/session-mail-host.test.ts
+M	packages/envoy-client/src/host/session-mail-host.ts
+M	packages/envoy-client/src/host/session-mail-words.ts
+M	packages/envoy-client/src/host/session-mail.ts
+M	packages/envoy-client/src/native/given-again.ts
+M	packages/envoy-client/src/native/host.ts
+M	packages/envoy-client/src/native/mail-calls.ts
+M	packages/envoy-client/src/native/mail-link.ts
+M	packages/envoy-client/src/native/mailbox.ts
+M	packages/envoy-client/src/native/other-mailboxes.ts
+M	packages/envoy-client/src/native/read-session-copy.ts
+M	packages/envoy-client/src/native/session-again.ts
+M	packages/envoy-client/src/native/session-calls.ts
+A	packages/envoy-client/src/native/session-ci.ts
+M	packages/envoy-client/src/native/session-delivery.ts
+M	packages/envoy-client/src/native/session-moves.ts
+M	packages/envoy-client/src/native/session-settle.ts
+M	packages/envoy-client/src/native/session-state.ts
+M	packages/envoy-client/src/native/session.ts
+M	packages/envoy-client/test/native/mail-bench.ts
+M	packages/envoy-client/test/native/mail-link-bench.ts
+M	packages/envoy-client/test/native/readme-session-mail.ts
+M	packages/envoy-client/test/native/session-library.ts
+M	packages/envoy-client/test/native/session-mail/calls.ts
+M	packages/envoy-client/test/native/session-mail/fanout.ts
+M	packages/envoy-client/test/native/session-mail/mailbox.ts
+M	packages/envoy-client/test/native/session-mail/service.ts
+A	packages/envoy-client/test/native/session-mail/stored-read.ts
+M	packages/envoy-client/test/native/session-mail/transport.ts
+M	packages/envoy-client/test/native/session-mail/types.ts
+M	packages/envoy-client/test/native/session-orders/acts.ts
+M	packages/envoy-client/test/native/session-orders/known.ts
+M	packages/envoy-client/test/native/session-orders/open.ts
+M	packages/envoy-client/test/native/session-orders/ways.ts
+M	packages/envoy-client/test/native/session-orders/wire.ts
+M	packages/envoy-client/test/native/session-orders/world-wire.ts
+M	packages/envoy-client/test/native/session-steady/play.ts
+A	packages/envoy/.changes/unreleased/INFRA-10471-answers-past-Added-20270101-071500.yaml
+A	packages/envoy/.changes/unreleased/INFRA-3570-retro-ci-release-Fixed-20270101-134213.yaml
+A	packages/envoy/.changes/unreleased/INFRA-3663-Added-20270101-065202.yaml
+A	packages/envoy/.changes/unreleased/INFRA-6758-folded-card-author-Fixed-20270101-072540.yaml
+A	packages/envoy/.changes/unreleased/INFRA-6758-head-labels-wait-for-buttons-Fixed-20270101-132442.yaml
+A	packages/envoy/.changes/unreleased/INFRA-6758-header-row-opening-landing-Fixed-20270101-124247.yaml
+A	packages/envoy/.changes/unreleased/INFRA-7177-event-triggers-Changed-20270101-082500.yaml
+A	packages/envoy/.changes/unreleased/INFRA-7182-capability-checks-Removed-20270101-005000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-7364-parents-in-place-Changed-20270101-122000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-7964-fact-wait-required-Changed-20270101-103555.yaml
+A	packages/envoy/.changes/unreleased/INFRA-7964-window-check-not-readiness-Fixed-20270101-112839.yaml
+A	packages/envoy/.changes/unreleased/INFRA-8087-Fixed-20261222-033227.yaml
+A	packages/envoy/.changes/unreleased/INFRA-8632-old-mail-Added-20261231-150000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-8632-old-mail-handed-on-Added-20261231-160000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-8632-topic-not-stored-Added-20270101-004500.yaml
+A	packages/envoy/.changes/unreleased/INFRA-9354-Changed-20261228-060000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-9354-Fixed-20261231-235000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-9354-left-out-Fixed-20270101-033000.yaml
+A	packages/envoy/.changes/unreleased/INFRA-9354-list-gaps.yaml
+M	packages/envoy/.changes/unreleased/INFRA-9354-small-copy-Added-20270101-013500.yaml
+A	packages/envoy/.changes/unreleased/INFRA-9354-unread-posts-Fixed-20270101-052859.yaml
+A	packages/envoy/.changes/unreleased/ci-backfill-compare-by-hand-Fixed-20270101-121500.yaml
+A	packages/envoy/.changes/unreleased/close-covers-its-merges-Fixed-20270101-114000.yaml
+M	packages/envoy/ARCHITECTURE.md
+M	packages/envoy/alerts/README.md
+M	packages/envoy/alerts/delivery.rules.rendered.yaml
+M	packages/envoy/alerts/delivery.rules.test.yaml
+M	packages/envoy/alerts/delivery.rules.yaml
+M	packages/envoy/checks/dead-code/BUILD.bazel
+M	packages/envoy/checks/subject-order/depguard.yml
+M	packages/envoy/cmd/catchup/README.md
+M	packages/envoy/cmd/catchup/testdata/served-series.txt
+M	packages/envoy/cmd/cipher/policy_retry_test.go
+M	packages/envoy/cmd/dispatch/BUILD.bazel
+M	packages/envoy/cmd/dispatch/capability_checks_e2e_test.go
+M	packages/envoy/cmd/dispatch/ci_backfill_compare.go
+M	packages/envoy/cmd/dispatch/ci_backfill_compare_test.go
+M	packages/envoy/cmd/dispatch/event_wakes_test.go
+A	packages/envoy/cmd/dispatch/live_credentials_e2e_test.go
+M	packages/envoy/cmd/dispatch/merge_state_test.go
+M	packages/envoy/cmd/dispatch/openapi_document_e2e_test.go
+M	packages/envoy/cmd/dispatch/roles_boot_multiprocess_test.go
+M	packages/envoy/cmd/dispatch/route_declarations_test.go
+M	packages/envoy/cmd/dispatch/shutdown_test.go
+M	packages/envoy/cmd/dispatch/startup_outbox.go
+M	packages/envoy/cmd/dispatch/startup_private_projects_test.go
+D	packages/envoy/cmd/dispatch/testdata/event-wakes/setup.sql
+M	packages/envoy/cmd/dispatch/twobuild_event_wakes_test.go
+M	packages/envoy/cmd/dispatch/unreadable_rows_e2e_test.go
+M	packages/envoy/cmd/envoy-probe/probe/BUILD.bazel
+M	packages/envoy/cmd/envoy-probe/probe/native_state_test.go
+M	packages/envoy/cmd/listener/api.go
+M	packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+M	packages/envoy/cmd/listener/dispatch_endpoints.go
+M	packages/envoy/cmd/listener/dispatch_endpoints_test.go
+M	packages/envoy/cmd/listener/dispatch_role_sender_test.go
+M	packages/envoy/cmd/listener/main.go
+M	packages/envoy/cmd/listener/private_projects.go
+M	packages/envoy/cmd/listener/refilling_test.go
+M	packages/envoy/cmd/listener/role_sides_dispatch_test.go
+M	packages/envoy/cmd/listener/send_target.go
+M	packages/envoy/cmd/listener/session_reading.go
+M	packages/envoy/docs/architecture.md
+M	packages/envoy/envoybus/envoybustest/bus.go
+M	packages/envoy/envoybus/requests.go
+M	packages/envoy/envoybus/sessions.go
+M	packages/envoy/githubbody/shapes.go
+M	packages/envoy/infra/core/layout_containment_live_test.go
+M	packages/envoy/infra/docs/gcp-dispatch-inputs.md
+M	packages/envoy/infra/gcp/dispatch_roles.go
+M	packages/envoy/internal/bus/ci_pull.go
+M	packages/envoy/internal/bus/nats.go
+M	packages/envoy/internal/catchup/BUILD.bazel
+A	packages/envoy/internal/catchup/backlog/BUILD.bazel
+A	packages/envoy/internal/catchup/backlog/chain_test.go
+A	packages/envoy/internal/catchup/backlog/consumer_test.go
+A	packages/envoy/internal/catchup/backlog/feed.go
+A	packages/envoy/internal/catchup/backlog/held_test.go
+A	packages/envoy/internal/catchup/backlog/mail.go
+A	packages/envoy/internal/catchup/backlog/mail_test.go
+A	packages/envoy/internal/catchup/backlog/order.go
+A	packages/envoy/internal/catchup/backlog/order_test.go
+A	packages/envoy/internal/catchup/backlog/play_support_test.go
+A	packages/envoy/internal/catchup/backlog/play_test.go
+A	packages/envoy/internal/catchup/backlog/position.go
+A	packages/envoy/internal/catchup/backlog/position_test.go
+A	packages/envoy/internal/catchup/backlog/same_test.go
+A	packages/envoy/internal/catchup/backlog/scan_test.go
+A	packages/envoy/internal/catchup/backlog/search_test.go
+A	packages/envoy/internal/catchup/backlog/served_test.go
+A	packages/envoy/internal/catchup/backlog/types.go
+M	packages/envoy/internal/catchup/calls/BUILD.bazel
+M	packages/envoy/internal/catchup/calls/calls.go
+A	packages/envoy/internal/catchup/calls/elsewhere.go
+A	packages/envoy/internal/catchup/calls/elsewhere_live_test.go
+A	packages/envoy/internal/catchup/calls/elsewhere_test.go
+A	packages/envoy/internal/catchup/calls/late.go
+A	packages/envoy/internal/catchup/calls/late_live_test.go
+A	packages/envoy/internal/catchup/calls/late_test.go
+M	packages/envoy/internal/catchup/calls/losses.go
+M	packages/envoy/internal/catchup/calls/losses_test.go
+M	packages/envoy/internal/catchup/calls/mail.go
+M	packages/envoy/internal/catchup/calls/mail_live_test.go
+M	packages/envoy/internal/catchup/calls/page.go
+M	packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-late-copy-ends-with-the-oldest-mail.patch
+M	packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-late-copy-that-no-server-has-stays.patch
+M	packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-page-names-no-text.patch
+M	packages/envoy/internal/catchup/calls/testdata/mutants/nats-calls-unknown-age-has-ended-at-once.patch
+M	packages/envoy/internal/catchup/calls/unseen_live_test.go
+M	packages/envoy/internal/catchup/chains/fetch.go
+M	packages/envoy/internal/catchup/chains/old.go
+M	packages/envoy/internal/catchup/chains/old_test.go
+M	packages/envoy/internal/catchup/chains/page.go
+M	packages/envoy/internal/catchup/chains/page_test.go
+M	packages/envoy/internal/catchup/copies/entry.go
+M	packages/envoy/internal/catchup/duties.go
+M	packages/envoy/internal/catchup/forms/record.go
+M	packages/envoy/internal/catchup/forms/record_test.go
+A	packages/envoy/internal/catchup/hand_on.go
+A	packages/envoy/internal/catchup/hand_on_test.go
+M	packages/envoy/internal/catchup/list.go
+M	packages/envoy/internal/catchup/list_test.go
+M	packages/envoy/internal/catchup/logins.go
+M	packages/envoy/internal/catchup/mail.go
+M	packages/envoy/internal/catchup/mail_calls_rig_test.go
+M	packages/envoy/internal/catchup/mail_rig_test.go
+M	packages/envoy/internal/catchup/mail_test.go
+M	packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+M	packages/envoy/internal/catchup/mailrules/mailbox_recovery_test.go
+M	packages/envoy/internal/catchup/mailrules/topics.go
+M	packages/envoy/internal/catchup/metrics.go
+A	packages/envoy/internal/catchup/old_mail_live_test.go
+A	packages/envoy/internal/catchup/oldmail/BUILD.bazel
+A	packages/envoy/internal/catchup/oldmail/consumer.go
+A	packages/envoy/internal/catchup/oldmail/find.go
+A	packages/envoy/internal/catchup/oldmail/find_test.go
+A	packages/envoy/internal/catchup/oldmail/hold.go
+A	packages/envoy/internal/catchup/oldmail/hold_test.go
+A	packages/envoy/internal/catchup/oldmail/reader.go
+A	packages/envoy/internal/catchup/oldmail/reader_live_test.go
+A	packages/envoy/internal/catchup/oldmail/rig_test.go
+M	packages/envoy/internal/catchup/service.go
+M	packages/envoy/internal/catchup/settings.go
+M	packages/envoy/internal/catchup/settings_test.go
+M	packages/envoy/internal/catchup/stores/conns.go
+M	packages/envoy/internal/catchup/stores/mailbox_page.go
+M	packages/envoy/internal/catchup/stores/mailbox_page_live_test.go
+M	packages/envoy/internal/catchup/stores/store.go
+M	packages/envoy/internal/catchup/takeover_live_test.go
+M	packages/envoy/internal/catchup/testdata/mutants/nats-catchup-text-without-a-known-end.patch
+M	packages/envoy/internal/catchup/topics/BUILD.bazel
+M	packages/envoy/internal/catchup/topics/testdata/mutants/nats-topics-leaves-out-tells-private.patch
+M	packages/envoy/internal/catchup/topics/topics.go
+M	packages/envoy/internal/catchup/topics/topics_test.go
+M	packages/envoy/internal/catchup/two_sets_live_test.go
+M	packages/envoy/internal/cipher/natscallout/catchup_test.go
+M	packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-catchup-answer-to-imported-requests.patch
+M	packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-catchup-answer-without-its-queue-entry.patch
+M	packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-catchup-answer-writes-presences.patch
+D	packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-catchup-store-answers-sessions.patch
+M	packages/envoy/internal/cipherclient/accountsession_policy_retry_test.go
+M	packages/envoy/internal/cipherclient/device_test.go
+M	packages/envoy/internal/contracts/dispatch_frame_generated.go
+M	packages/envoy/internal/dispatch/api/access/route_api_v2_projects_{key}+patch.go
+M	packages/envoy/internal/dispatch/api/access/sight.go
+M	packages/envoy/internal/dispatch/api/access/storable_text.go
+M	packages/envoy/internal/dispatch/api/apicode/session_answers_window_invalid_condition.go
+M	packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+M	packages/envoy/internal/dispatch/api/apitest/approval_versions.go
+M	packages/envoy/internal/dispatch/api/apitest/caller_introspection.go
+M	packages/envoy/internal/dispatch/api/apitest/capability_check.go
+M	packages/envoy/internal/dispatch/api/apitest/capability_command_call.go
+M	packages/envoy/internal/dispatch/api/apitest/capability_hidden_targets.go
+M	packages/envoy/internal/dispatch/api/apitest/capability_matrix.go
+M	packages/envoy/internal/dispatch/api/apitest/capability_rig.go
+M	packages/envoy/internal/dispatch/api/apitest/delivery_intents_answers.go
+M	packages/envoy/internal/dispatch/api/apitest/server.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+M	packages/envoy/internal/dispatch/api/apitest/testserver/as_of_equality.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/broker_token.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/capability_check.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/capability_command_call.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/capability_hidden_targets.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/capability_matrix.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/capability_rig.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/delivery_intents_rig.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/display_trees_routes_seed.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/file_text.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/plan_document_authority.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/read_only_token.go
+A	packages/envoy/internal/dispatch/api/apitest/testserver/route_switch.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/routes_table.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_me.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/search_bm25.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/unreadable_rows_requests.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/unreadable_rows_writes.go
+M	packages/envoy/internal/dispatch/api/apitest/testserver/workflow_task_dependents.go
+A	packages/envoy/internal/dispatch/api/apitest/testserver/write_rig.go
+M	packages/envoy/internal/dispatch/api/apitest/unreadable_rows_writes.go
+A	packages/envoy/internal/dispatch/api/apitest/write_rig.go
+M	packages/envoy/internal/dispatch/api/asks/ask_rewrite.go
+M	packages/envoy/internal/dispatch/api/asks/route_api_v2_asks_{id}+patch.go
+M	packages/envoy/internal/dispatch/api/asks/route_api_v2_asks_{id}_rewrite+put.go
+M	packages/envoy/internal/dispatch/api/asks/route_api_v2_asks_{id}_rewrites+post.go
+M	packages/envoy/internal/dispatch/api/bridge_github_testhooks.go
+M	packages/envoy/internal/dispatch/api/bridge_routes_testhooks.go
+M	packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
+D	packages/envoy/internal/dispatch/api/capability_check.go
+M	packages/envoy/internal/dispatch/api/conversations/comment_delivery.go
+M	packages/envoy/internal/dispatch/api/conversations/envoy_resolve.go
+M	packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+M	packages/envoy/internal/dispatch/api/conversations/relay_intent.go
+M	packages/envoy/internal/dispatch/api/conversations/relay_message_intent.go
+M	packages/envoy/internal/dispatch/api/conversations/role_send.go
+M	packages/envoy/internal/dispatch/api/conversations/route_api_v1_agents_{session_id}_answers+get.go
+M	packages/envoy/internal/dispatch/api/conversations/route_api_v2_agents_{session_id}_answers+get.go
+M	packages/envoy/internal/dispatch/api/conversations/session_answers.go
+M	packages/envoy/internal/dispatch/api/conversations/undelivered_comment.go
+M	packages/envoy/internal/dispatch/api/conversations/undelivered_post.go
+M	packages/envoy/internal/dispatch/api/conversations/v2_misc.go
+M	packages/envoy/internal/dispatch/api/core/BUILD.bazel
+A	packages/envoy/internal/dispatch/api/core/body_members.go
+M	packages/envoy/internal/dispatch/api/core/conversationkit/messages.go
+M	packages/envoy/internal/dispatch/api/core/conversationkit/rewrite_define.go
+M	packages/envoy/internal/dispatch/api/core/decode_v2.go
+M	packages/envoy/internal/dispatch/api/core/documentkit/BUILD.bazel
+A	packages/envoy/internal/dispatch/api/core/documentkit/artifact_lists.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/artifact_versions.go
+M	packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/document_lookup.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/document_names.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/document_text.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/upload_destination.go
+A	packages/envoy/internal/dispatch/api/core/documentkit/upload_input.go
+M	packages/envoy/internal/dispatch/api/core/internal_calls.go
+M	packages/envoy/internal/dispatch/api/core/messages.go
+M	packages/envoy/internal/dispatch/api/core/project_scope.go
+M	packages/envoy/internal/dispatch/api/core/registries.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/approve_policy.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/decode_v2.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/project_repositories.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/read_classes.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/routes_versions.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/server.go
+M	packages/envoy/internal/dispatch/api/core/requestkit/v2_index.go
+A	packages/envoy/internal/dispatch/api/core/route_cases.go
+M	packages/envoy/internal/dispatch/api/core/routes_versions.go
+M	packages/envoy/internal/dispatch/api/core/server.go
+M	packages/envoy/internal/dispatch/api/issues/issue_list_continuation.go
+M	packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+M	packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+M	packages/envoy/internal/dispatch/api/issues/workflow_tasks.go
+M	packages/envoy/internal/dispatch/api/kept_refusal_replay.go
+M	packages/envoy/internal/dispatch/api/module_routes.go
+M	packages/envoy/internal/dispatch/api/openapi.go
+M	packages/envoy/internal/dispatch/api/openapi_document.go
+M	packages/envoy/internal/dispatch/api/reference_reads.go
+D	packages/envoy/internal/dispatch/api/route_api_v2_me_capability-checks+post.go
+M	packages/envoy/internal/dispatch/api/route_declarations.go
+M	packages/envoy/internal/dispatch/api/route_policy.go
+A	packages/envoy/internal/dispatch/api/route_switch.go
+A	packages/envoy/internal/dispatch/api/route_switch_faults.go
+A	packages/envoy/internal/dispatch/api/route_switch_policy.go
+M	packages/envoy/internal/dispatch/api/routes_table.go
+M	packages/envoy/internal/dispatch/api/server.go
+M	packages/envoy/internal/dispatch/api/testdata/caller_answers/agents.json
+M	packages/envoy/internal/dispatch/api/testdata/issue_key_census.txt
+M	packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+M	packages/envoy/internal/dispatch/api/tests/access/accepted_session_charge_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/auth_gates_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/authorities_v2_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/caller_introspection_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/hidden_issue_reads_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/live_event_names_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/private_daemon_posts_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/private_project_document_credentials_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/private_project_writes_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/session_answers_access_test.go
+A	packages/envoy/internal/dispatch/api/tests/access/session_answers_at_a_cut_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/session_answers_writers_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/sight_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/sight_writes_documents_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/sight_writes_own_test.go
+M	packages/envoy/internal/dispatch/api/tests/access/sight_writes_reasons_test.go
+M	packages/envoy/internal/dispatch/api/tests/asks/plan_document_authority_test.go
+M	packages/envoy/internal/dispatch/api/tests/asks/reasoning_routes_test.go
+M	packages/envoy/internal/dispatch/api/tests/asks/session_id_bound_test.go
+M	packages/envoy/internal/dispatch/api/tests/checks/capability_schema_install_test.go
+M	packages/envoy/internal/dispatch/api/tests/checks/results_pin_test.go
+M	packages/envoy/internal/dispatch/api/tests/checks/results_token_test.go
+R100	packages/envoy/internal/dispatch/api/tests/checks/test_membership/carried_results/TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries	packages/envoy/internal/dispatch/api/tests/checks/test_membership/carried_results/TestAResultWaitsForItsOwedIndex
+M	packages/envoy/internal/dispatch/api/tests/conversations/first_message_mention_test.go
+M	packages/envoy/internal/dispatch/api/tests/conversations/full_member_agents_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/deliveries_read_as_before_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/deploys_token_test.go
+A	packages/envoy/internal/dispatch/api/tests/delivery/role_limit_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/role_send_bounds_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/role_send_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/role_send_turn_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/undelivered_event_test.go
+M	packages/envoy/internal/dispatch/api/tests/delivery/undelivered_post_test.go
+M	packages/envoy/internal/dispatch/api/tests/documents/BUILD.bazel
+M	packages/envoy/internal/dispatch/api/tests/documents/file_text_test.go
+M	packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
+M	packages/envoy/internal/dispatch/api/tests/documents/unreadable_rows_writes_test.go
+M	packages/envoy/internal/dispatch/api/tests/going/going_catalogue_v2_test.go
+M	packages/envoy/internal/dispatch/api/tests/graph/conversation_write_route_test.go
+M	packages/envoy/internal/dispatch/api/tests/issues/issue_key_census_rows_test.go
+M	packages/envoy/internal/dispatch/api/tests/issuestate/issue_claim_liveness_test.go
+M	packages/envoy/internal/dispatch/api/tests/issuestate/issue_close_build_coverage_test.go
+M	packages/envoy/internal/dispatch/api/tests/issuestate/issue_close_passes_test.go
+M	packages/envoy/internal/dispatch/api/tests/legion/delegation_json_body_test.go
+M	packages/envoy/internal/dispatch/api/tests/legion/legion_fence_borrowed_test.go
+M	packages/envoy/internal/dispatch/api/tests/legion/legion_fence_routes_test.go
+M	packages/envoy/internal/dispatch/api/tests/legion/workflow_merger_return_test.go
+M	packages/envoy/internal/dispatch/api/tests/legion/workflow_rule7_facts_test.go
+M	packages/envoy/internal/dispatch/api/tests/parts.bzl
+M	packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_check_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_command_call_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_hidden_targets_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_judge_bodies_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_judge_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_left_out_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_management_writes_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_asks_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_comments_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_documents_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_issue_creates_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_issues_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_messages_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_records_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_matrix_uploads_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_question_bound_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_result_carry_attribution_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_rig_release_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_rig_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_session_person_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_status_change_rule_elsewhere_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_stored_state_hooks_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_stored_state_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/capability_tree_place_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/decode_v2_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/hidden_targets_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/issue_close_rows_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/judge_dispatch_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/judge_switch_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/kept_delivery_expiry_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/late_body_switch_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/management_writes_rows_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/policy_hooks_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/question_bound_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/read_only_token_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/result_carry_attribution_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/rewrite_define_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/status_change_rule_elsewhere_test.go
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixRecords3
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixRecords4
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixRecords5
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixUploads
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityRestrictedMemberAssignsOnlyThePeopleOfItsProject
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityResultCIAbsenceByAnotherReader
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityResultCIAbsenceOfEachEvent
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityResultCIAbsenceStoredState
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityResultCIReadFailureKeepsItsMappedRefusal
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestResultCheckMappedRefusalsRespectTheOriginalViewer
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestTheChecksOfResultsAndDeploysCallNoGitHub
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestAReplyIsJudgedOnItsNamedOwner
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestAReplyToALaterBuildsPostIsDecidedAtTheCallWhileNoProjectIsPrivate
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityApprovalRefusalWithholdsHiddenDefinition
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityAskEditsAndClosesKeepTheRecordedActor
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityFollowerSessionIsJudgedAsItsCall
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixAsks1
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixAsks2
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixAsks3
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixAsks4
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixComments1
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixComments2
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixComments3
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixDocuments1
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixDocuments2
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixDocuments3
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixDocuments4
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixMessages1
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestCapabilityMatrixMessages2
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestEachOwnerlessCommentGateIsJudgedAtItsLayer
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestTheCheckOfACommentThatMentionsASessionAsksNoListener
+D	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_posts/TestTheChecksOfMessagesCallNoListener
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestABlankUploadPastTheRenderingBoundIsDenied	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestACloseReadsStoredPlanRefusalsBeforeOutsideState
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestABodyPastItsRoutesBoundIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestACloseRedactsUnreadableDerivedChildren
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAReplyToACommentItsCallerMayNotRead
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACallWithoutItsProseIsJudged	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAReplyToALaterBuildsPostWhileNoProjectIsPrivate
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACapabilityCheckRequiresACommandBeforeItPlansTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestARestrictedMemberAssignsOnlyThePeopleOfItsProject
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACapabilityRigsServerGoesWhenItsCaseEnds	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAResultReadsItsStoredCIAbsence
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckHoldsAFollowersPathSessionToItsPersonAsTheFollowDoes	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAResultWhoseCIReadFailsIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckHoldsAnIssueWritersSessionToItsPersonAsTheWriteDoes	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAResultsCIAbsenceByAnotherReader
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckHoldsTheSessionThatActsForAPersonToThatPersonAsTheCloseDoes	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAResultsCIAbsenceOfEachEvent
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckKeepsEachNumberAsItsRequestWritesIt	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAResultsMappedRefusalsRespectTheOriginalViewer
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAStateThatACommentHoldsAlready
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAMessage	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAnAnswerToADeletedMessage
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnEditOrAResult	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAnApprovalRefusalWithholdsAHiddenDefinition
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnUpload	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAnOddFollowerSessionIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACheckRefusesAnotherPersonsSessionBeforeAMissingDocument	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAClientsOwnStepListChangesNoVerdict	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestApprovedEmptyChecksContinueToLaterRules
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACloseBesideNewLinksUnderADoneParentIsDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestAskEditsAndClosesKeepTheRecordedActor
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACloseThatNamesAParentIsRefusedForTheParentByItsJudgeAndItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestEachOwnerlessCommentGateIsJudgedAtItsLayer
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACloseThatOwesASettlementIsJudgedAtCallForTheAskItMayOpen	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixAsks1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACommandBindingOfARouteIsOneStepOfItsRoute	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixAsks2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACommentDocumentPathInputIsDeclared	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixComments1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACommentOfADelegatedTokenOnAnIssuesDocumentIsDecidedOnItsIssue	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixComments2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestACreatesProjectIsReadAsTheCreateTrimsIt	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixDeployRecorder
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestADeploysTokenGetsAdviceWithoutExecutingItsWrite	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixDocuments1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestADocumentByItsNameGetsTheVerdictOfItsID	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixDocuments2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestADocumentByItsNameGetsTheVerdictOfItsIDInAThread	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixIssueCreates
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestADocumentIsNamedByItsIDInOneSpellingAlone	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixIssues1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAFileUploadIsJudgedAsEachKindThatIsStored	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixIssues2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAFoldBesideDesignGatesIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixMessages
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAFoldOfAChildIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixRecords1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestALimitedTokenLearnsNothingOfANamedDocument	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixRecords2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestALinkThatOutgrowsALithuanianIndexIsDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixRecords3
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestALinkWithAnEscapeAnywhereInItsIDStaysAsGiven	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_matrix/TestWriteMatrixUploads
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAMappingTheStepsDecoderRefusesIsNeverAllowed	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestABlankUploadPastTheRenderingBoundIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnAsks	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestABodyPastItsRoutesBoundIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnComments	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACarryUsesTheWritersStoredPullRequestAttribution
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnDocuments	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACloseBesideNewLinksUnderADoneParentIsTaken
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueCreates	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACloseHoldsTheSessionThatActsForAPersonToThatPerson
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueUpdates	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACloseThatNamesAParentIsRefusedForTheParent
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssues	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACloseThatOwesASettlementResolvesTheAskItOpens
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnMessages	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACommentTakesItsPlaceInTheTree
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnRecords	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestACreateTrimsTheProjectItNames
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnUploads	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestADelegatedTokenCommentsOnAnIssuesDocumentThroughItsIssue
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAPrivateIssueAndAMissingKeyAnswerAlike	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAFoldBesideDesignGatesIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAQuestionWhoseOptionsAlonePassTheWordingBoundIsDeniedBeforeItsWordsAreKnown	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAFoldOfAChild
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAReadOnlyTokenIsDeniedEachWriteStep	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAFollowHoldsItsPathsSessionToItsPerson
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAReopenOfACancelledChildIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestALensRefusesInvalidInputBeforeReadingItsNodes
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestALinkThatOutgrowsALithuanianIndexIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAResumeOfAParkedChildIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestANewLinkBesideAsManyAsABodyHolds
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARewordOfABlockAskIsDecidedAtTheCallByTheRoomInItsDocument	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestANumberThatIsNoWholeOneIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnAsks
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnComments
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnDocuments
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssueCreates
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssueUpdates
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnIssues
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnMessages
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnRecords
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAShortIDThatSeveralAsksShareIsLeftToTheCommand	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPersonWithNoPeopleRowWritesAsOneWithARowOnUploads
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAStatusChangeDryRunIsJudgedByTheCloseChecksAsItsWriteAnswersThem	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAStatusChangeOutsideTheRulesProjects	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAPrivateIssueAndAMissingKeyAnswerAlike
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAStatusChangeToDoneAtTheCurrentSequenceIsJudgedAtCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAQuestionWhoseOptionsAlonePassTheWordingBoundIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAReopenOfACancelledChild
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestATargetIDIsShownInTheSpellingItsRouteReads	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAReopenThatReadsWhatANewerBuildWrote
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAValueTooLongForAnIndexIsDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAReplyToAMessageOfTheTree
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAWholeIDIsReadAsTheCommandReadsIt	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARestoreRefusesAnotherPersonsSessionBeforeAMissingDocument
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAWriteOfLegionWorkIsJudgedAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAResumeOfAParkedChild
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARewordOfABlockAskNeedsRoomInItsDocument
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnApprovalBesideAPlanThatANewerBuildWroteIsDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnEndedCloseIsJudgedAsTheCloseItSends	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnIdempotencyKeyOnACapabilityCheckStoresNothing	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnUnreadableTargetIsAtCallAndToldNothingMore	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestAnUpdateThatClosesAtOrPastTheCurrentSequenceIsJudgedAtCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestCapabilityCarryUsesTheWritersStoredPullRequestAttribution	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEachJudgeReadsTheBodyItsRouteDecodes	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAStatusChangeDryRunAnswersTheCloseChecks
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAStatusChangeOutsideTheRulesProjects
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAStatusChangeThatIncludesChildrenClosesThem
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAStatusChangeToDoneAtTheCurrentSequence
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEveryReadOfACloseCheckRunsInOneReadOnlyTransaction	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAValueTooLongForAnIndexIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestEveryReadOfANoOpCheckRunsInOneReadOnlyTransaction	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAWriteOfLegionWorkIsTakenFromSomeWritersAlone
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestJudgeStepRunsTheChecksInTheCallsOrder	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAWriteRefusesARequestWithoutAMemberItNeeds
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAWriteRigsServerGoesWhenItsCaseEnds
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires1	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAWriteThatChangesNothingIsTakenAgain
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires2	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAWriteToATargetItsCallerDoesNotSee
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires3	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnAnswerAndADeclineInEachStateOfAnAsk
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestNoCommandIsAllowedWithoutAnArgumentItsToolRequires4	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnAnswerOfAnApproveOnlyTokenIsRefusedByItsGate
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheCapabilityRouteNamesNoDeclarationForAToolTheCatalogueLeavesOut	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnApprovalBesideAPlanThatANewerBuildWrote
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheCheckJudgesACommentsPlaceInTheTreeAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnAskTakesItsPlaceInTheTree
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheCheckJudgesAnAsksPlaceInTheTreeAsItsCall	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnEditOverWordsThatChangedIsRefused
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheCheckLeavesACommentUnderAMessageToTheMessagesCommand	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheCheckOfAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnIssueWriteHoldsItsSessionToItsPerson
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnUnchangedAnswerHoldsItsSessionToItsPerson
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestThePatchStillLocksTheControllerBindingItRechecks	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestAnUpdateThatClosesAtOrPastTheCurrentSequence
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestThePriorityZeroRuleReadsTheStoredPriority	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestEachRequestTheCommandSends
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheReasonOfAnIssueUpdateIsAnInputNoStepReads	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestEachRequestTheCommandSendsOfAMessage
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_checks/TestTheSightJudgePassesUnreadEachCallerTheGatePasses	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestEachRequestTheCommandSendsOfAnEditOrAResult
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityApprovedEmptyChecksContinueToLaterRules	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestEachRequestTheCommandSendsOfAnUpload
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestEveryWriteAgreesOnHiddenAndMissingTargets
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityClosePreflightRedactsUnreadableDerivedChildren	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestThePatchStillLocksTheControllerBindingItRechecks
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixDeployRecorder	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestThePriorityZeroRuleReadsTheStoredPriority
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssueCreates1	packages/envoy/internal/dispatch/api/tests/rest/test_membership/write_rows/TestTheSightJudgePassesUnreadEachCallerTheGatePasses
+M	packages/envoy/internal/dispatch/api/tests/rest/unreadable_states_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_answers_test.go
+M	packages/envoy/internal/dispatch/api/tests/rest/write_check_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_command_forms_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_asks_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_comments_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_documents_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_issue_creates_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_issues_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_messages_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_records_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_matrix_uploads_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_missing_members_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_named_sessions_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_rig_release_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_rig_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_stored_state_hooks_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_stored_state_test.go
+A	packages/envoy/internal/dispatch/api/tests/rest/write_tree_place_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/BUILD.bazel
+A	packages/envoy/internal/dispatch/api/tests/routes/as_of_answers_v2_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/as_of_equality_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/as_of_routes_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/as_of_token_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/as_of_undated_writes_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/internal_calls_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/json_fault_words_test.go
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssueCreates2	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestAnEntryIsJudgedAsAnyOtherRoute
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssues1	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheCompositionTakesARouteWithCases
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssues2	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheDocumentOfTheAPINamesEachTryWithARuleOfItsOwn
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssues3	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheServerStartsWithARouteMadeOfServedRows
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixIssues4	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheServerStartsWithCasesBelowTheAddressOfAThing
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixRecords1	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt
+R100	packages/envoy/internal/dispatch/api/tests/rest/test_membership/capability_matrix_issues/TestCapabilityMatrixRecords2	packages/envoy/internal/dispatch/api/tests/routes/no_database_tests/TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest
+M	packages/envoy/internal/dispatch/api/tests/routes/route_callers_capture_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/route_callers_shared_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/route_callers_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/route_index_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/route_layers_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_callers_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_entry_faults_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_faults_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_fields_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_lookup_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_refusals_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_shapes_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_times_test.go
+A	packages/envoy/internal/dispatch/api/tests/routes/route_switch_tries_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/routes_table_auth_cells_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/routes_versions_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/side_by_side_test.go
+M	packages/envoy/internal/dispatch/api/tests/routes/v2_every_create_stores_its_node_test.go
+M	packages/envoy/internal/dispatch/api/tests/search/search_items_worker_test.go
+M	packages/envoy/internal/dispatch/api/tests/search/search_items_workers_measure_test.go
+M	packages/envoy/internal/dispatch/api/usecases/authorities_v2.go
+M	packages/envoy/internal/dispatch/api/usecases/decode_v2.go
+M	packages/envoy/internal/dispatch/api/usecases/project_scope.go
+M	packages/envoy/internal/dispatch/api/usecases/route_callers.go
+M	packages/envoy/internal/dispatch/app/BUILD.bazel
+M	packages/envoy/internal/dispatch/app/absent_fields_test.go
+M	packages/envoy/internal/dispatch/app/compose.go
+A	packages/envoy/internal/dispatch/app/compose_testhooks.go
+M	packages/envoy/internal/dispatch/app/modules_test.go
+A	packages/envoy/internal/dispatch/app/table_testhooks.go
+M	packages/envoy/internal/dispatch/asks/rewriting.go
+M	packages/envoy/internal/dispatch/asks/rewriting_test.go
+M	packages/envoy/internal/dispatch/asks/rows/rewriting.go
+M	packages/envoy/internal/dispatch/asof/absent.go
+M	packages/envoy/internal/dispatch/asof/pool_rows_test.go
+M	packages/envoy/internal/dispatch/asof/testdata/absent-fields.json
+M	packages/envoy/internal/dispatch/cievents/record.go
+M	packages/envoy/internal/dispatch/cireconcile/BUILD.bazel
+M	packages/envoy/internal/dispatch/cireconcile/verify_order_test.go
+M	packages/envoy/internal/dispatch/cireconcile/verify_pace_test.go
+M	packages/envoy/internal/dispatch/cireconcile/verify_schedule_test.go
+M	packages/envoy/internal/dispatch/delivery/window_github_readiness_repair_test.go
+M	packages/envoy/internal/dispatch/delivery/window_mergeable_test.go
+M	packages/envoy/internal/dispatch/envoy/client.go
+M	packages/envoy/internal/dispatch/envoy/direct.go
+M	packages/envoy/internal/dispatch/envoy/direct_test.go
+M	packages/envoy/internal/dispatch/envoy/role_service.go
+M	packages/envoy/internal/dispatch/envoy/role_service_test.go
+M	packages/envoy/internal/dispatch/events/wakes.go
+M	packages/envoy/internal/dispatch/mergewindow/decisions.go
+M	packages/envoy/internal/dispatch/mergewindow/fact_wait_internal_test.go
+M	packages/envoy/internal/dispatch/mergewindow/fact_wait_test.go
+M	packages/envoy/internal/dispatch/mergewindow/github_admission.go
+M	packages/envoy/internal/dispatch/mergewindow/queuecap_pass_test.go
+M	packages/envoy/internal/dispatch/model/delivery_intent.go
+M	packages/envoy/internal/dispatch/model/posts_model.go
+M	packages/envoy/internal/dispatch/model/stand_in.go
+M	packages/envoy/internal/dispatch/model/stand_in_test.go
+M	packages/envoy/internal/dispatch/outbox/BUILD.bazel
+M	packages/envoy/internal/dispatch/outbox/batch.go
+M	packages/envoy/internal/dispatch/outbox/batch_read.go
+M	packages/envoy/internal/dispatch/outbox/delivery_intents_copy_decision_test.go
+M	packages/envoy/internal/dispatch/outbox/delivery_intents_retry_test.go
+M	packages/envoy/internal/dispatch/outbox/delivery_intents_rig_test.go
+M	packages/envoy/internal/dispatch/outbox/delivery_state_idle_test.go
+M	packages/envoy/internal/dispatch/outbox/doc.go
+M	packages/envoy/internal/dispatch/outbox/intents.go
+M	packages/envoy/internal/dispatch/outbox/intents_copy.go
+M	packages/envoy/internal/dispatch/outbox/intents_relay.go
+M	packages/envoy/internal/dispatch/outbox/lane_window_test.go
+M	packages/envoy/internal/dispatch/outbox/lease.go
+M	packages/envoy/internal/dispatch/outbox/lease_expiry_pass_test.go
+M	packages/envoy/internal/dispatch/outbox/lease_keep_handover_test.go
+M	packages/envoy/internal/dispatch/outbox/lease_test.go
+M	packages/envoy/internal/dispatch/outbox/owed_test.go
+M	packages/envoy/internal/dispatch/outbox/publisher.go
+M	packages/envoy/internal/dispatch/outbox/publisher_test.go
+M	packages/envoy/internal/dispatch/outbox/recipients.go
+M	packages/envoy/internal/dispatch/outbox/role.go
+M	packages/envoy/internal/dispatch/outbox/role_expiry.go
+M	packages/envoy/internal/dispatch/outbox/role_expiry_delivery_test.go
+M	packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
+M	packages/envoy/internal/dispatch/outbox/role_keep_next_test.go
+A	packages/envoy/internal/dispatch/outbox/role_limit_test.go
+M	packages/envoy/internal/dispatch/outbox/role_once_test.go
+M	packages/envoy/internal/dispatch/outbox/role_orders_test.go
+M	packages/envoy/internal/dispatch/outbox/role_orders_world_test.go
+M	packages/envoy/internal/dispatch/outbox/role_schema_transaction_test.go
+M	packages/envoy/internal/dispatch/outbox/role_service.go
+M	packages/envoy/internal/dispatch/outbox/role_service_ends_test.go
+M	packages/envoy/internal/dispatch/outbox/role_service_stops_test.go
+A	packages/envoy/internal/dispatch/outbox/role_tries.go
+M	packages/envoy/internal/dispatch/outbox/role_undelivered_comment.go
+M	packages/envoy/internal/dispatch/outbox/role_undelivered_comment_test.go
+M	packages/envoy/internal/dispatch/outbox/send_answer.go
+M	packages/envoy/internal/dispatch/outbox/send_time_test.go
+M	packages/envoy/internal/dispatch/outbox/stopped_pass_test.go
+M	packages/envoy/internal/dispatch/outbox/window_test.go
+M	packages/envoy/internal/dispatch/pgchannels/channels_test.go
+M	packages/envoy/internal/dispatch/platform/routing/policy.go
+M	packages/envoy/internal/dispatch/push/sender_test.go
+M	packages/envoy/internal/dispatch/recipients/statement.go
+M	packages/envoy/internal/dispatch/refs/BUILD.bazel
+M	packages/envoy/internal/dispatch/refs/block_nodes.go
+A	packages/envoy/internal/dispatch/refs/block_parent_reads_test.go
+M	packages/envoy/internal/dispatch/refs/block_stand.go
+M	packages/envoy/internal/dispatch/rolesend/BUILD.bazel
+M	packages/envoy/internal/dispatch/rolesend/rolesend.go
+M	packages/envoy/internal/dispatch/rolesend/rolesend_test.go
+M	packages/envoy/internal/dispatch/rolesend/undelivered.go
+M	packages/envoy/internal/dispatch/routes/api_v2_ended_test.go
+M	packages/envoy/internal/dispatch/routes/refusal_codes_test.go
+R100	packages/envoy/internal/dispatch/routes/v2/going/POST%20%2Fapi%2Fv2%2Fme%2Fcapability-checks	packages/envoy/internal/dispatch/routes/v2/ended/POST%20%2Fapi%2Fv2%2Fme%2Fcapability-checks
+M	packages/envoy/internal/dispatch/store/README.md
+A	packages/envoy/internal/dispatch/store/event_notifications_retired_test.go
+M	packages/envoy/internal/dispatch/store/event_recipients_delete.go
+M	packages/envoy/internal/dispatch/store/event_recipients_delete_test.go
+M	packages/envoy/internal/dispatch/store/key_fill_unsourced_test.go
+M	packages/envoy/internal/dispatch/store/listener_triggers_test.go
+M	packages/envoy/internal/dispatch/store/migration_locks_test.go
+A	packages/envoy/internal/dispatch/store/migrations/20261229072732_event_recipients_first_try.down.sql
+A	packages/envoy/internal/dispatch/store/migrations/20261229072732_event_recipients_first_try.up.sql
+A	packages/envoy/internal/dispatch/store/migrations/20261229072733_role_copy_expiries_first_try.down.sql
+A	packages/envoy/internal/dispatch/store/migrations/20261229072733_role_copy_expiries_first_try.up.sql
+A	packages/envoy/internal/dispatch/store/migrations/20261231060500_delivery_intents_holder_at_send.down.sql
+A	packages/envoy/internal/dispatch/store/migrations/20261231060500_delivery_intents_holder_at_send.up.sql
+A	packages/envoy/internal/dispatch/store/migrations/20270101082500_drop_search_queue_notifications.down.sql
+A	packages/envoy/internal/dispatch/store/migrations/20270101082500_drop_search_queue_notifications.up.sql
+A	packages/envoy/internal/dispatch/store/migrations/20270101082501_drop_event_notifications.down.sql
+A	packages/envoy/internal/dispatch/store/migrations/20270101082501_drop_event_notifications.up.sql
+M	packages/envoy/internal/dispatch/store/operating_limits.go
+M	packages/envoy/internal/dispatch/store/pool.go
+A	packages/envoy/internal/dispatch/store/role_copy_first_try_migrations_test.go
+M	packages/envoy/internal/dispatch/store/role_pools.go
+M	packages/envoy/internal/dispatch/store/role_pools_test.go
+M	packages/envoy/internal/dispatch/store/storetest/event_recipients.go
+M	packages/envoy/internal/dispatch/store/storetest/hubtest/BUILD.bazel
+M	packages/envoy/internal/dispatch/store/storetest/hubtest/hub.go
+M	packages/envoy/internal/dispatch/store/testdata/lock_form_migrations.txt
+M	packages/envoy/internal/dispatch/store/version_form_migrations_lock_test.go
+M	packages/envoy/internal/dispatch/usecases/asking/run.go
+M	packages/envoy/internal/dispatch/workflowstore/joined_delivery_test.go
+M	packages/envoy/internal/dispatch/workflowstore/task_checks.go
+M	packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+M	packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
+M	packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+M	packages/envoy/internal/session/known.go
+M	packages/envoy/internal/testnats/pipe.go
+M	packages/envoy/internal/testnats/pipe_test.go
+M	packages/envoy/internal/visible/visible_test.go
+M	packages/envoy/internal/webhook/github_body_cut_test.go
+M	packages/envoy/internal/webhook/github_body_projection_test.go
+M	packages/envoy/internal/webhook/github_requests_test.go
+M	packages/envoy/listenerwire/dispatch_endpoints_generated.go
+M	packages/envoy/listenerwire/native/session_list_generated.go
+M	packages/envoy/loadtest/cmd/ci-webhook-replay/BUILD.bazel
+M	packages/envoy/loadtest/cmd/ci-webhook-replay/replay_test.go
+M	packages/envoy/loadtest/issuelist_test.go
+M	packages/envoy/natsgrant/catchup.go
+M	packages/envoy/natsgrant/catchup_test.go
+M	packages/envoy/natsgrant/testdata/mutants/nats-catchup-answer-cannot-ask-its-end.patch
+M	packages/envoy/roundtrip/roundtrip.go
+M	packages/envoy/scripts/dispatch-build-pins.txt
+M	packages/pi-envoy/extensions/consumer-delivery-cards.test.ts
+M	packages/pi-legion/scripts/skill-scenarios/controller-dispatch-fields.ts
+M	packages/pi-legion/scripts/skill-scenarios/controller-p0-api-fields.test.ts
+M	packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts
+D	scripts/e2e/dispatch-capability-checks.sh
+D	scripts/e2e/docs/dispatch-capability-checks.md
+D	scripts/e2e/docs/lib/dispatch-live-test.md
+M	scripts/e2e/docs/lib/go-tests-passed.md
+M	scripts/e2e/docs/lib/loopback-dsn.md
+M	scripts/e2e/docs/lib/run-verdict.md
+D	scripts/e2e/lib/dispatch-live-test.sh
+A	tools/moves/registry/20270101132500-dispatch-documents-split/common.go
+A	tools/moves/registry/20270101132500-dispatch-documents-split/diffs/build.diff
+A	tools/moves/registry/20270101132500-dispatch-documents-split/join.go
+A	tools/moves/registry/20270101132500-dispatch-documents-split/manifest.json
+A	tools/moves/registry/20270101132500-dispatch-documents-split/split.go
+A	tools/moves/registry/20270101132500-dispatch-documents-split/table

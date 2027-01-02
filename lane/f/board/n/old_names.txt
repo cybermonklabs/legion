@@ -1,0 +1,164 @@
+packages/envoy/ARCHITECTURE.md:2039:  It does not wait for the delivery change log's lock, which a write holds until it commits: it only tries it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
+packages/envoy/cmd/dispatch-side-by-side/db.go:172:func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]comparison.Change, error) {
+packages/envoy/cmd/dispatch-side-by-side/db_test.go:64:			var cursor sidebyside.ChangeCursor
+packages/envoy/cmd/dispatch-side-by-side/db_test.go:195:	var cursor sidebyside.ChangeCursor
+packages/envoy/cmd/dispatch-side-by-side/run.go:36:	logged  sidebyside.ChangeCursor
+packages/envoy/cmd/dispatch/change_outbox_boot_test.go:47:	lock := deliverytest.HoldChangeLog(t, database)
+packages/envoy/cmd/dispatch/change_outbox_boot_test.go:78:	deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/cmd/dispatch/startup_http.go:158:	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
+packages/envoy/cmd/dispatch/startup_late_background.go:33:	runner.startJob(jobDeliveryChangesAge, func() { delivery.RunWaitingAge(ctx, database.Pool, state.met, clock.Real()) })
+packages/envoy/internal/dispatch/api/access/live_subscriptions.go:121:			missesProject, err = core.MissesProject(ctx, s.Deps.Store.Pool, viewer)
+packages/envoy/internal/dispatch/api/access/live_subscriptions.go:131:		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, MissesProject: missesProject, ReaderEpoch: readerEpoch}
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:156:	(*api.ServerDeliveryChangesForTest(hubServed)) = delivery.NewChangeMover(lifetime, hubStore.Pool)
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:185:func (r *HubRig) ChangeCursor() int64 {
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:188:	return core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(r.Hub)).Seq
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:193:	head, err := delivery.ChangesHead(t.Context(), r.Database.Pool)
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:198:	r.WaitChangeCursor(t, latest)
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:203:func (r *HubRig) WaitChangeCursor(t *testing.T, latest int64) {
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:206:		seq := r.ChangeCursor()
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:243:		return core.HubGenerationChangeForTest(generation).Seq, busy
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:247:		core.DeliveryHubCatchUpNowForTest(r.Hub)
+packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go:286:	case *core.HubHeardChangesForTest(&heard):
+packages/envoy/internal/dispatch/api/apitest/testserver/server.go:527:	if served.DeliveryChanges == nil {
+packages/envoy/internal/dispatch/api/apitest/testserver/server.go:528:		served.DeliveryChanges = &delivery.ChangeMover{}
+packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go:268:func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
+packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go:21:func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpNow }
+packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go:27:func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
+packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go:35:var DeliveryLiveEncodedSnapshotForTest = deliveryLiveEncoded.snapshot
+packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go:47:func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
+packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go:59:var HubInboxRetryForTest = (*hubInbox).retry
+packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go:194:var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
+packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go:293:func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
+packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go:299:func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
+packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:35:	MissesProject bool
+packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:54:		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.Lifetime), h.Server.Deps.Store.Pool)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:85:	sub := &deliverySub{id: frame.Sub, conn: conn, view: view, caller: frame.Caller, missesProject: frame.MissesProject, needsSnapshot: held == nil}
+packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:180:	change delivery.ChangeCursor
+packages/envoy/internal/dispatch/api/core/delivery_live_hub.go:288:			reader.missesProject, err = MissesProject(g.readContext(), h.Server.Deps.Store.Pool, reader.viewer)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:89:	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:164:	if !h.untilRead(g, h.readChangeCursor) || !h.untilRead(g, h.seedEvents) {
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:190:func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:192:	head, err := delivery.ChangesHead(g.readContext(), h.Server.Deps.Store.Pool)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:214:	if _, _, err := h.Server.DeliveryChanges.Move(ctx); err != nil {
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:222:		lost, err := delivery.CursorLost(ctx, pool, cursor, checked)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:227:			head, err := delivery.ChangesHead(ctx, pool)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go:240:		changes, err := delivery.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
+packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go:199:	head, err := delivery.ChangesHead(ctx, pool)
+packages/envoy/internal/dispatch/api/core/issue_answer_replay.go:128:	misses, err := MissesProject(ctx, q, viewer)
+packages/envoy/internal/dispatch/api/core/kept_refusal_replay.go:28:	misses, err := CallerMissesProject(ctx, s.Deps.Store.Pool)
+packages/envoy/internal/dispatch/api/core/legion_issue.go:95:		misses, err := CallerMissesProject(ctx, tx)
+packages/envoy/internal/dispatch/api/core/server_delivery_state.go:14:	DeliveryChanges       *delivery.ChangeMover    `json:"-" dispatch:"private"`
+packages/envoy/internal/dispatch/api/core/sight.go:198:func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (bool, error) {
+packages/envoy/internal/dispatch/api/core/sight.go:210:// CallerMissesProject is MissesProject of the request's caller.
+packages/envoy/internal/dispatch/api/core/sight.go:211:func CallerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
+packages/envoy/internal/dispatch/api/core/sight.go:216:	return MissesProject(ctx, q, viewer)
+packages/envoy/internal/dispatch/api/delivery/merge_bot_sight.go:48:	sight.missesProject, err = core.MissesProject(ctx, q, viewer)
+packages/envoy/internal/dispatch/api/delivery/settings_delivery.go:38:	missesProject, err := core.MissesProject(r.Context(), s.Deps.Store.Pool, viewer)
+packages/envoy/internal/dispatch/api/documents/approval_request_replay.go:18:	if misses, err := core.CallerMissesProject(ctx, s.Deps.Store.Pool); err != nil || !misses {
+packages/envoy/internal/dispatch/api/github_reader.go:37:	missesProject, err := core.MissesProject(ctx, database.Pool, viewer)
+packages/envoy/internal/dispatch/api/legion/route_api_v2_legion_admission-blocks+get.go:62:	misses, err := core.MissesProject(ctx, q, reader)
+packages/envoy/internal/dispatch/api/server.go:398:		DeliveryChanges:           s.DeliveryChanges,
+packages/envoy/internal/dispatch/api/server.go:451:	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
+packages/envoy/internal/dispatch/api/server.go:454:	DeliveryChanges *delivery.ChangeMover
+packages/envoy/internal/dispatch/api/server.go:574:		{kind: "delivery_changes", work: s.DeliveryChanges.Work()},
+packages/envoy/internal/dispatch/api/server.go:679:	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
+packages/envoy/internal/dispatch/api/tests/access/auth_gates_test.go:332:		{What: "a person's read of every project's admission block", Gate: "core.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go:110:		"legion_issue_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-issue-1", 41, &legionSnapshotAt),
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go:112:		"legion_issue_after.json":    core.DeliveryLiveEncodedSnapshotForTest(legionNext, "legion-issue-1", 42, &legionChangedAt),
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:105:		return core.DeliveryHubNoteWhatForTest(&note) == "events read" && core.DeliveryHubNoteThroughForTest(&note) >= open
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:219:	write := deliverytest.HoldChangeLog(t, database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:228:	deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:359:	events, changes := core.HubHeardEventsForTest(asked), core.HubHeardChangesForTest(asked)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:360:	if !core.HubInboxRetryForTest(inbox, clock, events) || core.HubInboxRetryForTest(inbox, clock, events) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:363:	if !core.HubInboxRetryForTest(inbox, clock, changes) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:368:	if !*core.HubHeardEventsForTest(&heard) || !*core.HubHeardChangesForTest(&heard) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go:371:	if !core.HubInboxRetryForTest(inbox, clock, events) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go:137:	logChanges(t, rig.Database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go:147:	truncateChanges(t, rig.Database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go:148:	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go:149:	if changeSeq := rig.ChangeCursor(); changeSeq != 0 {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:100:func logChanges(t *testing.T, database *store.Store, count int) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:125:func truncateChanges(t *testing.T, database *store.Store) {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:137:	head, err := delivery.ChangesHead(context.Background(), database.Pool)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:151:	logChanges(t, rig.Database, 40)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:162:	truncateChanges(t, rig.Database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:165:	logChanges(t, rig.Database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:167:		seq := rig.ChangeCursor()
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:176:	truncateChanges(t, rig.Database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:179:	logChanges(t, rig.Database, 3)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:184:	if seq := rig.ChangeCursor(); seq != 3 {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:228:				drove.Do(core.DeliveryHubCatchUpNowFuncForTest(hub))
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:233:	logChanges(t, rig.Database, 3)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:237:	if _, err := delivery.PruneChanges(t.Context(), rig.Database.Pool); err != nil {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:247:	oldest, err := delivery.OldestChangeSeq(t.Context(), rig.Database.Pool)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:272:	logChanges(t, rig.Database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:274:	if rig.ChangeCursor() == 0 {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:278:	logChanges(t, rig.Database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:282:	if _, err := delivery.PruneChanges(t.Context(), rig.Database.Pool); err != nil {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:294:	core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(rig.Hub)).At, core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(rig.Hub)).ReadAt = &recordedAt, lastRead
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:295:	epoch := core.HubGenerationEpochForTest(core.DeliveryHubGenerationForTest(rig.Hub))
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:297:	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:299:	resets := core.HubGenerationEpochForTest(core.DeliveryHubGenerationForTest(rig.Hub)) - epoch
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:317:	logChanges(t, rig.Database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:319:	if cursor, owes := rig.ChangeCursor(), rig.IntakeOwes(); cursor >= missed || owes != "" {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:326:	if seq := rig.ChangeCursor(); seq < missed {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:590:		logChanges(t, database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:608:	logChanges(t, database, 1)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:609:	rig.WaitChangeCursor(t, latestChange(t, database))
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:685:	mover := rig.Hub.Server.DeliveryChanges
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:696:	lock := deliverytest.HoldChangeLog(t, rig.Database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:705:	deliverytest.HoldChangeLog(t, rig.Database)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go:890:	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:26:	mark, read := rig.Mark(), rig.ChangeCursor()
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:36:	if passed := rig.ChangeCursor() - read; passed != 0 {
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:40:	moved, refused, err := rig.Hub.Server.DeliveryChanges.Move(t.Context())
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:44:	rig.WaitChangeCursor(t, latestChange(t, rig.Database))
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:58:	read := rig.ChangeCursor()
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:61:	core.DeliveryHubCatchUpNowForTest(rig.Hub)
+packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go:63:	if passed := rig.ChangeCursor() - read; passed != 1 {
+packages/envoy/internal/dispatch/api/tests/routes/shutdown_join_test.go:100:		{"delivery_changes", served.DeliveryChanges.Work()},
+packages/envoy/internal/dispatch/api/tests/routes/side_by_side_record_test.go:229:	logged   sidebyside.ChangeCursor
+packages/envoy/internal/dispatch/api/usecases/request_key_sight.go:251:	misses, err := core.CallerMissesProject(r.Context(), s.Deps.Store.Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:57:func requireRefused(t *testing.T, mover *delivery.ChangeMover) {
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:66:	changes, err := delivery.ChangesSince(t.Context(), database.Pool, after, 1000)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:91:			head, err := delivery.ChangesHead(t.Context(), database.Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:96:			requireRefused(t, delivery.NewChangeMover(t.Context(), database.Pool))
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:97:			waiting, err := delivery.WaitingChanges(t.Context(), database.Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:104:			deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:157:	mover := delivery.NewChangeMover(t.Context(), database.Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:162:		deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:172:	mover := delivery.NewChangeMover(t.Context(), storetest.Reopened(t, database, func(*pgxpool.Config) {}).Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:181:	deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:291:	mover := delivery.NewChangeMover(t.Context(), process.Pool)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:310:	deliverytest.AwaitNoWaitingChange(t, database)
+packages/envoy/internal/dispatch/delivery/change_mover_test.go:327:		delivery.RunWaitingAge(running, database.Pool, registry, clock)
+packages/envoy/internal/dispatch/delivery/change_waiting_age.go:26:// RunWaitingAge gives registry the age of the oldest change that waits for its move into the change
+packages/envoy/internal/dispatch/delivery/change_waiting_age.go:29:func RunWaitingAge(ctx context.Context, pool *store.Pool, registry *metrics.Registry, c clock.Clock) {
+packages/envoy/internal/dispatch/delivery/changes.go:111:type ChangeCursor struct {
+packages/envoy/internal/dispatch/delivery/changes.go:117:func (c ChangeCursor) Through(changes []Change, limit int, checked time.Time) ChangeCursor {
+packages/envoy/internal/dispatch/delivery/changes.go:128:func CursorLost(ctx context.Context, q store.Queryer, cursor ChangeCursor, now time.Time) (bool, error) {
+packages/envoy/internal/dispatch/delivery/changes.go:148:func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
+packages/envoy/internal/dispatch/delivery/changes.go:149:	var head ChangeCursor
+packages/envoy/internal/dispatch/delivery/changes.go:152:		return ChangeCursor{}, nil
+packages/envoy/internal/dispatch/delivery/changes.go:155:		return ChangeCursor{}, err
+packages/envoy/internal/dispatch/delivery/changes_test.go:774:	cursor := ChangeCursor{Seq: 1, At: &before, ReadAt: before}
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:28:// HoldChangeLog takes the change log's lock in a transaction that ends with the test, or before it
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:30:func HoldChangeLog(t testing.TB, database *store.Store) pgx.Tx {
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:147:// AwaitNoWaitingChange waits until every change has moved into the change log.
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:148:func AwaitNoWaitingChange(t testing.TB, database *store.Store) {
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:150:	testwait.Until(t, "every waiting change to reach the change log", func() ([]delivery.WaitingChange, bool) {
+packages/envoy/internal/dispatch/delivery/deliverytest/held_write.go:151:		waiting, err := delivery.WaitingChanges(testwait.Context(t), database.Pool)
+packages/envoy/internal/dispatch/legion/store.go:388:// as delivery.PruneChanges keeps delivery_changes from the loop that writes it.
+packages/envoy/internal/dispatch/outbox/delivery_state_idle_test.go:89:	if writes := stateOnlyDeliveryChanges(before, after); writes != 0 {
+packages/envoy/internal/dispatch/outbox/delivery_state_idle_test.go:107:		"delivery_writes": stateOnlyDeliveryChanges(before, after), "oldest_unsent_reads": gaugeReads,
+packages/envoy/internal/dispatch/outbox/delivery_state_idle_test.go:116:	if writes := stateOnlyDeliveryChanges(after, active); writes <= 0 {
+packages/envoy/internal/dispatch/outbox/delivery_state_idle_test.go:174:func stateOnlyDeliveryChanges(before, after deliveryWriteSnapshot) int64 {
+packages/envoy/internal/dispatch/sidebyside/sidebyside.go:467:// ChangeCursor reads each row of the change log once. Rows are numbered (seq) as they are written,
+packages/envoy/internal/dispatch/sidebyside/sidebyside.go:470:type ChangeCursor struct {
+packages/envoy/internal/dispatch/sidebyside/sidebyside.go:487:func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
+packages/envoy/internal/dispatch/store/advisorystore/README.md:175:  A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).
+packages/envoy/internal/dispatch/store/advisorystore/rows.go:599:	// (delivery.ChangeMover), and in a testhooks build ahead of a session-group write (delivery's
+packages/envoy/internal/dispatch/store/advisorystore/take.go:280:// that moves the waiting changes reads through Fragment (delivery.ChangeMover). That statement
+packages/envoy/internal/dispatch/telemetry/timeline_checks_test.go:433:	truncateChanges := func() {
+packages/envoy/internal/dispatch/telemetry/timeline_checks_test.go:440:	truncateChanges()
+packages/envoy/internal/dispatch/telemetry/timeline_checks_test.go:453:	truncateChanges()

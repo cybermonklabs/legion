@@ -1,0 +1,49 @@
+RUN INFRA-10462/drop-board bfb7bd325e21d9fa05487d5b4b66e44f38b748dc
+## p3.pe_00.log 11 failed
+= //packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test
+    --- FAIL: TestAHundredEventsReachEachActingReaderWithinASecond (39.38s)
+        event_wakes_test.go:376: testwait: TestAHundredEventsReachEachActingReaderWithinASecond: gave up waiting for the snapshot of view 0 13s before the test binary's deadline; last read: {at:{wall:14034976016556536985
+        event_wakes_test.go:368: seeded BOARD19: 6 issues, 1 open, from 2026-12-30T16:22:52Z to 2027-01-02T05:22:52Z
+        event_wakes_test.go:368: seeded BOARD18: 6 issues, 1 open, from 2026-12-30T16:22:52Z to 2027-01-02T05:22:52Z
+= //packages/envoy/cmd/dispatch:dispatch_event_wakes_test
+    --- FAIL: TestARolledBackWriteGivesNoReaderWork (39.99s)
+        event_wakes_test.go:444: testwait: TestARolledBackWriteGivesNoReaderWork: gave up waiting for the snapshot of view 0 13.24775s before the test binary's deadline; last read: {at:{wall:14034976093157831948 ext:3913
+= //packages/envoy/cmd/dispatch:dispatch_head_successor_previous_order_test
+    --- FAIL: TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord (39.64s)
+        twobuild_consumption_test.go:359: evidence twobuild-consumption-6cc1d79f-e107-4219-97aa-019852f271bc.json sha256=f467fd0c1abe6c065b2306d4a28fb50d9fb4adfba6cce239daa11f6d44ad3f25 bytes=1514
+        twobuild_consumption_test.go:359: evidence twobuild-consumption-ad2df4cb-a3f9-4b3b-95fa-a3171fee5630.json sha256=a8d2f0fdc41c7b39ad73a3fb9c73b1d1902bd404feab7e18da0a2def9adc013d bytes=1514
+        twobuild_harness_test.go:147: testwait: TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord: gave up waiting for Dispatch migrate to exit after its migrate step 13.1655s before the test binary's deadline
+= //packages/envoy/cmd/dispatch:dispatch_previous_publisher_committed_route_test
+    --- FAIL: TestThePreviousPublisherKeepsAHeadCommittedRouteAfterItMoves (39.16s)
+        twobuild_consumption_test.go:359: evidence twobuild-consumption-10f1013c-1003-46e7-9d4b-25dd999814ad.json sha256=d853cb032204163a6e107ef49104190e2b0c5f2d4bed2b97ccbf33d4252ec7da bytes=1526
+        twobuild_consumption_test.go:359: evidence twobuild-consumption-52a7f47f-0700-4c88-bd31-a0ef79eb344c.json sha256=0e1e3bfdb542daace5640690f792b3bf0b95a7fe4cbcd9cbed2460dd5538cecd bytes=1526
+        twobuild_consumption_test.go:359: evidence twobuild-consumption-adfd4f0e-dcfd-4289-8354-08803b69d0f2.json sha256=ea5ff96893fa355bad0bd0e1f0596da03b82989dbc04e577551481f076f70116 bytes=1128
+= //packages/envoy/cmd/dispatch:dispatch_save_after_edits_31_to_40_test
+    panic: test timed out after 51s
+        version_size_test.go:55: version size: before artifact_version_forms.delta 4576 bytes (pg_column_size summed)
+        version_size_test.go:55: version size: before artifact_versions.markdown 359223 bytes (pg_column_size summed)
+        version_size_test.go:55: version size: before artifact_versions.search 29692 bytes (pg_column_size summed)
+= //packages/envoy/cmd/dispatch:dispatch_save_after_edits_71_to_80_test
+    --- FAIL: TestASaveAfterEdits71To80OfALargeDocumentStoresNoSecondBody (52.63s)
+        version_size_test.go:274: the last reading of the wait for the deferred writers to process version 21 of 618d2568-c284-42aa-a4a6-088059207dda (the block index's version, document_search's number, and the version 
+        version_size_test.go:75: testwait: TestASaveAfterEdits71To80OfALargeDocumentStoresNoSecondBody: gave up waiting for the deferred writers to process version 21 of 618d2568-c284-42aa-a4a6-088059207dda (the block in
+        version_size_test.go:75: version size: before artifact_version_forms.delta 3960 bytes (pg_column_size summed)
+= //packages/envoy/cmd/dispatch:dispatch_test_shard_16
+    --- FAIL: TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline (3.30s)
+        shutdown_hooks_test.go:325: no lock statement of the held write was read (failures: 1), so no bound on its wait was checked
+        shutdown_hooks_test.go:325: read the bounds of the held write's lock statement: the lock statement's batch sends "select pg_catalog.set_config('dispatch.client_connection_check_interval_before', pg_catalog.curren
+= //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test (no output)
+= //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test (no output)
+= //packages/envoy/cmd/dispatch:results_rules_ambiguous_event_test
+    --- FAIL: TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode/dispatch_results_reads_ambiguous_a_check_mapped_to_a_name_whose_runs_of_two_files_both_passed,_beside
+        results_rules_ambiguous_event_e2e_test.go:681: dispatch results --issue RAW-27 --json exited -1:
+        results_rules_ambiguous_event_e2e_test.go:681: dispatch results --issue RAW-27 --json: exit -1:
+    --- FAIL: TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode/dispatch_results_reads_a_fail_of_a_check_mapped_to_a_name_read_as_ambiguous_where_its_other_name's_on
+        {"time":"2027-01-02T05:16:07.543612556Z","severity":"INFO","message":"dispatch: meaning graph vacuum","table":"public.meaning_vectors_default","dead_rows":0,"freeze":false,"duration":"7.85972m
+//packages/envoy/cmd/dispatch-seed:dispatch-seed_test_shard_14          TIMEOUT in 60.8s
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test: ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"] took 71.409953358 s; cap 60 s (default)
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test: ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"] took 61.09300388 s; cap 60 s (default)
+Executed 207 out of 207 tests: 195 tests pass and 12 fail locally.
+TIMEOUT: //packages/envoy/cmd/dispatch-seed:dispatch-seed_test_shard_14 (Summary)
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T044820Z-bfb7bd325e21-f2b9/run-record.json generation 1798868908084270 size 16837 sha256 2035fcf03d0dfcd719e5cb7
+legion-remote-test: usage: 2800 s, mean 9.27 cores, busiest minute 15.34 cores, memory peak 56.08 GiB (the test container cgroup), anon 13.64 GiB, file 44.12 GiB at the memory peak, test data on the n

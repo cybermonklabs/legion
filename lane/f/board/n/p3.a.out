@@ -1,0 +1,31 @@
+RUN INFRA-10462/drop-board ca77b80cabf6bc8ade02b2722e3557ea69cbda38
+## p3.a.log 7 failed
+= //:gazelle_test
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_check_result_before_attempts_test
+    panic: test timed out after 46s
+        timeline_checks_test.go:527: took the prebuilt store that clickhouse restored when it started
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_delivery_ledger_requests_test
+    panic: test timed out after 42s
+        delivery_ledger_test.go:1012: applied 0 migrations to the store on clickhouse
+        delivery_ledger_test.go:1012: took the prebuilt store that clickhouse restored when it started
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_delivery_ledger_views_test
+    panic: test timed out after 39.856s
+        delivery_ledger_test.go:807: applied 0 migrations to the store on clickhouse
+        delivery_ledger_test.go:807: took the prebuilt store that clickhouse restored when it started
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_node_changed_audience_test
+    panic: test timed out after 40s
+        node_changed_audience_test.go:335: after the refreshes timeline_changes_reconcile timeline_changes_ci_due issue_timeline_rows_refresh issue_ci_rows_refresh visit_segment_rows_refresh issue_blocked_by_edge_rows_re
+        node_changed_audience_test.go:330: events.timeline_changes, which a refresh writes, is written at each insert too, so its rows of NAPRIV-1 tell nothing of the refreshes
+        node_changed_audience_test.go:324: events.issue_blocker_wait_rows holds no row of NAPRIV-1 after its refresh: it holds an issue's waits on the issues its blocked_by names, and NAPRIV-1's names none
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_public_view_isolation_derived_test
+    panic: test timed out after 37.898s
+        public_view_isolation_derived_test.go:178: applied 0 migrations to the store on clickhouse
+        public_view_isolation_derived_test.go:178: took the prebuilt store that clickhouse restored when it started
+= //packages/envoy/internal/dispatch/telemetry:telemetry_containers_visit_lists_test
+    panic: test timed out after 41.871s
+        stage_visit_lists_test.go:164: control: lists that give a check run of no role another stage: events.stage_visits has 91 of the former view's rows missing, 91 rows it lacks
+        stage_visit_lists_test.go:164: control: lists that number each visit among all of its issue's: events.issue_intervals has 56 of the former view's rows missing, 56 rows it lacks
+        stage_visit_lists_test.go:164: control: lists that number each visit among all of its issue's: events.stage_visits has 217 of the former view's rows missing, 217 rows it lacks
+Executed 172 out of 172 tests: 165 tests pass and 7 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T040309Z-ca77b80cabf6-58e6/run-record.json generation 1798864679883597 size 16575 sha256 30c0ee4930e3387329d2c5e
+legion-remote-test: usage: 1702 s, mean 6.44 cores, busiest minute 14.57 cores, memory peak 30.65 GiB (the test container cgroup), anon 11.56 GiB, file 28.06 GiB at the memory peak, test data on the n

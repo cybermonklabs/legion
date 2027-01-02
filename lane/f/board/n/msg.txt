@@ -1,0 +1,4 @@
+refactor(dispatch): delete the Legion board and the observations list
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

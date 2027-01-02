@@ -1,0 +1,8 @@
+RUN INFRA-10462/drop-board bfb7bd325e21d9fa05487d5b4b66e44f38b748dc
+## p3.pe_01.log 1 failed
+= //packages/envoy/internal/dispatch/api/tests/sight:sight_test_shard_1
+    --- FAIL: TestEachAccessReadOfARequestIsOnItsOpenTimer (21.21s)
+        auth_gates_test.go:153: whatIsNoGate excuses core.readLegionBoardSetting because its answer is the same for every caller, and no row sends an untimed access read of it: remove it
+Executed 33 out of 33 tests: 32 tests pass and 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T044803Z-bfb7bd325e21-9ab2/run-record.json generation 1798866897392557 size 3181 sha256 65df81defdef3a04b5f032f9
+legion-remote-test: usage: 574 s, mean 9.11 cores, busiest minute 14.92 cores, memory peak 29.14 GiB (the test container cgroup), anon 16.75 GiB, file 20.06 GiB at the memory peak, test data on the no

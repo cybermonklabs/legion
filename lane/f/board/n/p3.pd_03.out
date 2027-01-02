@@ -1,0 +1,8 @@
+RUN INFRA-10462/drop-board bfb7bd325e21d9fa05487d5b4b66e44f38b748dc
+## p3.pd_03.log 1 failed
+= //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+    --- FAIL: TestEachRouteRunsOnTheRequestPoolOrIsListed (1.93s)
+        request_pool_routes_test.go:33: GET /api/v2/projects/{key}/legion/observations has a file and is no route: delete testdata/owner-pool-routes/GET%20%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Fobservations
+Executed 36 out of 36 tests: 35 tests pass and 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T044758Z-bfb7bd325e21-11f3/run-record.json generation 1798867132986447 size 3462 sha256 395f457d41e3b88cbc8b6872
+legion-remote-test: usage: 808 s, mean 8.50 cores, busiest minute 12.93 cores, memory peak 24.94 GiB (the test container cgroup), anon 13.48 GiB, file 20.67 GiB at the memory peak, test data on the no

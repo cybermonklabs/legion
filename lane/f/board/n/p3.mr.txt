@@ -1,0 +1,233 @@
+Auto-merging packages/pi-legion/test-timings.json
+Auto-merging packages/pi-legion/scripts/skill-scenarios/stage-reads.test.ts
+Auto-merging packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts
+Auto-merging packages/pi-legion/scripts/skill-scenarios/rebuild-case.ts
+Auto-merging packages/pi-legion/scripts/skill-scenarios/planning-capture.ts
+Auto-merging packages/pi-legion/scripts/skill-scenarios/dispatch-replay.ts
+Auto-merging packages/envoy/internal/dispatch/telemetry/reads.go
+Auto-merging packages/envoy/internal/dispatch/telemetry/REFERENCE.md
+Auto-merging packages/envoy/internal/dispatch/routes/router_test.go
+Removing packages/envoy/internal/dispatch/legion/waiting_line_test.go
+Removing packages/envoy/internal/dispatch/legion/waiting_line.go
+Removing packages/envoy/internal/dispatch/legion/tree_test.go
+Removing packages/envoy/internal/dispatch/legion/tree.go
+Auto-merging packages/envoy/internal/dispatch/legion/store.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/store.go
+Auto-merging packages/envoy/internal/dispatch/legion/legionbench/legionbench.go
+Auto-merging packages/envoy/internal/dispatch/legion/issue.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/legion/issue.go
+Auto-merging packages/envoy/internal/dispatch/legion/intake_test.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/board_rules_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/legion/board_rules_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/legion/board_rules.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/legion/board_rules.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/legion/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/tests/writes/refusal_bytes_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/sight_walk_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/sight_shown_at_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/sight/sight_shown_at_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/sight_reads_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/sight/sight_reads_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/sight_plant_work_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/live_visibility_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/sight/live_visibility_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/sight/auth_gates_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/sight/auth_gates_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/routes/conditional_reads_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/routes/conditional_reads_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/rest/public_sockets_e3_hooks_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/projects/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/tests/parts.bzl
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/parts.bzl
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestOneAccessEventReadsEachCallersProjectsOnce
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAnOpenIssuesLegionViewWithholdsABlockerItsReaderLost
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAnOpenIssuesLegionViewIsRefusedToAReaderWhoLosesItsProject
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAnOldCheckLeavesASubscriptionThatItDidNotList
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAnIssuesViewOpenedAfterALossIsReadWithThePresentAccess
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestASubscriptionThatMissedTheCheckOfALossIsRefused
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestASlowCheckKeepsAReaderWhoHasTheProjectAgain
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAReaderWhoOpensAChangedLegionViewIsSentItAtOnce
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnect
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAReaderWhoLosesAnIssuesProjectByAnotherWriteIsRefusedAtOnce
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAReaderWhoIsGivenAnIssuesProjectHearsOfItAndIsServed
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAPublicProjectsNumbersStayWholeBesideAPrivateCard
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAPublicProjectsBoardShowsTheEventStoresNumbers
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAPublicBoardAsksTheEventStoreForNothingOfAPrivateCard
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestAPrivateProjectsBoardAsksTheEventStoreForNothing
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestALossIsToldWhileAccessKeepsChanging
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestABurstOfAccessChangesOwesTheHubOneMoreCheck
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestABrowserAndATokenThatSeeAlikeHoldALegionViewEach
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestABrowserAndATokenOfOnePersonAreEachReadTheirOwnLegionView
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut
+Removing packages/envoy/internal/dispatch/api/tests/legion/test_membership/board_visibility/TestABoardIsNotServedWhenTheVisibilityCannotBeRead
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_values_privacy_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_values_privacy_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_live_access_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_live_access_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_issue_socket_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_issue_socket_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_issue_live_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/legion_issue_live_test.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_viewer_filter_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_viewer_filter_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_tree_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_telemetry_test.go left in tree.
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/tests/legion/legion_board_blocker_privacy_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
+Removing packages/envoy/internal/dispatch/api/tests/issues/no_database_tests/TestLegionIssueAndBoardKeepEqualDependencySpellings
+Auto-merging packages/envoy/internal/dispatch/api/tests/issues/display_trees_routes_test.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go deleted in HEAD and modified in 2bcc23af363. Version 2bcc23af363 of packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_outbox_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_read_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_hub_events_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/tests/delivery/delivery_live_diff_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
+Removing packages/envoy/internal/dispatch/api/testdata/v1-routes/GET%20%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Fboard
+Auto-merging packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
+Auto-merging packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/testdata/refusal-bytes.json
+Removing packages/envoy/internal/dispatch/api/testdata/code-renderings/v2-LEGION_NOT_CONFIGURED-404.v1-LEGION_NOT_CONFIGURED-404.txt
+Auto-merging packages/envoy/internal/dispatch/api/testdata/caller_answers/legion.json
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/testdata/caller_answers/legion.json
+Auto-merging packages/envoy/internal/dispatch/api/openapi_tables.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_legion_board+get.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/legion/route_api_v2_projects_{key}_legion_board+get.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/legion/route_api_v2_legion_admission-blocks+get.go
+Removing packages/envoy/internal/dispatch/api/legion/legion_board.go
+Auto-merging packages/envoy/internal/dispatch/api/legion/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/issues/lists/route_api_v1_issues+get.go
+Removing packages/envoy/internal/dispatch/api/core/telemetry_status.go
+Auto-merging packages/envoy/internal/dispatch/api/core/server.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/server.go
+Auto-merging packages/envoy/internal/dispatch/api/core/legion_issue.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/api/core/legion_board.go deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/envoy/internal/dispatch/api/core/legion_board.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_worker.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub_intake.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub_events.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_hub.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_hub.go
+Auto-merging packages/envoy/internal/dispatch/api/core/delivery_live_diff.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/delivery_live_diff.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_legion_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_issues_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_issues_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
+Auto-merging packages/envoy/internal/dispatch/api/core/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/core/BUILD.bazel
+Removing packages/envoy/internal/dispatch/api/apitest/testserver/sight_event_store.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/sight_calls.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/sight_calls.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/server.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_fixtures.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_fixtures.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive_v2.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/read_class_drive.go
+Removing packages/envoy/internal/dispatch/api/apitest/testserver/legion_board_cards.go
+Removing packages/envoy/internal/dispatch/api/apitest/testserver/legion_board.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/testserver/delivery_live_hub.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/auth_gates.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/apitest/legion_state.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/legion_state.go
+Removing packages/envoy/internal/dispatch/api/apitest/delivery_measures.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/delivery_live_diff.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apitest/delivery_live_diff.go
+Auto-merging packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
+Removing packages/envoy/internal/dispatch/api/apicode/legion_unconfigured_condition.go
+Auto-merging packages/envoy/internal/dispatch/api/apicode/legion_codes.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/apicode/legion_codes.go
+Removing packages/envoy/internal/dispatch/api/access/telemetry_scope.go
+Auto-merging packages/envoy/internal/dispatch/api/access/live_subscriptions.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/api/access/live_subscriptions.go
+Auto-merging packages/envoy/internal/dispatch/api/access/BUILD.bazel
+Auto-merging packages/envoy/infra/docs/gcp-dispatch-inputs.md
+Auto-merging packages/envoy/dispatchwire/live/frames.go
+CONFLICT (content): Merge conflict in packages/envoy/dispatchwire/live/frames.go
+Auto-merging packages/envoy/cmd/dispatch/shutdown_test.go
+Auto-merging packages/envoy/cmd/dispatch/merge_bot_runtime_harness_test.go
+Auto-merging packages/envoy/cmd/dispatch/BUILD.bazel
+Auto-merging packages/envoy/cmd/dispatch-seed/write_legion.go
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/.changes/unreleased/pr2731-Added-20261104-004519.yaml
+CONFLICT (content): Merge conflict in packages/envoy/.changes/unreleased/pr2731-Added-20261104-004519.yaml
+Auto-merging packages/envoy/.changes/unreleased/api-v1-first-ten-routes-go-Removed-20261231-033500.yaml
+CONFLICT (content): Merge conflict in packages/envoy/.changes/unreleased/api-v1-first-ten-routes-go-Removed-20261231-033500.yaml
+CONFLICT (modify/delete): packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts deleted in HEAD and modified in 2bcc23af363. Version 2bcc23af363 of packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts left in tree.
+Auto-merging packages/dispatch/web/src/api/live-socket.test.ts
+Auto-merging packages/dispatch/e2e/delivery-live-probe.ts
+CONFLICT (content): Merge conflict in packages/dispatch/e2e/delivery-live-probe.ts
+CONFLICT (modify/delete): packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Fboard.json deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Fboard.json left in tree.
+Auto-merging packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json
+CONFLICT (content): Merge conflict in packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/StageStat.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardWaiting.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardWait.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardTelemetry.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardResponse.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardHeader.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardColumn.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/LegionBoardCard.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/IssueTypeSummary.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/IssueStageFigure.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/IssueSegmentFigure.json
+Removing packages/contracts/schemas/dispatch-openapi/components/schemas/DeliveryWindowView.json
+CONFLICT (modify/delete): packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Fboard.json deleted in 2bcc23af363 and modified in HEAD. Version HEAD of packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Fboard.json left in tree.
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/LEGION_NOT_CONFIGURED.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/StageStat.json
+CONFLICT (rename/delete): packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PageOfLegionObservationItem.json deleted in 2bcc23af363 and renamed to packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PageOfCoveredRepository.json in HEAD. Version HEAD of packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PageOfCoveredRepository.json left in tree.
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardWaiting.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardWait.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardTelemetry.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardResponse.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardHeader.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardColumn.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionBoardCard.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueTypeSummary.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueStageFigure.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueSegmentFigure.json
+Removing packages/contracts/schemas/dispatch-openapi-v2/components/schemas/DeliveryWindowView.json
+CONFLICT (rename/delete): packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionObservationItem.json deleted in 2bcc23af363 and renamed to packages/contracts/schemas/dispatch-openapi-internal/components/schemas/MergeBotStagingPushCancelWorkV2.json in HEAD. Version HEAD of packages/contracts/schemas/dispatch-openapi-internal/components/schemas/MergeBotStagingPushCancelWorkV2.json left in tree.
+CONFLICT (add/add): Merge conflict in packages/contracts/fixtures/live/legion_issue_snapshot.json
+Auto-merging packages/contracts/fixtures/live/legion_issue_snapshot.json
+CONFLICT (add/add): Merge conflict in packages/contracts/fixtures/live/legion_issue_delta.json
+Auto-merging packages/contracts/fixtures/live/legion_issue_delta.json
+CONFLICT (add/add): Merge conflict in packages/contracts/fixtures/live/legion_issue_after.json
+Auto-merging packages/contracts/fixtures/live/legion_issue_after.json
+Auto-merging docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging docs/site/src/content/docs/dispatch/for-agents.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/for-agents.md
+Auto-merging docs/site/src/content/docs/dispatch/delivery.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/delivery.md
+Auto-merging bazel/test-size-exceptions.tsv
+CONFLICT (content): Merge conflict in bazel/test-size-exceptions.tsv
+Auto-merging bazel/test-case-exceptions.tsv
+CONFLICT (content): Merge conflict in bazel/test-case-exceptions.tsv
+Auto-merging bazel/slow-tests.tsv
+CONFLICT (content): Merge conflict in bazel/slow-tests.tsv
+Auto-merging bazel/casecap/fragments/packages/pi-legion/bun_test.tsv
+Auto-merging bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv
+CONFLICT (content): Merge conflict in bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv
+CONFLICT (modify/delete): bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/board_telemetry_containers_test.tsv deleted in 2bcc23af363 and modified in HEAD. Version HEAD of bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/legion/board_telemetry_containers_test.tsv left in tree.
+Auto-merging bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv
+CONFLICT (content): Merge conflict in bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv

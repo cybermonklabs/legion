@@ -1,0 +1,6 @@
+RUN INFRA-10462/drop-board 02975d05d1b3286b2995e16aab0f58ac616f9cc6
+## w.5.log 1 failed
+= //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test (no output)
+Executed 21 out of 21 tests: 20 tests pass and 1 fails locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T112901Z-02975d05d1b3-381c/run-record.json generation 1798890897380787 size 2246 sha256 a2f820485e30a1f5defa0cce
+legion-remote-test: usage: 1028 s, mean 9.29 cores, busiest minute 14.37 cores, memory peak 43.06 GiB (the test container cgroup), anon 15.80 GiB, file 36.81 GiB at the memory peak, test data on the n

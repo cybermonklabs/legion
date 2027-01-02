@@ -1,0 +1,13 @@
+//packages/envoy/internal/dispatch/api/tests/legion:contracts_test
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/legion:legion_view_access_test
+//packages/envoy/internal/dispatch/api/tests/legion:no_database_test
+//packages/envoy/internal/dispatch/api/tests/requests:no_database_test
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2
+//packages/envoy/internal/dispatch/legion:legion_test
+//packages/envoy/internal/dispatch/legion:legion_untagged_test
+//packages/envoy/internal/dispatch/routes:routes_test

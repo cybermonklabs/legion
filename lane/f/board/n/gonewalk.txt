@@ -1,0 +1,71 @@
+packages/envoy/infra/census/reason.go:24: [ServerBuild] ReasonServerBuild        ReasonCode = "server_build"
+packages/envoy/infra/census/evaluate.go:77: [ServerBuild] return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry %s", server.Name, after.Version, after.GitCommit, teardownFix))
+packages/envoy/infra/census/types.go:58: [ServerBuild] ReasonServerRecentChange, ReasonClosedRecent, ReasonClosedWindow, ReasonServerBuild:
+packages/envoy/infra/census/codec_bound_test.go:79: [ServerBuild] require.Equal(t, ReasonServerBuild, reason.Code)
+packages/envoy/infra/census/start_test.go:883: [ServerBuild] noReading(t, result, ReasonServerBuild)
+packages/envoy/infra/census/start_test.go:960: [ServerBuild] {"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 
+packages/envoy/infra/barrierread/census_test.go:159: [ServerBuild] func TestLoginLevelOldEndsStayWithTheirServerBuild(t *testing.T) {
+packages/envoy/internal/dispatch/routes/v2/going-allowed.txt:142: [legion/board] GET /api/v1/projects/{key}/legion/board
+packages/envoy/internal/dispatch/routes/v2/going-allowed.txt:279: [legion/board] GET /api/v2/projects/{key}/legion/board
+packages/envoy/internal/dispatch/routes/v2/going-allowed.txt:282: [legion/observations] GET /api/v2/projects/{key}/legion/observations
+packages/envoy/internal/dispatch/api/issues/route_api_v1_issues_{key}_legion+get.go:15: [waiting_line] Description: "One issue's Legion state, from what the Legion intake recorded of the daemon of the issue's project: {issue, project, configured, state, read, run
+packages/envoy/internal/dispatch/api/core/legion_issue.go:37: [waiting_line] WaitingLine    *legionIssueWaitingLine `json:"waiting_line"`
+packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go:97: [waiting_line] t.Errorf("%s as %s holds blocked_by %v, waiting_on %s and waiting_line %+v; want [], null and place 1 of 1, "+
+packages/envoy/internal/dispatch/api/tests/routes/snapshot_grants_legion_test.go:105: [waiting_line] t.Fatalf("control: %s as %s, who reads %s, holds blocked_by %v, waiting_on %s and waiting_line %+v; "+
+packages/envoy/internal/dispatch/api/tests/legion/legion_issue_test.go:162: [waiting_line] t.Errorf("%s's waiting_line = %s, want %s", key, apitest.ShowLegionValue(got.WaitingLine), apitest.ShowLegionValue(want.line))
+packages/envoy/internal/dispatch/api/testdata/v2-routes-2026-12-31.txt:155: [legion/board] GET /api/v2/projects/{key}/legion/board
+packages/envoy/internal/dispatch/api/testdata/v2-routes-2026-12-31.txt:158: [legion/observations] GET /api/v2/projects/{key}/legion/observations
+packages/envoy/internal/dispatch/api/apitest/legion_issue.go:29: [waiting_line] WaitingLine    *WireLegionWaitingLine `json:"waiting_line"`
+packages/envoy/internal/dispatch/api/apitest/legion_issue.go:53: [waiting_line] "blocked_by", "needs", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
+packages/envoy/internal/dispatch/store/advisorystore/rows.go:263: [legionObservation] legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
+packages/envoy/internal/dispatch/store/advisorystore/rows.go:613: [legionObservation] Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
+packages/envoy/internal/dispatch/store/migrations/20261211052323_events_issue_created_by_session.up.sql:4: [legion/metrics] -- Serves metrics.Population.readFiledIssues (legion/metrics/population.go):
+packages/envoy/internal/dispatch/store/migrations/20261221211037_legion_current_tree_above.up.sql:5: [legion/metrics] -- and metrics.TreeLinksOf, legion/metrics/population.go): its step down from an issue of the scope
+packages/envoy/internal/dispatch/store/migrations/20261204124953_events_issue_ask_turns.up.sql:4: [legion/metrics] -- Serves metrics.Population.readAskTurns (legion/metrics/population.go, dispatch://INFRA-7766):
+packages/envoy/internal/dispatch/processes/integration/dashboard_build_test.go:16: [ServerBuild] func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *testing.T) {
+packages/envoy/.changes/unreleased/api-v1-first-ten-routes-go-Removed-20261231-033500.yaml:3: [legion/observations] Ten `/api/v1` routes that no program called are gone, and each answers `410 API_V1_ENDED`. Five keep their path under `/api/v2`: `DELETE /me/github-account`, `G
+packages/envoy/.changes/unreleased/INFRA-8747-Changed-20261228-013834.yaml:10: [legion/metrics] The statement timing and event insert cost measurements of `internal/dispatch/legion/metrics`
+packages/envoy/.changes/unreleased/INFRA-10462-board-Removed-20270101-060000.yaml:4: [legion/board] - `GET /api/v1/projects/{key}/legion/board` answers `410 API_V1_ENDED`, and `GET /api/v2/projects/{key}/legion/board` answers `410 API_ROUTE_ENDED`. `GET /api/v
+packages/envoy/.changes/unreleased/INFRA-10462-board-Removed-20270101-060000.yaml:5: [legion/observations] - `GET /api/v2/projects/{key}/legion/observations` answers `410 API_ROUTE_ENDED`. `GET /api/v2/issues/{key}/steps` gives an issue's steps with their times.
+packages/envoy/.changes/unreleased/INFRA-10462-board-Removed-20270101-060000.yaml:7: [LEGION_NOT_CONFIGURED] - The refusal `LEGION_NOT_CONFIGURED` is gone with the board.
+packages/envoy/cmd/dispatch-seed/write_legion.go:304: [legionObservation] rows = append(rows, r.legionObservationRows(w)...)
+packages/envoy/cmd/dispatch-seed/write_legion.go:337: [legionObservation] func (r *seedRun) legionObservationRows(w int) []legionseed.Observation {
+packages/envoy/cmd/dispatch-seed/sizes.go:257: [legionObservation] func (s sizes) legionObservations() int {
+packages/envoy/cmd/dispatch-seed/write_legion_test.go:206: [legionObservation] if want := s.legionObservations() - s.LegionAdmissionBlocks - legionSettingsObservations; total != want {
+packages/envoy/cmd/dispatch-seed/write_legion_test.go:439: [legionObservation] if total != s.legionObservations() {
+packages/envoy/cmd/dispatch-seed/write_legion_test.go:440: [legionObservation] t.Errorf("the project holds %d observations, not the sizes' %d", total, s.legionObservations())
+packages/envoy/cmd/dispatch-seed/report.go:452: [legionObservation] r.sizes.legionObservations(), page.Runs, page.PlanNodes)
+packages/envoy/cmd/dispatch/twobuild_pairs_test.go:70: [ServerBuild] keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+packages/envoy/cmd/dispatch/twobuild_consumption_test.go:51: [ServerBuild] keepTwoBuildCurrentBuild(t, "envoy-dispatch", path, twoBuildServerBuilder("cmdtest.BuildStamped"), dir, commit)
+packages/envoy/cmd/dispatch/twobuild_consumption_test.go:106: [ServerBuild] func twoBuildServerBuilder(native string) string {
+packages/dispatch/web/src/features/issue-page/details-more.test.tsx:2371: [waiting_line] waiting_line: null,
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:38: [waiting_line] waiting_line: null,
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:100: [waiting_line] expect(placeOf({ slot: null, waiting_line: { length: 5, place: 3 } })).toEqual([
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:106: [waiting_line] expect(placeOf({ slot: 2, waiting_line: { length: 4, place: 2 } })).toEqual([
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:117: [waiting_line] placeOf({ blocked_by: ["ACME-7", "ACME-9"], waiting_line: { length: 4, place: 1 } })
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:220: [waiting_line] waiting_line: { length: 6, place: 4 },
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:259: [waiting_line] placeOf({ phase: "admitted", slot: null, waiting_line: { length: 12, place: 11 } })
+packages/dispatch/web/src/features/issue-page/legion-block.test.ts:268: [waiting_line] const block = blockOf({ phase: "held", slot, waiting_line: { length: 3, place: 2 } });
+packages/dispatch/web/src/features/issue-page/legion-block.ts:152: [waiting_line] const line = state.waiting_line;
+packages/dispatch/web/src/features/issue-page/LegionBlock.test.tsx:49: [waiting_line] waiting_line: null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/held.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/merging.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/awaiting_person.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/retro.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/accepting.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/reviewing.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/implementing.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/integrating.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/admitted.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/done.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/planning.json:28: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/awaiting_merge.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/unrecorded.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/testing.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/web/src/features/dashboard/fixtures/legion-issue/another.json:14: [waiting_line] "waiting_line": null,
+packages/dispatch/e2e/tools/replay/changes.json:1: [legion_board] {"today":[{"sha":"8e607bde8e214cd85a6bf1d5f7d4d95ddd946b7b","parents":["cd17695bc8ec35d0cf28a8d0c6fc343df945c908"],"subject":"refactor(dispatch): drop the BM25 
+40759 files
+
+real	12m20.914s
+user	2m24.580s
+sys	10m2.210s

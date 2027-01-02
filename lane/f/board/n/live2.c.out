@@ -1,0 +1,18 @@
+RUN INFRA-10462/drop-live-legion 256be5fd98c0ee8682c72d1a44ea1717c3ddd20a
+## live2.c.log 2 failed
+= //docs/site:build
+        error: The Dispatch e2e harness cannot start: the Dispatch server exited 1 before it reported its port (/work/test-data/tests/_tmp/622b99d58a0391f07cfc6f23fb3cffdb/ws/docs/site/media/.work/harness/dispatch.log). 
+        error: script "docs:media" exited with code 1
+= //packages/dispatch:typecheck_app
+//packages/envoy/internal/dispatch/api/tests/conversations:contracts_test FAILED TO BUILD
+//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_1 FAILED TO BUILD
+//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2 FAILED TO BUILD
+//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_3 FAILED TO BUILD
+//packages/envoy/internal/dispatch/api/tests/conversations:reads_rest_on_test FAILED TO BUILD
+286 |     if (failed !== undefined) throw refuse(`could not be started: ${failed.message}`);
+ERROR: /work/src/bazel/postgres/BUILD.bazel:171:18: Building the migrated PostgreSQL snapshot //bazel/postgres:dispatch_snapshot failed: (Exit 1): bash failed: error executing PostgresSnapshot command
+Executed 11 out of 16 tests: 9 tests pass, 5 fail to build, and 2 fail locally.
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20270102T055132Z-256be5fd98c0-7bf7/run-record.json generation 1798870328590188 size 1592 sha256 d96faf9416c0bbea47096f5d
+legion-remote-test: usage: 734 s, mean 6.25 cores, busiest minute 12.65 cores, memory peak 31.45 GiB (the test container cgroup), anon 12.54 GiB, file 30.94 GiB at the memory peak, test data on the no
+web/src/features/issue-page/timeline/Timeline.tsx(1170,13): error TS2322: Type '"compact"' is not assignable to type '"comfortable" | "page" | undefined'.
+web/src/features/issue-page/timeline/Timeline.tsx(1185,13): error TS2322: Type '"compact"' is not assignable to type '"comfortable" | "page" | undefined'.

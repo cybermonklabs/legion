@@ -1,0 +1,6 @@
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_1_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_walk_2_test
+//packages/envoy/internal/dispatch/api/tests/sight:limited_walk_1_test
+//packages/envoy/internal/dispatch/api/tests/sight:limited_walk_2_test
+//packages/envoy/internal/dispatch/api/tests/sight:no_database_test
+//packages/envoy/internal/dispatch/api/tests/sight:sight_test_shard_1
