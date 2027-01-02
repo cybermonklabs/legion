@@ -452,7 +452,8 @@ func (p sightPlanter) plantLenses(hub apitest.ProjectFixture, reasoned sightReas
 	if reasoned.issue == "" {
 		return
 	}
-	on, lenses := "/api/v1/issues/"+reasoned.issue, "/api/v2/issues/"+reasoned.issue+"/lenses"
+	on := "/api/v2/issues/" + reasoned.issue
+	lenses := on + "/lenses"
 	first, wrote := p.wrote("a lens in HIDDEN", p.as("alice", http.MethodPost, lenses, map[string]any{
 		"on": reasoned.spec, "kind": graphstore.LensKindPreMortem,
 		"verdict":  "It holds." + p.f.Plant("planted52verdict", "the verdict of a lens", reasoned.issue),

@@ -282,15 +282,6 @@ type lensFindingInput struct {
 	Visibility string       `json:"visibility" enum:"project,author"`
 }
 
-func (s *Server) addLensFinding(w http.ResponseWriter, r *http.Request) {
-	var input lensFindingInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.addLensFindingFrom(w, r, input)
-}
-
 func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, input lensFindingInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
@@ -374,15 +365,6 @@ func (risk *riskWritten) nodes() (live, gone []string) {
 }
 
 var withholdsStoredRisk = graphkit.WithholdsStoredGraphNodes((*riskWritten).nodes)
-
-func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
-	var input riskInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeRiskFrom(w, r, input)
-}
 
 func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input riskInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)

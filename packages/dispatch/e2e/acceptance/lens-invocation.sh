@@ -76,7 +76,7 @@ held_kinds() {
 }
 
 pointer() {
-  person_send POST "/api/v1/issues/$key/nodes/$(q "$3")/pointers" "$4"
+  person_send POST "/api/v2/issues/$key/nodes/$(q "$3")/pointers" "$4"
 }
 
 
@@ -130,14 +130,14 @@ for written in premortem tradeoff botec; do
     '{author, kind, on, state, visibility}'
 done
 
-person_send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$premortem" \
+person_send POST "/api/v2/issues/$key/risks" "$(jq -cn --arg l "$premortem" \
   '{lens: $l, heading: "The graph store loses a write under load.", early_warning: "A tuple count that falls behind the rows.", prevention: "One transaction per write."}')"
 want_status 201 L1 "write a risk under the pre-mortem"
 risk="$(jq -er '.address' "$work/body")" || fail L1 "write a risk under the pre-mortem" "no address: $(body)"
 readonly risk
 pass L1 "wrote $risk under the pre-mortem"
 
-person_send POST "/api/v1/issues/$key/nodes/$(q "lens/$botec_id")/findings" \
+person_send POST "/api/v2/issues/$key/nodes/$(q "lens/$botec_id")/findings" \
   '{"text": "At one kilobyte a row, three hundred kilobytes a week."}'
 want_status 201 L1 "add one more finding to the BOTEC"
 cp "$work/body" "$work/botec-added.json"
@@ -422,7 +422,7 @@ pass V2 "invoked v2 lenses on spec ($v2_spec_lens), child ($v2_child_lens) and r
 
 person_send POST "/api/v2/issues/$child_key/lenses" "$(jq -cn --arg on "$result_ref" '{on: $on, kind: "botec"}')"
 want_status 404 V2 "POST /api/v2/issues/$child_key/lenses on another issue's result is refused"
-person_send POST "/api/v1/issues/$key/nodes/$(q "$result_ref")/state" '{"state": "gone"}'
+person_send PUT "/api/v2/issues/$key/nodes/$(q "$result_ref")/state" '{"state": "gone"}'
 want_status 409 V2 "state route refuses moving a result to gone"
 expect V2 "result state refusal code is NODE_STATE_NOT_WRITABLE" '"NODE_STATE_NOT_WRITABLE"' '.code'
 

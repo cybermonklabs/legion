@@ -688,13 +688,13 @@ func accessCaseEventHeadRow() accessCaseRow {
 
 func accessCaseNodeRows() []accessCaseRow {
 	return []accessCaseRow{
-		accessCaseLensWriteRow("POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
+		accessCaseLensWriteRow("POST /api/v2/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
 			func(issue, lens string) string {
-				return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(graphstore.KindLens+"/"+lens) + "/findings"
+				return "/api/v2/issues/" + issue + "/nodes/" + url.PathEscape(graphstore.KindLens+"/"+lens) + "/findings"
 			},
 			func(string) string { return `{"text":"The import holds a lock."}` }, http.StatusCreated, ""),
-		accessCaseLensWriteRow("POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
-			func(issue, _ string) string { return "/api/v1/issues/" + issue + "/risks" },
+		accessCaseLensWriteRow("POST /api/v2/issues/{key}/risks (a lens of the private project in the body)",
+			func(issue, _ string) string { return "/api/v2/issues/" + issue + "/risks" },
 			func(lens string) string {
 				return `{"lens":"dispatch://lens/` + lens + `","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
 			}, http.StatusBadRequest, "INVALID_POINTER"),

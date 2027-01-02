@@ -126,14 +126,13 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	}
 
 	_, resultID, _ := graphkit.DecodeNodeAddressForTest(result.on)
-	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
-		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
-			map[string]any{"text": "The check passed on the expected commit."}, "alice")
-		if added.Code != http.StatusCreated {
-			t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
-		}
-	})
+	routes := apitest.NodeRoutes{}
+	added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+		routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
+		map[string]any{"text": "The check passed on the expected commit."}, "alice")
+	if added.Code != http.StatusCreated {
+		t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
+	}
 	onResultLens := rig.Lenses(resultLens.Address, "alice")
 	if onResultLens.Lens == nil || onResultLens.Lens.On == nil || *onResultLens.Lens.On != result.on {
 		t.Fatalf("reading the lens on a result directly answered on=%v, want %s", onResultLens.Lens, result.on)
@@ -160,16 +159,14 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
 	beforeResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
-	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
-		for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
-			response := routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice")
-			t.Run("a move of the result to "+state, func(t *testing.T) {
-				apitest.RequireRefused(t, response, http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
-			})
-		}
-		apitest.RequireRefused(t, routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
-			http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
-	})
+	for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
+		response := routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice")
+		t.Run("a move of the result to "+state, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+		})
+	}
+	apitest.RequireRefused(t, routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
+		http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
 
 	afterResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
 	if !reflect.DeepEqual(afterResult, beforeResult) {

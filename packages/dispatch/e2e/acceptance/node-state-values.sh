@@ -48,11 +48,11 @@ trap 'exit 143' TERM
 
 write_state() {
   local path
-  path="/api/v1/issues/$key/nodes/$(q "$1")/state"
+  path="/api/v2/issues/$key/nodes/$(q "$1")/state"
   if [[ "${3:-}" == agent ]]; then
-    send POST "$path" "$(jq -cn --arg s "$2" --argjson a "$(actor)" '{state: $s, actor: $a}')"
+    send PUT "$path" "$(jq -cn --arg s "$2" --argjson a "$(actor)" '{state: $s, actor: $a}')"
   else
-    person_send POST "$path" "$(jq -cn --arg s "$2" '{state: $s}')"
+    person_send PUT "$path" "$(jq -cn --arg s "$2" '{state: $s}')"
   fi
 }
 
@@ -182,7 +182,7 @@ finding_node="$(jq -er '.findings[0].id' "$work/body")" || fail setup "invoke a 
   fail setup "invoke a pre-mortem on the spec" "the finding id $finding_node is no block id of the lens"
 readonly finding finding_node
 pass setup "invoked the pre-mortem $lens on the spec, holding the finding $finding"
-person_send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$lens" --arg h "$risk_words" \
+person_send POST "/api/v2/issues/$key/risks" "$(jq -cn --arg l "$lens" --arg h "$risk_words" \
   '{lens: $l, heading: $h, early_warning: "A writer reads a value older than a minute", prevention: "Each write evicts what it changed"}')"
 want_status 201 setup "write a risk under the pre-mortem"
 risk_id="$(jq -er '.id' "$work/body")" || fail setup "write a risk under the pre-mortem" "no id: $(body)"
@@ -230,13 +230,8 @@ refused R2 "$requirement_node" "$requirement" block "$requirement_node" gone liv
 
 
 moves S1 "$requirement_node" "$requirement" block "$requirement_node" live proposed
-refused S1 "$requirement_node" "$requirement" block "$requirement_node" settled proposed 409 NODE_STATE_NOT_WRITABLE
-person_send POST "/api/v1/issues/$key/nodes/$(q "$requirement_node")/settle"
-want_status 200 S1 "$login settles $requirement through /settle"
-expect S1 "the settle answers $requirement moved from proposed to settled" \
-  "$(jq -cnS --arg a "$requirement" '{address: $a, previous: "proposed", state: "settled"}')" \
-  '{address: .node.address, previous, state: .node.state}'
-reads S1 "$requirement" block "$requirement_node" settled
+moves S1 "$requirement_node" "$requirement" block "$requirement_node" proposed settled
+refused S1 "$requirement_node" "$requirement" block "$requirement_node" settled settled 409 NODE_NOT_PROPOSED
 
 
 refused V1 "$requirement_node" "$requirement" block "$requirement_node" "$misspelled" settled 400 INVALID_ATTRIBUTE_VALUE

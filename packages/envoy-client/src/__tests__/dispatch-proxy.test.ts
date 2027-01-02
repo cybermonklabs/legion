@@ -2514,15 +2514,11 @@ test("the refusal of a write whose own command went sends the reader to dispatch
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   const nodes = "/issues/DSP-1/nodes/lens%2F1";
   const writes: readonly (readonly [string, string])[] = [
-    ...["/api/v1", "/api/v2"].flatMap((version) => [
-      ["POST", `${version}/issues/DSP-1/lenses`] as const,
-      ["POST", `${version}/issues/DSP-1/risks`] as const,
-      ["POST", `${version}/issues/DSP-1/constraints`] as const,
-      ["POST", `${version}${nodes}/findings`] as const,
-      ["POST", `${version}${nodes}/pointers`] as const,
-    ]),
-    ["POST", `/api/v1${nodes}/state`],
-    ["POST", `/api/v1${nodes}/settle`],
+    ["POST", "/api/v2/issues/DSP-1/lenses"],
+    ["POST", "/api/v2/issues/DSP-1/risks"],
+    ["POST", "/api/v2/issues/DSP-1/constraints"],
+    ["POST", `/api/v2${nodes}/findings`],
+    ["POST", `/api/v2${nodes}/pointers`],
     ["PUT", `/api/v2${nodes}/state`],
     ["POST", "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert"],
   ];

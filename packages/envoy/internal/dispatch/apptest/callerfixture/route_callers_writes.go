@@ -13,10 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 type CallerWrite func(t *testing.T, tour *testserver.RouteTour) CallerSend
@@ -232,65 +229,6 @@ func CallerWriteSends() map[string]CallerWrite {
 	add("POST /api/v1/issues/{key}/status-change", issue("/status-change", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
 		return map[string]any{"status": "in_progress"}
 	}))
-	add("POST /api/v1/issues/{key}/constraints", issue("/constraints", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
-		return map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}
-	}))
-	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) issues.LensInvokedForTest {
-		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+made.Key+"/lenses", map[string]any{
-			"kind": kind, "on": "dispatch://" + made.Key + "/spec",
-		}, "alice")
-		if invoked.Code != http.StatusCreated {
-			t.Fatalf("invoke a %s lens on %s's spec: status=%d body=%s", kind, made.Key, invoked.Code, apitest.CutBody(invoked.Body.String()))
-		}
-		return apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
-	}
-	add("POST /api/v1/issues/{key}/risks", issue("/risks", func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue) any {
-		return map[string]any{"lens": lens(t, tour, made, graphstore.LensKindPreMortem).Address, "heading": "Writes queue.",
-			"early_warning": "The queue grows.", "prevention": "Bound it."}
-	}))
-	onLens := func(route string, proposed bool, body any) CallerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-			made := tour.Issue(t)
-			address := "lens/" + lens(t, tour, made, "botec").ID
-			if proposed {
-				if state := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+apitest.NodePath(address, "state"),
-					map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
-					t.Fatalf("propose %s: status=%d body=%s", address, state.Code, apitest.CutBody(state.Body.String()))
-				}
-			}
-			return CallerSend{Target: "/api/v1/issues/" + made.Key + apitest.NodePath(address, route), Body: body}
-		}
-	}
-	add("POST /api/v1/issues/{key}/nodes/{id}/findings", onLens("findings", false, map[string]any{"text": "The queue grows under load."}))
-	add("POST /api/v1/issues/{key}/nodes/{id}/settle", onLens("settle", true, none))
-	add("POST /api/v1/issues/{key}/nodes/{id}/state", onLens("state", false, map[string]any{"state": graphstore.StateOvertaken}))
-	add("POST /api/v1/issues/{key}/nodes/{id}/pointers", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-		created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": tour.Project(t), "title": "A requirement the tour constrains",
-			"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n",
-		}, "alice")
-		if created.Code != http.StatusCreated {
-			t.Fatalf("file an issue with a requirement: status=%d body=%s", created.Code, apitest.CutBody(created.Body.String()))
-		}
-		made := apitest.DecodeBody[apitest.TourIssue](t, created)
-		testserver.AwaitSettled(t, tour.Database, made.Document)
-		var requirement string
-		if err := tour.Database.Pool.QueryRow(t.Context(), `select ref_key || '#r1' from artifacts where id = $1::uuid`, made.Document).Scan(&requirement); err != nil {
-			t.Fatalf("read the requirement's node: %v", err)
-		}
-		constrained := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/constraints",
-			map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}, "alice")
-		if constrained.Code != http.StatusCreated {
-			t.Fatalf("write a constraint on %s: status=%d body=%s", made.Key, constrained.Code, apitest.CutBody(constrained.Body.String()))
-		}
-		constraint := apitest.DecodeBody[struct {
-			Address string `json:"address"`
-		}](t, constrained).Address
-		return CallerSend{Target: "/api/v1/issues/" + made.Key + apitest.NodePath(requirement, "pointers"), Body: map[string]any{
-			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint,
-		}}
-	})
-
 	add("PUT /api/v1/me/agents/{session_id}/state", func(*testing.T, *testserver.RouteTour) CallerSend {
 		return CallerSend{Target: "/api/v1/me/agents/" + apitest.TourSession + "/state", Body: map[string]any{"pinned": true}}
 	})

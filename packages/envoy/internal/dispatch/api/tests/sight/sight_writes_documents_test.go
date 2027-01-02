@@ -207,27 +207,20 @@ func (w *sightWalk) documents(writer sightCaller) {
 
 		if !first {
 			pair("a lens on a hidden issue's spec", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + w.routed.above.Key + "/spec", "kind": graphstore.LensKindPreMortem})
-		}
-		lens := ask("a lens whose verdict cites a hidden issue, for "+v+"'s writes", post, "/api/v2/issues/{key}/lenses", "/api/v2/issues/"+visible+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
-			"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
-		address := sightMadeAt(lens, "address")
-		if address != "" {
-			nodes := v + "/issues/{key}/nodes/{id}"
-			ask("a finding of that lens", post, nodes+"/findings", on+apitest.NodePath(address, "findings"), map[string]any{"text": "It takes two hours." + cite})
-			ask("a risk of that lens", post, v+"/issues/{key}/risks", on+"/risks", map[string]any{"lens": address, "heading": "It locks." + cite, "early_warning": "Writes queue." + cite, "prevention": "Build it first." + cite})
-			if first {
-				ask("that lens proposed", post, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
-				ask("that lens settled", post, nodes+"/settle", on+apitest.NodePath(address, "settle"), map[string]any{})
-			} else {
+			lens := ask("a lens whose verdict cites a hidden issue", post, v+"/issues/{key}/lenses", on+"/lenses", map[string]any{"on": "dispatch://" + visible + "/spec", "kind": graphstore.LensKindPreMortem,
+				"verdict": "It holds." + cite, "findings": []string{"It takes an hour." + cite}})
+			address := sightMadeAt(lens, "address")
+			if address != "" {
+				nodes := v + "/issues/{key}/nodes/{id}"
+				ask("a finding of that lens", post, nodes+"/findings", on+apitest.NodePath(address, "findings"), map[string]any{"text": "It takes two hours." + cite})
+				ask("a risk of that lens", post, v+"/issues/{key}/risks", on+"/risks", map[string]any{"lens": address, "heading": "It locks." + cite, "early_warning": "Writes queue." + cite, "prevention": "Build it first." + cite})
 				ask("that lens proposed", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
 				ask("that lens settled", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateSettled})
+				if hiddenLens != "" {
+					pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
+				}
+				ask("a constraint that cites a hidden issue", post, v+"/issues/{key}/constraints", on+"/constraints", map[string]any{"standard": "A visible rule." + cite, "reference": "See it." + cite})
 			}
-			if hiddenLens != "" {
-				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
-			}
-			ask("a constraint that cites a hidden issue", post, v+"/issues/{key}/constraints", on+"/constraints", map[string]any{"standard": "A visible rule." + cite, "reference": "See it." + cite})
-		}
-		if !first {
 			if source := w.alice("the source of a requirement", post, "/api/v1/issues/"+visible+"/messages", map[string]any{"body": "Every write keeps its order, " + short + "."}); source != "" {
 				ask("a requirement that cites a hidden issue", post, v+"/issues/{key}/node-operations", on+"/node-operations", map[string]any{"ops": []map[string]any{{"op": "create", "kind": "requirement",
 					"text": "Writes keep their order." + cite, "under": "dispatch://" + visible + "/message/" + source}}})

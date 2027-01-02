@@ -24,11 +24,7 @@ import (
 
 func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesAnAskBlockAndWritesTheAskOn)
-}
-
-func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	handler, database := testserver.BlockAskHandler(t)
 	ctx := context.Background()
 	const question = "Ship the cache this week?"
@@ -90,11 +86,7 @@ func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apites
 
 func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn)
-}
-
-func theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	copied := uploadAskBlockCopy(t, "Copy of a question")
 	testwait.Eventually(t, fmt.Sprintf("the copy's block %s to hold a current copied_from to ask %s", copied.blockNode, copied.askID), func() bool {
 		ties := apitest.CurrentTies(t, copied.database, copied.blockNode, graphstore.TupleCopiedFrom)
@@ -108,11 +100,7 @@ func theStateRouteRefusesACopiedAskBlockNamingItsSourceAskOn(t *testing.T, route
 
 func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, theStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNamesOn)
-}
-
-func theStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNamesOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	copied := uploadAskBlockCopy(t, "An unclaimed copy of a question")
 	testserver.AwaitSettledVersionHolding(t, copied.handler, copied.database, copied.document.ID, `copied_from="`+copied.askID+`"`)
 	if removed, err := copied.database.Pool.Exec(context.Background(), `delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,

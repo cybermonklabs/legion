@@ -489,13 +489,9 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v1/issues and PATCH /api/v1/issues/{key}: components.reason", "/api/v1", componentsReason},
 		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
 		{"POST /api/v2/issues/{key}/lenses: verdict and findings", "/api/v2", lensTexts},
-		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
 		{"POST /api/v2/issues/{key}/nodes/{id}/findings: text", "/api/v2", addFinding},
-		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
 		{"POST /api/v2/issues/{key}/risks: heading", "/api/v2", riskHeading},
-		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
 		{"POST /api/v2/issues/{key}/constraints: standard", "/api/v2", constraintStandard},
-		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
 		{"POST /api/v2/issues/{key}/constraints: measurement", "/api/v2", constraintMeasurement},
 		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
 	} {

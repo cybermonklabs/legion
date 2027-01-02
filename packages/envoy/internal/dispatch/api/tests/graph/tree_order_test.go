@@ -344,7 +344,7 @@ func TestAnAfterNamesAConstraintOrADeletedCommentThatStandsUnderItsUnder(t *test
 	rig := newTreeOrderRig(t)
 	root := "dispatch://" + rig.issue
 	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, apitest.WantStatus(t, "write a constraint under the issue",
-		apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints",
+		apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/constraints",
 			map[string]any{"standard": "Every read answers in a second", "reference": "the service's own target"}, "alice"),
 		http.StatusCreated))
 	later := rig.post("Written after the constraint.", root, "")

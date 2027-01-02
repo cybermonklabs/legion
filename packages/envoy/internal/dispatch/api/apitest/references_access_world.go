@@ -366,7 +366,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 	})
 	s.lens("lens of P", true, "P6", map[string]any{"findings": []string{"The finding of P."}})
 	s.write("risk of P", true, func() {
-		created := s.send("write the risk of P", http.MethodPost, "/api/v1/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
+		created := s.send("write the risk of P", http.MethodPost, "/api/v2/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
 			"lens": s.address("lens of P"), "heading": "The vault opens", "early_warning": "The vault hums", "prevention": "Lock the vault",
 		}, http.StatusCreated)
 		s.holdStored("risk of P", graphstore.KindRisk, stringField(s.t, created, "id"))
@@ -408,7 +408,7 @@ func (s *referencesAccessSeeder) placelessProjects() {
 		points(placed, graphstore.KindConstraint, graphstore.TuplePartOf, graphstore.KindIssue, x, true)
 	})
 	s.write(risk, true, func() {
-		created := s.send("write the "+risk, http.MethodPost, "/api/v1/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
+		created := s.send("write the "+risk, http.MethodPost, "/api/v2/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
 			"lens": s.address("lens of P"), "heading": "The vault floods", "early_warning": "The vault drips", "prevention": "Drain the vault",
 		}, http.StatusCreated)
 		s.holdStored(risk, graphstore.KindRisk, stringField(s.t, created, "id"))
@@ -458,7 +458,7 @@ func (s *referencesAccessSeeder) reservedItems() {
 	})
 	s.write("requirement of X points at the reserved constraint", true, func() {
 		s.send("point X's requirement at the reserved constraint", http.MethodPost,
-			"/api/v1/issues/"+s.world.keys["X"]+"/nodes/"+url.PathEscape(s.world.keys["X"]+"/spec#"+referencesAccessRequirement)+"/pointers",
+			"/api/v2/issues/"+s.world.keys["X"]+"/nodes/"+url.PathEscape(s.world.keys["X"]+"/spec#"+referencesAccessRequirement)+"/pointers",
 			map[string]any{"kind": graphstore.TupleConstrainedBy, "action": "append", "to": s.address("reserved constraint")}, http.StatusOK)
 	})
 	s.lens("reserved lens", true, "X", map[string]any{"visibility": graphstore.VisibilityAuthor, "findings": []string{"The reserved finding."}})
@@ -774,7 +774,7 @@ func (s *referencesAccessSeeder) ask(label string, hidden bool, issue, question,
 func (s *referencesAccessSeeder) constraint(label, issue string, hidden bool, input map[string]any) {
 	s.t.Helper()
 	s.write(label, hidden, func() {
-		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/constraints", input, http.StatusCreated)
+		created := s.send("write "+label, http.MethodPost, "/api/v2/issues/"+s.world.keys[issue]+"/constraints", input, http.StatusCreated)
 		s.holdStored(label, graphstore.KindConstraint, stringField(s.t, created, "id"))
 	})
 }

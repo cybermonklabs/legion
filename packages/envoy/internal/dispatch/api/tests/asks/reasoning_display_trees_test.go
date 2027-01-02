@@ -22,13 +22,8 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn)
-}
-
-func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	asked := []apitest.WrittenText{
 		{Field: "heading", Markdown: "The **migration** locks the table."},
@@ -78,13 +73,8 @@ func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest
 // If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn)
-}
-
-func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
-	t.Parallel()
+	routes := apitest.NodeRoutes{}
 	rig := testserver.NewReasoningRig(t)
-	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
 	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
@@ -202,11 +192,11 @@ func aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes a
 		{Field: "value", Markdown: "**41** ms"},
 		{Field: "taken_where", Markdown: "staging, in the run " + linked + " names"},
 	}
-	target := routes.Constraints(rig.Issue)
+	create := routes.Under(rig.Issue, "/constraints")
 
-	written := apitest.PostTrees(t, rig.Handler, target, bodyOf(nil, standard), true, http.StatusCreated)
+	written := apitest.PostTrees(t, rig.Handler, create, bodyOf(nil, standard), true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the standard's 201 answer", written, "", standard, fieldsOf(measurement))
-	apitest.RequireNoTrees(t, "the measurement's 201 answer", apitest.PostTrees(t, rig.Handler, target, bodyOf(nil, measurement), false, http.StatusCreated))
+	apitest.RequireNoTrees(t, "the measurement's 201 answer", apitest.PostTrees(t, rig.Handler, create, bodyOf(nil, measurement), false, http.StatusCreated))
 	for _, text := range slices.Concat(standard, measurement) {
 		testserver.RequireStoredTree(t, rig.Database, "a constraint's "+text.Field, text.Markdown)
 	}
@@ -215,6 +205,7 @@ func aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes a
 	if routes.Version == "v2" {
 		version, items = core.ApiV2ForTest, "items."
 	}
+	target := routes.Constraints(rig.Issue)
 	listed := apitest.TreesRequest(t, rig.Handler, target, true)
 	apitest.RequireTextTrees(t, "GET "+target, listed, items+"0.", standard, fieldsOf(measurement))
 	apitest.RequireTextTrees(t, "GET "+target, listed, items+"1.", measurement, fieldsOf(standard))

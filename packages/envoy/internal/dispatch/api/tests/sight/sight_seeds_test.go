@@ -160,7 +160,7 @@ func (p sightPlanter) plantWork() {
 	f.Plant("planted39attestation", "the kind of a result of HIDDEN's spec check", "spec_check_results")
 	standard, reference := f.Plant("planted29constraint", "the standard of a constraint", issue.Key), f.Plant("planted29reference", "the reference of a constraint", issue.Key)
 	for _, proposed := range []bool{false, true} {
-		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
+		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/constraints",
 			map[string]any{"standard": "HIDDEN's rule" + standard, "reference": "HIDDEN's notes" + reference}, "alice")
 		if written.Code != http.StatusCreated {
 			t.Fatalf("write HIDDEN's constraint: %d %s", written.Code, written.Body.String())
@@ -169,8 +169,7 @@ func (p sightPlanter) plantWork() {
 			continue
 		}
 		address := strings.TrimPrefix(apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address, "dispatch://")
-		if state := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+apitest.NodePath(address, "state"),
-			map[string]any{"state": graphstore.StateProposed}, "alice"); state.Code != http.StatusOK {
+		if state := apitest.WriteStateAs(t, tour.Handler, issue.Key, address, graphstore.StateProposed, "alice"); state.Code != http.StatusOK {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
 		}
 	}

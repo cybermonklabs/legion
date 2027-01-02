@@ -82,55 +82,52 @@ func TestAV2NodeRouteAnswersAnIssueItsReaderMayNotSeeAsOneNobodyFiled(t *testing
 
 func TestAStateSentTwiceIsWrittenOnce(t *testing.T) {
 	t.Parallel()
-	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
-		t.Parallel()
-		rig := testserver.NewReasoningRig(t)
-		rig.Routes = routes
-		sendTwice := func(key string, request func() (method, path string, body map[string]any)) (first, second *httptest.ResponseRecorder, written int64) {
-			t.Helper()
-			before := apitest.StateTupleCount(t, rig.Database)
-			method, path, body := request()
-			first = apitest.KeyedRequest(t, rig.Handler, method, path, body, "alice", key)
-			second = apitest.KeyedRequest(t, rig.Handler, method, path, body, "alice", key)
-			if first.Code != http.StatusOK {
-				t.Fatalf("the first %s %s: status=%d body=%s, want 200", method, path, first.Code, first.Body.String())
-			}
-			return first, second, apitest.StateTupleCount(t, rig.Database) - before
+	routes := apitest.NodeRoutes{}
+	rig := testserver.NewReasoningRig(t)
+	sendTwice := func(key string, request func() (method, path string, body map[string]any)) (first, second *httptest.ResponseRecorder, written int64) {
+		t.Helper()
+		before := apitest.StateTupleCount(t, rig.Database)
+		method, path, body := request()
+		first = apitest.KeyedRequest(t, rig.Handler, method, path, body, "alice", key)
+		second = apitest.KeyedRequest(t, rig.Handler, method, path, body, "alice", key)
+		if first.Code != http.StatusOK {
+			t.Fatalf("the first %s %s: status=%d body=%s, want 200", method, path, first.Code, first.Body.String())
 		}
-		overtake := func(address string) func() (method, path string, body map[string]any) {
-			return func() (string, string, map[string]any) {
-				return routes.State(rig.Issue, address, graphstore.StateOvertaken)
-			}
+		return first, second, apitest.StateTupleCount(t, rig.Database) - before
+	}
+	overtake := func(address string) func() (method, path string, body map[string]any) {
+		return func() (string, string, map[string]any) {
+			return routes.State(rig.Issue, address, graphstore.StateOvertaken)
 		}
-		settle := func(address string) func() (method, path string, body map[string]any) {
-			rig.WriteState(address, graphstore.StateProposed)
-			return func() (string, string, map[string]any) { return routes.Settle(rig.Issue, address) }
-		}
-		lens := func() string { return rig.Invoke(rig.Spec, "trade-off", "alice", nil).Address }
+	}
+	settle := func(address string) func() (method, path string, body map[string]any) {
+		rig.WriteState(address, graphstore.StateProposed)
+		return func() (string, string, map[string]any) { return routes.Settle(rig.Issue, address) }
+	}
+	lens := func() string { return rig.Invoke(rig.Spec, "trade-off", "alice", nil).Address }
 
-		address := lens()
-		_, again, written := sendTwice("", overtake(address))
-		if held := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again); again.Code != http.StatusOK ||
-			held.Previous != graphstore.StateOvertaken || held.Node.State != graphstore.StateOvertaken || written != 1 {
-			t.Errorf("overtaken sent twice with no key answers %d %s the second time and writes %d state tuples, want 200 from overtaken to overtaken and 1",
-				again.Code, again.Body.String(), written)
+	address := lens()
+	_, again, written := sendTwice("", overtake(address))
+	if held := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, again); again.Code != http.StatusOK ||
+		held.Previous != graphstore.StateOvertaken || held.Node.State != graphstore.StateOvertaken || written != 1 {
+		t.Errorf("overtaken sent twice with no key answers %d %s the second time and writes %d state tuples, want 200 from overtaken to overtaken and 1",
+			again.Code, again.Body.String(), written)
+	}
+	address = lens()
+	_, again, written = sendTwice("", settle(address))
+	apitest.RequireRefused(t, again, http.StatusConflict, apicode.NodeNotProposed.Name(), address, graphstore.StateSettled)
+	if written != 1 {
+		t.Errorf("a settle sent twice with no key writes %d state tuples, want 1", written)
+	}
+	for name, request := range map[string]func() (method, path string, body map[string]any){
+		"overtaken": overtake(lens()), "a settle": settle(lens()),
+	} {
+		first, again, written := sendTwice(uuid.NewString(), request)
+		if again.Code != http.StatusOK || again.Body.String() != first.Body.String() || written != 1 {
+			t.Errorf("%s sent twice under one key answers %s and then %d %s and writes %d state tuples, want the first answer twice and 1",
+				name, first.Body.String(), again.Code, again.Body.String(), written)
 		}
-		address = lens()
-		_, again, written = sendTwice("", settle(address))
-		apitest.RequireRefused(t, again, http.StatusConflict, apicode.NodeNotProposed.V1Name(), address, graphstore.StateSettled)
-		if written != 1 {
-			t.Errorf("a settle sent twice with no key writes %d state tuples, want 1", written)
-		}
-		for name, request := range map[string]func() (method, path string, body map[string]any){
-			"overtaken": overtake(lens()), "a settle": settle(lens()),
-		} {
-			first, again, written := sendTwice(uuid.NewString(), request)
-			if again.Code != http.StatusOK || again.Body.String() != first.Body.String() || written != 1 {
-				t.Errorf("%s sent twice under one key answers %s and then %d %s and writes %d state tuples, want the first answer twice and 1",
-					name, first.Body.String(), again.Code, again.Body.String(), written)
-			}
-		}
-	})
+	}
 }
 
 func TestTheV2NodeListsAnswerTheWholeListOrThePageAsked(t *testing.T) {

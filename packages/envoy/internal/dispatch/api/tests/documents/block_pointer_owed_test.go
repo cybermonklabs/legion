@@ -223,7 +223,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 	}
 	replace := func(name, content string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return rig.Post("/artifacts", map[string]any{
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
 				"name": name, "content": content,
 				"precondition": apitest.UploadBaseNamed(t, rig.Handler, "/api/v1/issues/"+rig.Issue+"/artifacts", name),
 			}, "alice")

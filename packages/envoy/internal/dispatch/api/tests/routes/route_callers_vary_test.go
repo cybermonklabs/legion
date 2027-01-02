@@ -147,7 +147,7 @@ var callerValueChecks = []callerValueCheck{
 		}},
 	{code: apicode.SettleNotPermitted, check: "settleNodeFrom (maySettle)",
 		value: "the proposal the path names", why: "a caller who is not a person settles only a proposal whose stored author it proves",
-		witness: callerMounted{mount: "POST /api/v1/issues/{key}/nodes/{id}/settle"},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "PUT /api/v2/issues/{key}/nodes/{id}/state"},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
 			kind, id, _ := strings.Cut(v.mount.PathValue(built.Send.Target, "{id}"), "/")

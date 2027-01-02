@@ -426,8 +426,8 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 			"in_reply_to": sent.Recipients[0].Message.ID, "in_reply_to_block": "b1",
 		}, http.StatusCreated)
 
-	write("the spec's requirement at proposed, which the proposed read answers", http.MethodPost,
-		apitest.StatePath(issue, refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"]), "state"),
+	write("the spec's requirement at proposed, which the proposed read answers", http.MethodPut,
+		apitest.StatePath(issue, refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"])),
 		map[string]any{"state": "proposed"}, http.StatusOK)
 
 	w.seedFooterBodies(t, write)
@@ -448,14 +448,14 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
 	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, write("a risk under the pre-mortem", http.MethodPost,
-		"/api/v1/issues/"+issue+"/risks", map[string]any{
+		"/api/v2/issues/"+issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "The **migration** locks the table.",
 			"early_warning": "Writes *queue*.", "prevention": "Build the index *concurrently*.",
 		}, http.StatusCreated))
 	standard := apitest.DecodeBody[issues.ConstraintReadForTest](t, write("a constraint that is a standard", http.MethodPost,
-		"/api/v1/issues/"+issue+"/constraints",
+		"/api/v2/issues/"+issue+"/constraints",
 		map[string]any{"standard": "RFC **9110**", "reference": "section *9.2.2*"}, http.StatusCreated))
-	write("a constraint that is a measurement", http.MethodPost, "/api/v1/issues/"+issue+"/constraints",
+	write("a constraint that is a measurement", http.MethodPost, "/api/v2/issues/"+issue+"/constraints",
 		map[string]any{"measurement": "p99 *write* latency", "value": "**41** ms", "taken_where": "staging, in *one* run"},
 		http.StatusCreated)
 	w.Values["lensRef"] = url.QueryEscape(lens.Address)

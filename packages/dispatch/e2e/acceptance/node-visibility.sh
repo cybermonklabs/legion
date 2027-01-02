@@ -132,7 +132,7 @@ seed() {
   inversion="$lens"
 
   if [[ "$1" == hidden ]]; then
-    request "cookie:$first" POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "$premortem" --arg c "$check" --arg w "$risk_word" \
+    request "cookie:$first" POST "/api/v2/issues/$key/risks" "$(jq -cn --arg l "$premortem" --arg c "$check" --arg w "$risk_word" \
       '{lens: $l, heading: "A risk only its author reads: \($w)", early_warning: "The first sign of \($w)",
         prevention: "What keeps \($w) from happening", prevented_by: $c}')"
     want_status 201 "$section" "$first writes a risk with no visibility under the pre-mortem, prevented by the check"
@@ -560,7 +560,7 @@ wider() {
   pass C9 "$1 is refused 400 VISIBILITY_WIDER_THAN_PARENT naming $drawn and $5, and $drawn answers $first HTTP 404"
 }
 
-wider "$first's second risk, written with visibility project under her pre-mortem $premortem" "/api/v1/issues/$key/risks" \
+wider "$first's second risk, written with visibility project under her pre-mortem $premortem" "/api/v2/issues/$key/risks" \
   "$(jq -cn --arg l "$premortem" '{lens: $l, heading: "A project risk under a hidden lens", early_warning: "A sign of it",
     prevention: "A guard against it", visibility: "project"}')" "dispatch://risk/" "$premortem"
 wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v2/issues/$key/lenses" \
@@ -576,7 +576,7 @@ for on in "$premortem" "$finding"; do
 done
 
 
-request "cookie:$first" POST "/api/v1/issues/$key/nodes/$(q "lens/$premortem_id")/state" '{"state":"gone"}'
+request "cookie:$first" PUT "/api/v2/issues/$key/nodes/$(q "lens/$premortem_id")/state" '{"state":"gone"}'
 want_status 200 C10 "$first writes gone on $premortem"
 expect C10 "the write answers $premortem moved from live to gone" \
   "$(jq -cnS --arg a "$premortem" '{address: $a, previous: "live", state: "gone"}')" \

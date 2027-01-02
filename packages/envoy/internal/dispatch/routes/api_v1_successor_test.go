@@ -71,13 +71,18 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 func TestAnEndedAPIV1AddressIsJudgedByTheServersOwnFiles(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
-	for path, use := range map[string]string{
-		"/projects/CORE/legion/observations": "use its /api/v2 route: GET /api/v2 lists",
-		"/source-maps/index.js":              "use GET /assets/{chunk}.js.map in its place.",
+	const node = "/issues/CORE-1/nodes/0b6c1e52-7a43-4d1e-9f5b-2c8d7e6a9b10"
+	const operations = "use POST /api/v2/issues/{key}/node-operations in its place."
+	for _, tc := range []struct{ method, path, use string }{
+		{http.MethodGet, "/projects/CORE/legion/observations", "use its /api/v2 route: GET /api/v2 lists"},
+		{http.MethodGet, "/source-maps/index.js", "use GET /assets/{chunk}.js.map in its place."},
+		{http.MethodPost, node + "/state", operations},
+		{http.MethodPost, node + "/settle", operations},
+		{http.MethodPost, node + "/pointers", operations},
 	} {
-		body := requireCodedRefusal(t, path, serveAt(handler, http.MethodGet, "/api/v1"+path), http.StatusGone, "API_V1_ENDED")
-		if !strings.Contains(body.Error, use) {
-			t.Errorf("GET /api/v1%s answered %q, want %q in it", path, body.Error, use)
+		body := requireCodedRefusal(t, tc.path, serveAt(handler, tc.method, "/api/v1"+tc.path), http.StatusGone, "API_V1_ENDED")
+		if !strings.Contains(body.Error, tc.use) {
+			t.Errorf("%s /api/v1%s answered %q, want %q in it", tc.method, tc.path, body.Error, tc.use)
 		}
 	}
 }
