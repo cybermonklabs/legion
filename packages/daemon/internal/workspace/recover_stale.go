@@ -22,14 +22,17 @@ import (
 const (
 	updatedWorkspaceRecovery = "legion-stale-updated-"
 	pendingWorkspaceRecovery = "legion-stale-pending"
+	lostWorkspaceRecovery    = "legion-stale-lost-"
 	replayWorkspaceRecovery  = "legion-stale-replay-"
 	workspaceArchivePrefix   = "legion-stale-archive-"
 	workspaceRecoveryPrefix  = "legion-stale-recovery-"
 	retrySnapshotSuffix      = "-retry"
+	lostCheckoutVersions     = 256
 )
 
 var (
 	recordedWorkspaceOperation = regexp.MustCompile(`(?m)^Current operation: OperationId\("([0-9a-f]{128})"\)$`)
+	recordedWorkspaceTree      = regexp.MustCompile(`(?m)^Current tree: MergedTree \{ tree_ids: Resolved\(TreeId\("([0-9a-f]{40,64})"\)\)`)
 	operationIDPattern         = regexp.MustCompile(`^[0-9a-f]{128}$`)
 	recoveryNoncePattern       = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 	duplicateSnapshotCommit    = regexp.MustCompile(`(?m)^Caused by: Newly-created commit [0-9a-f]{40} already exists$`)
@@ -56,6 +59,18 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	pending, err := readPendingStaleUpdate(jj)
 	if err != nil {
 		return err
+	}
+	if err := copy.settleWitnesses(jj); err != nil {
+		return err
+	}
+	if pending.nonce != "" {
+		lost, kept, err := readLostCheckout(jj, pending.nonce)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			return copy.finishLostCheckout(jj, pending, lost, kept, steps)
+		}
 	}
 	recorded, err := copy.checkoutOperation()
 	if err != nil {
@@ -91,7 +106,7 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 		if !strings.Contains(err.Error(), `Error: No operation ID matching "`+recorded+`"`) {
 			return err
 		}
-		return copy.resumeUpdate(jj, pending, steps)
+		return copy.recoverLostCheckout(jj, pending, recorded, head, steps)
 	}
 	current, err := copy.commitAt(head)
 	if err != nil {
@@ -101,13 +116,11 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(strings.Fields(ops), recorded) {
-		if before == current {
+	beside := !slices.Contains(strings.Fields(ops), recorded)
+	if before == current {
+		if beside {
 			return copy.resumeUpdate(jj, pending, steps)
 		}
-		return fmt.Errorf("workspace %s recorded operation %s beside the current operation %s. Run jj op integrate in the workspace before provisioning again", ws.Dir, recorded, head)
-	}
-	if before == current {
 		return copy.finishPending(jj, pending, recorded, false)
 	}
 	if pending.nonce == "" {
@@ -141,7 +154,7 @@ func (copy staleWorkspace) resumeUpdate(jj *os.File, pending pendingStaleUpdate,
 			nonce += retrySnapshotSuffix
 		}
 	}
-	if err := copy.update(steps, nonce); err != nil {
+	if err := copy.update(jj, steps, nonce); err != nil {
 		if !retryingSnapshot || !duplicateSnapshotCommit.MatchString(err.Error()) {
 			return err
 		}
@@ -155,7 +168,7 @@ func (copy staleWorkspace) resumeUpdate(jj *os.File, pending pendingStaleUpdate,
 			return copy.ctx.Err()
 		case <-timer.C:
 		}
-		if err := copy.update(steps, nonce); err != nil {
+		if err := copy.update(jj, steps, nonce); err != nil {
 			return err
 		}
 	}
@@ -169,14 +182,158 @@ func (copy staleWorkspace) resumeUpdate(jj *os.File, pending pendingStaleUpdate,
 	return copy.finishPending(jj, pending, recorded, true)
 }
 
-func (copy staleWorkspace) update(steps Steps, nonce string) error {
+func (copy staleWorkspace) update(jj *os.File, steps Steps, nonce string) error {
 	steps.Begin("update-stale")
 	args := []string{"jj", "workspace", "update-stale"}
 	if nonce != "" {
 		args = append(args, "--config=legion.recovery="+TOMLString(nonce))
 	}
-	_, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, args)
-	return err
+	return copy.runCheckout(jj, nonce, args)
+}
+
+func (copy staleWorkspace) recoverLostCheckout(jj *os.File, pending pendingStaleUpdate, recorded, head string, steps Steps) error {
+	lost, err := copy.lostCheckout(head)
+	if err != nil {
+		return err
+	}
+	if lost == "" {
+		return copy.resumeUpdate(jj, pending, steps)
+	}
+	if pending.nonce == "" {
+		pending = pendingStaleUpdate{operation: recorded, before: lost, nonce: rand.Text()}
+		body := strings.Join([]string{pending.operation, pending.before, pending.nonce}, "\n") + "\n"
+		if err := writeRecoveryFile(jj, pendingWorkspaceRecovery, body); err != nil {
+			return err
+		}
+	}
+	if err := writeLostCheckout(jj, pending.nonce, lost, ""); err != nil {
+		return err
+	}
+	return copy.finishLostCheckout(jj, pending, lost, "", steps)
+}
+
+func (copy staleWorkspace) finishLostCheckout(jj *os.File, pending pendingStaleUpdate, lost, kept string, steps Steps) error {
+	if kept == "" {
+		if err := copy.update(jj, steps, pending.nonce); err != nil {
+			return err
+		}
+		updated, err := copy.checkoutOperation()
+		if err != nil {
+			return err
+		}
+		if kept, err = copy.commitAt(updated); err != nil {
+			return err
+		}
+		if err := copy.pinRecoveryCommit(kept); err != nil {
+			return err
+		}
+		if err := writeLostCheckout(jj, pending.nonce, lost, kept); err != nil {
+			return err
+		}
+	}
+	recorded, err := copy.checkoutOperation()
+	if err != nil {
+		return err
+	}
+	current, err := copy.commitAt(recorded)
+	if err != nil {
+		return err
+	}
+	if current != lost {
+		argv := []string{"jj", "edit", lost, "--config=legion.recovery-edit=" + TOMLString(pending.nonce)}
+		if err := copy.runCheckout(jj, pending.nonce, argv); err != nil {
+			return fmt.Errorf("reopen workspace %s at the retained commit %s: %w", copy.ws.Dir, lost, err)
+		}
+	}
+	if kept != lost {
+		if err := copy.restoreEdits(jj, pending, lost, kept); err != nil {
+			return err
+		}
+	}
+	if err := copy.ctx.Err(); err != nil {
+		return err
+	}
+	return clearPendingStaleUpdate(jj, pending)
+}
+
+func (copy staleWorkspace) lostCheckout(head string) (string, error) {
+	debug, err := copy.read("debug", "working-copy")
+	if err != nil {
+		return "", err
+	}
+	found := recordedWorkspaceTree.FindAllStringSubmatch(debug, -1)
+	if len(found) != 1 {
+		return "", nil
+	}
+	recorded := found[0][1]
+	current, err := copy.commitAt(head)
+	if err != nil {
+		return "", err
+	}
+	rows, err := copy.read("evolog", "--no-graph", "-r", current, "-T", `commit.commit_id() ++ "\n"`, "--at-op", head)
+	if err != nil {
+		return "", err
+	}
+	versions := OutputLines(rows)
+	if len(versions) > lostCheckoutVersions {
+		versions = versions[:lostCheckoutVersions]
+	}
+	for _, version := range versions {
+		if !commitid.Valid(version) {
+			return "", nil
+		}
+	}
+	if len(versions) == 0 {
+		return "", nil
+	}
+	listed, err := copy.recoveryGit(copy.ws.Dir, "", 0, append(append([]string{"log", "--no-walk=unsorted", "--format=%H %T"}, versions...), "--")...)
+	if err != nil {
+		return "", err
+	}
+	trees := make(map[string]string, len(versions))
+	for _, row := range OutputLines(listed.Stdout) {
+		if revision, tree, split := strings.Cut(row, " "); split {
+			trees[revision] = tree
+		}
+	}
+	lost := ""
+	for _, version := range versions {
+		if trees[version] == "" || trees[version] != recorded {
+			if lost != "" {
+				break
+			}
+			continue
+		}
+		lost = version
+	}
+	return lost, nil
+}
+
+func writeLostCheckout(jj *os.File, nonce, lost, kept string) error {
+	name := lostWorkspaceRecovery + nonce
+	body := lost + "\n"
+	if kept != "" {
+		body += kept + "\n"
+	}
+	if err := rolefile.Unlinkat(int(jj.Fd()), name, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeRecoveryFile(jj, name, body)
+}
+
+func readLostCheckout(jj *os.File, nonce string) (lost, kept string, err error) {
+	body, err := readRecoveryCheckpoint(jj, lostWorkspaceRecovery+nonce)
+	if err != nil {
+		return "", "", err
+	}
+	fields := strings.Fields(body)
+	if len(fields) == 0 || len(fields) > 2 || !commitid.Valid(fields[0]) || len(fields) == 2 && !commitid.Valid(fields[1]) {
+		return "", "", fmt.Errorf("the recorded lost checkout in %s is invalid", filepath.Dir(jj.Name()))
+	}
+	if len(fields) == 2 {
+		kept = fields[1]
+	}
+	return fields[0], kept, nil
 }
 
 func (copy staleWorkspace) read(args ...string) (string, error) {
@@ -398,6 +555,9 @@ func clearPendingStaleUpdate(jj *os.File, pending pendingStaleUpdate) error {
 	if err := rolefile.Unlinkat(int(jj.Fd()), updatedWorkspaceRecovery+pending.nonce, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if err := rolefile.Unlinkat(int(jj.Fd()), lostWorkspaceRecovery+pending.nonce, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if err := jj.Sync(); err != nil {
 		return err
 	}
@@ -597,7 +757,8 @@ func (copy staleWorkspace) recover(jj *os.File, pending pendingStaleUpdate, reco
 	if updated != current {
 		return copy.restoreEditsFrom(jj, pending, pending.before, updated, kept)
 	}
-	if _, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "edit", target, "--config=legion.recovery-edit=" + TOMLString(pending.nonce)}); err != nil {
+	argv := []string{"jj", "edit", target, "--config=legion.recovery-edit=" + TOMLString(pending.nonce)}
+	if err := copy.runCheckout(jj, pending.nonce, argv); err != nil {
 		return fmt.Errorf("reopen workspace %s at the retained commit %s: %w", copy.ws.Dir, target, err)
 	}
 	return nil

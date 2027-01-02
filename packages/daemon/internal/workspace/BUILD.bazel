@@ -27,6 +27,7 @@ go_library(
         "provision.go",
         "recover_replay.go",
         "recover_stale.go",
+        "recover_witness.go",
         "review_ancestry.go",
         "review_diff.go",
         "review_object.go",

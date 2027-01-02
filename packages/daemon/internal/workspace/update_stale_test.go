@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"golang.org/x/sys/unix"
 )
 
 type answeringRunner struct {
@@ -2092,6 +2093,48 @@ func TestProvisionKeepsAWriteThatRacesTheNativeCheckout(t *testing.T) {
 		t.Fatalf("the archive %s holds %d entries (%v), want the racing write alone", archive, len(entries), err)
 	}
 	if body, err := os.ReadFile(filepath.Join(archive, entries[0].Name())); err != nil || string(body) != late {
+		t.Errorf("the archived racing write = %q (%v), want %q", body, err, late)
+	}
+}
+
+func TestProvisionSettlesACheckoutWitnessLeftByACrash(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": "before the checkout\n"})
+	jj, err := openJJ(working.Dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jj.Close()
+	copy := staleWorkspace{t.Context(), run, working}
+	witness, err := copy.witnessCheckout(jj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const late = "written while the interrupted checkout ran\n"
+	if err := os.WriteFile(filepath.Join(working.Dir, "tracked.txt"), []byte(late), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saveRecoveryEditorFile(t, working.Dir, "tracked.txt", "the file the checkout wrote\n")
+	if err := unix.Close(witness.fd); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateRetainedWorkspace(t.Context(), run, working, StepsOf(nil)); err != nil {
+		t.Fatalf("provision after the interrupted checkout: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(jj.Name(), witness.name)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the settled witness %s remains: %v", witness.name, err)
+	}
+	notices, err := RecoveryNotices(working.Dir, req.Issue)
+	if err != nil || len(notices) != 1 {
+		t.Fatalf("the interrupted checkout's racing write has no notice: %q (%v)", notices, err)
+	}
+	archive := archivedRecoveryPath(t, notices[0])
+	if body, err := os.ReadFile(filepath.Join(archive, "0")); err != nil || string(body) != late {
 		t.Errorf("the archived racing write = %q (%v), want %q", body, err, late)
 	}
 }

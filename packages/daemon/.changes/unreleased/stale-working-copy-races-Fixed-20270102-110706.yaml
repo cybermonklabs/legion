@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Reopening a stale working copy keeps a write that lands while Jujutsu replaces the file,
+  restores the recorded revision and its parents when the recorded operation has been collected,
+  and recovers a copy whose recorded operation sits beside the operation log instead of asking for
+  `jj op integrate`.
+time: 2027-01-02T11:07:06Z
+custom:
+    Issue: INFRA-7946
