@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func lockOwnAgentReplyMarks(ctx context.Context, tx pgx.Tx, direct *DirectPost, actor model.Actor, replyTo *string) (string, error) {
+func lockOwnAgentReplyMarks(ctx context.Context, tx pgx.Tx, actor model.Actor, replyTo *string) (string, error) {
 	login := threads.DirectLogin(actor)
-	if direct == nil || login == "" || replyTo == nil || !isRowID(*replyTo) {
+	if login == "" || replyTo == nil || !isRowID(*replyTo) {
 		return "", nil
 	}
 	var opener string
@@ -33,7 +33,8 @@ func lockOwnAgentReplyMarks(ctx context.Context, tx pgx.Tx, direct *DirectPost, 
 }
 
 const ownAgentReplyOpener = `
-	select root.author ->> 'id' from comments parent join comments root on root.id = coalesce(parent.reply_to, parent.id)
+	select root.author ->> 'id' from comments parent
+	join comments root on root.id = case when parent.reply_to is null then parent.id else parent.reply_to end
 	where parent.id = $1 and root.author ->> 'kind' = 'user'`
 
 const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`

@@ -2,11 +2,13 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -103,7 +105,7 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 				if basis.plan != nil && basis.plan.Document != nil {
 					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
 					if err != nil {
-						return err
+						return storedPlanErrorTold(ctx, q, result.IssueKey, basis.plan.Document.Version, err)
 					}
 				}
 				basis.readPlan = true
@@ -160,6 +162,29 @@ func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.Pla
 		return true
 	})
 	return roles, nil
+}
+
+type storedPlanError struct {
+	words string
+	cause error
+}
+
+func (e *storedPlanError) Error() string { return e.words }
+
+func (e *storedPlanError) Is(target error) bool { return errors.Is(e.cause, target) }
+
+func storedPlanErrorTold(ctx context.Context, q store.Queryer, issue string, version int, err error) error {
+	if store.ReadSQLState(err).PgError() != nil {
+		return err
+	}
+	ctx, _, viewerErr := core.SnapshotViewerOf(ctx, q)
+	switch {
+	case errors.Is(viewerErr, core.ErrNoRequestViewer):
+		return err
+	case viewerErr == nil && core.IssueKeySeen(ctx)(issue):
+		return &storedPlanError{words: fmt.Sprintf("The stored plan of %s at version %d could not be read.", issue, version), cause: err}
+	}
+	return &storedPlanError{words: "A stored plan could not be read.", cause: err}
 }
 
 func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.PlanTask {

@@ -54,7 +54,7 @@ func closeAndReopenWithAnOwedCopy(t *testing.T, sourceFirst bool, method string)
 		document string
 		author   map[string]any
 	}{{source, apitest.SessionActor()}, {copied, copier}} {
-		apitest.RequireTaken(t, "insert the decision", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+written.document+"/edits", map[string]any{
+		apitest.RequireTaken(t, "insert the decision", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+written.document+"/edits", map[string]any{
 			"actor": written.author, "ops": []map[string]string{{"op": "insert", "after": "end",
 				"markdown": ":::ask{#shared-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"}},
 		}), http.StatusOK)

@@ -43,7 +43,8 @@ const Model = "claude-scripted-1"
 // mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
 // of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
 // reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
-// Prompt before the answer to session/fork. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// Prompt before the answer to session/fork. With CopyMeta, that offer and its answer have this _meta, and a copy ends
+// with session/close alone, as with Oh My Pi 19. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
 // runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
 // conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
 // back stays in the file. With Empty, a turn that
@@ -71,6 +72,7 @@ type Agent struct {
 	Settings  map[string]string
 	InAnswer  bool
 	Copies    func(*Copy)
+	CopyMeta  map[string]any
 	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 	Empty     bool
 	Local     []string
@@ -97,11 +99,12 @@ func (r Request) Text() string {
 
 // Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
 // the values that the answer to session/fork has: those of the conversation, and those that the request
-// sets. Agent.Copies can change them.
+// sets. Meta is the _meta of that answer. Agent.Copies can change both.
 type Copy struct {
 	ID       string
 	Prompt   string
 	Settings map[string]string
+	Meta     map[string]any
 
 	live *live
 }
@@ -505,8 +508,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			"authMethods": []any{},
 		}
 		if l.agent.Copies != nil {
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
+			session := initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)
+			if l.agent.CopyMeta == nil {
+				session["fork"], session["delete"] = map[string]any{}, map[string]any{}
+			} else {
+				session["fork"] = map[string]any{"_meta": l.agent.CopyMeta}
+			}
 		}
 		meta := map[string]any{}
 		if !l.agent.Unchanged {
@@ -562,19 +569,22 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetMode:
 		l.change(id, method, params)
 	case acp.AgentMethodSessionFork:
-		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), Meta: l.agent.CopyMeta, live: l}
 		for _, first := range asked.Settings {
 			copied.Settings[first.Option] = first.Value
 		}
 		l.agent.Copies(copied)
 		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if copied.Meta != nil {
+			answer["_meta"] = copied.Meta
+		}
 		if mode, set := copied.Settings["mode"]; set {
 			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
 				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
 			}}
 		}
 		l.reply(id, answer)
-	case acp.AgentMethodSessionDelete:
+	case acp.AgentMethodSessionDelete, acp.AgentMethodSessionClose:
 		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
 		if l.store.conversation != asked.Session {

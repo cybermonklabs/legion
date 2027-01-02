@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/reports/{receipt}", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyInternal,
-		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon, core.Worker}},
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
 		Sight:    routing.SightPath, FullMembersOnly: true, Read: core.ReadNoHistory,
 		Description: "Read one report of a run in its current state, by its receipt. " +
 			"The receipt latest is the run's newest accepted, returned or applied report if it has one, or its newest historical report. " +

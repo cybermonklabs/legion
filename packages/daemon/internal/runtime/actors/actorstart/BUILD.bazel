@@ -28,11 +28,13 @@ go_test(
     srcs = [
         "actorstart_test.go",
         "golden_test.go",
+        "spendtags_test.go",
     ],
     data = glob(["testdata/**"]),
     deps = [
         ":actorstart",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/launcherconn",

@@ -58,13 +58,14 @@ type timelineTestTask struct {
 }
 
 type timelineTestAnswer struct {
-	Key          string               `json:"issue_key"`
-	AsOf         time.Time            `json:"as_of"`
-	DueDate      json.RawMessage      `json:"due_date"`
-	ClosedAt     json.RawMessage      `json:"closed_at"`
-	Tasks        []timelineTestTask   `json:"tasks"`
-	OmittedTasks int                  `json:"omitted_tasks"`
-	Outputs      []timelineTestOutput `json:"outputs"`
+	Key             string               `json:"issue_key"`
+	AsOf            time.Time            `json:"as_of"`
+	DueDate         json.RawMessage      `json:"due_date"`
+	ClosedAt        json.RawMessage      `json:"closed_at"`
+	Tasks           []timelineTestTask   `json:"tasks"`
+	OmittedTasks    int                  `json:"omitted_tasks"`
+	Outputs         []timelineTestOutput `json:"outputs"`
+	SignsIncomplete bool                 `json:"signs_incomplete"`
 }
 
 const timelinePlan = `:::plan_task{#ready steps="planner"}
@@ -420,10 +421,13 @@ func TestIssueTimelineConcealsUnreadableIssue(t *testing.T) {
 	}
 }
 
+// TestIssueTimelineQueryCountDoesNotGrow gives the timeline's optional reads a budget of its own, so
+// that a slow first read does not leave them out of one of the two counts.
 func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.PoolStatements{}
 	tour := testserver.NewRouteTourTracing(t, trace)
+	tour.Served.Hooks.TimelineOptionalBudget.Store(int64(time.Minute))
 	marked := context.WithValue(t.Context(), apitest.CountedRead{}, true)
 	var one int
 	if err := tour.Database.Pool.QueryRow(marked, "select 1").Scan(&one); err != nil || one != 1 {
@@ -456,6 +460,9 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 		before := trace.Count()
 		answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the measured timeline", tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK))
 		statements := slices.DeleteFunc(trace.Since(before), func(stmt apitest.DrivenStatement) bool { return !stmt.Marked })
+		if answer.SignsIncomplete {
+			t.Fatalf("%d tasks: the read ran out of the budget of its optional reads, so it counts none of them: %d SQL statements", count, len(statements))
+		}
 		if !slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
 			return strings.Contains(stmt.Sql, "from wanted join pull_request_heads")
 		}) {

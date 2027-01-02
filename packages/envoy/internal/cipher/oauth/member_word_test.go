@@ -122,6 +122,7 @@ func (r memberRow) made(t *testing.T) (memberTrade, *fakeAccess) {
 	t.Helper()
 	access := newFakeAccess()
 	access.sees[outsider] = []string{project}
+	access.public = []string{project}
 	access.kinds[person], access.kinds[outsider] = r.kind, r.kind
 	var paths pathQuestion
 	paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)

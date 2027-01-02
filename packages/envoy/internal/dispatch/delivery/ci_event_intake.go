@@ -353,6 +353,7 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 	var lastConsumerSeq uint64
 	stale := false
 	for delivering.Err() == nil && !c.gone.Load() {
+		// arch: receives id=listener-dispatch-ci-evidence at="Dispatch server"
 		messages, err := c.nats.FetchCIFrom(delivering, c.stream, c.durable, ciFetchMax, c.tuning.fetchWait)
 		c.tuning.runAfterFetch(delivering, len(messages), err)
 		if delivering.Err() != nil {

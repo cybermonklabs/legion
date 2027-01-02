@@ -26,12 +26,12 @@ import { buttonLook, PressButton } from "../ui/Button";
 import { Checkbox } from "../ui/Checkbox";
 import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
-import { Listbox, ListboxHead, ListboxNote, ListboxOption, ListboxSearch } from "../ui/Listbox";
+import { Listbox, ListboxHead, ListboxOption, ListboxSearch, ListboxStatus } from "../ui/Listbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
 import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
-import { useListbox } from "../ui/use-listbox";
+import { listboxOpeningWords, useListbox } from "../ui/use-listbox";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
   type ButtonActionValue,
@@ -226,9 +226,11 @@ const fold = (words: string) => words.trim().toLowerCase();
 function PriorityList({
   onPick,
   selected,
+  words,
 }: {
   readonly onPick: (word: PriorityWord) => void;
   readonly selected: PriorityWord;
+  readonly words: string;
 }) {
   const id = useId();
   const pick = (word: string) => {
@@ -236,31 +238,31 @@ function PriorityList({
     if (picked !== undefined) onPick(picked);
   };
   const list = useListbox({
+    id,
     labelOf: itself,
     normalize: fold,
     onPick: pick,
     options: PRIORITIES,
-    startOn: selected,
+    startOn: words === "" ? selected : undefined,
+    startQuery: words,
   });
+  const search = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => search.current?.focus({ preventScroll: true }), []);
   return (
     <>
-      <ListboxHead htmlFor={`${id}-search`}>
+      <ListboxHead htmlFor={list.searchProps.id}>
         <ListboxSearch
-          aria-activedescendant={list.active === undefined ? undefined : `${id}-${list.active}`}
-          aria-controls={`${id}-list`}
+          {...list.searchProps}
           aria-label="Search priorities"
-          id={`${id}-search`}
-          onChange={(event) => list.search(event.target.value)}
-          onKeyDown={(event) => list.keys(event)}
           placeholder="Search priorities"
-          value={list.query}
+          ref={search}
         />
       </ListboxHead>
-      <Listbox aria-label="Priorities" id={`${id}-list`}>
+      <Listbox aria-label="Priorities" id={list.optionsId}>
         {list.visible.map((word) => (
           <ListboxOption
             active={word === list.active}
-            id={`${id}-${word}`}
+            id={list.rowId(word)}
             key={word}
             mark="check"
             onClick={() => pick(word)}
@@ -271,7 +273,9 @@ function PriorityList({
           </ListboxOption>
         ))}
       </Listbox>
-      {list.visible.length > 0 ? null : <ListboxNote>No priority matches that.</ListboxNote>}
+      <ListboxStatus>
+        {list.visible.length > 0 ? undefined : "No priority matches that."}
+      </ListboxStatus>
     </>
   );
 }
@@ -292,17 +296,25 @@ function PriorityPlace({
   const pending = write?.kind === "pending";
   const word = level === null ? "No priority" : `P${level}`;
   const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
-  const [open, setOpen] = useState(false);
+  const [openedWith, setOpenedWith] = useState<string>();
   return (
-    <Popover onOpenChange={setOpen} open={open}>
+    <Popover
+      onOpenChange={(open) => setOpenedWith(open ? "" : undefined)}
+      open={openedWith !== undefined}
+    >
       <PopoverTrigger
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
-        aria-haspopup="listbox"
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
         className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
+        onKeyDown={(event) => {
+          const words = listboxOpeningWords(event);
+          if (openedWith !== undefined || words === undefined) return;
+          event.preventDefault();
+          setOpenedWith(words);
+        }}
         render={<button type="button" />}
       >
         {level === 0 ? (
@@ -344,10 +356,11 @@ function PriorityPlace({
       <PopoverPopup align="start" aria-label="Priority" className="w-48">
         <PriorityList
           onPick={(word) => {
-            setOpen(false);
+            setOpenedWith(undefined);
             if (word !== selected) onPriorityChange(PRIORITY_LEVEL[word]);
           }}
           selected={selected}
+          words={openedWith ?? ""}
         />
       </PopoverPopup>
     </Popover>

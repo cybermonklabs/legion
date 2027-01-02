@@ -149,15 +149,15 @@ func (r *stepRecordsRig) approvedIssueIn(title, parent string) (createdIssue, st
 		createdIssue
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	body := map[string]string{"project": r.cfg.Project, "title": title, "spec": "The issue's change, as its owner states it.\n"}
+	body := map[string]any{"force": true, "project": r.cfg.Project, "title": title, "spec": "The issue's change, as its owner states it.\n"}
 	if parent != "" {
 		body["parent"] = parent
 	}
-	r.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v2/issues", body, http.StatusCreated, &created)
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	return created.createdIssue, created.PrimaryArtifactID
 }
 
@@ -646,15 +646,15 @@ func (r *stepRecordsRig) dispatchRequest(method, path string, body any, header, 
 func (r *stepRecordsRig) personMoves(status, kind string) {
 	r.t.Helper()
 	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.key, map[string]any{"status": status}, http.StatusOK, &moved)
 	r.relayIssueEvent(r.key, status, kind, moved)
 }
 
 func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
-	var feed []json.RawMessage
-	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+	var feed wholeList[json.RawMessage]
+	if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
 		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
 	var event json.RawMessage
@@ -703,9 +703,13 @@ func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 
 func (r *stepRecordsRig) readSteps() (stepRecordsRead, error) { return r.readStepsOf(r.key) }
 
+func stepTasksPath(issue string) string {
+	return "/api/v2/issues/" + issue + "/step-tasks?limit=200"
+}
+
 func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 	var read stepRecordsRead
-	if err := r.personRead("/api/v1/issues/"+issue+"/steps", &read); err != nil {
+	if err := r.personRead(stepTasksPath(issue), &read); err != nil {
 		return stepRecordsRead{}, err
 	}
 	return read, nil
@@ -855,16 +859,20 @@ func logLines[T any](r *stepRecordsRig, msg string) []T {
 	return lines
 }
 
-type stepRecordsRead struct {
-	Issue string `json:"issue"`
-	Tasks []struct {
-		Task  string           `json:"task"`
-		Steps []stepRecordRead `json:"steps"`
-	} `json:"tasks"`
+type stepTaskRead struct {
+	Task  string           `json:"task"`
+	Steps []stepRecordRead `json:"steps"`
+}
+
+type stepRecordsRead wholeList[stepTaskRead]
+
+func (read *stepRecordsRead) UnmarshalJSON(answer []byte) error {
+	return (*wholeList[stepTaskRead])(read).UnmarshalJSON(answer)
 }
 
 type stepRecordRead struct {
 	ID           string            `json:"id"`
+	Issue        string            `json:"issue"`
 	Task         string            `json:"task"`
 	Step         int               `json:"step"`
 	Kind         string            `json:"kind"`
@@ -897,7 +905,7 @@ type stepAnswerRead struct {
 
 func (read stepRecordsRead) records() []stepRecordRead {
 	var all []stepRecordRead
-	for _, task := range read.Tasks {
+	for _, task := range read {
 		all = append(all, task.Steps...)
 	}
 	return all
@@ -1963,14 +1971,14 @@ func (r *stepRecordsRig) closeAsAPerson(issue string) {
 				}
 			}
 		}
-		return asked || r.personRead("/api/v1/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
+		return asked || r.personRead("/api/v2/issues/"+issue, &shown) == nil && shown.Status == record.DoneStatus
 	})
-	if err := r.personRead("/api/v1/issues/"+issue, &shown); err != nil {
+	if err := r.personRead("/api/v2/issues/"+issue, &shown); err != nil {
 		t.Fatalf("read %s from Dispatch: %v", issue, err)
 	}
 	if shown.Status != record.DoneStatus {
 		var moved createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
+		r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, &moved)
 		r.relayIssueEvent(issue, record.DoneStatus, "issue.closed", moved)
 	}
 }

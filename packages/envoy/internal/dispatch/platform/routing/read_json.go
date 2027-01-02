@@ -19,18 +19,25 @@ import (
 
 // ReadJSON is the one read of a JSON body where Huma reads the request, which Huma and the chain's own
 // look at the body both make. A member matches its name in the same case alone. A member given twice,
-// of which encoding/json takes the last, and text that Dispatch cannot store are refused.
+// of which encoding/json takes the last, and U+0000 are refused. A byte that is not UTF-8 and half of a
+// surrogate pair are read as U+FFFD, as encoding/json reads them: a JavaScript text that is cut inside an
+// emoji holds such a half, and its writer does not know.
 func ReadJSON(data []byte, into any) error {
-	err := jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
-		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(false), jsonv2.MatchCaseInsensitiveNames(false),
-		json.ReportErrorsWithLegacySemantics(false))
-	if err != nil {
+	if err := ReadJSONWithNUL(data, into); err != nil {
 		return err
 	}
 	if place, _, found := nuljson.NulInJSON("", data); found {
-		return fmt.Errorf("%s holds %s", place, unstorable)
+		return fmt.Errorf("%s holds a NUL character, which Dispatch cannot store", place)
 	}
 	return nil
+}
+
+// ReadJSONWithNUL is ReadJSON for an operation whose handler checks the text (BodyForm.TextChecked): it
+// leaves U+0000 to the handler, whose refusal can say more than the read's.
+func ReadJSONWithNUL(data []byte, into any) error {
+	return jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(),
+		jsontext.AllowDuplicateNames(false), jsontext.AllowInvalidUTF8(true), jsonv2.MatchCaseInsensitiveNames(false),
+		json.ReportErrorsWithLegacySemantics(false))
 }
 
 // RefuseBody is the refusal of a body that ReadJSON refused with err, for the chain, which reads the body

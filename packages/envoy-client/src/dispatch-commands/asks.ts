@@ -1,4 +1,5 @@
 import type {
+  Actor,
   AskRead,
   AskUrgency,
   AskWithTrees,
@@ -7,15 +8,32 @@ import type {
   OpenAsk,
   Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
+import {
+  ASK_URGENCIES,
+  DISPATCH_ASK_QUESTION_MAX_UNITS,
+  isIdPrefix,
+  pictureSyntax,
+  sleep,
+} from "@legion/contracts";
 import { textHead } from "../ask-answer";
+import {
+  askInputProblem,
+  askWordingProblem,
+  fenceCloser,
+  withAskPictures,
+} from "../dispatch-ask-input";
 import {
   type AskOwner,
   type AsOfRead,
   type DispatchClient,
   DispatchServiceError,
+  isNoRoute,
+  type PlannedAskUpload,
 } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
+import type { UploadedPicture } from "../dispatch-picture-tools";
+import { type LocalPicture, pictureLine } from "../dispatch-pictures";
+import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
@@ -29,16 +47,19 @@ import {
 } from "./advice";
 import { leftOutWords } from "./as-of";
 import {
+  type AskComparison,
   compareAsk,
   notComparedLines,
+  type RepeatedAsk,
   repeatedAskResult,
   type SaidOfComparison,
 } from "./ask-comparison";
-import { askQuestionWithRef } from "./check";
 import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  type DryRunContext,
+  type DryRunVerdict,
   defined,
   optionalBoolean,
   optionalNumber,
@@ -49,7 +70,8 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
-import { anchor, resolveArtifact } from "./document-targets";
+import { anchor, type DocumentTargets, documentTargets, resolveArtifact } from "./document-targets";
+import { DocumentNotFoundError } from "./failures";
 import { comparedByMeaning } from "./meaning-check";
 import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
@@ -318,31 +340,210 @@ async function previousAnswers(
 
 const MEANING_CHECK_STARTS_WITHIN_MS = 11_000;
 
-export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const {
-    args,
-    client,
-    actor,
-    input,
-    linkBase,
-    documentOwner,
-    resolveDocument,
-    writePictures,
-    issue,
-    newClient,
-    elapsedMs,
-  } = context;
+// The question an older server stores: the wording, a footer for the reference, then a paragraph
+// of the pictures, each after a fence that closes a code block the text before it ends inside, as
+// a current server renders it, so that a current server finds both again after an upgrade.
+function legacyQuestion(
+  question: string,
+  ref: string | undefined,
+  pictureLines: readonly string[]
+) {
+  return withAskPictures(
+    ref ? `${question}${fenceCloser(question)}\n\nRef: ${ref}` : question,
+    pictureLines
+  );
+}
+
+// The reference footer and the paragraph of pictures that end an ask's stored question. A
+// question-only edit carries both whole, also when the new wording shows the same address: an older
+// server keeps only the question it stores, so the paragraph is its one record of the pictures, and
+// a later edit, or a current server after an upgrade, finds the pictures only there. During that
+// window a picture the new wording shows shows twice. A current server reads the authored wording
+// and its own attachment record instead.
+function legacyQuestionAttachments(stored: string) {
+  const boundary = stored.lastIndexOf("\n\n");
+  const final = (boundary < 0 ? stored : stored.slice(boundary + 2)).split("\n");
+  const pinned = final.map(
+    (line) => Array.from(line.matchAll(pictureSyntax())).find(([whole]) => whole === line)?.[1]
+  );
+  const hasPictures = pinned.every(
+    (ref) => ref !== undefined && parseDispatchRef(ref)?.kind === "artifact"
+  );
+  const beforePictures = hasPictures ? (boundary < 0 ? "" : stored.slice(0, boundary)) : stored;
+  const footer = /\n\nRef: (dispatch:\/\/\S+)$/.exec(beforePictures)?.[1];
+  const ref = footer && parseDispatchRef(footer) ? footer : undefined;
+  return { ref, pictures: hasPictures ? final : [] };
+}
+
+const EDIT_ROUTE = "/api/v2/asks/{id}";
+
+// GET /api/v2 lists the routes a server serves, each with the query keys it takes in `query`. A
+// server that has no such route predates the v2 route list, so it lists nothing, and a server
+// that predates `query` names no query key. The ask edit takes `dry_run` from the same release as
+// attached references and pictures, so a server whose edit takes it stores both, and its create's
+// dry run checks the uploads an ask plans. The create route marks no such server: a server takes
+// `dry_run` there from an earlier release, the one that compares a question with answered ones.
+async function keepsAttachments(client: DispatchClient): Promise<boolean> {
+  const method = "PATCH";
+  const path = EDIT_ROUTE;
+  const index = await client.readRoute("/api/v2").catch((error: unknown) => {
+    if (isNoRoute(error)) return undefined;
+    throw error;
+  });
+  if (index === undefined) return false;
+  const routes = "payload" in index ? asObject(index.payload)?.["items"] : undefined;
+  if (!Array.isArray(routes)) throw new Error("Dispatch did not return its v2 route list.");
+  return routes.some((value) => {
+    const route = asObject(value);
+    return (
+      route?.["method"] === method &&
+      route["path"] === path &&
+      Array.isArray(route["query"]) &&
+      route["query"].includes("dry_run")
+    );
+  });
+}
+
+// The planned uploads a dry run checks, in upload order. The server assigns each its address
+// as the upload will, so the CLI never guesses one for a server that takes the dry run.
+function plannedUploads(photos: readonly LocalPicture[]): PlannedAskUpload[] {
+  return photos.map(({ name, size, file, head }) => ({
+    name,
+    size,
+    mime: file.type,
+    header: Buffer.from(head).toString("base64"),
+  }));
+}
+
+// The dry run of an ask edit checks the edit as the write would, stores nothing and answers 204.
+// It takes no request key.
+async function dryRunEdit(client: DispatchClient, id: string, body: object): Promise<void> {
+  const path = `/api/v2/asks/${encodeURIComponent(id)}?dry_run=true`;
+  const answer = await client.sendRoute("PATCH", path, JSON.stringify(body));
+  if (answer.status !== 204) {
+    throw new Error(`Dispatch ask dry run answered HTTP ${answer.status}, expected 204.`);
+  }
+}
+
+// An older server, one whose ask write takes no dry run, cannot check an ask with pictures before
+// the CLI uploads them, and refuses some such asks only after it has stored the uploads. So the CLI
+// sends it no pictures: a new ask with pictures, and an edit that changes an ask's pictures, wait
+// for the server update, during a rollout that ships the CLI first and after a server rollback.
+const ASK_PICTURES_NEED_NEWER_SERVER =
+  "This Dispatch server is older than this CLI and cannot check an ask with pictures before they upload. Send the ask without --image, or retry after the server update. Nothing was uploaded or written.";
+
+const PICTURE_CHANGE_NEEDS_NEWER_SERVER =
+  "This Dispatch server is older than this CLI and cannot check an ask's picture change before it uploads or writes anything. Send the edit without --image or --clear-images, or retry after the server update. Nothing was uploaded or changed.";
+
+// An older server stores the question the CLI renders, the wording and its reference footer. It
+// holds that question and the options together to the event limit, and a new ask's question alone
+// to its question limit, which the reference footer counts toward.
+function olderServerGate(rendered: string, options: unknown): void {
+  const wordingProblem = askWordingProblem(rendered, options);
+  if (wordingProblem !== undefined) {
+    throw new ToolInputError("dispatch_ask", [wordingProblem], { aboutAFlag: false });
+  }
+  if (rendered.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
+    throw new ToolInputError(
+      "dispatch_ask",
+      [
+        `CAP_EXCEEDED: This Dispatch server counts an attached reference toward its ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 code unit question limit. Shorten the question or use a newer server.`,
+      ],
+      { aboutAFlag: false }
+    );
+  }
+}
+
+function withStoredPictures(error: unknown, uploaded: readonly UploadedPicture[]): unknown {
+  if (uploaded.length === 0) return error;
+  const files = `Dispatch uploaded these picture versions: ${uploaded.map(({ ref }) => ref).join(", ")}.`;
+  if (error instanceof Error && Object.getOwnPropertyDescriptor(error, "message")?.writable) {
+    error.message = `${error.message}\n${files}`;
+    return error;
+  }
+  return new Error(`${messageFor(error)}\n${files}`, { cause: error });
+}
+
+async function dryRunCheck(subject: string, check: () => Promise<unknown>): Promise<DryRunVerdict> {
+  try {
+    await check();
+    return { kind: "passed" };
+  } catch (error) {
+    if (
+      error instanceof ToolInputError ||
+      error instanceof DocumentNotFoundError ||
+      (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500)
+    ) {
+      return { kind: "refused", refusal: error };
+    }
+    return { kind: "passed", warning: couldNotCheck(subject, error) };
+  }
+}
+
+function couldNotCheck(subject: string, error: unknown): string {
+  return `dispatch: warning: the dry run could not check the ${subject} with Dispatch: ${messageFor(error)}`;
+}
+
+// The dry run of a create, sent to the ask's owner: it answers with the comparison's verdict or
+// throws the create's own refusal.
+type CompareOn = (
+  target: AskOwner,
+  body: CreateAskInput & { readonly uploads?: readonly PlannedAskUpload[] }
+) => Promise<AskComparison>;
+
+type PreparedAsk =
+  | RepeatedAsk
+  | {
+      readonly kind: "ask";
+      readonly owner: Owner;
+      readonly resolved: ResolvedArtifact | undefined;
+      readonly target: AskOwner;
+      readonly askInput: CreateAskInput;
+      readonly compared: SaidOfComparison;
+      readonly notMade?: string | undefined;
+    };
+
+// One dry run of the create checks the ask as the create would, with the uploads it plans, and then
+// compares the question with the answered ones. Its refusal, any 4xx but 408 and 429
+// (createDryRunRefused), ends the command before anything is uploaded or written. --force asks for
+// no comparison, so a forced ask sends no dry run. Its pictures, like those of an ask whose dry
+// run the command could not read (such as a 408, 429 or 5xx, a lost connection, or no answer in
+// the comparison's time), are checked only by their uploads and the create: such an ask is created
+// unread, as INFRA-10401 creates any ask that it could not compare, and a refusal of the create
+// names the pictures it stored. An ask with pictures goes only to a server whose ask edit takes the
+// dry run (keepsAttachments). An older server, one whose create takes no dry run, gets the
+// question it stores checked here.
+async function prepareAsk(
+  client: DispatchClient,
+  targets: Pick<DocumentTargets, "documentOwner" | "resolveDocument">,
+  args: ToolArguments,
+  photos: readonly LocalPicture[],
+  actor: () => Actor | Promise<Actor>,
+  compareOn: CompareOn,
+  dryRun = false
+): Promise<PreparedAsk> {
+  const question = stringArg(args, "question");
+  const problem = askInputProblem(question, "question");
+  if (problem !== undefined)
+    throw new ToolInputError("dispatch_ask", [problem], { aboutAFlag: false });
+  const owner = targets.documentOwner();
   const anchorArgs = asObject(args.anchor);
-  const owner = documentOwner();
   const artifactReference =
     optionalString(args, "artifact") ??
     (anchorArgs === null ? undefined : optionalString(anchorArgs, "artifact"));
-  const resolved =
-    owner.kind === "project" || artifactReference === undefined
-      ? owner.kind === "project"
-        ? await resolveDocument(owner, artifactReference)
-        : undefined
-      : await resolveDocument(owner, artifactReference);
+  let resolved: ResolvedArtifact | undefined;
+  let target: AskOwner;
+  if (owner.kind === "project") {
+    resolved = await targets.resolveDocument(owner, artifactReference);
+    target = { kind: "document", id: resolved.artifact.id };
+  } else {
+    resolved =
+      artifactReference === undefined
+        ? undefined
+        : await targets.resolveDocument(owner, artifactReference);
+    target = { kind: "issue", issue: await client.resolveIssue(owner.issue) };
+  }
+  const ref = optionalString(args, "ref");
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
@@ -350,8 +551,10 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
   const respondsTo = optionalString(args, "responds_to");
-  const written = {
-    question: askQuestionWithRef(args),
+  const askInput: CreateAskInput = {
+    question: legacyQuestion(question, ref, []),
+    authored_question: question,
+    ...(ref === undefined ? {} : { ref }),
     ...(Array.isArray(options)
       ? { options: options as NonNullable<CreateAskInput["options"]> }
       : {}),
@@ -361,34 +564,142 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(under === undefined ? {} : { under }),
     ...(after === undefined ? {} : { after }),
     ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
-    actor,
+    actor: await actor(),
   };
-  const target: AskOwner =
-    resolved?.owner.kind === "project"
-      ? { kind: "document", id: resolved.artifact.id }
-      : { kind: "issue", issue: await client.resolveIssue(issue()) };
-  let compared: SaidOfComparison;
-  let notMade: string | undefined;
-  if (optionalBoolean(args, "force") === true) {
-    compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
-  } else {
-    const comparison = await client.outsideDeadline(() =>
-      compareAsk(newClient(), target, written, input.sleep ?? sleep)
-    );
-    if (comparison.kind === "repeat") return repeatedAskResult(comparison);
-    compared = comparison.input;
-    notMade = comparison.notMade;
+  const refusePictures = () =>
+    new ToolInputError("dispatch_ask", [ASK_PICTURES_NEED_NEWER_SERVER], { aboutAFlag: false });
+  let current: boolean | undefined;
+  const serverIsCurrent = async () => {
+    current ??= await keepsAttachments(client);
+    return current;
+  };
+  if (photos.length > 0 && !(await serverIsCurrent())) throw refusePictures();
+  const force = optionalBoolean(args, "force") === true;
+  const forced: SaidOfComparison = {
+    force: true,
+    ...defined("comparison", optionalString(args, "refusal")),
+  };
+  const prepared = { kind: "ask", owner, resolved, target, askInput } as const;
+  if (force && !dryRun) {
+    if (askInput.question.length > DISPATCH_ASK_QUESTION_MAX_UNITS && !(await serverIsCurrent())) {
+      olderServerGate(askInput.question, options);
+    }
+    return { ...prepared, compared: forced };
   }
-  const askInput = {
-    ...written,
-    question: await writePictures(owner, written.question),
+  const comparison = await compareOn(target, {
+    ...askInput,
+    ...(photos.length === 0 ? {} : { uploads: plannedUploads(photos) }),
+  });
+  if (comparison.kind === "repeat") {
+    return force ? { ...prepared, compared: forced } : comparison;
+  }
+  if (comparison.older === true) {
+    if (photos.length > 0) throw refusePictures();
+    olderServerGate(askInput.question, options);
+  }
+  // The ask goes on unread; its dry run warns that it could not read the comparison (askDryRun).
+  return force
+    ? { ...prepared, compared: forced }
+    : { ...prepared, compared: comparison.input, notMade: comparison.notMade };
+}
+
+// The dry run of an ask tells what the create would do: it refuses what the create refuses, and
+// a likely repeat of an answered question, which the create would not ask. It reads the answer to
+// the create's dry run as the create does (createDryRunRefused): any refusal there ends it, and
+// an answer it could not read, such as a 408, 429, 5xx or no answer in the comparison's time, is
+// a warning, as every dry run that Dispatch could not answer is.
+export async function askDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { args, owner, pictures, actor } = context;
+  if (owner.owner === null) return { kind: "passed" };
+  const repeats: RepeatedAsk[] = [];
+  const refusals: unknown[] = [];
+  const unheard: unknown[] = [];
+  const verdict = await dryRunCheck("ask", async () => {
+    const client = context.client();
+    const prepared = await prepareAsk(
+      client,
+      await documentTargets(client, owner),
+      args,
+      pictures,
+      actor,
+      async (target, body) => {
+        try {
+          const comparison = await compareAsk(client, target, body, sleep);
+          if (comparison.kind === "ask" && comparison.unheard !== undefined) {
+            unheard.push(comparison.unheard.error);
+          }
+          return comparison;
+        } catch (error) {
+          refusals.push(error);
+          throw error;
+        }
+      },
+      true
+    );
+    if (prepared.kind === "repeat") repeats.push(prepared);
+  });
+  const [refusal] = refusals;
+  if (refusal !== undefined) {
+    return {
+      kind: "refused",
+      refusal: refusal instanceof Error ? refusal : new Error(messageFor(refusal)),
+    };
+  }
+  const [repeat] = repeats;
+  if (repeat !== undefined) {
+    return { kind: "refused", refusal: new Error(repeatedAskResult(repeat).text) };
+  }
+  const [notRead] = unheard;
+  return notRead !== undefined && verdict.kind === "passed"
+    ? { kind: "passed", warning: couldNotCheck("ask", notRead) }
+    : verdict;
+}
+
+export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const {
+    args,
+    client,
+    actor,
+    input,
+    linkBase,
+    uploadPictures,
+    pictures,
+    issue,
+    newClient,
+    elapsedMs,
+  } = context;
+  const prepared = await prepareAsk(
+    client,
+    context,
+    args,
+    pictures,
+    () => actor,
+    (target, body) =>
+      client.outsideDeadline(() => compareAsk(newClient(), target, body, input.sleep ?? sleep))
+  );
+  if (prepared.kind === "repeat") return repeatedAskResult(prepared);
+  const { owner, resolved, target, askInput, compared, notMade } = prepared;
+  const uploaded = await uploadPictures(owner);
+  const sent: CreateAskInput = {
+    ...(uploaded.length === 0
+      ? askInput
+      : {
+          ...askInput,
+          question: withAskPictures(
+            askInput.question,
+            uploaded.map(({ name, ref }) => pictureLine(name, ref))
+          ),
+          pictures: uploaded,
+        }),
     ...compared,
   };
-  const ask =
-    target.kind === "document"
-      ? await client.artifactAsk(target.id, askInput)
-      : await client.ask(target.issue, askInput);
-  refuseUnplacedAsk(ask, under, respondsTo);
+  const ask = await (target.kind === "document"
+    ? client.artifactAsk(target.id, sent)
+    : client.ask(target.issue, sent)
+  ).catch((error: unknown) => {
+    throw withStoredPictures(error, uploaded);
+  });
+  refuseUnplacedAsk(ask, optionalString(args, "under"), optionalString(args, "responds_to"));
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
@@ -446,25 +757,161 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   );
 }
 
-export async function editAskCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, hostSession } = context;
+const REFERENCE_NEEDS_WORDING =
+  "This Dispatch server changes an ask's reference only together with new wording: it would refuse an edit of the reference alone, and apply --option, --multiple or --urgency without the reference change. Send --question too, so the reference goes into the new wording, or retry after the server update. Nothing was changed.";
+
+// An edit asks which server it writes to when it changes pictures, or the reference with no new
+// wording: an older server, one whose edit takes no dry run, cannot check a picture change before
+// the upload (PICTURE_CHANGE_NEEDS_NEWER_SERVER), and would refuse a reference change alone as an
+// empty edit, or drop it when other fields come with it.
+function editAsksTheServer(args: ToolArguments): boolean {
+  if (args.images !== undefined) return true;
+  return (
+    (typeof args.ref === "string" || args.ref === null) &&
+    optionalString(args, "question") === undefined
+  );
+}
+
+async function askOwnerOf(
+  client: DispatchClient,
+  ask: Pick<AskWithTrees, "issue_key" | "artifact_id">
+): Promise<Owner> {
+  if (ask.issue_key !== null) return { kind: "issue", issue: ask.issue_key };
+  if (ask.artifact_id === undefined || ask.artifact_id === null) {
+    throw new Error("document ask is missing its artifact ID");
+  }
+  return { kind: "project", project: (await client.getArtifact(ask.artifact_id)).project };
+}
+
+async function prepareEdit(
+  tool: string,
+  client: DispatchClient,
+  args: ToolArguments,
+  photos: readonly LocalPicture[],
+  actor: Actor,
+  sessionId: string | undefined,
+  dryRun = false
+) {
   const question = optionalString(args, "question");
+  const ref = args.ref === null ? "" : optionalString(args, "ref");
+  const pictureChange =
+    args.images === null ? "clear" : Array.isArray(args.images) ? "replace" : undefined;
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const given = optionalNumber(args, "delete_count");
-  const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
-  const block =
-    given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
+  const { id, read } = await resolveAskArgument(tool, args, client, sessionId);
+  // A named delete_count is the count of the document that holds the ask's block, so the edit
+  // reads no document for a newer one. It still reads the ask when the edit rewords it or changes
+  // its reference or pictures: a standalone ask's stored question holds the reference and picture
+  // lines an older server keeps only if the new wording carries them, and the count says nothing
+  // about whether the ask is block-backed.
+  const current =
+    read?.ask ??
+    (given === undefined ||
+    question !== undefined ||
+    ref !== undefined ||
+    pictureChange !== undefined
+      ? (await client.getAsk(id)).ask
+      : undefined);
+  const block = current?.block_artifact?.id;
+  const blockBacked = typeof current?.block_id === "string" || block !== undefined;
+  if (blockBacked && (ref !== undefined || pictureChange !== undefined)) {
+    const changed = [
+      ...(ref === undefined ? [] : ["references"]),
+      ...(pictureChange === undefined ? [] : ["pictures"]),
+    ].join(" and ");
+    throw new ToolInputError(tool, [
+      `ASK_BLOCK_TEXT: Edit the :::ask block to change its ${changed}.`,
+    ]);
+  }
+  const attachmentServer = editAsksTheServer(args) ? await keepsAttachments(client) : undefined;
+  if (attachmentServer === false && pictureChange !== undefined) {
+    throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
+  }
+  if (attachmentServer === false && question === undefined) {
+    throw new ToolInputError(tool, [REFERENCE_NEEDS_WORDING], { aboutAFlag: false });
+  }
   const deleteCount =
     given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
-  const ask = await client.editAsk(id, {
-    ...(question === undefined ? {} : { question }),
+  const carried =
+    question === undefined || blockBacked || current === undefined
+      ? undefined
+      : legacyQuestionAttachments(current.question ?? "");
+  const reference = ref ?? carried?.ref;
+  const owner =
+    pictureChange === "replace"
+      ? await askOwnerOf(client, current ?? (await client.getAsk(id)).ask)
+      : undefined;
+  const settings = {
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
     actor,
+  };
+  // The edit for the given picture lines: the rendered question an older server stores as it
+  // is, beside the authored wording, reference and pictures a current server stores.
+  const editInput = (
+    pictureLines: readonly string[],
+    pictures?: readonly UploadedPicture[]
+  ): EditAskInput => {
+    const rendered =
+      question === undefined ? undefined : legacyQuestion(question, reference, pictureLines);
+    return {
+      ...(rendered === undefined ? {} : { question: rendered }),
+      ...(question === undefined || rendered === question ? {} : { authored_question: question }),
+      ...(ref === undefined ? {} : { ref }),
+      ...(pictures === undefined ? {} : { pictures: [...pictures] }),
+      ...settings,
+    };
+  };
+  if (attachmentServer === true && (pictureChange === "replace" || dryRun)) {
+    // The dry run stores nothing in a document and does not check a delete_count, so it gets none.
+    const { delete_count: _count, ...change } = editInput(
+      [],
+      pictureChange === "clear" ? [] : undefined
+    );
+    await dryRunEdit(client, id, {
+      ...change,
+      ...(pictureChange === "replace" ? { uploads: plannedUploads(photos) } : {}),
+    });
+  }
+  return { id, owner, pictureChange, keptPictureLines: carried?.pictures ?? [], editInput };
+}
+
+export async function editAskDryRun(context: DryRunContext): Promise<DryRunVerdict> {
+  const { tool, args, pictures } = context;
+  // The call reads the ask for a change of the reference or the pictures, and refuses it for a
+  // block-backed ask (ASK_BLOCK_TEXT); the dry run reads it too, so it gives the same answer.
+  if (args.images === undefined && args.ref === undefined) return { kind: "passed" };
+  return dryRunCheck("ask edit", async () => {
+    const actor = await context.actor();
+    const session = actor.id === "unknown" ? undefined : actor.id;
+    await prepareEdit(tool, context.client(), args, pictures, actor, session, true);
+  });
+}
+
+export async function editAskCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client, actor, input, hostSession, pictures, uploadPictures } = context;
+  const { id, owner, pictureChange, keptPictureLines, editInput } = await prepareEdit(
+    input.tool,
+    client,
+    args,
+    pictures,
+    actor,
+    hostSession
+  );
+  const uploaded = owner === undefined ? [] : await uploadPictures(owner);
+  const sent =
+    pictureChange === undefined
+      ? editInput(keptPictureLines)
+      : editInput(
+          uploaded.map(({ name, ref }) => pictureLine(name, ref)),
+          uploaded
+        );
+  const ask = await client.editAsk(id, sent).catch((error: unknown) => {
+    throw withStoredPictures(error, uploaded);
   });
   return withWriteRecipients(
     {

@@ -36,6 +36,7 @@ func TestLegionDoesNotLinkTheHarness(t *testing.T) {
 		modulePath + "/cmd/legion-harness",
 		modulePath + "/internal/agentsession",
 		modulePath + "/internal/core/agentsession",
+		modulePath + "/internal/core/lean",
 		"github.com/sjawhar/envoy/agentloop",
 		"github.com/grafana/ai-sdk",
 		"github.com/anthropics/anthropic-sdk-go",

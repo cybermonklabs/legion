@@ -97,7 +97,7 @@ const shellHandlers: RequestHandler[] = [
       })
     )
   ),
-  http.get("/api/v1/reference-reads", async ({ request }) => {
+  http.get("/api/v2/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
     const started = takeSentRead(reads);
     const items = await (started ?? Promise.all(reads.map((read) => answerSingleRead(read))));

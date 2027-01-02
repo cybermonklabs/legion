@@ -162,7 +162,7 @@ test("dispatch parent-approve reports the exact version that needs a person's ap
       {
         code: "PARENT_APPROVAL_NEEDS_PERSON",
         error:
-          'Verification (document checks-2) v3: The new version changes the approved check "child-check". A person must approve this version.',
+          'Verification (document checks-2) v3: The new version removes the approved check "child-check". A person must approve this version.',
       },
       { status: 409 }
     )

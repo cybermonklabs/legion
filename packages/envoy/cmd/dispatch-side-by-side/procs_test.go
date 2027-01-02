@@ -73,6 +73,7 @@ func TestEachCheckoutsRecorderIsFoundWhereItLies(t *testing.T) {
 	}{
 		"beside the server":       {[]string{"internal/dispatch/api"}, "internal/dispatch/api"},
 		"in a package of its own": {[]string{"internal/dispatch/api/tests/routes"}, "internal/dispatch/api/tests/routes"},
+		"in Dispatch's module":    {[]string{"../../dispatch/internal/api/tests/routes"}, "../../dispatch/internal/api/tests/routes"},
 		"nowhere":                 {nil, ""},
 		"twice":                   {[]string{"internal/dispatch/api", "internal/dispatch/api/tests/routes"}, ""},
 	} {

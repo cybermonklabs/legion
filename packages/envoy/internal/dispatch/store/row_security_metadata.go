@@ -143,7 +143,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		return metadata
 	}
 	kept := `coalesce(t.filters->'projects', '[]'::jsonb)`
-	keyProjects := `case when t.shape = 'issue-key' then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
+	keyProjects := `case when t.shape in ('issue-key', 'references') then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
 	metadata.ExpectedKeys = `select` +
 		` array(select distinct key from (` +
 		` select jsonb_array_elements_text(` + kept + `) as key` +
