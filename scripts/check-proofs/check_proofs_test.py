@@ -58,25 +58,45 @@ import sys
 if sys.argv[1:] == ["--version"]:
     print("bazel 9.fake")
     sys.exit(0)
-assert sys.argv[1:3] == ["test", "//graph:graph_test"], sys.argv
 fixture = Path(__file__).parent
 with (fixture / "calls").open("a") as f:
     print(json.dumps(sys.argv[1:]), file=f)
+shards = fixture / "shards.json"
+if sys.argv[1] == "query":
+    print("\\n".join(json.loads(shards.read_text())["siblings"]))
+    sys.exit(0)
+assert sys.argv[1] == "test", sys.argv
+targets = [arg for arg in sys.argv[2:] if arg.startswith("//")]
 kind = "fault" if Path("graph").read_text() == "mutated\\n" else "base"
 if kind == "base" and (fixture / "whole").exists() and not any(
         arg.startswith("--test_arg=-test.run=") for arg in sys.argv):
     kind = "whole"
-status, log, xml, code, planted = json.loads((fixture / kind).read_text())
-bep = next(Path(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--build_event_json_file="))
-if status:
-    (fixture / "test.log").write_text(log)
-    (fixture / "test.xml").write_text(xml)
-    files = [{"name": name, "uri": (fixture / name).as_uri()} for name in ["test.log", "test.xml"]]
-    events = [{"id": {"testResult": {"label": "//graph:graph_test", "run": 1, "shard": 1, "attempt": 1}},
-               "testResult": {"status": status, "testActionOutput": files, **planted.get("result", {})}}]
+if shards.is_file():
+    if kind == "base" and not any(arg.startswith("--test_arg=-test.run=") for arg in sys.argv):
+        kind = "whole"
+    fixtures = json.loads(shards.read_text())[kind]
 else:
-    print("ERROR: GoCompilePkg failed: undefined: invalid")
-    events = []
+    fixtures = {"//graph:graph_test": json.loads((fixture / kind).read_text())}
+bep = next(Path(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--build_event_json_file="))
+events, codes = [], []
+planted = {}
+for index, target in enumerate(targets):
+    status, log, xml, code, planted = fixtures[target]
+    codes.append(code)
+    if not status:
+        print("ERROR: GoCompilePkg failed: undefined: invalid")
+        continue
+    reports = []
+    for name, text in (("test.log", log), ("test.xml", xml)):
+        path = fixture / f"{index}-{name}"
+        path.write_text(text)
+        reports.append({"name": name, "uri": path.as_uri()})
+    events.append({"id": {"testResult": {"label": target, "run": 1, "shard": 1, "attempt": 1}},
+                   "testResult": {"status": status, "testActionOutput": reports, **planted.get("result", {})}})
+    summary = {"overallStatus": status, "runCount": 1, "attemptCount": 1, "totalRunCount": 1}
+    events.append({"id": {"testSummary": {"label": target}},
+                   "testSummary": summary | planted.get("summary", {})})
+code = max(codes)
 events.append({"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": planted.get("finished", code)}}})
 bep.write_text("\\n".join(json.dumps(event) for event in events))
 sys.exit(code)
@@ -127,8 +147,9 @@ class ProofFixture(unittest.TestCase):
     def output(self, kind, status, log, code=0, xml="<testsuite/>", planted=None):
         (self.root / kind).write_text(json.dumps([status, log, xml, code, planted or {}]))
 
-    def row(self, role="treatment", *, runner="bazel", test="TestProof", subtests="", patch="change.patch"):
-        return [DIGEST, runner, "//graph:graph_test", test, subtests, role,
+    def row(self, role="treatment", *, runner="bazel", target="//graph:graph_test",
+            test="TestProof", subtests="", patch="change.patch"):
+        return [DIGEST, runner, target, test, subtests, role,
                 "fault-1" if role != "treatment" else "", patch if role == "control" else ""]
 
     def map(self, *rows, check="example", complete=False):
@@ -488,6 +509,135 @@ class ProbeTest(ProofFixture):
         self.assertEqual([target["reason"] for target in receipt["red_targets"]], ["CACHED_RESULT"])
 
 
+class MovedShardFixture(ProofFixture):
+    mapped = "//graph:graph_test_shard_1"
+    moved = "//graph:graph_test_shard_2"
+
+    def fixture(self, *, whole_log=PASS, whole_status="PASSED", second_case=False, duplicate=False, unrelated_red=False):
+        rows = [self.row(target=self.mapped), self.row("control", target=self.mapped)]
+        if second_case:
+            rows.append(self.row(test="TestSecond", target=self.mapped))
+        self.map(*rows, complete=True)
+        empty = ["FAILED", "PASS\n", "", 3, {}]
+
+        def passing(log):
+            return ["PASSED", log, "", 0, {}]
+
+        failing = ["FAILED", FAIL, "", 3, {}]
+        siblings = [self.mapped, self.moved]
+        whole = {self.mapped: empty, self.moved: [whole_status, whole_log, "", 0 if whole_status == "PASSED" else 3, {}]}
+        if duplicate or unrelated_red:
+            third = "//graph:graph_test_shard_3"
+            siblings.append(third)
+            whole[third] = passing(PASS) if duplicate else ["FAILED", FAIL.replace("TestProof", "TestOther"), "", 3, {}]
+        (self.root / "shards.json").write_text(json.dumps({
+            "siblings": siblings,
+            "base": whole,
+            "whole": whole,
+            "fault": {self.mapped: empty, self.moved: failing},
+        }))
+
+    def calls(self):
+        return [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+
+
+class MovedShardTest(MovedShardFixture):
+    def test_relocated_case_is_proved_in_the_new_shard_once(self):
+        second = PASS.replace("TestProof", "TestSecond")
+        self.fixture(whole_log=PASS + second, second_case=True, unrelated_red=True)
+        receipt = self.verify()
+        self.assertEqual([row["end"] for row in receipt["cases"]], ["pass", "fail", "pass"])
+        self.assertTrue(all(row["mapped_target"] == self.mapped and row["used_target"] == self.moved
+                            for row in receipt["cases"]))
+        calls = self.calls()
+        lookup, = (call for call in calls if "--keep_going" in call)
+        self.assertEqual(lookup[1:3], [self.moved, "//graph:graph_test_shard_3"])
+        self.assertFalse(any(arg.startswith("--test_filter") or "-test.run" in arg for arg in lookup))
+        self.assertEqual(sum(self.moved in call for call in calls if call[0] == "test"), 2)
+        self.assertEqual(calls[-2], lookup)
+        self.assertEqual(calls[-1][1], self.moved)
+        self.assertIn("--test_arg=-test.run=^(TestProof)$", calls[-1])
+
+    def test_deleted_case_remains_absent(self):
+        self.fixture(whole_log="PASS\n")
+        self.verify("ABSENT", "absent")
+        self.assertTrue(any("--keep_going" in call for call in self.calls()))
+
+    def test_a_red_whole_sibling_cannot_supply_a_passing_baseline(self):
+        framed_pass = "".join(f"\x16{line}\n" for line in PASS.splitlines())
+        self.fixture(whole_log=framed_pass + FAIL.replace("TestProof", "TestOther"), whole_status="FAILED")
+        receipt = self.verify("TARGET_RED")
+        self.assertEqual(receipt["cases"][0]["end"], "pass")
+        self.assertEqual(receipt["cases"][0]["used_target"], self.moved)
+
+    def test_selected_shard_summary_must_agree_with_the_test_action(self):
+        self.fixture(unrelated_red=True)
+        scenarios = self.root / "shards.json"
+        cases = json.loads(scenarios.read_text())
+        for summary in ({"overallStatus": "FAILED"}, {"totalRunCount": 2}):
+            with self.subTest(summary=summary):
+                cases["whole"][self.moved][4] = {"summary": summary}
+                scenarios.write_text(json.dumps(cases))
+                receipt = self.verify("SHARD_LOOKUP_FAILED")
+                self.assertIn(self.moved, receipt["detail"])
+
+    def test_discovery_refuses_the_same_case_in_two_shards(self):
+        self.fixture(duplicate=True)
+        receipt = self.verify("AMBIGUOUS_CASE", "absent")
+        self.assertIn("//graph:graph_test_shard_3", receipt["detail"])
+        self.assertIn(self.moved, receipt["detail"])
+
+
+class SplitShardTest(MovedShardFixture):
+    def test_subtests_split_across_two_shards_use_both_whole_baselines_and_fault_runs(self):
+        self.fixture()
+        rows = (self.row(target=self.mapped, subtests="first,second"),
+                self.row("control", target=self.mapped, subtests="first,second"))
+        self.map(*rows, complete=True)
+        third = "//graph:graph_test_shard_3"
+        scenarios = self.root / "shards.json"
+        cases = json.loads(scenarios.read_text())
+        cases["siblings"].append(third)
+        cases["whole"][self.mapped] = ["PASSED", PASS, "", 0, {}]
+        for target, subtest in ((self.moved, "first"), (third, "second")):
+            start = f"=== RUN   TestProof\n=== RUN   TestProof/{subtest}\n"
+            passed = start + f"--- PASS: TestProof/{subtest} (0.00s)\n" + PASS.split("\n", 1)[1]
+            failed = (start.replace("===", "\x16===") + "\x0f    graph_test.go:23: expected both reviewers\x0e\n"
+                      f"\x16--- FAIL: TestProof/{subtest} (0.00s)\n\x16--- FAIL: TestProof (0.00s)\n\x16FAIL\n")
+            cases["whole"][target] = ["PASSED", passed, "", 0, {}]
+            cases["fault"][target] = ["FAILED", failed, "", 3, {}]
+        scenarios.write_text(json.dumps(cases))
+        receipt = self.verify()
+        self.assertEqual([(case["case"], case["used_target"], case["end"]) for case in receipt["cases"]], [
+            ("TestProof", self.mapped, "pass"),
+            ("TestProof/first", self.moved, "pass"),
+            ("TestProof/second", third, "pass"),
+            ("TestProof/first", self.moved, "fail"),
+            ("TestProof/second", third, "fail"),
+        ])
+
+
+class ShardLogTest(MovedShardFixture):
+    def test_known_or_discovered_shard_with_incomplete_log_refuses(self):
+        third = "//graph:graph_test_shard_3"
+        for target, log, extra in (
+            (self.mapped, "", {"result": {"testActionOutput": []}}),
+            (third, "", {}),
+            (third, "=== RUN   TestProof\n", {}),
+            (third, "=== RUN   TestProof\nPASS\n", {}),
+        ):
+            with self.subTest(target=target, log=log, extra=extra):
+                self.fixture()
+                scenarios = self.root / "shards.json"
+                cases = json.loads(scenarios.read_text())
+                if target not in cases["siblings"]:
+                    cases["siblings"].append(target)
+                cases["whole"][target] = ["PASSED", log, "", 0, extra]
+                scenarios.write_text(json.dumps(cases))
+                receipt = self.verify("SHARD_LOOKUP_FAILED")
+                self.assertIn(target, receipt["detail"])
+
+
 class ParserFixture(ProofFixture):
     def observe(self, log="", *, xml="", finished=3, go=True, run=1, attempt=1):
         files = []
@@ -500,6 +650,8 @@ class ParserFixture(ProofFixture):
         events.write_text("\n".join(map(json.dumps, [
             {"id": {"testResult": {"label": target, "run": run, "attempt": attempt}},
              "testResult": {"status": "FAILED", "testActionOutput": files}},
+            {"id": {"testSummary": {"label": target}},
+             "testSummary": {"overallStatus": "FAILED", "runCount": 1, "attemptCount": 1, "totalRunCount": 1}},
             {"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": finished}}},
         ])))
         return read_attempts(events, target, go, 3)
