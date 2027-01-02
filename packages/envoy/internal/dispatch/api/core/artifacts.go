@@ -60,6 +60,14 @@ func fileUploadPreconditionBody(kind, name, named string, standing model.Version
 	return body
 }
 
+// DocumentBaseMismatch refuses an upload over a document whose token is not the one that the upload
+// names. Body is the whole refusal but its code.
+type DocumentBaseMismatch struct {
+	Body EditPreconditionError `json:"-" dispatch:"private"`
+}
+
+func (mismatch *DocumentBaseMismatch) Error() string { return mismatch.Body.Error }
+
 type FileBaseMismatch struct {
 	Kind, Name, Named string        `json:"-" dispatch:"private"`
 	Standing          model.Version `json:"-" dispatch:"private"`
