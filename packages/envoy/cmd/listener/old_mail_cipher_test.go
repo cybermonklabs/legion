@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1023,9 +1025,10 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 		name         string
 		broken       bool
 		refusedClaim int
+		warning      string
 	}{
-		{"the store is not open", false, http.StatusServiceUnavailable},
-		{"the record does not decode", true, http.StatusNotFound},
+		{"the store is not open", false, http.StatusServiceUnavailable, knownBucketNotOpenWarning},
+		{"the record does not decode", true, http.StatusNotFound, knownRecordUnreadWarning},
 	} {
 		for _, again := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/registers again without a token %t", record.name, again), func(t *testing.T) {
@@ -1068,7 +1071,7 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 				keepsAll("a start without a token that names its private topic")
 
 				answer := r.startWithoutToken(t, id)
-				requireStatus(t, answer, http.StatusOK, "a start without a token while no record can be read")
+				requireWarned(t, answer, record.warning, "a start without a token while no record can be read")
 				keepsAll("a start without a token")
 				requireNothingPrivate(t, answer, "a start without a token while no record can be read")
 				if strings.Contains(answer.Body.String(), folder) {
@@ -1136,6 +1139,9 @@ func TestAStartWithoutATokenWritesARecordThatDoesNotDecodeAgainWhereNothingIsPri
 				r.stopWithToken(t, id, token)
 			}
 			r.breakRecord(t, id)
+			if row.tokenless {
+				requireStatus(t, r.startWithoutToken(t, id, privEvent), http.StatusForbidden, "a start without a token that names "+privEvent)
+			}
 
 			requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "a start without a token over a record that does not decode")
 			record, found, err := r.deps.known.Read(testwait.Context(t), id)
@@ -1220,6 +1226,9 @@ func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNam
 					t.Fatal(err)
 				}
 			}
+			logs := &logtest.Buffer{}
+			r.harness.config.logger = logging.NewWithWriter("test", logs)
+			r.rebuildRoutes()
 
 			answer := r.startWithoutToken(t, id)
 			requireNothingPrivate(t, answer, "a start without a token")
@@ -1235,6 +1244,11 @@ func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNam
 			}
 			if stored, _, err := r.deps.registry.FromLeader(testwait.Context(t), id); err != nil || slices.Contains(stored.Topics, privEvent) {
 				t.Errorf("%s follows %v after that start (%v), want no %s", id, stored.Topics, err, privEvent)
+			}
+			for line, name := range map[string]string{"listener subscribe warned about": privEvent, "listener released a role claim": privRole} {
+				if logged := logs.Lines(line); !strings.Contains(logged, name) {
+					t.Errorf("the listener's log says %q of that start, want a line with %s", logged, name)
+				}
 			}
 			for _, told := range []string{"topics of private projects were removed", "roles of private projects were released"} {
 				if !slices.ContainsFunc(registrationWarnings(t, answer), func(warning string) bool { return strings.HasPrefix(warning, told) }) {
