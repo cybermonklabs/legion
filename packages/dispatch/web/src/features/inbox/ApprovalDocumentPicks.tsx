@@ -1,10 +1,11 @@
 import type { AskApprovalDocument, Version } from "@legion/contracts";
 import { Tab, TabList, Tabs } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
+
+import { MultiSelect } from "../../components/MultiSelect";
 import { StripMeasure } from "../../components/strip-measure";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import { borderDefault } from "../../theme/shell-classes";
 
 export const REQUEST_DOCUMENTS_LABEL = "Document shown";
 
@@ -70,6 +71,7 @@ export function VersionControl({
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   if (versions.length === 0) return null;
   const numbers = [
     ...new Set([
@@ -79,21 +81,23 @@ export function VersionControl({
     ]),
   ].sort((left, right) => right - left);
   return (
-    <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
-      {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
-      <select
-        aria-label={`Version ${shown}`}
-        className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 touch-floor:h-11 ${borderDefault}`}
-        data-approval-version=""
-        onChange={(event) => onPick(Number(event.target.value))}
-        value={shown}
-      >
-        {numbers.map((number) => (
-          <option key={number} value={number}>
-            {`Version ${number}`}
-          </option>
-        ))}
-      </select>
-    </span>
+    <div className="mb-2 flex max-w-56 min-w-0">
+      <MultiSelect
+        emptyMessage="No version matches that."
+        label="Version"
+        marks={{ trigger: { "data-approval-version": "" } }}
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={(picked) => {
+          if (Number(picked) !== shown) onPick(Number(picked));
+        }}
+        open={open}
+        optionLabel={(number) => `Version ${number}`}
+        options={numbers.map(String)}
+        searchLabel="Search versions"
+        triggerAriaLabel={`Version ${shown}`}
+        value={String(shown)}
+      />
+    </div>
   );
 }
