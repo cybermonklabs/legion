@@ -25,7 +25,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
-			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
+			"signed in with is 400 ASSIGNEE_NOT_ALLOWED, and keeps no ask for a limited member), and waiting_on=none the asks no step names anybody for. " +
 			"author_session=<session> keeps one session's own asks. " +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
 			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +
@@ -49,7 +49,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}", Versions: routing.OnlyV2,
 		TimeFields: []string{"created_at"}, CrossProject: true,
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:  routing.SightOpenOnly,
+		Sight:  routing.SightFiltered,
 		Read: routing.Read{
 			Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers,
 			AtACut: "At a cut the list holds the asks that were open then, of one project (one project=) or of one session " +
