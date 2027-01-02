@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -27,6 +28,8 @@ type retryWaitAuthority struct {
 	wait    report.TaskWait
 	ended   []retryWaitEnd
 	refuses error
+	unknown report.WaitEndReason
+	refused []report.WaitEndReason
 }
 
 type retryWaitEnd struct {
@@ -53,7 +56,13 @@ func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.refuses != nil {
+		a.refused = append(a.refused, end.EndReason)
 		return report.TaskWait{}, a.refuses
+	}
+	if a.unknown != "" && end.EndReason == a.unknown {
+		a.refused = append(a.refused, end.EndReason)
+		return report.TaskWait{}, &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ASK", Message: fmt.Sprintf(
+			"end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", end.EndReason)}
 	}
 	a.ended = append(a.ended, retryWaitEnd{id: id, end: end, launchEnded: ended})
 	a.wait.Current = false
@@ -69,15 +78,26 @@ func (a *retryWaitAuthority) ends() []retryWaitEnd {
 	return slices.Clone(a.ended)
 }
 
+func (a *retryWaitAuthority) refusals() []report.WaitEndReason {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.refused)
+}
+
 func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLaunch(t *testing.T) {
 	t.Parallel()
-	t.Run("the wake succeeds", func(t *testing.T) { retryEndsTheExactWait(t, nil, http.StatusAccepted) })
+	t.Run("the wake succeeds", func(t *testing.T) { retryEndsTheExactWait(t, nil, http.StatusAccepted, false) })
 	t.Run("the wake fails", func(t *testing.T) {
-		retryEndsTheExactWait(t, errors.New("the test wake failed"), http.StatusInternalServerError)
+		retryEndsTheExactWait(t, errors.New("the test wake failed"), http.StatusInternalServerError, false)
 	})
 }
 
-func retryEndsTheExactWait(t *testing.T, wakeErr error, status int) {
+func TestARetryEndsTheWaitWithNoReasonWhereDispatchPredatesTheOperatorRetryReason(t *testing.T) {
+	t.Parallel()
+	retryEndsTheExactWait(t, nil, http.StatusAccepted, true)
+}
+
+func retryEndsTheExactWait(t *testing.T, wakeErr error, status int, predates bool) {
 	t.Helper()
 	ctx := t.Context()
 	h := newHarness(t)
@@ -140,6 +160,9 @@ func retryEndsTheExactWait(t *testing.T, wakeErr error, status int) {
 	})
 	authority.mu.Lock()
 	authority.refuses = errors.New("dispatch: the end of the wait timed out")
+	if predates {
+		authority.unknown = report.WaitEndOperatorRetry
+	}
 	authority.mu.Unlock()
 	refused := h.operator(http.MethodPost, claims+"/retry", nil)
 	launches, err := h.store.TaskLaunches(ctx, issue, task)
@@ -159,16 +182,29 @@ func retryEndsTheExactWait(t *testing.T, wakeErr error, status int) {
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	proof := saved.TaskWaitProof()
 	proof.Session = worker.session
-	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof, EndReason: "operator_retry"}}}
-	if got := authority.ends(); recorder.Code != status || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) {
-		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v and read the tasks of %v again; "+
-			"want %d, the wait ended under launch 1's proof for an operator retry while that launch still stood, and %s read again",
-			worker.token, waitID, recorder.Code, recorder.Body, got, woken, status, issue)
+	stored := report.WaitEndOperatorRetry
+	wantRefused := []report.WaitEndReason{report.WaitEndOperatorRetry}
+	if predates {
+		stored = ""
+		wantRefused = append(wantRefused, report.WaitEndOperatorRetry)
 	}
+	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof, EndReason: stored}}}
+	if got := authority.ends(); recorder.Code != status || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) ||
+		!slices.Equal(authority.refusals(), wantRefused) {
+		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v, was refused %v and read the tasks of %v again; "+
+			"want %d, the wait ended under launch 1's proof with the reason %q while that launch still stood, the refusals %v and %s read again",
+			worker.token, waitID, recorder.Code, recorder.Body, got, authority.refusals(), woken, status, stored, wantRefused, issue)
+	}
+	var over, refusal bool
 	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "wait="+waitID) && strings.Contains(line, "reason=operator_retry") {
-			return
+		if !strings.Contains(line, "wait="+waitID) {
+			continue
 		}
+		over = over || strings.Contains(line, `msg="a declared wait is over"`) && strings.Contains(line, "reason=operator_retry")
+		refusal = refusal || strings.Contains(line, "refusal=") && strings.Contains(line, `end_reason \"operator_retry\"`)
 	}
-	t.Fatalf("the committed end of %s has no operator retry cause in the log: %s", waitID, &logs)
+	if !over || refusal != predates {
+		t.Fatalf("the log of the retry names the end of %s with the operator retry cause: %t, and Dispatch's refusal of that reason: %t; "+
+			"want the cause, and the refusal %t: %s", waitID, over, refusal, predates, &logs)
+	}
 }
