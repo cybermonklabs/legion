@@ -1797,7 +1797,7 @@ async function workflowRunJson(world: World, suite: Suite) {
     actor: userJson(suite.actor),
     triggering_actor: userJson(suite.actor),
     run_attempt: flow.attempt,
-    run_started_at: suite.at,
+    run_started_at: suite.runs.at(-1)?.started ?? suite.at,
     jobs_url: `${url}/jobs`,
     logs_url: `${url}/logs`,
     check_suite_url: `${api}/repos/${world.slug}/check-suites/${suite.id}`,
@@ -1837,7 +1837,7 @@ function jobJson(world: World, suite: Suite, run: Run) {
     name: run.name,
     steps: [
       {
-        name: "Run true",
+        name: "Run ci",
         status: run.status,
         conclusion: run.conclusion,
         number: 1,
@@ -2260,6 +2260,54 @@ function reviewOf(world: World, number: string, id: string): Review {
   if (review === undefined) throw notFound();
   return review;
 }
+
+const logLine = (run: Run) => `${run.started} ${run.name}: ${run.conclusion ?? run.status}\n`;
+
+function zip(files: [name: string, body: string][]) {
+  const locals: Buffer[] = [];
+  const entries: Buffer[] = [];
+  let offset = 0;
+  for (const [name, body] of files) {
+    const [path, content] = [Buffer.from(name), Buffer.from(body)];
+    const fields = Buffer.alloc(26);
+    fields.writeUInt16LE(20, 0);
+    fields.writeUInt16LE(0x21, 8);
+    fields.writeUInt32LE(Bun.hash.crc32(content), 10);
+    fields.writeUInt32LE(content.length, 14);
+    fields.writeUInt32LE(content.length, 18);
+    fields.writeUInt16LE(path.length, 22);
+    const place = Buffer.alloc(14);
+    place.writeUInt32LE(offset, 10);
+    const local = Buffer.concat([Buffer.from("PK\x03\x04"), fields, path, content]);
+    locals.push(local);
+    entries.push(Buffer.from("PK\x01\x02\x14\x00"), fields, place, path);
+    offset += local.length;
+  }
+  const central = Buffer.concat(entries);
+  const end = Buffer.alloc(18);
+  end.writeUInt16LE(files.length, 4);
+  end.writeUInt16LE(files.length, 6);
+  end.writeUInt32LE(central.length, 8);
+  end.writeUInt32LE(offset, 12);
+  return new Uint8Array(Buffer.concat([...locals, central, Buffer.from("PK\x05\x06"), end]));
+}
+
+const latestIn = (world: World, suite: Suite) =>
+  world
+    .latestRunsOn(suite.sha)
+    .filter((entry) => entry.suite === suite)
+    .map(({ run }) => run);
+
+const runLogs = (world: World, suite: Suite) =>
+  new Raw(
+    zip(
+      latestIn(world, suite).flatMap((run, index): [string, string][] => [
+        [`${index}_${run.name}.txt`, logLine(run)],
+        [`${run.name}/1_Run ci.txt`, logLine(run)],
+      ])
+    ),
+    "application/zip"
+  );
 
 function suiteOfRun(world: World, id: string): Suite {
   const suite = world.suites.find((one) => one.workflow?.id === Number(id));
@@ -3207,9 +3255,8 @@ const routes: Route[] = [
   ...["/actions/runs/:id/jobs", "/actions/runs/:id/attempts/:attempt/jobs"].map((path) =>
     inRepository("GET", path, (world, _, id = "") => {
       const suite = suiteOfRun(world, id);
-      const latest = world.latestRunsOn(suite.sha).filter((entry) => entry.suite === suite);
       return new Page(
-        latest.map(({ run }) => jobJson(world, suite, run)),
+        latestIn(world, suite).map((run) => jobJson(world, suite, run)),
         (jobs, total_count) => ({ total_count, jobs })
       );
     })
@@ -3231,11 +3278,11 @@ const routes: Route[] = [
   }),
   inRepository("GET", "/actions/jobs/:id/logs", (world, _, id = "") => {
     const { run } = runById(world, id);
-    return new Raw(
-      `${run.started} ${run.name}: ${run.conclusion ?? run.status}\n`,
-      "text/plain; charset=utf-8"
-    );
+    return new Raw(logLine(run), "text/plain; charset=utf-8");
   }),
+  ...["/actions/runs/:id/logs", "/actions/runs/:id/attempts/:attempt/logs"].map((path) =>
+    inRepository("GET", path, (world, _, id = "") => runLogs(world, suiteOfRun(world, id)))
+  ),
   route("GET", "/search/issues", (world, call) => {
     const found = search(world, call, call.url.searchParams.get("q") ?? "");
     return new Page(
@@ -3289,7 +3336,9 @@ async function updateBranch(world: World, actor: Actor, pull: Pull) {
 }
 
 function search(world: World, call: Call, query: string): Pull[] {
-  const words = query.match(/(?:[\w-]+:)?(?:"[^"]*"|[^\s"]+)/g) ?? [];
+  const words = (query.match(/(?:[\w-]+:)?(?:"[^"]*"|[^\s"()]+)/g) ?? []).filter(
+    (word) => word !== "AND"
+  );
   const me = call.actor.user.login;
   return world.pulls
     .filter((pull) =>
