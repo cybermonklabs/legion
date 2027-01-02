@@ -76,7 +76,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
 			state.mu.Lock()
-			state.parkedUnstored -= len(entry.update)
+			state.parkedUnstored -= len(entry.update.Update)
 			state.mu.Unlock()
 		}
 	}
@@ -100,14 +100,11 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
-		carried := &carriedEntry{admission: entry.admission, othersMeasured: entry.othersMeasured, credit: entry.credit}
-		ctx = context.WithValue(ctx, parkedEntryKey{}, carried)
 		if entry.guarded {
-			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update, entry.message)
+			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
-		*carried = carriedEntry{} // An idle connection keeps the context of its last statement.
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
@@ -117,7 +114,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
-		s.refuseCutSender(room, entry.instance, entry.admission, entry.origin, entry.message, cut)
+		s.refuseCutSender(room, entry.instance, entry.update.admission, entry.origin, entry.update.message, cut)
 	} else if version == 0 {
 		return
 	}
