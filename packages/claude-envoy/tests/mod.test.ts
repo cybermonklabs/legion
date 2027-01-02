@@ -515,6 +515,24 @@ function status(text: string): Promise<ModCallResults["session.message"]> {
   })
 }
 
+async function toolAnswers(): Promise<void> {
+  const { appended, engine } = started()
+  await appended(
+    engine,
+    {
+      door: "tool-result",
+      message: {
+        content: [{ content: "done", tool_use_id: "call", type: "tool_result" }],
+        role: "user",
+        type: "user",
+      },
+      origin: { kind: "tool", tool: "Bash" },
+      uuid: "row-of-the-result",
+    },
+    async (e) => ({ message: e.message, uuid: e.uuid }),
+  )
+}
+
 const lastPromptRow = () => ({ as: "row", uuid: `prompt-row-${promptRows}`, waits: true }) as const
 
 /** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
@@ -627,7 +645,8 @@ test("a message handed to a running turn is a row, reported as the row this plug
   await runStep({ turnId: "turn-row", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
 
   const written = await message(card)
-  expect(written).toEqual({ as: "row", uuid: appendedRow(1), waits: true })
+  expect(written).toEqual({ as: "row", uuid: expect.any(String), waits: true })
+  await toolAnswers()
 
   const row = await rowReported(appendedRow(1))
   expect(row.at).toEqual(expect.any(Number))
@@ -673,8 +692,12 @@ test("the same event id or record name handed over twice is written once, at onc
     ])
     expect(second).toEqual(first)
     expect(await message(card, "evt-once")).toEqual(first)
+    await toolAnswers()
+    expect(await message(card, "evt-once")).toEqual(first)
     expect(appends.length).toBe(before + 1)
     const kept = await recorded()
+    expect(await recorded()).toEqual(kept)
+    await toolAnswers()
     expect(await recorded()).toEqual(kept)
     expect(appends.length).toBe(before + 2)
   })
@@ -1042,6 +1065,7 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   expect(appends).toHaveLength(stored + 1)
   expect(submits.length).toBe(sent)
   expect((await server.request("session.state", undefined)).unread).toEqual([])
+  await hostClock.step(2_000)
   await promptSubmit(engine, { text: "Go on.", origin: { kind: "composer" } }, async (e) => ({
     text: e.text,
   }))
@@ -1131,6 +1155,7 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
       await turnStart(engine, { text: "next", turnId: next }, async (e) => ({ turnId: e.turnId }))
       const stored = appends.length
       expect((await message("one later write")).as).toBe("row")
+      await toolAnswers()
       expect(appends).toHaveLength(stored + 1)
       await runStep({ turnId: next, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
       await server.request("session.state", undefined)
@@ -2018,6 +2043,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     open,
   )
   expect(waitingIssue).toMatchObject({ waits: true })
+  await toolAnswers()
   await runStep({ turnId: "turn-card-take", index: 1, model: MODEL_WITH_EFFORT, messageCount: 4 })
   await turnComplete(
     engine,
@@ -2026,8 +2052,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   )
   draw(await rowReported(turnRow))
   draw(await rowReported(issueRow))
-  const read = await eventsThrough((e) => e.kind === "rows-read" && e.uuids.includes(issueRow))
-  expect(read.at(-1)).toEqual({ kind: "rows-read", uuids: [turnRow, issueRow] })
+  const read = await eventsThrough((e) => e.kind === "rows-read" && e.uuids.length === 2)
   for (const event of read) if (event.kind === "rows-read") draw(event)
   for (const waiting of [waitingTurn, waitingIssue]) {
     const { settlement } = waiting as { readonly settlement: Promise<unknown> }

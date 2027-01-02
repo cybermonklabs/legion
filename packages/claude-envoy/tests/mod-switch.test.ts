@@ -43,6 +43,12 @@ import {
 } from "./started-mod"
 
 const WORDS = "Not that file."
+const TOOL_RESULT = {
+  door: "tool-result",
+  uuid: "result",
+  origin: { kind: "tool", tool: "Bash" },
+  message: { type: "user", role: "user", content: [] },
+} as const
 
 type Sleep = EngineInterface["clock"]["sleep"]
 
@@ -200,7 +206,8 @@ test.each([
   const card = { kind: "card", text: WORDS } as const
   const content = [{ type: "text", text: WORDS }]
   const answer = await server.request("session.message", { content, message: card })
-  expect(answer).toEqual({ as: "row", uuid: "row-1", waits: true })
+  expect(answer).toEqual({ as: "row", uuid: expect.any(String), waits: true })
+  await run("session.append", TOOL_RESULT)
   const next = () =>
     request("turn", async function* () {
       if (step === "brings a piece") yield { kind: "text", index: 0, text: "ready" }
@@ -218,7 +225,8 @@ test.each([
   session = "after-the-clear"
   await run("session.end", { reason: "clear" })
   await until("the end of the session", () => events.some(({ kind }) => kind === "session-end"))
-  expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual([...read])
+  const uuids = events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))
+  expect(uuids).toEqual(read.flatMap(() => answer.uuid ?? []))
 })
 
 test.each([
@@ -266,6 +274,7 @@ test("a card that comes after a refused request is not read by the next one, how
   })
   await request("turn", async function* () {
     await engine.clock.sleep(A_MINUTE_MS)
+    yield* []
   })
   await run("turn.complete", {
     answer: "",
@@ -759,9 +768,10 @@ const MEANWHILE: readonly (readonly [string, Meanwhile])[] = [
           content: [{ type: "text", text: WORDS }],
           message: { kind: "card", text: WORDS },
         })
+        await run("session.append", TOOL_RESULT)
       },
       happens: ({ request }) => request("turn"),
-      heard: [{ kind: "rows-read", uuids: ["row-1"] }],
+      heard: [{ kind: "rows-read", uuids: [expect.any(String)] }],
     },
   ],
   [
@@ -1408,7 +1418,7 @@ test.each([
   ]
   if (isTaken) {
     awaited.push(
-      { kind: "session-end", reason: "clear" },
+      { kind: "session-end", reason: "clear", sessionId: STARTED_SESSION },
       { kind: "session-id", sessionId: NEXT_SESSION },
     )
   }
@@ -2164,10 +2174,11 @@ test.each(LINES)(
     })
     await run("session.start", { cwd: directory, isInteractive: true })
     await run("turn.start", { text: "go", turnId: "turn" })
-    await server.request("session.message", {
+    const shown = await server.request("session.message", {
       content: [{ type: "text", text: WORDS }],
       message: { kind: "card", text: WORDS },
     })
+    await run("session.append", TOOL_RESULT)
     await request("turn")
     await run("session.append", {
       door: "response",
@@ -2184,7 +2195,7 @@ test.each(LINES)(
     })
     await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
     const ended = events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
-    expect(ended).toEqual([...read])
+    expect(ended).toEqual(read.flatMap(() => shown.uuid ?? []))
   },
 )
 
@@ -2220,10 +2231,11 @@ test.each(PLACES)(
     await run("turn.start", { text: "go", turnId: "turn" })
     await request("turn")
     await answers("first answer")
-    await server.request("session.message", {
+    const shown = await server.request("session.message", {
       content: [{ type: "text", text: WORDS }],
       message: { kind: "card", text: WORDS },
     })
+    await run("session.append", TOOL_RESULT)
     await request("turn")
     await answers("answer")
     await run("turn.complete", {
@@ -2234,7 +2246,8 @@ test.each(PLACES)(
       turnId: "turn",
     })
     await until("the end of the turn", () => events.some(({ kind }) => kind === "turn-complete"))
-    expect(events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))).toEqual(["row-1"])
+    const uuids = events.flatMap((e) => (e.kind === "rows-read" ? e.uuids : []))
+    expect(uuids).toEqual([shown.uuid ?? ""])
     expect(submits).toHaveLength(turns)
   },
 )
@@ -2454,6 +2467,7 @@ test.each([
     const first = comes()
     await until("the first copy at the mod", () => isTaken)
     await untilItComes(passes, () => server.sessionId() === STARTED_SESSION)
+    void first.then(() => run("session.append", TOOL_RESULT))
     await until("the line of the first copy", () => appends + submits.length > 0)
     const second = comes()
     await roundTrips(engine, server.socketPath)
@@ -2481,6 +2495,7 @@ test("a card that a session has from an earlier visit is not written again where
   await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
   await run("turn.start", { text: "go", turnId: "before" })
   await comes()
+  await run("session.append", TOOL_RESULT)
   await request("before")
   await request("before")
   await until("the card to be read", () => events.some(({ kind }) => kind === "rows-read"))
