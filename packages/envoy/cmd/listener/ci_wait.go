@@ -61,13 +61,23 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 			return
 		}
-		// The slot is taken before any other work and given back last, after the consumer's cleanup.
+		if r.ContentLength != 0 {
+			writeJSONError(w, http.StatusBadRequest, "a check wait takes no request body")
+			return
+		}
 		release, status, refusal := limits.admit(checkWaitCaller(r))
 		if release == nil {
 			refuseCheckWait(w, status, refusal)
 			return
 		}
-		defer release()
+		consumerKept := false
+		defer func() {
+			if consumerKept {
+				time.AfterFunc(checkWaitInactive+checkWaitCleanupTimeout, release)
+				return
+			}
+			release()
+		}()
 		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 		defer cancel()
 		if d.checkWaitShutdown != nil {
@@ -115,7 +125,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			})
+			}, func(err error) { consumerKept = err != nil })
 			if cleanup != nil {
 				defer func() {
 					if r.Context().Err() == nil {
@@ -188,7 +198,7 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (_ string, cleanup func(), err error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, deleted func(error)) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return "", nil, context.Cause(ctx)
 	}
@@ -202,7 +212,7 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
-		_ = client.DeleteNotificationConsumer(cleanup, name)
+		deleted(client.DeleteNotificationConsumer(cleanup, name))
 	}
 	refused := false
 	defer func() {

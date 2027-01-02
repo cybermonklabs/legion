@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testexec"
@@ -93,6 +97,73 @@ func TestCIWaitCountsARenewedTokensWaitsAgainstItsPersonsLimit(t *testing.T) {
 	}
 }
 
+// A wait whose consumer the listener could not delete keeps its slot: the consumer stays on the
+// stream until the server's inactivity threshold (checkWaitInactive) removes it, so its caller opens
+// no other wait meanwhile, while another caller is admitted.
+func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
+	t.Parallel()
+	const machine = "ci-wait-limit-kept"
+	seed, public := testnats.User(t)
+	grant := testnats.ListenerGrant(t, machine)
+	deletePrefix := "$JS.API.CONSUMER.DELETE." + bus.Stream + "."
+	grant.Publish.Deny = append(grant.Publish.Deny, deletePrefix+"*")
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	admin := setupPublishTestClientOn(t, server.AdminURL)
+	client, err := bus.Connect([]string{server.URL()}, heldClient(t, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
+	settled := publishCIWaitFixture(t, admin, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+
+	first := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	if first.Code != http.StatusOK || strings.TrimSpace(first.Body.String()) != settled {
+		t.Fatalf("ada's first wait answered HTTP %d %s, want HTTP 200 %s", first.Code, first.Body, settled)
+	}
+	if got := ciWaitConsumers(t, admin); got != 1 {
+		t.Fatalf("the stream holds %d check wait consumers after ada's first wait, want its 1, whose delete NATS denied", got)
+	}
+	kept := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	requireCIWaitRefusal(t, "ada's wait while her first wait's consumer stays", kept, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+	admitted := askCIWaitLimit(routes, "bob@example.com", 43, "3s")
+	if admitted.Code != http.StatusOK || strings.TrimSpace(admitted.Body.String()) != settled {
+		t.Fatalf("bob's wait answered HTTP %d %s, want HTTP 200 %s", admitted.Code, admitted.Body, settled)
+	}
+}
+
+// An identity token's principal is the service the broker names for a token of that same identity,
+// so a service that waits with both kinds of token counts against one limit.
+func TestCIWaitCountsAServicesIdentityAndBrokerTokensAsOneCaller(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	const service = "system:serviceaccount:ci:runner"
+	limits := newCheckWaitLimits(1, 8)
+	broker := ciWaitLimitRoutesAs(client, limits, func(*http.Request) ciphertoken.Caller {
+		return ciphertoken.Caller{Service: service}
+	})
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, "ci-wait-limit", logging.New("ci-wait-limit"))
+	identity := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), service)))
+	})
+	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+
+	first, endFirst := startCIWaitLimitRequest(t, broker, "", 42, "20s")
+	testwait.Until(t, "the service's broker token wait to pull its settlement", func() (string, bool) {
+		return pendingCIWaitConsumer(t, client, ciWaitLimitSubject(42))
+	})
+	refused := askCIWaitLimit(identity, "", 43, "3s")
+	requireCIWaitRefusal(t, "the same service's wait with its identity token", refused, http.StatusTooManyRequests, listenerwire.CodeCheckWaitsCallerFull)
+
+	endFirst()
+	testwait.Receive(t, "the broker token wait to end", first)
+	admitted := askCIWaitLimit(identity, "", 43, "3s")
+	if admitted.Code != http.StatusOK || strings.TrimSpace(admitted.Body.String()) != settled {
+		t.Fatalf("the service's identity token wait after its other ended answered HTTP %d %s, want HTTP 200 %s", admitted.Code, admitted.Body, settled)
+	}
+}
+
 func TestCIWaitRefusesAWaitPastTheListenersLimit(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -128,12 +199,16 @@ func TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway(t *testing.T) {
 	client := setupPublishTestClient(t)
 	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
 	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
-	server := httptest.NewServer(routes)
+	handled := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(w, r)
+		close(handled)
+	}))
 	t.Cleanup(server.Close)
 
 	ctx, goAway := context.WithCancel(testwait.Context(t))
 	defer goAway()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+ciWaitLimitPath(42, "20s"), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+ciWaitLimitPath(42, "10m"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,13 +235,58 @@ func TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway(t *testing.T) {
 		_, err := client.JS().ConsumerInfo(bus.Stream, name)
 		return errors.Is(err, nats.ErrConsumerNotFound)
 	})
-	if took := time.Since(left); took >= checkWaitInactive/2 {
-		t.Fatalf("the consumer went %s after its client left, want the listener's delete well inside the server's %s inactivity threshold", took, checkWaitInactive)
+	testwait.Receive(t, "the listener's handler of the wait to return", handled)
+	if took := time.Since(left); took >= 15*time.Second {
+		t.Fatalf("the consumer went and the handler returned %s after its client left, want the listener's delete at once, well inside the server's %s inactivity threshold", took, checkWaitInactive)
 	}
 
 	again := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
 	if again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != settled {
 		t.Fatalf("ada's next wait after her client went away answered HTTP %d %s, want HTTP 200 %s, her only slot given back", again.Code, again.Body, settled)
+	}
+}
+
+// net/http notices a client that goes away only once the request's body is read to its end, so a
+// wait with a body would keep its slot and its consumer after its client left. The listener refuses
+// such a wait at once, and it holds no slot and makes no consumer.
+func TestCIWaitRefusesAWaitWithABodyAndHoldsNothingForIt(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
+	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+
+	for _, body := range []string{"Content-Length: 2\r\n\r\n{}", "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"} {
+		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: listener\r\n%s: ada@example.com\r\nContent-Type: application/json\r\n%s",
+			ciWaitLimitPath(42, "20s"), ciWaitLimitPersonHeader, body); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			conn.Close()
+			t.Fatalf("ada's wait with the body %q gave no answer within 5 s, so it waits: %v", body, err)
+		}
+		answer, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		conn.Close()
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("ada's wait with the body %q answered HTTP %d %s, want HTTP 400", body, response.StatusCode, answer)
+		}
+		if got := ciWaitConsumers(t, client); got != 0 {
+			t.Fatalf("the stream holds %d check wait consumers after the refused wait with the body %q, want 0", got, body)
+		}
+	}
+	again := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
+	if again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != settled {
+		t.Fatalf("ada's next wait answered HTTP %d %s, want HTTP 200 %s: the refused wait held no slot", again.Code, again.Body, settled)
 	}
 }
 
@@ -185,13 +305,15 @@ func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T)
 		t.Fatal(err)
 	}
 	client := setupPublishTestClient(t)
-	// No broker token: every request here is the one caller of the listener's shared token.
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: newCheckWaitLimits(1, 8)}, "ci-wait-limit-cli", logging.New("ci-wait-limit-cli"))
-	var asked atomic.Int32
+	var mu sync.Mutex
+	var asked []time.Time
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("pr") == "43" {
-			asked.Add(1)
+			mu.Lock()
+			asked = append(asked, time.Now())
+			mu.Unlock()
 		}
 		mux.ServeHTTP(w, r)
 	}))
@@ -243,27 +365,27 @@ func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T)
 	if err != nil || strings.TrimSpace(stdout.String()) != settled {
 		t.Fatalf("legion gh wait-ci ended with %v, stdout %q, stderr %q; want exit 0 and %s", err, &stdout, waited, settled)
 	}
-	if got := asked.Load(); got != 2 {
-		t.Errorf("Legion asked the listener %d times, want the refused request and the served one", got)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 {
+		t.Fatalf("Legion asked the listener %d times, want the refused request and the served one", len(asked))
+	}
+	if gap := asked[1].Sub(asked[0]); gap < checkWaitRetryAfter {
+		t.Errorf("Legion asked again %s after the refusal, want at least its Retry-After of %s", gap, checkWaitRetryAfter)
 	}
 	if _, err := os.Stat(ghCalled); !os.IsNotExist(err) {
 		t.Errorf("the wait ran the GitHub CLI, or its marker could not be read: %v", err)
 	}
 }
 
-// ciWaitLimitPersonHeader names the person whose broker token a test request stands for.
 const ciWaitLimitPersonHeader = "Test-Ci-Wait-Person"
 
-// ciWaitLimitRoutes serves the check wait under limits, each request as the broker token of the
-// person ciWaitLimitPersonHeader names, whose recheck (checkWaitCredentialRefreshKey) passes.
 func ciWaitLimitRoutes(client *bus.Client, limits *checkWaitLimits) http.Handler {
 	return ciWaitLimitRoutesAs(client, limits, func(r *http.Request) ciphertoken.Caller {
 		return ciphertoken.Caller{Person: r.Header.Get(ciWaitLimitPersonHeader)}
 	})
 }
 
-// ciWaitLimitRoutesAs serves the check wait under limits, each request as the broker token caller
-// names, whose recheck (checkWaitCredentialRefreshKey) passes.
 func ciWaitLimitRoutesAs(client *bus.Client, limits *checkWaitLimits, caller func(*http.Request) ciphertoken.Caller) http.Handler {
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: limits}, "ci-wait-limit", logging.New("ci-wait-limit"))
@@ -290,7 +412,6 @@ func askCIWaitLimit(routes http.Handler, person string, pr int, timeout string) 
 	return reply
 }
 
-// startCIWaitLimitRequest starts a wait that holds its slot until end is called.
 func startCIWaitLimitRequest(t *testing.T, routes http.Handler, person string, pr int, timeout string) (<-chan *httptest.ResponseRecorder, func()) {
 	t.Helper()
 	ctx, end := context.WithCancel(testwait.Context(t))

@@ -186,21 +186,24 @@ func ghWaitEnd(err error, wait listenerwire.CheckWait, stderr io.Writer, message
 	return code
 }
 
-// ghWaitMostRetryAfter bounds the Retry-After the command reads, which a wait of at most 24h
-// never outlasts.
-const ghWaitMostRetryAfter = 24 * 60 * 60
+const (
+	ghWaitMostRetryAfter = 24 * 60 * 60
+	ghWaitRefusalRead    = 5 * time.Second
+)
 
-// ghWaitFull reads the listener's answer that it, or the caller, already holds the most open check
-// waits it serves (listenerwire.CodeCheckWaitsFull, CodeCheckWaitsCallerFull): the Retry-After to
-// wait before asking again, at least 1 s, and the listener's words. Any other answer is no such
-// refusal, and the command reads it as before.
 func ghWaitFull(response *http.Response) (time.Duration, string, bool) {
-	if response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusServiceUnavailable {
+	want := map[int]string{
+		http.StatusTooManyRequests:    listenerwire.CodeCheckWaitsCallerFull,
+		http.StatusServiceUnavailable: listenerwire.CodeCheckWaitsFull,
+	}[response.StatusCode]
+	if want == "" {
 		return 0, "", false
 	}
+	stalled := time.AfterFunc(ghWaitRefusalRead, func() { response.Body.Close() })
 	var problem listenerwire.APIError
-	if json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem) != nil ||
-		(problem.Code != listenerwire.CodeCheckWaitsCallerFull && problem.Code != listenerwire.CodeCheckWaitsFull) {
+	decoded := json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem)
+	stalled.Stop()
+	if decoded != nil || problem.Code != want {
 		return 0, "", false
 	}
 	seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After")))

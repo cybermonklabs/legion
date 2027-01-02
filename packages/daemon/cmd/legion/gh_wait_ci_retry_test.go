@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
-// Not parallel: sets the command's Envoy URL, PATH and GitHub CLI.
+// Not parallel: sets the command's Envoy URL, PATH, GitHub CLI and the default HTTP transport.
 func TestGhWaitCIWaitsOutAFullListenersRetryAfterAndAsksGitHubNothing(t *testing.T) {
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	settled := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"42","sha":%q,"check_runs":[{"name":"build","id":20,"conclusion":"success"}]}`, head)
@@ -31,13 +31,14 @@ func TestGhWaitCIWaitsOutAFullListenersRetryAfterAndAsksGitHubNothing(t *testing
 	}
 	var mu sync.Mutex
 	var asked []time.Time
-	var deadlines, timeouts []string
+	var deadlines, timeouts, credentials []string
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		n := len(asked)
 		asked = append(asked, time.Now())
 		deadlines = append(deadlines, r.URL.Query().Get("deadline"))
 		timeouts = append(timeouts, r.URL.Query().Get("timeout"))
+		credentials = append(credentials, r.Header.Get("Authorization"))
 		mu.Unlock()
 		if n >= len(answers) {
 			t.Errorf("listener request %d, want %d", n+1, len(answers))
@@ -53,8 +54,11 @@ func TestGhWaitCIWaitsOutAFullListenersRetryAfterAndAsksGitHubNothing(t *testing
 		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: answers[n].code, Error: "the listener holds the most check waits it serves"})
 	}))
 	t.Cleanup(listener.Close)
-	credentials, ghCalled := ghWaitRetryCommands(t)
+	minted, ghCalled := ghWaitRetryCommands(t)
 	t.Setenv("ENVOY_URL", listener.URL)
+	hosts := &ghWaitHosts{transport: http.DefaultTransport}
+	http.DefaultTransport = hosts
+	t.Cleanup(func() { http.DefaultTransport = hosts.transport })
 
 	var stdout, stderr bytes.Buffer
 	code := runGh(t.Context(), []string{"wait-ci", "--repo", "example/repo", "--pr", "42", "--sha", head, "--timeout", "20s"}, &stdout, &stderr)
@@ -74,8 +78,19 @@ func TestGhWaitCIWaitsOutAFullListenersRetryAfterAndAsksGitHubNothing(t *testing
 			t.Errorf("request %d asked deadline %q, timeout %q after the first's %q and %q: want the wait's one deadline and the time left to it", i+1, deadlines[i], timeouts[i], deadlines[0], timeouts[0])
 		}
 	}
-	if minted, err := os.ReadFile(credentials); err != nil || strings.Count(string(minted), "\n") != len(answers) {
-		t.Errorf("dispatch envoy-credential ran %q (%v), want once for each of the %d requests", minted, err, len(answers))
+	if ran, err := os.ReadFile(minted); err != nil || strings.Count(string(ran), "\n") != len(answers) {
+		t.Errorf("dispatch envoy-credential ran %q (%v), want once for each of the %d requests", ran, err, len(answers))
+	}
+	for i := range credentials {
+		if want := fmt.Sprintf("Bearer fixture-%d", i); credentials[i] != want {
+			t.Errorf("request %d carried Authorization %q, want the credential minted for it, %q", i+1, credentials[i], want)
+		}
+	}
+	listenerHost := strings.TrimPrefix(listener.URL, "http://")
+	for _, host := range hosts.seen() {
+		if host != listenerHost {
+			t.Errorf("the wait sent a request to %s, want only the listener at %s", host, listenerHost)
+		}
 	}
 	if _, err := os.Stat(ghCalled); !os.IsNotExist(err) {
 		t.Errorf("the wait ran the GitHub CLI, or its marker could not be read: %v", err)
@@ -113,14 +128,12 @@ func TestGhWaitCIEndsAtItsDeadlineWhenEnvoysRetryAfterOutlastsIt(t *testing.T) {
 	}
 }
 
-// ghWaitRetryCommands puts a dispatch that counts the credentials it mints and a GitHub CLI that
-// marks each run first on PATH, and returns the count's file and the mark's.
 func ghWaitRetryCommands(t *testing.T) (credentials, ghCalled string) {
 	t.Helper()
 	dir := t.TempDir()
 	credentials = filepath.Join(dir, "credentials")
 	ghCalled = filepath.Join(dir, "gh-called")
-	dispatch := "#!/bin/sh\necho minted >> \"$WAIT_CI_CREDENTIALS\"\nprintf 'Authorization: Bearer fixture\\n'\n"
+	dispatch := "#!/bin/sh\nn=$(cat \"$WAIT_CI_CREDENTIALS\" 2>/dev/null | wc -l | tr -d ' ')\necho minted >> \"$WAIT_CI_CREDENTIALS\"\nprintf 'Authorization: Bearer fixture-%s\\n' \"$n\"\n"
 	if err := execfile.Write(filepath.Join(dir, "dispatch"), []byte(dispatch), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -133,4 +146,23 @@ func ghWaitRetryCommands(t *testing.T) (credentials, ghCalled string) {
 	t.Setenv("LEGION_GH_PATH", gh)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return credentials, ghCalled
+}
+
+type ghWaitHosts struct {
+	transport http.RoundTripper
+	mu        sync.Mutex
+	hosts     []string
+}
+
+func (h *ghWaitHosts) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	h.hosts = append(h.hosts, r.URL.Host)
+	h.mu.Unlock()
+	return h.transport.RoundTrip(r)
+}
+
+func (h *ghWaitHosts) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.hosts...)
 }
