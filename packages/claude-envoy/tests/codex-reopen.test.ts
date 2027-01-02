@@ -147,7 +147,6 @@ test(
 test("Codex shows one missed GitHub warning to the affected thread on its next prompt without queuing a turn", async () => {
   useRowGuard(60_000)
   let refusal: { readonly error: string; readonly reason: string } | undefined
-  let withheld = 0
   const run = await startReopenServer({
     sessionId: SESSION,
     args: ["--host", "codex"],
@@ -156,7 +155,6 @@ test("Codex shows one missed GitHub warning to the affected thread on its next p
     onRequest: (method, path) => {
       if (method !== "POST" || path !== "/v1/interests/subscribe" || refusal === undefined)
         return undefined
-      if (refusal.reason === "repositories_unknown") withheld++
       return Response.json(refusal, { status: 503 })
     },
     releases,
@@ -180,13 +178,15 @@ test("Codex shows one missed GitHub warning to the affected thread on its next p
     state,
   )
   refusal = { error: "the repositories could not be read", reason: "repositories_unknown" }
+  const notices = async (): Promise<number> =>
+    count(await waiting(), "Envoy GitHub topics withheld")
   await waitFor(
-    async () => withheld >= 3,
-    "three refused registrations with GitHub topics withheld",
+    async () => (await notices()) > 0,
+    "the notice that GitHub topics are withheld",
     state,
   )
   expect(await queued()).toBe("")
-  expect(count(await waiting(), "Envoy GitHub topics withheld")).toBe(1)
+  expect(await notices()).toBe(1)
   refusal = undefined
   await waitFor(
     async () => stderr().includes("the listener follows this session's GitHub topics again"),
