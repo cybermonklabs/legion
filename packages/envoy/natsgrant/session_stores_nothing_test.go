@@ -18,7 +18,6 @@ var (
 	subjectsOutsideTheTable = map[string][]string{
 		bus.Stream:               bus.StreamCarriedSubjects(),
 		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
-		topology.ControlStream:   {"notifications.envoy.control.>"},
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )

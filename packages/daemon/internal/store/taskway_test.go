@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -117,6 +118,39 @@ func TestTheEndOfATurnIsSavedOnceWithAllThatTheLauncherSaid(t *testing.T) {
 	if rows != 1 || got.Model != "a-model" || !got.NextTry.Equal(at(3)) || !slices.Equal(got.Launches, ended.End.Launches) ||
 		got.Error == nil || got.Error.Retryable == nil || !*got.Error.Retryable {
 		t.Fatalf("%d rows, the first holds %s; want one row with the first send whole", rows, record)
+	}
+}
+
+// A declared wait ends with the next turn of its agent. A compaction is no such turn, and neither is a turn that asked the
+// model nothing, such as a command that Claude Code answers itself. A launcher of an earlier release says nothing of it,
+// and each of its turns counts.
+func TestATurnThatAskedTheModelNothingIsNoLaterTurn(t *testing.T) {
+	t.Parallel()
+	ctx, s := t.Context(), taskwayStore(t)
+	for name, tc := range map[string]struct {
+		later   []shimwire.LauncherTurnEnd
+		running string
+		want    bool
+	}{
+		"no later turn": {},
+		"a later turn, or one of an earlier launcher": {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2"}}, want: true},
+		"a compaction":                                      {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Compaction: true}}},
+		"a turn that asked nothing":                         {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Unasked: true}}},
+		"a turn that a person stopped":                      {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Reason: "stopped"}}, want: true},
+		"a turn that asked nothing, and its state is there": {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Unasked: true}}, running: "turn-2"},
+		"a turn after one that asked nothing":               {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Unasked: true}, {Turn: "turn-3"}}, want: true},
+		"a turn that runs after one that asked nothing":     {later: []shimwire.LauncherTurnEnd{{Turn: "turn-2", Unasked: true}}, running: "turn-3", want: true},
+	} {
+		session := "ses of " + name
+		for i, end := range append([]shimwire.LauncherTurnEnd{{Turn: "turn-1", Saved: []string{"wait-1"}}}, tc.later...) {
+			end.Number, end.Reason, end.At = uint64(i+1), cmp.Or(end.Reason, "completed"), at(i)
+			if saved, err := s.SaveTurnEnd(ctx, taskwayToken, shimwire.LauncherTurnEnded{ID: end.Turn, Generation: 3, Session: session, End: end}, at(i)); err != nil || !saved {
+				t.Fatalf("%s: the end of %s = %t, %v; want it saved", name, end.Turn, saved, err)
+			}
+		}
+		if got, err := TurnStartedAfterRequest(ctx, s.Pool(), session, "wait-1", tc.running); err != nil || got != tc.want {
+			t.Errorf("%s: a turn has started since the wait = %t, %v; want %t", name, got, err, tc.want)
+		}
 	}
 }
 

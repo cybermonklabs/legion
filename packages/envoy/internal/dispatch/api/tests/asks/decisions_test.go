@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
@@ -337,7 +336,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 			{"a block that opens no section", paragraph},
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(block.id), map[string]any{"text_sha256": sum}, "alice")
-			if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "TARGET_NOT_FOUND" || keeps() != 0 {
+			if response.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != "TARGET_NOT_FOUND" || keeps() != 0 {
 				t.Fatalf("%s, a Keep on %s: status=%d body=%s, %d Keeps; want 404 TARGET_NOT_FOUND and none written",
 					when, block.what, response.Code, response.Body.String(), keeps())
 			}
@@ -357,7 +356,7 @@ func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 		t.Fatalf("the same document's saved read mark = %#v, want document %s version 1", mark, decisions)
 	}
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 

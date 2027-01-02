@@ -190,7 +190,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 	testserver.RequireStoredBodyTree(t, database, "a broadcast's body", body)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
 		`select count(*) from text_trees where sum = $1`, sum[:]).Scan(&rows); err != nil {

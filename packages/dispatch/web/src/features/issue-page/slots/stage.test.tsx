@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, IssueAskRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { ArtifactBlock, IssueAskRow } from "../../../api/types";
 import { FRAME_WAIT_MS } from "../../../components/after-components";
 import { PHONE_THREAD_ATTRIBUTE } from "../../../lib/timing-contract";
 import asksOpenBody from "../../dashboard/fixtures/asks-open.json";

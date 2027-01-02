@@ -204,7 +204,7 @@ func (f *orderFixture) relay(message orderMessage) *orderRelay {
 		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: r.publishReceipt,
 			roleReceipts: f.roleReceipts},
 		wantedRead: func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 },
-		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 			return nil, nil, probeMatches
 		},
 	}

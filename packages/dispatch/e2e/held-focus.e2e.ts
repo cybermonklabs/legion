@@ -88,7 +88,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -353,7 +353,7 @@ test("Rebuild this document keeps keyboard focus while rebuilding", async ({ pag
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 

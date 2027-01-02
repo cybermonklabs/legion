@@ -41,9 +41,9 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
-const lastWithMessages = 20270101182100
+const lastWithMessages = 20270101224547
 
-const messageTablesGone = 20270101191000
+const messageTablesGone = 20270102002000
 
 func openTestStoreWithMessages(t *testing.T) *Store {
 	t.Helper()

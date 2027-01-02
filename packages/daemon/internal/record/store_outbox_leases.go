@@ -216,25 +216,54 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 
 func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
-	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
+	var briefWaiting bool
+	var queuedRole string
+	err := tx.QueryRow(ctx, `select first_publish, coalesce(send_fault ? '`+taskBriefWaitKey+`', false),
+		coalesce(first_publish->>'queued_role', payload->>'role', '')
+		from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept, &briefWaiting, &queuedRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
+	if briefWaiting {
+		if _, err := tx.Exec(ctx, `update outbox set send_fault = nullif(send_fault - '`+taskBriefWaitKey+`', '{}'::jsonb) where id = $1`, id); err != nil {
+			return FirstPublish{}, fmt.Errorf("clear the brief wait of outbox row %d before publishing: %w", id, err)
+		}
+	}
 	if kept != nil {
 		var stored FirstPublish
 		if err := json.Unmarshal(kept, &stored); err != nil {
 			return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
 		}
+		if stored.TaskNoticeTarget.Session == "" && first.TaskNoticeTarget.Session != "" {
+			target, err := json.Marshal(first.TaskNoticeTarget)
+			if err != nil {
+				return FirstPublish{}, err
+			}
+			if _, err := tx.Exec(ctx, `update outbox set
+				first_publish = first_publish || jsonb_build_object('task_notice_target', $2::jsonb,
+					'queued_role', $3::text, 'dedupe_key', $5::text),
+				payload = jsonb_set(payload, '{role}', to_jsonb($4::text))
+				where id = $1`, id, string(target), queuedRole, first.TaskNoticeTarget.Role, first.DedupeKey); err != nil {
+				return FirstPublish{}, fmt.Errorf("keep the CI notice target for outbox row %d: %w", id, err)
+			}
+			stored.TaskNoticeTarget = first.TaskNoticeTarget
+			stored.DedupeKey = first.DedupeKey
+			stored.QueuedRole = queuedRole
+		}
 		return stored, nil
+	}
+	if first.TaskNoticeTarget.Role != "" {
+		first.QueuedRole = queuedRole
 	}
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded)); err != nil {
+	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb, payload = case when $3::text = '' then payload
+		else jsonb_set(payload, '{role}', to_jsonb($3::text)) end where id = $1`, id, string(encoded), first.TaskNoticeTarget.Role); err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
 	if withholding != nil {
@@ -243,6 +272,48 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 		}
 	}
 	return first, nil
+}
+
+// KeepTaskCheckFailureRecipient saves the selected recipient in the first publication's transaction.
+func KeepTaskCheckFailureRecipient(ctx context.Context, tx pgx.Tx, row OutboxRow, check *TaskCheckFailure) error {
+	tag, err := tx.Exec(ctx, `update outbox set task_check_failure = $3 where id = $1 and `+heldUnder("$2")+`
+		and first_publish is null`, row.ID, row.LeaseToken, check)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("keep the selected CI notice recipient for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal.
+func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = null,
+		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role'))
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// CountTaskNoticeRefusal advances the key of a refused CI notice while keeping the saved recipient and content.
+func CountTaskNoticeRefusal(ctx context.Context, tx pgx.Tx, row OutboxRow, refusedKey, nextKey string) error {
+	tag, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1,
+		first_publish = jsonb_set(first_publish, '{dedupe_key}', to_jsonb($4::text))
+		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
+		row.ID, row.LeaseToken, refusedKey, nextKey)
+	if err != nil {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("count the CI notice refusal on row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
 
 func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, reading int64) (int64, error) {
@@ -273,6 +344,45 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 		return err
 	}
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
+}
+
+// WaitForTaskNoticeFailure keeps the attempted send available without holding later role messages.
+func WaitForTaskNoticeFailure(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = jsonb_set(first_publish, '{task_notice_target,waiting_for_failure}', 'true')
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its check in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+const taskBriefWaitKey = "waiting_for_brief"
+
+func WaitForTaskNoticeBrief(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set send_fault = coalesce(send_fault, '{}'::jsonb) || '{"`+taskBriefWaitKey+`":true}'::jsonb
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("mark the CI notice waiting for its brief in outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+func ClearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("clear the CI notice target for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {

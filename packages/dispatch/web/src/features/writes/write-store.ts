@@ -1,6 +1,5 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useSyncExternalStore } from "react";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import {
   ApiError,
@@ -14,7 +13,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain, invalidateWaitingForPaused } from "../../api/query-client";
+import { askSignInAgain, invalidateWaitingForPaused, signedInLogin } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
@@ -29,10 +28,10 @@ import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  type Attempt,
   endedWithoutVerdict,
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
-  type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
@@ -42,14 +41,32 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
-import type { Shape } from "./tab-storage";
-import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
+import {
+  type Entry,
+  endingLeftOpen,
+  type From,
+  type InlineRefusal,
+  issueOfPath,
+  type Keeping,
+  keptState,
+  resumedFrom,
+  type Turn,
+  type WriteEnd,
+} from "./write-entry";
+import { WriteGroups, type WritePick } from "./write-groups";
+import { type AnyKind, adoptedByItsKind, kinds, ofKind, type WriteKind } from "./write-kind";
+import {
+  baseOf,
+  firstPress,
+  type IssueWriteListener,
+  type IssueWritePhase,
+  type RefusedWrite,
+  type Write,
+  type WriteOutcome,
+} from "./write-rows";
 import {
   KEPT_SEND_RESUME_MS,
-  type KeptRefusal,
-  type KeptState,
   type KeptWrite,
-  keptRefusal,
   keptRequest,
   type Presentation,
   refusalFrom,
@@ -60,210 +77,9 @@ import {
 } from "./write-storage";
 import { DEFAULT_MADE } from "./write-words";
 
-export type WriteState =
-  | { readonly status: "queued" }
-  | { readonly status: "sending" }
-  | { readonly status: "late"; readonly stopping: boolean }
-  | { readonly status: "refused"; readonly refusal: Error; readonly claimed: boolean }
-  | { readonly status: "made"; readonly answer: unknown };
-
-export interface WriteBase<D = unknown> {
-  readonly id: number;
-  readonly key: string;
-  readonly pressedKey: string;
-  readonly kind: string;
-  readonly login: string | undefined;
-  readonly keyed: boolean;
-  readonly label: string;
-  readonly made: string;
-  readonly presentation: Presentation;
-  readonly subject: string | undefined;
-  readonly about?: string | undefined;
-  readonly done?: readonly string[] | undefined;
-  readonly target: string | undefined;
-  readonly issue: string | undefined;
-  readonly pressedAt: number;
-  readonly firstPressedAt?: number | undefined;
-  readonly joined: number;
-  readonly sent: boolean;
-  readonly uploaded: number | undefined;
-  readonly retried: boolean;
-  readonly resumed: boolean;
-  readonly signingOutElsewhere: boolean;
-  readonly stored: boolean;
-  readonly unseen: Unseen | undefined;
-  readonly detail: D;
-}
-
-export type Write<D = unknown> = WriteBase<D> & WriteState;
-
-export function isLive(write: Write): boolean {
-  return write.status === "queued" || write.status === "sending" || write.status === "late";
-}
-
 export type OnceAct = "for its body" | "for its refusal";
 
 const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
-
-export type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
-
-export function isRefused(row: Write): row is RefusedWrite {
-  return row.status === "refused";
-}
-
-function firstPress({ firstPressedAt, pressedAt }: Write): number {
-  return firstPressedAt ?? pressedAt;
-}
-
-export function byFirstPress(a: Write, b: Write): number {
-  return firstPress(a) - firstPress(b) || a.id - b.id;
-}
-
-export function lastMadeOf<W extends Write>(rows: readonly W[]): W | undefined {
-  return rows.reduce<W | undefined>(
-    (last, row) => (last === undefined || byFirstPress(row, last) > 0 ? row : last),
-    undefined
-  );
-}
-
-function baseOf<D>(write: Write<D>): WriteBase<D> {
-  const { about, detail, done, firstPressedAt, id, issue, joined, key, keyed, kind } = write;
-  const { label, login } = write;
-  const { made, presentation, pressedAt, pressedKey, resumed, retried, sent } = write;
-  const { signingOutElsewhere, stored, subject, target, unseen, uploaded } = write;
-  return {
-    about,
-    detail,
-    done,
-    firstPressedAt,
-    id,
-    issue,
-    joined,
-    key,
-    keyed,
-    kind,
-    label,
-    login,
-    made,
-    presentation,
-    pressedAt,
-    pressedKey,
-    resumed,
-    retried,
-    sent,
-    signingOutElsewhere,
-    stored,
-    subject,
-    target,
-    unseen,
-    uploaded,
-  };
-}
-
-export type Attempt<T> = (bounds: WriteBounds) => Promise<T>;
-
-export interface IndicatorRow {
-  readonly draft: string;
-  readonly line: string;
-  readonly retryLabel: string | undefined;
-}
-
-export interface WriteKind<D, K = D> {
-  readonly name: string;
-  readonly kept: Shape<K>;
-  readonly keep?: (detail: D) => K;
-  readonly restore?: (kept: K) => D;
-  readonly resume?: (
-    detail: D,
-    request: WriteRequest | null,
-    carried: WriteMethod | null
-  ) => Attempt<unknown> | undefined;
-  readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
-  readonly checksOnTakeUp?: (detail: D) => boolean;
-  readonly recoverInIndicator?: (detail: D) => boolean;
-  readonly named?: (detail: D) => readonly string[];
-  readonly destination?: (detail: D) => string | undefined;
-  readonly keptInIndicator?: (detail: D) => boolean;
-  readonly rowInIndicator?: (write: Write<D>) => IndicatorRow | undefined;
-  readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
-  readonly fallback?: (
-    detail: D,
-    refusal: Error
-  ) => { readonly detail: D; readonly request: WriteRequest } | undefined;
-  readonly landed?: (
-    client: QueryClient,
-    write: Write<D>,
-    answer: unknown,
-    awaited: boolean
-  ) => Promise<void> | void;
-  readonly undone?: (client: QueryClient, write: Write<D>) => void;
-  readonly refused?: (client: QueryClient, write: Write<D>) => void;
-  readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
-  readonly draft?: (write: Write<D>) => string | undefined;
-  readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
-  readonly outdates?: (carrier: Write<D>, earlier: Write<D>) => boolean;
-  readonly reset?: () => void;
-  readonly opened?: (client: QueryClient, writes: Writes) => void;
-  readonly keepsMade?: boolean;
-  readonly started?: (
-    client: QueryClient,
-    write: Write<D>,
-    settled: Promise<unknown>,
-    late: boolean
-  ) => void;
-  readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: (refusal: unknown) => boolean;
-  readonly retryWords?: RetryWords;
-  readonly refusalNote?: string;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
-type AnyKind = WriteKind<any, any>;
-
-const kinds = new Map<string, AnyKind>();
-
-export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
-  kinds.set(kind.name, kind);
-  return kind;
-}
-
-function adoptedByItsKind(kept: KeptWrite): KeptWrite {
-  for (const kind of kinds.values()) {
-    const adopted = kind.adopts?.(kept);
-    if (adopted !== undefined) return adopted;
-  }
-  return kept;
-}
-
-export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
-  return write.kind === kind.name ? (write as Write<D>) : undefined;
-}
-
-export function writeDraft(write: Write): string | undefined {
-  if (write.status !== "refused") return undefined;
-  const kind = kinds.get(write.kind);
-  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
-    return undefined;
-  }
-  return kind?.draft?.(write);
-}
-
-export function indicatorRow(write: Write): IndicatorRow | undefined {
-  return kinds.get(write.kind)?.rowInIndicator?.(write);
-}
-
-export function retryWords(write: Write): RetryWords | undefined {
-  return kinds.get(write.kind)?.retryWords;
-}
-
-export function refusalNote(write: Write): string | undefined {
-  return kinds.get(write.kind)?.refusalNote;
-}
-
-export const plainWrite = defineWriteKind<null>({
-  kept: (value): value is null => value === null,
-  name: "write",
-});
 
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
@@ -279,8 +95,6 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
         readonly method: WriteMethod;
       }
   );
-
-type InlineRefusal = boolean | ((refusal: Error, awaited: boolean) => boolean | "claim");
 
 type WriteShown =
   | {
@@ -319,49 +133,8 @@ export interface UnsentClaimSpec<D, K>
   readonly request: WriteRequest;
 }
 
-export type WriteOutcome =
-  | {
-      readonly kind: "landed";
-      readonly write: Write;
-      readonly answer: unknown;
-      readonly readBack?: Promise<void>;
-      readonly request?: WriteRequest;
-    }
-  | {
-      readonly kind: "refused";
-      readonly write: Write;
-      readonly refusal: Error;
-      readonly readBack?: Promise<void>;
-    }
-  | { readonly kind: "discarded"; readonly write: Write };
-
-export type IssueWritePhase = "out" | "landed" | "refused" | "discarded";
-
-export type IssueWriteListener = (
-  phase: IssueWritePhase,
-  write: Write,
-  refreshedAll: boolean
-) => void;
-
-export type WriteEnd =
-  | { readonly answer: unknown }
-  | { readonly refusal: unknown }
-  | { readonly letGo: true };
-
 export function openEndingBound(endedAt: number = Date.now()): number {
   return endedAt + ACTION_BOUND_MS;
-}
-
-export function endingLeftOpen(
-  end: WriteEnd,
-  mayHaveLanded?: (refusal: Error) => boolean
-): boolean {
-  if ("answer" in end) return end.answer === null;
-  if (!("refusal" in end)) return false;
-  const { refusal } = end;
-  return (
-    endedWithoutVerdict(refusal) || (refusal instanceof Error && mayHaveLanded?.(refusal) === true)
-  );
 }
 
 const writesOfPresses = new WeakMap<
@@ -401,82 +174,6 @@ export function pressStillReaders(press: WritePress): boolean {
   return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
 }
 
-function issueOfPath(path: string | undefined): string | undefined {
-  const match = path === undefined ? null : /^\/api\/v[12]\/issues\/([^/?]+)/u.exec(path);
-  return match === null ? undefined : decodeURIComponent(match[1] ?? "");
-}
-
-type From = "late" | "sending" | "stopping";
-
-interface Settlement {
-  readonly promise: Promise<unknown>;
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (reason: unknown) => void;
-}
-
-interface Turn {
-  readonly from: From;
-  readonly settled: Settlement;
-}
-
-interface Keeping {
-  readonly key: string;
-  readonly settled: Promise<void>;
-}
-
-interface Entry {
-  write: Write;
-  attempt: Attempt<unknown>;
-  request: WriteRequest | null;
-  stop: AbortController;
-  readonly file: File | undefined;
-  press: Settlement | undefined;
-  follows: ((end: WriteEnd) => void) | undefined;
-  readonly refused?: () => void;
-  readonly refreshesUnanswered?: boolean;
-  readonly rereads?: QueryKey;
-  turn: Turn | undefined;
-  expiry: ReturnType<typeof setTimeout> | undefined;
-  readonly endsAfterMs?: number;
-  held: boolean;
-  keeping: Keeping | undefined;
-  unkept: boolean;
-  readonly stored?: false;
-  outdated: boolean;
-  takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
-  replaces: readonly string[];
-  readonly endsWithSession: boolean;
-  readonly inline: InlineRefusal;
-  out: boolean;
-}
-
-function picksOf(write: Write): GroupPick[] {
-  const picks: GroupPick[] = [
-    { id: write.id },
-    { key: write.key },
-    { pressedKey: write.pressedKey },
-    { kind: write.kind },
-  ];
-  if (write.subject !== undefined) picks.push({ subject: write.subject });
-  if (write.target !== undefined) picks.push({ target: write.target });
-  if (write.status === "late") picks.push({ late: true });
-  const kind = kinds.get(write.kind);
-  const destination = kind?.destination?.(write.detail);
-  if (destination !== undefined) picks.push({ destination });
-  const name = kind?.named?.(write.detail);
-  if (name !== undefined) {
-    picks.push({ named: name });
-    for (let length = 0; length <= name.length; length += 1) {
-      picks.push({ under: name.slice(0, length) });
-    }
-  }
-  return picks;
-}
-
-export function signedInLogin(client: QueryClient): string | undefined {
-  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
-}
-
 const watchers = new Set<(store: Writes) => void>();
 
 export class Writes {
@@ -485,7 +182,7 @@ export class Writes {
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
   readonly #entries = new Map<number, Entry>();
-  readonly #groups = new WriteGroups(picksOf);
+  readonly #groups = new WriteGroups();
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
   readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();
@@ -1621,85 +1318,6 @@ export class Writes {
   }
 }
 
-function resumedFrom(state: KeptState): From {
-  if (state.status === "late") return state.stopping ? "stopping" : "late";
-  return "sending";
-}
-
-function keptState(write: Write): KeptState | undefined {
-  switch (write.status) {
-    case "queued":
-    case "sending":
-      return { status: write.status };
-    case "late":
-      return { status: "late", stopping: write.stopping };
-    case "refused":
-      return { refusal: keptRefusal(write.refusal), status: "refused" };
-    case "made":
-      return undefined;
-  }
-}
-
-const stores = new WeakMap<QueryClient, Writes>();
-
-export function writesOf(client: QueryClient): Writes {
-  let store = stores.get(client);
-  if (store === undefined) {
-    store = new Writes(client);
-    stores.set(client, store);
-  }
-  return store;
-}
-
 export function watchWriteStores(watch: (store: Writes) => void): void {
   watchers.add(watch);
-}
-
-export function useWrites(): Writes {
-  return writesOf(useQueryClient());
-}
-
-export function useWriteSelection<R>(
-  key: string,
-  picks: readonly WritePick[],
-  select: (rows: readonly Write[]) => R
-): R {
-  const store = useWrites();
-  const picked = hashKey(picks);
-  const subscribe = useCallback(
-    (listener: () => void) => store.subscribe(listener, JSON.parse(picked) as WritePick[]),
-    [picked, store]
-  );
-  const last = useRef<{
-    readonly key: string;
-    readonly picked: string;
-    readonly groups: readonly (readonly Write[])[];
-    readonly value: R;
-  }>(undefined);
-  const pick = useRef(select);
-  pick.current = select;
-  const read = (): R => {
-    const groups = picks.map((each) => store.picked(each));
-    const before = last.current;
-    if (
-      before !== undefined &&
-      before.key === key &&
-      before.picked === picked &&
-      groups.every((group, index) => group === before.groups[index])
-    ) {
-      return before.value;
-    }
-    const value = pick.current(together(groups));
-    const same =
-      before !== undefined &&
-      (Object.is(before.value, value) ||
-        (Array.isArray(before.value) &&
-          Array.isArray(value) &&
-          before.value.length === value.length &&
-          before.value.every((item, index) => Object.is(item, value[index]))));
-    const kept = same ? before.value : value;
-    last.current = { groups, key, picked, value: kept };
-    return kept;
-  };
-  return useSyncExternalStore(subscribe, read, read);
 }

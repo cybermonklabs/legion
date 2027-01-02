@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -69,6 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
 		Handler:                (&Server{Server: s}).createIssueV2,
+		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueInput{}},
@@ -86,7 +88,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProjectInBody,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
-			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, issueRefInvalidRefusal,
+			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, IssueRefInvalidRefusal,
 			ParentStatusConflictRefusal, core.DocumentServiceDownRefusal, core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},

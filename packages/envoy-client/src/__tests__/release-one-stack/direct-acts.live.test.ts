@@ -58,7 +58,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
 
       const broadcast = await live.asPerson<{
         recipients: { session_id: string; message: { id: string } }[] | null;
-      }>("POST", "/api/v1/broadcasts", { body, delivery: "steer", session_ids: [s.sid] });
+      }>("POST", "/api/v2/broadcasts", { body, delivery: "steer", session_ids: [s.sid] });
 
       expect(broadcast.recipients?.map((recipient) => recipient.session_id)).toEqual([s.sid]);
       const copy = running(broadcast.recipients?.[0], "the broadcast's copy to S").message.id;

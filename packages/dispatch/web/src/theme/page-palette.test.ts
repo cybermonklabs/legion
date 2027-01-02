@@ -15,7 +15,15 @@ const STAYS_THE_APPS = [
   "focus",
   "success-hover",
 ];
-const BY_SURFACE = ["link-hover", "page-ink", "page-muted", "page-paper", "page-question"];
+const BY_SURFACE = [
+  "ink-muted",
+  "link-hover",
+  "page-ink",
+  "page-muted",
+  "page-paper",
+  "page-question",
+  "primary-hover",
+];
 const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
 const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
   "attention-text",

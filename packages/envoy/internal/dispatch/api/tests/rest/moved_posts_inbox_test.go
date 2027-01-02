@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -23,15 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func execAll(t *testing.T, database *store.Store, what string, statements ...[]any) {
-	t.Helper()
-	for _, statement := range statements {
-		if _, err := database.Pool.Exec(context.Background(), statement[0].(string), statement[1:]...); err != nil {
-			t.Fatalf("%s: %s: %v", what, statement[0], err)
-		}
-	}
-}
 
 func appendBaseEvent(t *testing.T, database *store.Store, issue, project, kind string, payload any) {
 	t.Helper()
@@ -76,7 +68,7 @@ const (
 func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	execAll(t, database, "write the base's message to a session, its attempt and the session's answer",
+	resttest.ExecAll(t, database, "write the base's message to a session, its attempt and the session's answer",
 		[]any{`insert into comments (id, direct_session_id, author, body, created_at, moved)
 		       values ($1, 's-planner', '{"kind":"user","id":"alice"}', 'A question for the planner.', now() - interval '2 minutes', true)`, movedDirectRoot},
 		[]any{`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -127,7 +119,7 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	execAll(t, database, "write the base's message thread",
+	resttest.ExecAll(t, database, "write the base's message thread",
 		[]any{`insert into projects (key, name, default_assignee) values ('INBX', 'An Inbox', 'alice')`},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ('INBX-1', 'INBX', 1, 'A message thread', '{"kind":"user","id":"alice"}', 'U0001')`},
@@ -188,7 +180,7 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	execAll(t, database, "write the base's direct conversation and alice's dismissal of it",
+	resttest.ExecAll(t, database, "write the base's direct conversation and alice's dismissal of it",
 		[]any{`insert into comments (id, direct_session_id, author, body, created_at, moved)
 		       values ($1, 's1', '{"kind":"user","id":"alice"}', 'A one-off question.', now() - interval '2 minutes', true)`, movedDirectRoot},
 		[]any{`insert into comments (id, direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved)
@@ -202,7 +194,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
-	execAll(t, database, "answer and dismiss this release's conversation",
+	resttest.ExecAll(t, database, "answer and dismiss this release's conversation",
 		[]any{`insert into comments (direct_session_id, reply_to, author, body)
 		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
 		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
@@ -246,7 +238,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	const key = "AGNT-1"
-	execAll(t, database, "write the issue and its threads",
+	resttest.ExecAll(t, database, "write the issue and its threads",
 		[]any{`insert into projects (key, name, default_assignee) values ('AGNT', 'The agents', 'alice')`},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ('AGNT-1', 'AGNT', 1, 'Agents talk', '{"kind":"user","id":"alice"}', 'U0001')`},
@@ -266,7 +258,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 			key, encode(rootAuthor)).Scan(&root); err != nil {
 			t.Fatalf("write a root by %+v: %v", rootAuthor, err)
 		}
-		execAll(t, database, "write a reply", []any{`insert into comments (issue_key, reply_to, author, body)
+		resttest.ExecAll(t, database, "write a reply", []any{`insert into comments (issue_key, reply_to, author, body)
 			values ($1, $2, $3::jsonb, 'A reply.')`, key, root, encode(replyAuthor)})
 		return root
 	}
@@ -275,7 +267,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	people := thread(session("s-alpha"), model.Actor{Kind: "user", ID: "alice"})
 	daemon := thread(session(core.LegionDaemonSessionOfForTest(key)), session("s-alpha"))
 	answeredDaemon := thread(session(core.LegionDaemonSessionOfForTest(key)), model.Actor{Kind: "user", ID: "alice"})
-	execAll(t, database, "write the base's thread of agents' messages",
+	resttest.ExecAll(t, database, "write the base's thread of agents' messages",
 		[]any{`insert into comments (id, issue_key, author, body, created_at, moved)
 		       values ($1, $2, '{"kind":"session","id":"s-alpha"}', 'The base''s root.', now() - interval '2 minutes', true)`, movedIssueRoot, key},
 		[]any{`insert into comments (id, issue_key, author, body, reply_to, answers, created_at, moved)
@@ -286,7 +278,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		editedNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a06"
 		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
 	)
-	execAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
+	resttest.ExecAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
 		[]any{`insert into comments (id, issue_key, author, body, moved) values
 		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', true),
 		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', true),
@@ -399,7 +391,7 @@ func TestAMovedPostsReferenceAndWebAddressOpenItsComment(t *testing.T) {
 	t.Parallel()
 	const key, words = "REFS-1", "The moved post's words."
 	database := storetest.Open(t)
-	execAll(t, database, "write the base's project, issue and message",
+	resttest.ExecAll(t, database, "write the base's project, issue and message",
 		[]any{`insert into projects (key, name, default_assignee) values ('REFS', 'References', 'alice')`},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ('REFS-1', 'REFS', 1, 'A cited message', '{"kind":"user","id":"alice"}', 'U0001')`},

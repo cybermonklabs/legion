@@ -5,7 +5,7 @@
 | Any change | Use `skill://requesting-code-review` to prepare each review subagent's brief. |
 | A change to a role prompt, a skill or a task agent definition (such as a file in `packages/pi-legion/agents/`) | `skill://writing-skills` |
 
-- **CI lanes.** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It neither builds nor tests the other targets that the change reaches, so a green run is no evidence for them, whatever their size. No pull request label changes these filters.
+- **CI lanes.** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
   `merge-window:held` pauses pull request builds and tests.
   - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
   - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also does not name `ci-ok`.
@@ -19,7 +19,7 @@
   1. You have read the change and have no open finding.
   2. It has no conflict with `main`.
   3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux` and `:go_vet_darwin`), or of the type check of the web code.
-  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4 for this approval, unless program code or a test was solved by hand in that merge: then the packages of those files run again. A `deps` list in a `BUILD.bazel` file is neither. A head that keeps its runs in this way merges only with a green `ci` of its own. It keeps no result of a Dispatch Verification check.
+  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4 for this approval, unless program code or a test was solved by hand in that merge: then the packages of those files run again. A `deps` list in a `BUILD.bazel` file is neither. Where the pull request changes tests alone, only the tests in the files solved by hand run again, if the packages passed whole at the head before the merge, those files declare nothing that another file of the package uses, and `ci` is green at the new head. A head that keeps its runs in this way merges only with a green `ci` of its own. It keeps no result of a Dispatch Verification check.
 
   Do not wait for `ci`, and check no selection, no whole build and no list of older heads: all of that runs beside the merge. Whoever breaks `main` repairs it at once or takes the change back. In this repository these terms replace the CI rules of step 5, "Check evidence at this head", of the shared reviewer role: a failed, queued or running `ci` job blocks no approval and needs no declared wait.
 

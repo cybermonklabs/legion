@@ -20,7 +20,9 @@ import (
 //
 // The listed comments are the rows the read already holds, bound as the seven arrays
 // CommentScopeArgs makes, at the placeholders from $first: the columns of comments a comment's
-// scope is read from, so no listed comment is read again. Every comment a listed comment's scope
+// scope is read from, so no listed comment is read again. Each array is a value Postgres reads
+// once, before the read, so the plan for the lists in hand is the plan for lists of any length,
+// and a connection keeps it after short lists too. Every comment a listed comment's scope
 // is read through and the list does not hold - a parent up its chain of replies, the comment
 // holding the block it quotes - is read from comments by its key, once.
 //
@@ -52,15 +54,21 @@ import (
 // A block of an ask, a message or a document version resolves where its holder does
 // (ScopeColumnByKind), one read for each comment that quotes one (sourceByKind); a block of a
 // comment resolves as that comment's body does here.
+//
+// Each step up to a parent tests it with `not in` over the listed comments, and not with `not
+// exists`: Postgres answers `not in` from a hash table, and for `not exists` the plan for lists of
+// any length, which expects a short one, reads the whole list at each step.
 func CommentScopes(first int, param string) string {
-	placeholder := func(offset int) string { return `$` + strconv.Itoa(first+offset) }
+	list := func(offset int, element string) string {
+		return `(select $` + strconv.Itoa(first+offset) + `::` + element + `[])::` + element + `[]`
+	}
 	listed := `select listed_row.id, listed_row.issue_key, listed_row.artifact_id,
 			             jsonb_build_object('artifact_id', listed_row.anchor_artifact_id) as anchor,
 			             listed_row.ask_id, listed_row.reply_to, listed_row.replies_to_block
-			      from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
-		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
+			      from unnest(` + list(0, "uuid") + `, ` + list(1, "text") + `, ` + list(2, "uuid") + `, ` +
+		list(3, "text") + `, ` + list(4, "uuid") + `, ` + list(5, "uuid") + `, ` + list(6, "text") + `)
 			           as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)`
-	return commentScopes(listed, placeholder(4)+`::uuid[]`, param)
+	return commentScopes(listed, list(4, "uuid"), param)
 }
 
 // CommentScopesForRows reads the same scopes over distinct comments already held by a statement.
@@ -109,7 +117,7 @@ func commentScopes(rows, askIDs, param string) string {
 			join comments c on c.id = f.reply_to ` + commentOwnScopeJoin + `
 			where f.own_doc is null
 			  and not (f.reply_to = any(f.path))
-			  and not exists (select 1 from listed l where l.id = f.reply_to)
+			  and f.reply_to not in (select l.id from listed l)
 		),
 		nodes as materialized (
 			select id, issue_key, reply_to, own_doc from listed

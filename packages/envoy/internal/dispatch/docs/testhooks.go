@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
@@ -23,6 +24,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -48,6 +51,31 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 		transact(func(transaction *crdt.Transaction) {
 			fragment.InsertElement(transaction, 0, crdt.NewYXmlElement("callout"))
 		})
+	})
+}
+
+// WriteBrowserMarkForTest puts mark over quote in the caller's transaction. A browser's editor writes
+// marks that MarkQuote never makes: a suggestion to insert or to delete, and an author of any length.
+func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string, mark pmdoc.Mark, quote string) error {
+	if mark.Type == string(MarkComment) {
+		ctx = commentMarkOperation(ctx)
+	}
+	return s.applyLive(ctx, artifactID, model.Actor{}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		valid, err := startTree(current, doc)
+		if err != nil {
+			return err
+		}
+		at, err := valid.QuoteFinder().FindPlain(quote, nil)
+		if err != nil {
+			return err
+		}
+		// A transaction holds the document's lock, which GetXmlFragment takes.
+		fragment := doc.GetXmlFragment(fragmentName)
+		var markErr error
+		transact(func(txn *crdt.Transaction) {
+			markErr = pmdoc.MarkRange(txn, fragment, at, mark)
+		})
+		return markErr
 	})
 }
 
@@ -348,6 +376,11 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
 
+// SetSettlementHoldForTest sets how long a settlement keeps its document's owner lock before its
+// first change, so that a test can hold one there (AfterSettleLockForTest) for longer than the limit.
+// It is set before the service settles anything, since a settlement reads it unlocked.
+func (s *Service) SetSettlementHoldForTest(hold time.Duration) { s.settlementLimits.hold = hold }
+
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
 // hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
@@ -557,6 +590,41 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// RebuildStoredHistoryForTest replaces artifactID's stored history with one that holds markdown, as
+// a rebuild on another server does: no room of this process hears of it.
+func RebuildStoredHistoryForTest(ctx context.Context, database *store.Store, artifactID, markdown string) error {
+	tree, err := parseInput(markdown)
+	if err != nil {
+		return fmt.Errorf("parse the rebuilt document: %w", err)
+	}
+	seed, err := encodeDocumentTree(tree)
+	if err != nil {
+		return fmt.Errorf("encode the rebuilt document: %w", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the rebuild: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return fmt.Errorf("lock the document: %w", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read the head and the generation the rebuild replaces: %w", err)
+	}
+	versioned := NewPgVersioned(database)
+	versioned.owners = roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
+	claim, err := versioned.owners.Judge(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("judge the document's owner: %w", err)
+	}
+	if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim); err != nil {
+		return fmt.Errorf("rebuild the stored history: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 // AppendTaskWithNoRoleForTest appends a plan_task that needs an issue and names no role to
@@ -878,7 +946,7 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
-// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// OnColdForkDecodedForTest sets the hook loadedUnderLock runs once it has folded the stored history
 // under the lock and decoded the result. It does not run where the store gives a document that the
 // edit can own. nil clears it.
 func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {

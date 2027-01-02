@@ -47,11 +47,13 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 		update comment_deliveries set accepted_at = now(), accepted_as = 'user_turn' where comment_id = $1`, moved)
 	apitest.SeedExec(t, rig.Database, "the base's send receipt of the moved message's attempt", `
 		with receipt as (
-			insert into events (seq, type, actor, payload, notify, published_at)
+			insert into events (seq, type, actor, payload, notify)
 			values (0, 'message.delivery', '{"kind":"user","id":"alice"}',
 			        jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'steer', 'session_id', $2::text,
-			                           'target', 'session:' || $2, 'state', 'sent'), false, now())
+			                           'target', 'session:' || $2, 'state', 'sent'), false)
 			returning id
+		), published as (
+			insert into event_delivery_state (id, published_at) select id, now() from receipt
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, settled_at, receipt_event_id)
 		select 'message', $1::uuid, 'session:' || $2, 1, $2, 'direct', 'steer', $1::text || ':steer', 'sent', now(), id from receipt`,

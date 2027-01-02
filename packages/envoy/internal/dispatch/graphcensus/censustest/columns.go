@@ -19,10 +19,10 @@ func ProjectedColumns() map[string]map[string]string {
 			"node_address":    "the row's node",
 			"node_id":         "the block's node, as its address",
 			"block_id":        "the block's node, as its address",
-			"artifact_id":     "the block's node, as its address, and its in_document tuple",
+			"artifact_id":     "the block's node, as its address, and its in_document tuple, or the address alone where its part_of tuple stands for that one",
 			"parent_block_id": "the block's part_of tuple",
-			"created_at":      "the block's in_document tuple, as its time",
-			"changed_version": "the block's in_document, visibility and state tuples, as the event that is their cause",
+			"created_at":      "the block's in_document tuple, or the part_of tuple that stands for it, as its time",
+			"changed_version": "the block's visibility tuple, and its in_document and state tuples or the part_of tuple that stands for them, as the event that is their cause",
 		},
 		"block_refs": {
 			"node_kind":    "the row's node",

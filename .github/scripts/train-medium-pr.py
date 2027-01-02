@@ -34,6 +34,7 @@ LABEL = re.compile(r'//[^:\s]*:[^:\s]+')
 GO_CASE = re.compile(r'(?:Test\w+|Fuzz\w+|Example\w*)(?:/[^\n]+)?')
 RUNNER = Path(__file__).absolute().with_name('train-medium.sh')
 EXIT = {'PASS': 0, 'BLOCK': 1, 'UNKNOWN': 2}
+CLEAN_SECONDS = 1800
 CASE_OUTCOMES = {'failure', 'error', 'skipped'}
 UNCERTAIN_OUTCOMES = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_ATTRIBUTES = {'name', 'classname', 'time', 'assertions', 'file', 'line', 'timestamp', 'id', 'package'}
@@ -420,6 +421,45 @@ def compare_main(runner, base, work, labels, pending):
                               'hide a test that the pull request changed, so the label cannot pass')
 
 
+def squash_output_base(bazel, checkout):
+    """Return the real path of the output base that Bazel names for the checkout, or None if Bazel cannot say."""
+    try:
+        info = subprocess.run([bazel, 'info', 'output_base'], cwd=checkout, stdout=subprocess.PIPE,
+                              timeout=CLEAN_SECONDS)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'Bazel cannot name the squash output base: {error}', file=sys.stderr)
+        return None
+    named = os.fsdecode(info.stdout.removesuffix(b'\n'))
+    if info.returncode or not os.path.isabs(named) or not os.path.isdir(named):
+        print(f'Bazel cannot name the squash output base (exit {info.returncode}, {named!r})', file=sys.stderr)
+        return None
+    return Path(os.path.realpath(named))
+
+
+def drop_output_base(output, checkout):
+    """Delete the squash's Bazel output base, so the main replay, which builds in a new one, has its disk."""
+    bazel = str(output / 'bazel')
+    base = squash_output_base(bazel, checkout)
+    try:
+        code = subprocess.run([bazel, 'clean', '--expunge'], cwd=checkout, stdout=sys.stderr,
+                              timeout=CLEAN_SECONDS).returncode
+        failure = code and f'exit {code}'
+    except (OSError, subprocess.SubprocessError) as error:
+        failure = str(error)
+    if not failure:
+        return
+    if base is None:
+        print(f'Bazel could not delete the squash output base ({failure}); the main replay builds beside it',
+              file=sys.stderr)
+        return
+    print(f'Bazel could not delete the squash output base ({failure}); deleting {base}', file=sys.stderr)
+    try:
+        subprocess.run(['chmod', '-R', 'u+w', str(base)], stdout=sys.stderr, timeout=CLEAN_SECONDS)
+        shutil.rmtree(base)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f'Cannot delete the squash output base ({error}); the main replay builds beside it', file=sys.stderr)
+
+
 def examine(record, work):
     base, head = record['main_base'], record['head']
     require_clean_checkout(base)
@@ -471,6 +511,8 @@ def examine(record, work):
                 pending.append((label, row, is_go, failed))
             except INVALID_EVIDENCE as error:
                 row.update(reason=f'cannot read the squash test verdict: {error}')
+        if pending:
+            drop_output_base(output, checkout)
     finally:
         git('worktree', 'remove', '--force', str(checkout))
 

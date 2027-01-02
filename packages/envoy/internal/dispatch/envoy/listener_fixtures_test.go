@@ -153,10 +153,14 @@ func frameJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-type publishedIssueEvent struct {
-	model.IssueEventPayload
-	Advances         *[]model.IssueAdvance `json:"advances,omitempty"`
-	AdvancesRevision *int64                `json:"advances_revision,omitempty"`
+type publishedIssueEvent struct{ model.IssueEventPayload }
+
+func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
+	stored, err := json.Marshal(event.IssueEventPayload)
+	if err != nil {
+		return nil, err
+	}
+	return contracts.WithoutMembers(stored, contracts.StrategicPriorityFields()...)
 }
 
 func frameIssueEvent(project, typ string, payload any) model.Event {

@@ -396,7 +396,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/me/replies":                                     {"state": "selected list"},
 	"/api/v1/search":                                         {"q": "search words"},
 	"/api/v1/search/results":                                 {"q": "search words"},
-	"/api/v1/projects/{key}/related":                         {"title": "search words", "text": "search words"},
 	"/api/v1/projects/{key}/results":                         {"commit": "commit of the selected project"},
 	"/api/v1/artifacts/{id}/spec-form":                       {"version": "version of the selected artifact"},
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},

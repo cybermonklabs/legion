@@ -499,7 +499,7 @@ const lookups: Record<string, unknown> = {
     answers: [],
     followers: [],
   },
-  "/api/v1/issues/INFRA-6037": {
+  "/api/v2/issues/INFRA-6037": {
     key: "INFRA-6037",
     primary_artifact_id: ARTIFACT_ID,
     artifacts: [{ id: ARTIFACT_ID, name: "spec.md", slug: "spec", kind: "doc", primary: true }],

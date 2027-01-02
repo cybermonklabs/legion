@@ -239,7 +239,7 @@ func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error
 	if problem != "" {
 		return errKeptUnjudged
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	_, seen, err := s.SeesAgent(r.Context(), w, session)
 	if err == nil && !seen {
 		err = errKeptUnjudged
 	}

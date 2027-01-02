@@ -33,6 +33,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":chains"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",

@@ -117,7 +117,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
         return found;
       }),
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       spyOn(api, "listComments").mockResolvedValue([]),
       spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
       spyOn(api, "listHandoffs").mockResolvedValue([]),

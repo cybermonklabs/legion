@@ -583,7 +583,7 @@ func keyedMessageWrites() []keyedMessageWrite {
 				return map[string]any{"body": apitest.DirectText("A keyed issue message"), "target": "session:" + apitest.DirectSession, "delivery": "steer"}
 			},
 			members: []string{"comment_id", "delivery"}, id: testserver.PostID, count: commentsCounted},
-		{name: "a broadcast", path: "/api/v1/broadcasts",
+		{name: "a broadcast", path: "/api/v2/broadcasts",
 			body: func(*messageRouteRig) map[string]any {
 				return map[string]any{"body": apitest.DirectText("A keyed broadcast"), "delivery": "steer", "session_ids": []string{apitest.DirectSession, apitest.StrangerSession}}
 			},

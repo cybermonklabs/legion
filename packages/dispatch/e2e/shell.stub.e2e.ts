@@ -42,7 +42,7 @@ declare global {
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-3/subscribers",
+    request: "GET //stub/api/v2/issues/CORE-3/subscribers?limit=200&offset=0&sort=session_id",
     row: "a page whose main stylesheet fails once reloads and renders styled",
   },
   {

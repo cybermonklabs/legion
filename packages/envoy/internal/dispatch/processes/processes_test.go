@@ -25,12 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEagerBuilt, which makes both upgraded-from-main templates, and the shared prefix
-// they copy, before the tests.
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEagerBuilt(m, upgradedFromMain8684184eTemplate, upgradedFromMain8e961bebTemplate))
+	os.Exit(storetest.Main(m))
 }
 
 // fingerprints is the fingerprint list a process holding setting (DISPATCH_SIGNING_KEY's form)
@@ -1796,7 +1794,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 		got, err := liveGoingRunShape(ctx, recovery)
 		read <- readResult{got, err}
 	}()
-	if result, returned := storetest.WaitForQueuedBehind(t, gate, store.BackendPID(recovery), read); returned {
+	if result, returned := storetest.WaitForQueuedBehind(t, gate, storetest.ConnOf(recovery).PgConn().PID(), read); returned {
 		t.Fatalf("capability read returned before registration released the gate: %+v", result)
 	}
 	if err := gate.Commit(ctx); err != nil {

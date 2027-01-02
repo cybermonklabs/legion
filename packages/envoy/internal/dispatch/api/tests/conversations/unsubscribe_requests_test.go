@@ -459,7 +459,7 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 				return false
 			})
 			contract.HoldStatusOrDefault(t, reportRoute, resp)
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp)
 			if resp.Code != http.StatusNotFound || refusal.Code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
 				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",
 					path, resp.Code, refusal.Code, resp.Body.String())
@@ -538,7 +538,7 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			resp := tc.send()
 			contract.HoldStatusOrDefault(t, tc.route, resp)
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, resp); resp.Code != http.StatusForbidden || refusal.Code != apicode.SessionScope.Name() {
 				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, refusal.Code, resp.Body.String(), apicode.SessionScope.Name())
 			}
 		})

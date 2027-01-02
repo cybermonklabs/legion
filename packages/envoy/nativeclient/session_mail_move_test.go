@@ -2,7 +2,8 @@ package nativeclient_test
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -12,14 +13,14 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-func (r *mailRig) startsNamed() (numbers []uint64) {
+func (r *mailRig) startsNamed() (numbers []string) {
 	for _, q := range r.svc.sent(native.SessionCallVerbList) {
 		if !q.list.Start {
 			continue
 		}
-		number := uint64(0)
+		number := "none"
 		if q.list.PathChange != nil {
-			number = *q.list.PathChange
+			number = fmt.Sprint(*q.list.PathChange)
 		}
 		numbers = append(numbers, number)
 	}
@@ -52,10 +53,53 @@ func TestSessionMail_MV1_AfterSixMinutesTheChangesOfTheOldSideGoOn(t *testing.T)
 		if moves := r.host.hears(nativeclient.WordMailMoves); len(moves) != 1 {
 			t.Errorf("the host hears %+v once the old side is through, want once that the mail moves", moves)
 		}
-		if numbers := r.startsNamed(); slices.ContainsFunc(numbers, func(n uint64) bool { return n != 4 }) {
-			t.Errorf("the starts name the moves %d, want 4 in each", numbers)
+		if numbers := r.startsNamed(); slices.ContainsFunc(numbers, func(n string) bool { return n != "4" }) {
+			t.Errorf("the starts name the moves %q, want 4 in each", numbers)
 		}
 	})
+}
+
+func TestSessionMail_MV1_WhatWaitedThroughTheMoveComesOnce(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]bool{"the connection stands": false, "it breaks in the wait and between two messages": true} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.host.follows = []string{topicOne}
+			var want []string
+			for n := range 25 {
+				want = append(want, fmt.Sprint("m", n+1))
+				r.svc.stores(want[n])
+			}
+			began := time.Now()
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				since := time.Since(began)
+				if q.Verb == native.SessionCallVerbList && since < 5*time.Minute || q.Verb == native.SessionCallVerbMail && since < 6*time.Minute {
+					return &mailTreatment{answer: tryAgain(20 * time.Second)}
+				}
+				return nil
+			})
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer {
+				if breaks && len(r.host.texts()) == 10 {
+					r.breaks()
+				}
+				return &nativeclient.Handled
+			})
+			number := uint64(4)
+			r.config.Rights.PathChange = &number
+			r.start()
+			after(3 * time.Minute)
+			if breaks {
+				r.breaks()
+			}
+			after(3*time.Minute - time.Second)
+			r.host.got()
+			after(2 * time.Minute)
+			r.host.got(want...)
+			r.svc.stores("new")
+			after(time.Minute)
+			r.host.got(append(want, "new")...)
+			r.svc.placeIs(26)
+		})
+	}
 }
 
 func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
@@ -78,8 +122,8 @@ func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
 		r.SetRights(r.config.Rights)
 		after(25 * time.Second)
 		numbers := slices.Compact(r.startsNamed())
-		if !slices.Equal(numbers, []uint64{0, 3, 4}) {
-			t.Errorf("the starts name the moves %d, want none, then 3, then 4", numbers)
+		if !slices.Equal(numbers, []string{"none", "3", "4"}) {
+			t.Errorf("the starts name the moves %q, want none, then 3, then 4", numbers)
 		}
 		r.svc.stores("one")
 		after(time.Second)
@@ -107,8 +151,8 @@ func TestSessionMail_MV4_ANumberThatComesWithADialCounts(t *testing.T) {
 		r.hasList(topicOne)
 		r.start()
 		after(25 * time.Second)
-		if numbers := slices.Compact(r.startsNamed()); !slices.Equal(numbers, []uint64{newer}) {
-			t.Errorf("the starts name the moves %d, want %d alone", numbers, newer)
+		if numbers := slices.Compact(r.startsNamed()); !slices.Equal(numbers, []string{"4"}) {
+			t.Errorf("the starts name the moves %q, want 4 alone", numbers)
 		}
 		r.svc.stores("one")
 		after(time.Second)
@@ -161,23 +205,88 @@ func TestSessionMail_MV5_BackOnTheOldPathTheConnectionIsTheLastOne(t *testing.T)
 	})
 }
 
+func TestSessionMail_MV5_BackOnTheOldPathNothingMoreComesByThisOne(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]nativeclient.Answer{"the open ones are handled": nativeclient.Handled, "the open ones are put off": nativeclient.NotNow} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			var isOld atomic.Bool
+			r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+				if isOld.Load() {
+					return nil, nativeclient.ErrOldPath
+				}
+				return r.svc.dial(ctx, rights, events)
+			}
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer { return nil })
+			var stored []string
+			for n := range 25 {
+				stored = append(stored, fmt.Sprint("m", n+1))
+				r.svc.stores(stored[n])
+			}
+			r.signedIn(topicOne)
+			r.host.got(stored[:16]...)
+			isOld.Store(true)
+			r.breaks()
+			after(10 * time.Second)
+			if told := r.host.hears(nativeclient.WordOldPath); len(told) != 1 {
+				t.Fatalf("the host hears %+v, want once that the session is on the old path", told)
+			}
+			for n := range 16 {
+				r.host.nth(n + 1).answer(answer)
+				after(time.Second)
+			}
+			after(time.Hour)
+			r.host.got(stored[:16]...)
+		})
+	}
+}
+
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the token names no path for ten minutes", func(t *testing.T, r *mailRig) {
-		from, tries := time.Now(), 0
+		var unknown error
+		var until time.Time
+		var tries []time.Time
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if tries++; time.Since(from) < 10*time.Minute {
-				return nil, errors.New("the token names no path, since the record of the session cannot be read")
+			now := time.Now()
+			if tries = append(tries, now); now.Before(until) {
+				return nil, fmt.Errorf("the record of the session cannot be read: %w", unknown)
 			}
 			return r.svc.dial(ctx, rights, events)
 		}
+		hears := func(reasons ...string) {
+			t.Helper()
+			var want []nativeclient.Word
+			for _, reason := range reasons {
+				want = append(want, nativeclient.Word{Kind: nativeclient.WordPathUnknown, Reason: reason})
+			}
+			var got []nativeclient.Word
+			for _, w := range r.host.hears(nativeclient.WordPathUnknown, nativeclient.WordOldPath, nativeclient.WordSignInRefused) {
+				got = append(got, w.Word)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the host hears %+v of its path, want %+v", got, want)
+			}
+		}
 		r.hasList(topicOne)
 		r.svc.stores("one")
+		unknown, until = &nativeclient.PathUnknownError{Reason: "try_again"}, time.Now().Add(10*time.Minute)
 		r.start()
-		after(11 * time.Minute)
+		after(time.Second)
+		hears("try_again")
+		after(5 * time.Minute)
+		hears("try_again")
+		unknown = &nativeclient.PathUnknownError{Reason: "no_answer"}
+		after(6 * time.Minute)
 		r.host.got("one")
-		if told := r.host.hears(nativeclient.WordOldPath); len(told) != 0 || tries < 20 || tries > 70 {
-			t.Errorf("the host hears %+v after %d dials, want no word on the old path and 20 to 70 dials", told, tries)
+		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
+			if d := tries[i+1].Sub(tries[i]); d < pause || d > pause*5/4 {
+				t.Errorf("the host is asked for a connection at %s, want the pause %d to take %s and a quarter more at most", tries, i+1, pause)
+			}
 		}
+		hears("try_again", "no_answer")
+		unknown, until = nativeclient.ErrPathUnknown, time.Now().Add(time.Minute)
+		r.breaks()
+		after(2 * time.Minute)
+		hears("try_again", "no_answer", "")
 	})
 }

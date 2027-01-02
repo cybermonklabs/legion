@@ -71,6 +71,7 @@ go_test(
     ],
     embed = [":architecture"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",

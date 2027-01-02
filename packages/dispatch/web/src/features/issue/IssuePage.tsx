@@ -24,6 +24,7 @@ import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
@@ -552,7 +553,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return <p className={textMutedOnCanvas}>Loading issue…</p>;
+    return <LoadingLine>Loading issue…</LoadingLine>;
   }
   if (issue.data === undefined) {
     return (

@@ -9,17 +9,19 @@ load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_head")
 # packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
+    size = "small",
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 600,
+    deadline = 60,
     tags = ["x86_64"],
 )
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -34,7 +36,7 @@ bun_script_test(
         "//packages/proof-editor:reads_pmdoc_gen",
         "//packages/proof-editor:srcs",
     ],
-    deadline = 600,
+    deadline = 60,
     directory = "packages/envoy",
     overlay = API_GENERATED,
     tags = ["x86_64"],

@@ -34,12 +34,12 @@ func PartySession(id string) string { return party(KindSession, id) }
 func party(kind, id string) string { return kind + ":" + id }
 
 func IssueNode(key, project string, who model.Actor, at time.Time) Node {
-	return objectNode(KindIssue, key, SupertagIssue, project, nil, who, at)
+	return objectNode(TypeIssue, key, project, nil, who, at)
 }
 
 func ArtifactNode(refKey, project, session string, who model.Actor, at time.Time) Node {
 	project, parties := SessionScope(project, session)
-	return objectNode(KindArtifact, refKey, SupertagDocument, project, parties, who, at)
+	return objectNode(TypeDocument, refKey, project, parties, who, at)
 }
 
 func SessionScope(project, session string) (string, []string) {
@@ -50,16 +50,16 @@ func SessionScope(project, session string) (string, []string) {
 }
 
 func AskNode(id, project string, parties []string, who model.Actor, at time.Time) Node {
-	return objectNode(KindAsk, id, SupertagAsk, project, parties, who, at)
+	return objectNode(TypeAsk, id, project, parties, who, at)
 }
 
 func MessageNode(id, project string, parties []string, who model.Actor, at time.Time) Node {
-	return objectNode(KindMessage, id, SupertagMessage, project, parties, who, at)
+	return objectNode(TypeMessage, id, project, parties, who, at)
 }
 
-func objectNode(kind, id, supertag, project string, parties []string, who model.Actor, at time.Time) Node {
+func objectNode(nodeType NodeType, id, project string, parties []string, who model.Actor, at time.Time) Node {
 	return Node{
-		Kind: kind, ID: id, Supertag: supertag,
+		Type: nodeType, ID: id,
 		Visibility: VisibilityProject, State: StateLive,
 		Project: project, Parties: parties,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,

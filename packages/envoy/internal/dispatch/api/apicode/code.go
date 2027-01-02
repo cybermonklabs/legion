@@ -21,6 +21,7 @@ type Code struct {
 	otherName   string
 	otherStatus int
 	meaning     string
+	internal    bool
 	ordinal     int
 }
 
@@ -54,6 +55,10 @@ func (c Code) InV1() bool { return c.v1Name != "" }
 
 // InV2 reports whether /api/v2 answers the code.
 func (c Code) InV2() bool { return c.name != "" }
+
+// OnlyInternal reports whether only a call under /api/internal answers the code. Such a call answers
+// as /api/v2 does, so InV2 holds for the code too.
+func (c Code) OnlyInternal() bool { return c.internal }
 
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
@@ -221,6 +226,10 @@ func restatused(name string, v1Status, status int, meaning string) Code {
 
 func v2Only(name string, status int, meaning string) Code {
 	return declare(Code{name: name, status: status, meaning: meaning})
+}
+
+func internalOnly(name string, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, meaning: meaning, internal: true})
 }
 
 func v1Only(name string, status int) Code {

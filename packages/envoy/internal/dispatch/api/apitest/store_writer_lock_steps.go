@@ -146,7 +146,7 @@ var GateKeys atomic.Int64
 func HoldNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run StoreWriterRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.Made}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.Made.Kind, run.Made.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.Made.Type.Kind(), run.Made.ID, err)
 	}
 }
 

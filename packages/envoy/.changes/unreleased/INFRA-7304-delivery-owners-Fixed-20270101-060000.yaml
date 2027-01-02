@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  While one issue or project was busy with a long write, work on other issues of the same repository
+  could wait for it too. Dispatch had already changed or locked shared rows when it began to wait:
+  for a repository's default branch, for a pull request that moved to the repository it belongs to,
+  for the record of a deploy, for the record of a merge bot group, for a change of the stack lending
+  of a repository, and for a plan that names a merged pull request. Pull request updates, GitHub
+  events and the start of a merge bot staging then waited behind those rows. Dispatch now waits for
+  the busy issue or project first, and changes the rows after that.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-7304

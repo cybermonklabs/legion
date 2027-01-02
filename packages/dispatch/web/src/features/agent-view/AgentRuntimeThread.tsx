@@ -401,6 +401,7 @@ function mergeTranscript(
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
       slot === undefined &&
+      turn.via !== "event" &&
       source.author.kind === "user" &&
       shellCommandFrom(source.body) !== undefined
     ) {
@@ -450,7 +451,7 @@ function mergeTranscript(
         : localSendContent(
             message.content,
             source.body,
-            turn.via === "card" || turn.text === source.body,
+            turn.via !== "turn" || turn.text === source.body,
             report
           );
     addUser(

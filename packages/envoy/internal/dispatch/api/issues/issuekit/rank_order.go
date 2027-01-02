@@ -37,6 +37,33 @@ func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	return owners
 }
 
+// LockRankProjects locks the owner of each project whose delivery-rank order a write of seeds can
+// move, and returns those projects. A link that commits before the locks are held can add a project,
+// so it reads the projects again under the locks. It belongs in an opening (store.BeginInTurn): it gives
+// no lock back before the transaction ends, also that of a project that a link took out meanwhile.
+func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, seeds []string) ([]string, error) {
+	projects, err := rankOrderProjects(ctx, tx, seeds)
+	if err != nil || len(projects) == 0 {
+		return nil, err
+	}
+	for range ParentLockAttempts {
+		owners := make([]store.Owner, len(projects))
+		for index, project := range projects {
+			owners[index] = store.ProjectOwner(project)
+		}
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			return nil, err
+		}
+		held, err := rankOrderProjects(ctx, tx, seeds)
+		if err != nil || slices.Equal(projects, held) {
+			return held, err
+		}
+		projects = held
+	}
+	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+		"projects", projects, "attempts", ParentLockAttempts)
+}
+
 type rankOrders struct {
 	projects []string
 	before   []deliveryrank.ProjectOrder
@@ -89,6 +116,10 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 		orders.before[index] = order
 	}
 	return orders, nil
+}
+
+func lockProjectRows(ctx context.Context, tx pgx.Tx, projects []string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from projects where key = any($1) order by key for no key update`, projects)
 }
 
 const RankRevisionQuery = `select revision from delivery_rank_project_revisions where project_key = $1`

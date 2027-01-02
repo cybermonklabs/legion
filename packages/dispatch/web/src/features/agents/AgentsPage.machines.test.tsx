@@ -140,6 +140,23 @@ function rowsDrawn(region: HTMLElement): (string | undefined)[] {
   );
 }
 
+async function groupBy(
+  user: ReturnType<typeof userEvent.setup>,
+  region: HTMLElement,
+  choice: string
+): Promise<void> {
+  const view = within(region).getByRole("button", { name: "View" });
+  if (view.getAttribute("aria-expanded") !== "true") await user.click(view);
+  await user.click(
+    within(screen.getByRole("dialog", { name: "View" })).getByRole("button", { name: "Group by" })
+  );
+  await user.click(
+    within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+      name: choice,
+    })
+  );
+}
+
 test("/machines opens Agents with each machine closed, in the order of the names, with its two counts, who waits for the reader, and a link to its page", async () => {
   const { close, region } = await openAgents("/machines", { asks: [asksOf("Ada"), asksOf("Bea")] });
   try {
@@ -244,8 +261,7 @@ test("a half-written message outlives a search that hides its machine and a chan
     await waitFor(() => expect(rowsDrawn(region)).toEqual(["cal"]));
     expect(field.isConnected).toBe(true);
 
-    await user.click(within(region).getByRole("button", { name: "View" }));
-    await user.click(screen.getByRole("radio", { name: "State" }));
+    await groupBy(user, region, "State");
     expect(rowsDrawn(region)).toContain("cal");
     expect(field.isConnected).toBe(true);
     expect(field.value).toBe("Half a thought");
@@ -259,11 +275,10 @@ test("View groups the agents by machine and by state, and the address says which
   const { close, region } = await openAgents("/agents?q=w");
   try {
     expect(within(region).queryAllByTestId("agents-machine-heading")).toEqual([]);
-    await user.click(within(region).getByRole("button", { name: "View" }));
-    await user.click(screen.getByRole("radio", { name: "Machine" }));
+    await groupBy(user, region, "Machine");
     expect(machineHeadings(region)).toHaveLength(3);
     expect(screen.getByTestId("address")).toHaveTextContent("/agents?q=w&by=machine");
-    await user.click(screen.getByRole("radio", { name: "State" }));
+    await groupBy(user, region, "State");
     expect(within(region).queryAllByTestId("agents-machine-heading")).toEqual([]);
     expect(screen.getByTestId("address")).toHaveTextContent(/^\/agents\?q=w$/);
   } finally {

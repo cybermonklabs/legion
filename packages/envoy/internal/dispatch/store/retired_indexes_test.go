@@ -131,6 +131,10 @@ var listedRetiredIndexes = []string{
 	"public.message_deliveries_session_taken",
 	"public.messages_deleted",
 	"public.message_block_refs_to_block_range",
+	"public.embeddings_pending",
+	"public.embeddings_window_unembedded_since",
+	"public.embeddings_window_embedded_since",
+	"public.embeddings_dead_model",
 }
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {

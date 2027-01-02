@@ -231,13 +231,10 @@ var PostWriters = []postWriter{
 		rig.Sent(t, message)
 		rig.Answered(t, "s-alpha's reply", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/messages/"+message+"/replies", apitest.SessionAnswer("s-alpha", "The message, answered")))
 	}},
-	{http.MethodPost, "/api/v1/broadcasts", func(t *testing.T, rig *ReleaseOneRig) {
-		copies := rig.BroadcastTo(t, "v1")
+	{http.MethodPost, "/api/v2/broadcasts", func(t *testing.T, rig *ReleaseOneRig) {
+		copies := rig.BroadcastTo(t)
 		rig.Sent(t, copies...)
 		rig.keep(apitest.FrameBroadcastCopy, copies[0])
-	}},
-	{http.MethodPost, "/api/v2/broadcasts", func(t *testing.T, rig *ReleaseOneRig) {
-		rig.Sent(t, rig.BroadcastTo(t, "v2")...)
 	}},
 	{http.MethodPost, "/api/v1/agents/{session_id}/interrupts", func(t *testing.T, rig *ReleaseOneRig) {
 		rig.stop(t, "v1")
@@ -421,7 +418,7 @@ func (rig *ReleaseOneRig) DirectPost(t *testing.T, session string, replyTo *stri
 	t.Helper()
 	body := map[string]any{"body": apitest.InventoryBody("A direct post of the capture"), "delivery": "steer"}
 	if replyTo != nil {
-		body["reply_to"] = *replyTo
+		body["reply_to"], body["reply_to_block"] = *replyTo, "b1"
 	}
 	return rig.AnsweredID(t, "a direct post to "+session, rig.Alice(t, http.MethodPost, "/api/v2/agents/"+session+"/comments", body))
 }
@@ -433,9 +430,9 @@ func (rig *ReleaseOneRig) untargetedMessage(t *testing.T) string {
 	}))
 }
 
-func (rig *ReleaseOneRig) BroadcastTo(t *testing.T, version string) []string {
+func (rig *ReleaseOneRig) BroadcastTo(t *testing.T) []string {
 	t.Helper()
-	answer := apitest.DecodeBody[apitest.BroadcastAnswer](t, rig.Answered(t, "a broadcast", apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/broadcasts",
+	answer := apitest.DecodeBody[apitest.BroadcastAnswer](t, rig.Answered(t, "a broadcast", apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/broadcasts",
 		map[string]any{"body": apitest.InventoryBody("A broadcast of the capture"), "delivery": "steer", "session_ids": []string{"s-alpha", "s-beta"}},
 		"alice", uuid.NewString())))
 	var copies []string

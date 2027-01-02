@@ -88,6 +88,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -225,41 +226,42 @@ type WorkflowTaskSlot struct {
 }
 
 type WorkflowAttempt struct {
-	ID                string            `json:"id"`
-	Task              string            `json:"task"`
-	TaskKey           string            `json:"task_key"`
-	TeamRun           string            `json:"team_run"`
-	TeamProject       string            `json:"team_project"`
-	TeamIssue         string            `json:"team_issue,omitempty"`
-	PlanID            string            `json:"plan_id"`
-	PlanVersion       int               `json:"plan_version"`
-	Definition        WorkflowTask      `json:"definition"`
-	RoleType          string            `json:"role_type,omitempty"`
-	Previous          string            `json:"previous_attempt,omitempty"`
-	HeldWork          *string           `json:"held_work,omitempty"`
-	CustodyPrevious   *string           `json:"custody_previous,omitempty"`
-	FixCheck          string            `json:"fix_check,omitempty"`
-	Inputs            []WorkflowInput   `json:"inputs"`
-	Launches          []WorkflowLaunch  `json:"launches"`
-	StartedAt         *time.Time        `json:"started_at,omitempty"`
-	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
-	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
-	Report            *report.Receipt   `json:"report,omitempty"`
-	Decision          string            `json:"decision,omitempty"`
-	CheckSerial       int64             `json:"check_serial,omitempty"`
-	TestedCommit      string            `json:"tested_commit,omitempty"`
-	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
-	Current           bool              `json:"current"`
-	PassStands        bool              `json:"pass_stands"`
-	Delivered         bool              `json:"delivered"`
-	Independent       []string          `json:"independent_for"`
-	Findings          []string          `json:"findings"`
+	ID                string                 `json:"id"`
+	Task              string                 `json:"task"`
+	TaskKey           string                 `json:"task_key"`
+	TeamRun           string                 `json:"team_run"`
+	TeamProject       string                 `json:"team_project"`
+	TeamIssue         string                 `json:"team_issue,omitempty"`
+	PlanID            string                 `json:"plan_id"`
+	PlanVersion       int                    `json:"plan_version"`
+	Definition        WorkflowTask           `json:"definition"`
+	RoleType          string                 `json:"role_type,omitempty"`
+	Previous          string                 `json:"previous_attempt,omitempty"`
+	HeldWork          *string                `json:"held_work,omitempty"`
+	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
+	FixCheck          string                 `json:"fix_check,omitempty"`
+	Inputs            []WorkflowInput        `json:"inputs"`
+	Launches          []WorkflowLaunch       `json:"launches"`
+	StartedAt         *time.Time             `json:"started_at,omitempty"`
+	PreparedPlacement *report.Placement      `json:"prepared_placement,omitempty"`
+	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
+	Report            *report.Receipt        `json:"report,omitempty"`
+	Decision          string                 `json:"decision,omitempty"`
+	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	TestedCommit      string                 `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty"`
+	FailureRound      string                 `json:"failure_round,omitempty"`
+	RoundState        *report.TaskRoundState `json:"round_state,omitempty"`
+	Current           bool                   `json:"current"`
+	PassStands        bool                   `json:"pass_stands"`
+	Delivered         bool                   `json:"delivered"`
+	Independent       []string               `json:"independent_for"`
+	Findings          []string               `json:"findings"`
+
+	BoundPull *report.ResultPullRequest `json:"bound_pull,omitempty"`
 }
 
-type WorkflowInput struct {
-	Attempt string `json:"attempt"`
-	Attests bool   `json:"attests"`
-}
+type WorkflowInput = report.AttemptInput
 
 type WorkflowLaunch struct {
 	Number           uint64            `json:"number"`
@@ -275,14 +277,7 @@ type WorkflowLaunch struct {
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
 
-type WorkflowFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs"`
-	Members  []string `json:"members"`
-	Failed   []string `json:"failed"`
-	Reports  []string `json:"reports"`
-	Released []string `json:"released"`
-}
+type WorkflowFailureRound = report.TaskFailureRound
 
 type WorkflowCheckSet struct {
 	Repository string          `json:"repository"`
@@ -350,17 +345,7 @@ type WorkflowDefect struct {
 	Receipt string `json:"receipt"`
 }
 
-type WorkflowCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	JobName    *string `json:"job_name"`
-	LogURL     *string `json:"log_url"`
-	Serial     int64   `json:"serial"`
-}
+type WorkflowCIFailure = report.TaskCIFailure
 
 type WorkflowPeople struct {
 	Status  WorkflowStatus   `json:"status"`
@@ -457,6 +442,7 @@ type TaskTake struct {
 	HeldAttempt       string                    `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability           `json:"capability,omitempty"`
 	DependencyInputs  []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	Retry             *report.TaskRetry         `json:"retry,omitempty"`
 }
 
 type TaskCapability struct {
@@ -527,9 +513,15 @@ func (c *HTTPClient) OutsideTaskGrants(ctx context.Context, project string) ([]O
 	return response.Grants, nil
 }
 
+func (c *HTTPClient) taskWorkflowRequest(ctx context.Context, method, path string, body, into any) error {
+	headers := http.Header{report.TaskReturnModeHeader: {report.GroupedTaskReturnMode}}
+	_, err := c.exchangeWithHeaders(ctx, c.httpClient, method, path, "", body, into, headers)
+	return err
+}
+
 func (c *HTTPClient) WorkflowSnapshot(ctx context.Context, issue string) (WorkflowSnapshot, error) {
 	var snapshot WorkflowSnapshot
-	if err := c.request(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
+	if err := c.taskWorkflowRequest(ctx, http.MethodGet, workflowIssuePath(issue)+"/workflow", nil, &snapshot); err != nil {
 		return WorkflowSnapshot{}, err
 	}
 	if issue == "" || snapshot.Issue != issue || snapshot.Project == "" || snapshot.Revision < 0 {
@@ -562,9 +554,25 @@ func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]Iss
 		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
 }
 
+type legacyTaskTakeKey struct{}
+
+// WithLegacyTaskTake keeps an ordinary Take reserved before grouped Return support on its original wire contract.
+func WithLegacyTaskTake(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyTaskTakeKey{}, true)
+}
+
 func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take TaskTake) (TaskGrant, error) {
 	var grant TaskGrant
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/take", take, &grant)
+	path := workflowIssuePath(issue) + "/tasks/" + url.PathEscape(task) + "/take"
+	if take.Retry != nil {
+		path += "?return=true"
+	}
+	var err error
+	if take.Retry == nil && ctx.Value(legacyTaskTakeKey{}) == true {
+		err = c.request(ctx, http.MethodPost, path, take, &grant)
+	} else {
+		err = c.taskWorkflowRequest(ctx, http.MethodPost, path, take, &grant)
+	}
 	if err == nil && (grant.Task != task || grant.TeamRun != take.TeamRun || grant.Attempt == "" ||
 		take.HeldAttempt != "" && grant.Attempt != take.HeldAttempt) {
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
@@ -627,8 +635,6 @@ func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLa
 }
 
 // TaskLaunchText asks Dispatch about one launch and keeps what it says of the launch's task text.
-// The route never answers with the text itself: the worker reads that on its own route, and the
-// times here say only when it was saved and when it was first read.
 func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (TaskLaunchWord, error) {
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")

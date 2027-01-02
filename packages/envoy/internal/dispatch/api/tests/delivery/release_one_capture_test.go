@@ -165,7 +165,7 @@ func TestOnlyADirectPostsFrameHoldsTheCommandThatAnswersIt(t *testing.T) {
 	rig.StartRelay(t)
 	root := rig.DirectPost(t, "s-alpha", nil)
 	reply := rig.DirectPost(t, "s-alpha", &root)
-	copied := rig.BroadcastTo(t, "v2")[0]
+	copied := rig.BroadcastTo(t)[0]
 	_, question := rig.RewriteQuestion(t)
 	definition := rig.DefineQuestion(t)
 	mention := rig.Comment(t, "session:s-alpha")
@@ -239,7 +239,7 @@ func TestTheDirectReplyAnswersAreTheFixture(t *testing.T) {
 	}
 	rig.StartRelay(t)
 	direct := rig.DirectPost(t, "s-alpha", nil)
-	copied := rig.BroadcastTo(t, "v2")[0]
+	copied := rig.BroadcastTo(t)[0]
 	_, question := rig.RewriteQuestion(t)
 	rig.Sent(t, direct, copied, question)
 	missing := uuid.NewString()

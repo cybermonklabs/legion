@@ -102,7 +102,6 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
-	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, noCalls)
@@ -278,9 +277,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 				}
 			}
 		}
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
@@ -329,6 +325,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, account := range storeAccounts {
 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
 		}
+	}
+	for _, call := range natsgrant.FanoutSignCalls() {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, call) }
+		if slices.ContainsFunc(b.at(ClientsAccount).ServiceImports, crosses) {
+			continue
+		}
+		response := Response{}
+		if strings.HasPrefix(call, jsAPI+"STREAM.LEADER.") {
+			response = readResponse
+		}
+		b.service(holder(calledStream(call)), ClientsAccount, call, response)
 	}
 	if step == StepContainment {
 		edgeStreams := []string{bus.Stream}

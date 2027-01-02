@@ -126,7 +126,7 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	testcleanup.Add(t, listener.Close)
 	documentClock := clocktest.New(time.Now())
 	database := storetest.TracedStore(t, storetest.Open(t), connectionWatch{})
-	catalogue := expectedProjectionCatalogue(t, database)
+	catalogue := seededProjectionCatalogue(t, database)
 	if faults, err := projectionKindFaults(context.Background(), database.Pool, catalogue); err != nil || len(faults) != 0 {
 		t.Fatalf("the catalogue before the workload: %v; %v", faults, err)
 	}
@@ -253,13 +253,17 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		"comments constraint comments_watermark deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden_delete deferred=true type=t",
+		"comments constraint person_nodes_note_comment_deleted deferred=true type=t",
+		"comments constraint person_nodes_note_comment_updated deferred=true type=t",
 		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
 		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
 		"comments trigger meaning_vectors_comment_hidden function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden_delete function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=9",
+		"comments trigger person_nodes_note_comment_deleted function=public.person_nodes_note_comment enabled=O deferred=true events=9",
+		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters and the two that take a hidden comment out of meaning_vectors %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -331,36 +335,14 @@ func readProjectionCatalogue(ctx context.Context, query store.Queryer) (projecti
 	return catalogue, err
 }
 
-func expectedProjectionCatalogue(t *testing.T, database *store.Store) projectionCatalogue {
+func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCatalogue {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	catalogue, err := readProjectionCatalogue(context.Background(), database.Pool)
 	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
-		create temporary table graph_nodes on commit drop as select * from public.graph_nodes with no data;
-		create temporary table graph_tuples on commit drop as select * from public.graph_tuples with no data;
-		set local search_path = pg_temp, public
-	`); err != nil {
-		t.Fatalf("make isolated catalogue tables: %v", err)
-	}
-	for _, version := range []int{20261123174710, 20261123174720} {
-		text, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("read catalogue migration %d into isolated tables: %v", version, err)
-		}
-	}
-	catalogue, err := readProjectionCatalogue(ctx, tx)
-	if err != nil {
-		t.Fatalf("read the fixed catalogue: %v", err)
+		t.Fatalf("read the seeded catalogue: %v", err)
 	}
 	if len(catalogue.nodes) != 44 || len(catalogue.tuples) != 176 {
-		t.Fatalf("the two fixed migrations wrote %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
+		t.Fatalf("the migrations seed %d catalogue nodes and %d tuples, want 44 and 176", len(catalogue.nodes), len(catalogue.tuples))
 	}
 	return catalogue
 }
@@ -839,7 +821,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: store.BackendPID(tx)}
+		traced: &watchedWrite{}, backend: store.ConnForTest(tx).PgConn().PID()}
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -934,7 +916,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 		if err != nil || !found {
 			t.Fatalf("read the node of comment %s: found %v, %v", comment, found, err)
 		}
-		if node.Supertag != graphstore.KindComment || node.State != graphstore.StateLive || node.SourceEvent == graphstore.NoEvent {
+		if node.Type.Supertag() != graphstore.KindComment || node.State != graphstore.StateLive || node.SourceEvent == graphstore.NoEvent {
 			t.Errorf("the node of comment %s is %+v, want the comment supertag, live, and caused by the event that stored it", comment, node)
 		}
 		for attribute, want := range map[string]string{
@@ -1091,7 +1073,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	held := run.comments[0]
 	node := func(state string) []graphstore.Node {
 		return []graphstore.Node{{
-			Kind: graphstore.KindComment, ID: held, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: held,
 			Visibility: graphstore.VisibilityProject, State: state,
 			MadeAt: time.Now().UTC(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 		}}
@@ -1110,7 +1092,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatalf("begin the second write: %v", err)
 	}
-	secondBackend := store.BackendPID(second)
+	secondBackend := store.ConnForTest(second).PgConn().PID()
 	written := make(chan error, 1)
 	go func() {
 		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {
