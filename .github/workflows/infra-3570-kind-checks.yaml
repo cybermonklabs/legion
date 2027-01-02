@@ -2,7 +2,7 @@ name: Kind image drift proof
 
 on:
   push:
-    branches: [infra-3570/kind-image-drift]
+    branches: [infra-3570/kind-image-drift-product]
 
 permissions:
   contents: read

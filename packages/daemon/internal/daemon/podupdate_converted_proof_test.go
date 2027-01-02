@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -144,10 +146,10 @@ func TestConvertedPodUpdateDeliversReportAfterProcessExit(t *testing.T) {
 
 func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"sender-authority-revoked", "session-binding-delayed"} {
+	for _, name := range []string{"sender-authority-revoked", "dispatch-launch-retired", "session-binding-delayed"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testConvertedReportAuthority(t, name == "sender-authority-revoked")
+			testConvertedReportAuthority(t, name)
 		})
 	}
 
@@ -218,7 +220,7 @@ func supersedeConvertedReportLaunch(t *testing.T, rig *podUpdateRig, old store.S
 	return current
 }
 
-func testConvertedReportAuthority(t *testing.T, supersede bool) {
+func testConvertedReportAuthority(t *testing.T, treatment string) {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -230,7 +232,43 @@ func testConvertedReportAuthority(t *testing.T, supersede bool) {
 	markArrived := sync.OnceFunc(func() { close(arrived) })
 	markRefused := sync.OnceFunc(func() { close(refused) })
 	allowAnswer := sync.OnceFunc(func() { close(answer) })
+	const (
+		activeLaunch = iota
+		unreadWorkflow
+		otherBindingRetired
+		reportingBindingRetired
+	)
+	const workflowToken = "daemon-workflow-test"
+	var snapshotPhase atomic.Int32
+	var snapshotReads [reportingBindingRetired + 1]atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+launch.Issue+"/workflow" {
+			if r.Header.Get("Authorization") != "Bearer "+workflowToken {
+				t.Error("the workflow read did not use the daemon token")
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			stage := snapshotPhase.Load()
+			snapshotReads[stage].Add(1)
+			if stage == unreadWorkflow {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			entry := dispatch.WorkflowLaunch{
+				Number: launch.Launch, BindingID: launch.BindingID, Agent: "plan-role-build", Retired: stage != activeLaunch,
+			}
+			if stage == otherBindingRetired {
+				entry.BindingID = "f3b48288-bc9b-4e00-a45a-dfd15a372ef3"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+				Issue: launch.Issue, Project: "LEGION",
+				Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, Launches: []dispatch.WorkflowLaunch{entry}}},
+			}); err != nil {
+				t.Errorf("write the workflow snapshot: %v", err)
+			}
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -270,6 +308,7 @@ func testConvertedReportAuthority(t *testing.T, supersede bool) {
 		allowAnswer()
 		server.Close()
 	})
+	rig.s.plan.reportWorkflows = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(workflowToken, nil))
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
 	runs.refusals.tellLate = lateNoticeKeeper(rig.st)
@@ -300,18 +339,42 @@ func testConvertedReportAuthority(t *testing.T, supersede bool) {
 	expectConvertedPodRetained(t, pod, "after a coded 403 with no durable end")
 	t.Logf("issue %s, attempt %s, launch %d, binding %s, original pod UID %s: both 503 and 403 RUN_REPORT_FORBIDDEN held the pod before any durable end",
 		launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, pod.uid)
-	if supersede {
+	if treatment != "session-binding-delayed" {
 		endConvertedReportLaunch(t, rig, launch)
 		rig.sweepSettled()
-		expectConvertedPodRetained(t, pod, "after recording the local launch end without a confirmed successor")
-		current := supersedeConvertedReportLaunch(t, rig, launch)
-		t.Logf("durable launch %d, binding %s, superseded launch %d in issue %s, attempt %s",
-			current.Launch, current.BindingID, launch.Launch, launch.Issue, launch.Attempt)
+		expectConvertedPodRetained(t, pod, "after recording only the local launch end")
+		releasedBy := "the same claim recording a successor launch"
+		if treatment == "dispatch-launch-retired" {
+			assertHeldAfterRead := func(stage int32, why string) {
+				t.Helper()
+				before := snapshotReads[stage].Load()
+				snapshotPhase.Store(stage)
+				testwait.WithinPolling(t, reportStateBound, testwait.Poll, "a workflow read "+why, func() bool {
+					rig.sweepSettled()
+					return snapshotReads[stage].Load() > before
+				})
+				expectConvertedPodRetained(t, pod, why)
+				t.Logf("original pod %s stayed %s", pod.uid, why)
+			}
+			assertHeldAfterRead(activeLaunch, "while Dispatch still showed the reporting binding as active")
+			assertHeldAfterRead(unreadWorkflow, "when the Dispatch workflow could not be read")
+			assertHeldAfterRead(otherBindingRetired, "when Dispatch showed retirement for a different binding")
+			expectConvertedReportCount(t, pod, 1)
+			snapshotPhase.Store(reportingBindingRetired)
+			releasedBy = "Dispatch retiring the exact reporting binding with its native plan role key"
+		} else {
+			current := supersedeConvertedReportLaunch(t, rig, launch)
+			t.Logf("durable launch %d, binding %s, superseded launch %d in issue %s, attempt %s",
+				current.Launch, current.BindingID, launch.Launch, launch.Issue, launch.Attempt)
+		}
 		testwait.Holds(reportStateBound, testwait.Poll, func() bool {
 			rig.sweepSettled()
 			return len(pod.evictions) > 0
 		})
-		expectConvertedPodEvicted(t, rig, pod, "after the same claim recorded a successor launch")
+		expectConvertedPodEvicted(t, rig, pod, "after "+releasedBy)
+		if treatment == "dispatch-launch-retired" && snapshotReads[reportingBindingRetired].Load() == 0 {
+			t.Fatal("the daemon evicted the original pod without reading the retired reporting binding")
+		}
 		preserved, err := os.ReadFile(request)
 		if err != nil || !bytes.Equal(preserved, original) {
 			t.Fatalf("the saved report changed or disappeared from the pod's backing state: %v", err)
