@@ -341,7 +341,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 		return callerExpect(call.provesReportSession(), true)
 	},
 	routing.CallerReportDaemon: func(_ *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
-		if mount.Route.OutsideTeam == routing.OutsideTeamOfTake && call.Project() != "" {
+		if mount.Route.OutsideTeam == routing.OutsideTeamOfTake && call.Project() != "" && !call.provesProjectDaemon(call.Project()) {
 			return callerExpect(call.provesReportSession(), true)
 		}
 		project, _, _ := strings.Cut(call.path["key"], "-")
