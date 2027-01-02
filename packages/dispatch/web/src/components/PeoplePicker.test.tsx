@@ -117,11 +117,11 @@ test("while the people are read, the list says so beside the row that takes a ty
     const search = screen.getByRole("combobox", { name: "Search people" });
     await user.type(search, "bea@example.com");
     expect(rows(list)).toEqual(["+Add bea@example.com"]);
-    expect(screen.getByText("Loading people…").closest('[aria-live="polite"]')).not.toBeNull();
+    expect(within(list).getByText("Loading people…")).toBeInTheDocument();
     answer.resolve([{ login: "ann@example.com" }]);
-    await waitFor(() => expect(screen.queryByText("Loading people…")).toBeNull());
+    await waitFor(() => expect(within(list).queryByText("Loading people…")).toBeNull());
     expect(rows(list)).toEqual(["+Add bea@example.com"]);
-    expect(screen.queryByText("Nobody matches that.")).toBeNull();
+    expect(within(list).queryByText("Nobody matches that.")).toBeNull();
   } finally {
     answer.resolve([]);
     view.unmount();

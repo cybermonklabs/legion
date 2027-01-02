@@ -120,7 +120,7 @@ test("in the status list Home and End move the mark, a digit is searched for, an
     await expectMarked(box, list, "Triage");
     await page.keyboard.press("1");
     await expect(box).toHaveValue("1");
-    await expect(page.getByText("No status matches that.")).toBeVisible();
+    await expect(list.getByText("No status matches that.")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
     expect(writes).toEqual([]);

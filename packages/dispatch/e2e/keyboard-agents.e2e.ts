@@ -663,7 +663,7 @@ test.describe("agents page", () => {
       await expect(picker).toBeFocused();
       await page.keyboard.type("zzz");
       await expect(list.getByRole("option")).toHaveCount(0);
-      await expect(page.getByText("No issue matches that.")).toBeVisible();
+      await expect(list.getByText("No issue matches that.")).toBeVisible();
       await page.keyboard.press("Enter");
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       await expect(picker).toBeFocused();

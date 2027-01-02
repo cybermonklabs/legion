@@ -96,7 +96,6 @@ export {
   type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
-  ListboxStatus,
 } from "./Listbox";
 export {
   isPopupStop,

@@ -26,7 +26,11 @@ export function stuckSide(child: Element): "bottom" | "top" | null {
 
 export function uncoveredSpan(panel: Element, control: Element): Span {
   let { bottom, top } = shownSpan(panel);
-  for (const child of panel.children) {
+  const parts = [...panel.children];
+  for (let box = control.parentElement; box !== null && box !== panel; box = box.parentElement) {
+    if (box.parentElement !== panel) parts.push(...(box.parentElement?.children ?? []));
+  }
+  for (const child of parts) {
     if (child.contains(control)) continue;
     const side = stuckSide(child);
     if (side === null) continue;

@@ -47,7 +47,8 @@ This package has no `AGENTS.md`.
   The consumer page renders them all.
   `CardHeader` draws the head of every card of the Dispatch Inbox, from data alone: a place without a value is not drawn.
   The theme names each width at which a part of that head gives way as a `--container-card-head-*` size, read against its `cardhead` container.
-  A list or a menu of the head is a button with its handlers. The application draws what the button opens, hung from the button's ref.
+  A list or a menu of the head is a button with its handlers.
+  The application draws what the button opens, hung from the button's ref.
   `place="pane"` keeps the first line of the head in view while the pane scrolls, and `place="reading"` is the head under a phone's reading strip.
   The note of a refused write lies over the card, so that nothing in the card moves when it comes or goes.
 
@@ -123,7 +124,6 @@ This package has no `AGENTS.md`.
   The hook scrolls the panel until the marked row shows: when the list opens, after a move and after typed words.
   A caller with another way to bring a row into view gives it as `show`; `onMark` only tells the caller that a move or typed words marked a row.
   A closed button that opens such a list asks `listboxOpeningWords(event)`: an arrow opens the list, a typed letter opens it with that letter in the text box, and `undefined` leaves the key alone.
-  `ListboxStatus` says aloud that no row matches; it stays drawn while it is empty and takes its words after it is drawn, since a screen reader hears only a change in a region that is already there.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

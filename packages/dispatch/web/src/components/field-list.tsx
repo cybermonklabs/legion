@@ -1,10 +1,10 @@
 import {
   Listbox,
   ListboxAction,
+  ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
-  ListboxStatus,
 } from "@legion/design/ui";
 import { type MouseEvent, type ReactNode, useState } from "react";
 
@@ -98,48 +98,46 @@ export function ChoiceRows({
   whole,
 }: ChoiceRowsProps): ReactNode {
   return (
-    <>
-      <Listbox {...list}>
-        {held === undefined ? null : (
+    <Listbox {...list}>
+      {held === undefined ? null : (
+        <FieldChoice
+          active={false}
+          aria-disabled="true"
+          mark={mark}
+          onMouseDown={(event) => event.preventDefault()}
+          selected={held.selected}
+          words={held.words}
+        />
+      )}
+      {values.map((value) => {
+        const words = labelOf(value);
+        const detail = detailOf?.(value);
+        const spoken = spokenDetailOf?.(value) ?? detail;
+        return (
           <FieldChoice
-            active={false}
-            aria-disabled="true"
+            active={active === value}
+            {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
+            detail={detail}
+            disabled={disabled}
+            id={optionId(value)}
+            key={value}
             mark={mark}
+            onClick={(event) => onChoose(value, event)}
+            onClickCapture={
+              onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
+            }
             onMouseDown={(event) => event.preventDefault()}
-            selected={held.selected}
-            words={held.words}
+            selected={picked(value)}
+            shortcut={shortcutOf?.(value)}
+            tabIndex={optionTabIndex}
+            whole={whole}
+            words={words}
           />
-        )}
-        {values.map((value) => {
-          const words = labelOf(value);
-          const detail = detailOf?.(value);
-          const spoken = spokenDetailOf?.(value) ?? detail;
-          return (
-            <FieldChoice
-              active={active === value}
-              {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
-              detail={detail}
-              disabled={disabled}
-              id={optionId(value)}
-              key={value}
-              mark={mark}
-              onClick={(event) => onChoose(value, event)}
-              onClickCapture={
-                onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
-              }
-              onMouseDown={(event) => event.preventDefault()}
-              selected={picked(value)}
-              shortcut={shortcutOf?.(value)}
-              tabIndex={optionTabIndex}
-              whole={whole}
-              words={words}
-            />
-          );
-        })}
-        {children}
-      </Listbox>
-      <ListboxStatus>{note}</ListboxStatus>
-    </>
+        );
+      })}
+      {note === undefined ? null : <ListboxNote>{note}</ListboxNote>}
+      {children}
+    </Listbox>
   );
 }
 

@@ -14,9 +14,9 @@ import {
   ListboxAction,
   ListboxFoot,
   ListboxHead,
+  ListboxNote,
   ListboxOption,
   ListboxSearch,
-  ListboxStatus,
   Menu,
   MenuItem,
   MenuPopup,
@@ -86,7 +86,7 @@ function LabelRows() {
           </ListboxOption>
         ))}
       </Listbox>
-      <ListboxStatus>{list.visible.length > 0 ? undefined : "No matching labels"}</ListboxStatus>
+      {list.visible.length > 0 ? null : <ListboxNote>No matching labels</ListboxNote>}
       <ListboxFoot>
         <ListboxAction afterMark onClick={() => setSelected([])}>
           Clear labels
