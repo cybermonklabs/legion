@@ -62,6 +62,10 @@ func runNeedsChange(ctx context.Context, x dispatchcli.Exec, cmd *cobra.Command,
 	} else {
 		body.NeedsRemove = &keys
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printDryRun(x, map[string]any{"issue": ref, change.member: keys})
 	}
@@ -69,9 +73,7 @@ func runNeedsChange(ctx context.Context, x dispatchcli.Exec, cmd *cobra.Command,
 	if err != nil {
 		return err
 	}
-	if body.Actor, err = dispatchcli.Actor(ctx, x); err != nil {
-		return err
-	}
+	body.Actor = actor
 	var after issueUpdated
 	answer, err := x.Step(ctx, "update-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Body: body}, &after)
 	if err != nil {

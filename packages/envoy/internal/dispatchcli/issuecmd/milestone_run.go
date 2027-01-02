@@ -258,14 +258,14 @@ func writeMilestone(ctx context.Context, x dispatchcli.Exec, id string, change *
 		return err
 	}
 	milestones := map[string]*issues.MilestoneChange{id: change}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printDryRun(x, milestoneDryRun{Issue: ref, Milestones: milestones})
 	}
 	key, err := resolveIssue(ctx, x, ref)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

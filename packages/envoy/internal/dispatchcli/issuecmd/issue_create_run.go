@@ -35,12 +35,14 @@ func runIssueCreate(ctx context.Context, x dispatchcli.Exec, args []string) erro
 	if err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return printDryRun(x, in)
 	}
-	if in.Actor, err = dispatchcli.Actor(ctx, x); err != nil {
-		return err
-	}
+	in.Actor = actor
 	var created issues.Updated[advice.Advice]
 	answer, err := x.Step(ctx, "create-issue", dispatchcli.StepInput{Body: in}, &created)
 	if err != nil {

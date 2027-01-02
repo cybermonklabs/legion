@@ -41,6 +41,7 @@ go_test(
     name = "issuecmd_test",
     size = "small",
     srcs = [
+        "dry_run_test.go",
         "helpers_test.go",
         "issue_claim_test.go",
         "issue_create_test.go",

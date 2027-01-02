@@ -70,6 +70,24 @@ func leafOf(t *testing.T, args ...string) (*cobra.Command, dispatchcli.Command) 
 
 func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 	t.Helper()
+	return runLeafFrom(t, x, nil, args...)
+}
+
+type originRefused struct {
+	*cmdtest.Exec
+	err error
+}
+
+func (x originRefused) Origin(context.Context) (dispatchcli.Origin, error) {
+	return dispatchcli.Origin{}, x.err
+}
+
+func runLeafFrom(t *testing.T, x *cmdtest.Exec, originErr error, args ...string) error {
+	t.Helper()
+	var exec dispatchcli.Exec = x
+	if originErr != nil {
+		exec = originRefused{Exec: x, err: originErr}
+	}
 	r := registered()
 	command, _, err := r.root.Find(args)
 	if err != nil {
@@ -84,7 +102,7 @@ func runLeaf(t *testing.T, x *cmdtest.Exec, args ...string) error {
 	}
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		x.Cmd = cmd
-		return leaf.Run(cmd.Context(), x, args)
+		return leaf.Run(cmd.Context(), exec, args)
 	}
 	r.root.SetArgs(args)
 	err = r.root.ExecuteContext(context.Background())

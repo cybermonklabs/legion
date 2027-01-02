@@ -48,6 +48,9 @@ func runIssueUpdate(ctx context.Context, x dispatchcli.Exec, args []string) erro
 	if err != nil {
 		return err
 	}
+	if a.actor, err = dispatchcli.Actor(ctx, x); err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return updateDryRun(ctx, x, ref, a)
 	}
@@ -265,10 +268,7 @@ func ordinaryUpdate(ctx context.Context, x dispatchcli.Exec, key string, a updat
 		}
 		sent = &links
 	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
-	}
+	actor := a.actor
 	fold := a.foldedInto != nil
 	fields := issues.UpdateInput{
 		Title: a.title, Labels: a.labels, LabelsAdd: a.labelsAdd, Priority: a.priority, Assignee: a.assignee, Route: a.route,

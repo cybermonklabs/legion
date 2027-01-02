@@ -49,6 +49,7 @@ type updateArgs struct {
 	dueDate            issues.Clearable[string]
 	before             *string
 	after              *string
+	actor              *issues.Actor
 }
 
 func (a updateArgs) done() bool { return a.status != nil && *a.status == "done" }
