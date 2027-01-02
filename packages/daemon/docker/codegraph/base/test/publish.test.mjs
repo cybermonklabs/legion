@@ -47,7 +47,6 @@ function built(dir, backend, observedAt, commit = crypto.randomBytes(20).toStrin
     opts: { repo: REPO, repositoryId: ID },
     engine: ENGINE,
     hash: HASH,
-    config: { sources: { revision: 1, sources: [] } },
   };
 }
 

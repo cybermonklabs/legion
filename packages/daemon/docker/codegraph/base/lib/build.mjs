@@ -591,7 +591,6 @@ export async function build(args, env = process.env) {
                 opts,
                 engine,
                 hash,
-                config,
                 env,
               });
             } catch (error) {
@@ -604,6 +603,26 @@ export async function build(args, env = process.env) {
         )
       );
     }
+    // The list this builder carries, over a lower revision only (c-r10-list), in each bucket of the pair that took the
+    // role check, whether its base was built, skipped or superseded (review finding 7): after the publish, so a list that
+    // adds this repository lands after its base. A list write that loses every retry writes nothing; any other failure
+    // fails that bucket.
+    await phase("sources", () =>
+      Promise.all(
+        regions.map(async (region) => {
+          const bucket = opts.buckets[region];
+          try {
+            await writeSources(backend, bucket, config.sources, { env });
+          } catch (error) {
+            if (error instanceof PreconditionFailed) return;
+            result.buckets[region] = { result: "failed" };
+            process.stderr.write(
+              `codegraph-base build: writing the list to ${bucket} failed: ${error.message}\n`
+            );
+          }
+        })
+      )
+    );
     const results = Object.values(result.buckets).map((b) => b.result);
     result.state = results.includes("failed")
       ? "failed"
@@ -689,7 +708,6 @@ export async function publish({
   opts,
   engine,
   hash,
-  config,
   now = Date.now,
   env = process.env,
 }) {
@@ -768,13 +786,6 @@ export async function publish({
     await backend.remove(bucket, names.manifest, { generation: manifestPut.generation });
     await backend.remove(bucket, names.database, { generation: databasePut.generation });
     return decided;
-  }
-  // The list this builder carries, over a lower revision only (c-r10-list). A list write that loses every retry writes
-  // nothing; the base is published.
-  try {
-    await writeSources(backend, bucket, config.sources, { env });
-  } catch (error) {
-    if (!(error instanceof PreconditionFailed)) throw error;
   }
   // The retention step of this index (c-r7-retention). The base is published whatever the step meets.
   try {

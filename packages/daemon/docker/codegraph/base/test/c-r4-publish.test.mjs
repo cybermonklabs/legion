@@ -187,7 +187,6 @@ function built(dir, backend, commit, observedAt) {
     opts: { repo: REPO, repositoryId: ID },
     engine: { cli: "1.6.4", settings: {} },
     hash: ENGINE,
-    config: { sources: { revision: 1, sources: [] } },
   };
 }
 

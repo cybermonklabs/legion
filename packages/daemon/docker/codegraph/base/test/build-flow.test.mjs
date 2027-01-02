@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName, objectNames } from "../lib/model.mjs";
 import { BUILDER, bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
-import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
+import { env, git, HERE, LISTED, repo, run, tmpdir, writeConfig } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
 // The golden engine hash, not computed by the tool (review 10): the SHA-256 of the fake engine's compact JSON,
@@ -120,6 +120,38 @@ test("build skips a bucket whose newest usable entry already names the commit, a
   assert.notEqual(wrongRole.code, 0);
   assert.equal(wrongRole.code, 2);
   assert.match(wrongRole.stderr, /is a test bucket, and this build writes production buckets/);
+});
+
+test("a build whose tip is already published writes the list it carries over a lower revision in each bucket, and lists no new entry (review finding 7)", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const backend = createFileBackend(bucketsOf(e));
+  const held = async (bucket) =>
+    JSON.parse((await backend.read(bucket, "v1/sources.json")).data).revision;
+  for (const bucket of ["west", "central"])
+    assert.equal(await held(bucket), 1, `CONTROL: ${bucket} holds list revision 1`);
+  // The image's list moves to revision 5; the branch stays at the published commit.
+  const carried = {
+    ...e,
+    CODEGRAPH_BASE_CONFIG: writeConfig(tmpdir("cgb-config."), { ...LISTED, revision: 5 }),
+  };
+  const again = publish(carried, dir, commits[1]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.deepEqual(
+    [again.json.buckets["us-west1"].result, again.json.buckets["us-central1"].result],
+    ["skipped", "skipped"],
+    "CONTROL: the base needs no build"
+  );
+  for (const bucket of ["west", "central"]) {
+    const revision = await held(bucket);
+    assert.equal(
+      revision,
+      5,
+      `${bucket} holds list revision 5 after the skipped build; it holds revision ${revision}`
+    );
+    assert.equal((await index(e, bucket)).entries.length, 1, `${bucket}: no new entry`);
+  }
 });
 
 // A commit whose parent is parent and whose tree is treeOf's, with parent's committer time: a different commit in the
