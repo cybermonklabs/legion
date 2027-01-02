@@ -623,17 +623,20 @@ The global event logs and the live and resumed WebSocket feeds show a record onl
 The stored step, plan and milestone records have a null `issue_key` and name the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
 
-A milestone can wait for a milestone of another issue the writer can read, including in another project.
+A milestone can wait for a milestone of another issue the writer can read.
 Use `dispatch milestone set --issue ACME-12 --id publish --wait-for-milestone SHIP-9/review`.
 Use a bare milestone ID for a wait within `ACME-12`.
-A write that closes a circle through milestones the writer can read is refused and names the circle.
+Dispatch refuses an edit that leaves a circle through milestones the writer can read and names the circle.
+If a circle becomes visible after access changes, remove one of its waits.
 The milestone read shows which visible targets are done, removed, or on closed issues, and counts any waits the reader cannot see.
 `waits_until` is the latest expected delivery time among the visible, unfinished milestone waits whose issues are open.
 It is null if none of those waits has an estimate.
 The writer's `expected_at` remains the time they supplied.
 Member issue details show `started_at`, the time the issue first entered `in_progress`, `testing`, `needs_review`, or `retro`, or null if it never did.
+A replay of an answer saved by an earlier build can have same-issue wait IDs and an empty `milestone_details` array.
+Read the issue with `?include=milestones` for current target details.
 The live feed sends the target issue's existing milestone frame to readers who can see that issue.
-The issue timeline uses that frame to refresh its visible waits on the target milestone.
+The issue page rereads its milestones when that frame names a visible wait.
 
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
 Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
@@ -1675,29 +1678,31 @@ Boot creates each of these new Dispatch consumers at the place that the daemon's
 Where the database holds none, the consumer begins at the old Dispatch consumer's (`legion-go-<project>-dispatch`) acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 Where the database holds none and the daemon has no old consumer, it starts them at the next message.
 
-The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
-role with no live holder,
+The listener reports three kinds of wake, on the subjects that the next paragraphs name:
+`role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
-topic a gone session follows, naming the session and the subject. A shared listener reports a
+topic a gone session follows, naming the session and, unless a private project can be its owner,
+the topic. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
 the session has run and stopped again within them. An edge listener reports none. The listener also
 publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
-The listener stores each wake of a known project a second time, on that project's own wake
+The listener stores each wake of a known public project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's logical publication id is the report's key, and the project copy's is that key, a
-colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+Their event id and dedupe key are a hash of the report's key, since the key can name the issue, the
+role or the repository of another project. The shared copy's logical publication id is that hash, and
+the project copy's is the hash, a colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
 opaque storage id from its operation kind and logical id.
-A report counts as stored only when both copies are stored.
+A report counts as stored only when each copy that is due is stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
 entry. One message to a gone session stores one `agent_message` wake on each
 subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
 not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake` alone, and the listener counts it on
+`notifications.legion.wake` alone unless its role names a private project, and the listener counts it on
 `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
 `no_entry` or `unread`); the five possible series read 0 from the listener's start.
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
@@ -1705,12 +1710,23 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake that a listener reports, and `listener_ready`.
+The shared subject carries every wake of a public project that a listener reports, and
+`listener_ready`. It also carries each wake of a session for which the listener knows no project,
+and such a session can be a private project's. That wake names the session's id, and no topic of a
+private project.
+The wake of a private project, by its session's entry or by its role, goes on that project's own wake
+subject alone, `notifications.legion.<project>.wake`, so the daemon of no other project reads it.
+While the listener has no list of the private projects, it stores a project's wake on that subject,
+and cannot tell if the shared copy is due. It tries a wake that a request raised again until it has
+the list, or stops. It tries the wake of a stored message again only at that message's next
+deliveries, and a wake of its sweep of kept role messages at the next sweep.
+While any project is private, a wake names its topic only where that is a topic of the wake's own
+project or of a public one: a topic of a private project, and one that tells no project, such as a
+GitHub repository's, is left out. A daemon resumes the session without the topic too.
 The stream also keeps a private project's own wake subject,
 `private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
-there: it reports the wakes of a private project on the same subjects as those of a public one. The
-role service, where it holds the project's roles, stores the wake of a private project's role there
-and on no other subject.
+there. The role service, where it holds the project's roles, stores the wake of a private project's
+role there and on no other subject.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
