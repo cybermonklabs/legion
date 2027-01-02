@@ -19,6 +19,12 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 			{Route: "PUT /api/v2/results/{id}/state retracted, recorded on the public child against its parent's check", Method: http.MethodPut, Path: "/api/v2/results/{id}/state",
 				Body: map[string]any{"state": "retracted", "reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
 				Missing: apicode.ResultNotFound, Seed: s.Result(true)},
+			{Route: "PATCH /api/v2/results/{id} retracted", Method: http.MethodPatch, Path: "/api/v2/results/{id}",
+				Body: map[string]any{"retracted": true, "reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"retracted": true, "reason": 7}, namesSession: true,
+				Missing: apicode.ResultNotFound, Seed: s.Result(false)},
+			{Route: "PATCH /api/v2/results/{id} retracted, recorded on the public child against its parent's check", Method: http.MethodPatch, Path: "/api/v2/results/{id}",
+				Body: map[string]any{"retracted": true, "reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"retracted": true, "reason": 7}, namesSession: true,
+				Missing: apicode.ResultNotFound, Seed: s.Result(true)},
 		}
 	},
 })

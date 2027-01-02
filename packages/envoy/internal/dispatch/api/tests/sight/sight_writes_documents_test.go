@@ -250,6 +250,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			} else {
 				ask("the earlier result superseded", put, v+"/results/{id}/supersession", v+"/results/"+later+"/supersession", apitest.SupersessionBody(recorded, "A clean run confirmed it."+cite))
 				ask("the later result retracted", put, v+"/results/{id}/state", v+"/results/"+later+"/state", map[string]any{"state": "retracted", "reason": "The wrong commit." + cite})
+				ask("the earlier result superseded at the later one's own address", patch, v+"/results/{id}", v+"/results/"+later, apitest.SupersessionBody(recorded, "A clean run confirmed it."+cite))
+				ask("the earlier result retracted at its own address", patch, v+"/results/{id}", v+"/results/"+recorded, map[string]any{"retracted": true, "reason": "The wrong commit." + cite})
 			}
 		}
 
