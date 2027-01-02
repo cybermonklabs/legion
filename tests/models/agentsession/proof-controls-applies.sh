@@ -34,9 +34,13 @@ scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXX
 trap 'rm -rf -- "$scratch_root"' EXIT
 export GIT_CEILING_DIRECTORIES=$scratch_root
 # in_scope PATCH LOG checks each hunk of PATCH against the tree in $scratch, given LOG, the output of
-# `git apply --check -v` there. Each file it reads must keep the layout the model files use: every
-# module starts with `module NAME {` and ends with `}` alone, both at column 0, with no block comment
-# and no code between modules, so the module of each line is exact. A hunk must match exactly one
+# `git apply --check -v` there. Each section of PATCH must edit a different file, the one git checked
+# for it, and PATCH may hold nothing else but git headers and `#` comments before its first section,
+# so a binary section or a second section for one file is refused. Each file it reads must keep the
+# layout the model files use: every module starts with `module NAME {` and ends with `}` alone, both
+# at column 0, with no block comment, no string that continues on a later line, no carriage return
+# before the end of a line and no code between modules, so the module of each line is exact. git
+# matches text exactly: it ignores no whitespace and fixes none. A hunk must match exactly one
 # place, the place git applied it. All its edits must lie in one module, the one its header names if
 # it has a header. A hunk in a file of several modules, or one that git moved off its stated line,
 # must have a header. git takes a hunk's stated line whenever the hunk matches there, so a hunk whose
@@ -175,6 +179,7 @@ in_scope() {
       if ($0 ~ /^(old mode|new mode|deleted file mode|new file mode|rename from|rename to|copy from|copy to|similarity index) /) {
         refuse("changes a file mode or name: " $0)
       } else if (substr($0, 1, 4) == "--- ") {
+        froms++
         from_file = substr($0, 5)
         sub(/\t.*/, "", from_file)
         sub(/\r$/, "", from_file)
@@ -189,7 +194,10 @@ in_scope() {
           refuse("creates or deletes a file: " (from_file == "/dev/null" ? to_file : from_file))
         } else if (from_file != to_file) {
           refuse("names two files in one section: " from_file " and " to_file)
+        } else if (to_file in sectioned) {
+          refuse("has two sections for " to_file ", and git checks the second against the result of the first")
         }
+        sectioned[to_file] = 1
         path[sections] = from_file == "/dev/null" || to_file == "/dev/null" ? "" : from_file
         hunks[sections] = 0
       } else if (match($0, /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/)) {
@@ -207,6 +215,11 @@ in_scope() {
         sub(/[ \t\r]+$/, "", header[k])
         line = 0
         total++
+      } else if ($0 ~ /^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+)/ || (total > 0 && $0 == "\\ No newline at end of file")) {
+        # git headers between sections, and the marker after a hunk whose last line has no newline.
+      } else if (froms > 0 || ($0 !~ /^#/ && $0 != "")) {
+        # Only a `#` comment or a blank line may come before the first section.
+        refuse("has a line outside its hunks that this check cannot read: " $0)
       }
       next
     }
@@ -231,6 +244,9 @@ in_scope() {
     END {
       if (total == 0) {
         refuse("changes no line")
+      }
+      if (section != sections) {
+        refuse(sprintf("has %d file sections that git checked, but this check read %d", section, sections))
       }
       for (s = 1; s <= sections; s++) {
         file = path[s]
@@ -283,7 +299,7 @@ in_scope() {
   ' "$repo/$1" - <<<"$2"
 }
 check() {
-  git -C "$scratch" -c apply.ignoreWhitespace=no apply --check -v -- "$repo/$1" 2>&1
+  git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply --check -v -- "$repo/$1" 2>&1
 }
 # Every fault must also pass these checks on the unpatched model.
 scratch=$scratch_root/unpatched
@@ -306,7 +322,7 @@ for patch in "${patches[@]}"; do
     exit 1
   fi
   in_scope "$patch" "$log" || exit 1
-  git -C "$scratch" -c apply.ignoreWhitespace=no apply -- "$repo/$patch"
+  git -C "$scratch" -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply -- "$repo/$patch"
   for fault in "${faults[@]}"; do
     if ! log=$(check "$fault"); then
       printf 'proof-controls: %s invalidates registered fault %s\n' "$name" "$fault" >&2
