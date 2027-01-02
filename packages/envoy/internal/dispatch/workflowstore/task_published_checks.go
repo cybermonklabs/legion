@@ -20,9 +20,15 @@ type taskCIObservation struct {
 	resultID, logURL, jobName *string
 }
 
+type taskFailedCheckPublication struct {
+	serial  int64
+	results []string
+}
+
 type taskCheckState struct {
 	pullRequests       []int
 	ci                 map[string]taskCIObservation
+	failed             map[string]taskFailedCheckPublication
 	checkArtifact      string
 	pullChecks         *PublishedPullChecks
 	scopePending       bool
@@ -61,10 +67,14 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
 		       v.basis_owed is not null or v.parent_verification_owed is not null,
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
-		       c.ci_result_id, c.ci_log_url, c.ci_job_name
+		       c.ci_result_id, c.ci_log_url, c.ci_job_name,
+		       coalesce((e.payload->>'serial')::bigint, 0), e.payload->'results'
 		from check_state_sets s left join check_state_serials v using (issue_key)
 		left join lateral unnest(s.checks) ids(id) on true
 		left join check_states c on c.issue_key = s.issue_key and c.repo = s.repo and c.head_sha = s.head_sha and c.check_block_id = ids.id
+		left join events e on e.issue_key = c.issue_key and e.seq = c.event_seq and e.type = 'check.state_changed'
+			and c.state = 'no' and c.reason = 'fail' and c.ci_case = ''
+			and exists (select from workflow_task_defects where issue_key = $1)
 		where s.issue_key = $1 order by s.repo, s.head_sha, ids.id`, func(row pgx.Rows) error {
 		var repo, head, artifact string
 		var serial int64
@@ -75,8 +85,9 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		var id *string
 		var check TaskCheck
 		var ci taskCIObservation
+		var failure taskFailedCheckPublication
 		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &basisOwed, &id, &check.State, &check.Reason,
-			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName); err != nil {
+			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName, &failure.serial, &failure.results); err != nil {
 			return err
 		}
 		if len(w.Checks) == 0 || w.Checks[len(w.Checks)-1].Repository != repo || w.Checks[len(w.Checks)-1].Head != head {
@@ -99,6 +110,15 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 					facts.ci = make(map[string]taskCIObservation)
 				}
 				facts.ci[check.ID] = ci
+				w.checkState[key] = facts
+			}
+			if failure.serial > 0 && len(failure.results) != 0 {
+				key := taskCheckHead{repo, head}
+				facts := w.checkState[key]
+				if facts.failed == nil {
+					facts.failed = make(map[string]taskFailedCheckPublication)
+				}
+				facts.failed[check.ID] = failure
 				w.checkState[key] = facts
 			}
 		}
@@ -126,19 +146,96 @@ func (w *TaskWorkflow) checkFacts(set *TaskCheckSet) taskCheckState {
 
 // PullChecksAllowMerge reads the publisher's current applicability, then its
 // existing verdicts. A present scope with no checks is a known empty scope.
-func (w *TaskWorkflow) PullChecksAllowMerge(pull *TaskPull) bool {
+func (w *TaskWorkflow) PullChecksAllowMerge(source *TaskAttempt, pull *TaskPull) bool {
 	if w.verificationArtifact == "" {
 		return true
 	}
 	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)
-	ids, known := w.scopedPullChecks(set, w.checkFacts(set), pull)
+	facts := w.checkFacts(set)
+	ids, known := w.scopedPullChecks(set, facts, pull)
 	if !known {
 		return false
 	}
+	defects := w.mergeDefectCheckResults(source, pull, facts, ids)
 	for _, id := range ids {
 		if !slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
 			return check.ID == id && check.Cursor != 0 && check.State == model.PassStandsYes
-		}) {
+		}) && len(defects[id]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// MergeDefectCheckResults gives the exact failed results that no longer hold this pull because
+// an independent tester traced the failures to inputs already merged outside the plan.
+func (w *TaskWorkflow) MergeDefectCheckResults(source *TaskAttempt, pull *TaskPull, head string) map[string][]string {
+	if pull == nil || pull.Head != head {
+		return nil
+	}
+	set := w.checkSet(w.pullCheckRepository(pull), pull.Head)
+	facts := w.checkFacts(set)
+	ids, known := w.scopedPullChecks(set, facts, pull)
+	if !known {
+		return nil
+	}
+	return w.mergeDefectCheckResults(source, pull, facts, ids)
+}
+
+func (w *TaskWorkflow) mergeDefectCheckResults(source *TaskAttempt, pull *TaskPull, facts taskCheckState, ids []string) map[string][]string {
+	if source == nil || pull.State != "open" || len(facts.failed) == 0 || len(w.Defects) == 0 {
+		return nil
+	}
+	results := make(map[string][]string)
+	for i := range w.Attempts {
+		tester := &w.Attempts[i]
+		if !w.testerFailureAttributedOutsideMerge(tester, source, pull) {
+			continue
+		}
+		for _, id := range ids {
+			failure := facts.failed[id]
+			if failure.serial <= tester.CheckSerial && slices.Contains(tester.ChecksNotPassed, id) && len(failure.results) != 0 {
+				results[id] = failure.results
+			}
+		}
+	}
+	return results
+}
+
+func (w *TaskWorkflow) testerFailureAttributedOutsideMerge(tester, source *TaskAttempt, pull *TaskPull) bool {
+	if !tester.PassStands || tester.Report == nil || tester.Report.Verdict != "fail" ||
+		len(tester.Report.FailedTasks) == 0 || tester.CheckSerial <= 0 ||
+		!w.TaskForAttempt(tester).Testing() || !slices.Contains(tester.Independent, source.TaskKey) ||
+		!slices.Contains(tester.Inputs, AttemptInput{Attempt: source.ID, Attests: true}) {
+		return false
+	}
+	launch := reportingTaskLaunch(tester)
+	if launch == nil || launch.Placement == nil || testedHead(tester, launch.Placement) != pull.Head {
+		return false
+	}
+	targets, matching := 0, 0
+	bound := w.visitTestingCheckTargets(tester, launch.Placement, pull.Head, func(_ string, candidate *TaskPull, _ int) {
+		targets++
+		if candidate != nil && candidate.Head == pull.Head && candidate.Number == pull.Number &&
+			strings.EqualFold(candidate.Repository, pull.Repository) {
+			matching++
+		}
+	})
+	if !bound || targets != 1 || matching != 1 {
+		return false
+	}
+	failed, named := TaskFailureTargets(w, tester, tester.Report.FailedTasks)
+	if !named || len(failed) == 0 {
+		return false
+	}
+	for _, id := range failed {
+		input := w.Attempt(id)
+		merged := w.DeliveryPull(input)
+		if input == nil || !input.Delivered || id == source.ID || merged == nil ||
+			!merged.Protected || merged.State != "merged" || merged.Merge == "" ||
+			merged.Number == pull.Number || merged.Base != pull.Base || !strings.EqualFold(merged.Repository, pull.Repository) ||
+			w.SeparatelyMerges(PlanTask(input.Definition)) ||
+			!slices.Contains(w.Defects, TaskDefect{Attempt: id, Receipt: tester.Report.ID}) {
 			return false
 		}
 	}

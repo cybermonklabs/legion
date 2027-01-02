@@ -1,0 +1,15 @@
+Fault: Allow the failed check when K has delivery but no protected merge of its own.
+Expect: F can merge when K has no protected merge of its own
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -232,7 +232,7 @@
+ 		input := w.Attempt(id)
+ 		merged := w.DeliveryPull(input)
+ 		if input == nil || !input.Delivered || id == source.ID || merged == nil ||
+-			!merged.Protected || merged.State != "merged" || merged.Merge == "" ||
++			merged.State != "merged" || merged.Merge == "" ||
+ 			merged.Number == pull.Number || merged.Base != pull.Base || !strings.EqualFold(merged.Repository, pull.Repository) ||
+ 			w.SeparatelyMerges(PlanTask(input.Definition)) ||
+ 			!slices.Contains(w.Defects, TaskDefect{Attempt: id, Receipt: tester.Report.ID}) {

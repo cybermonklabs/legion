@@ -368,7 +368,7 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(source, pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {

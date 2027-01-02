@@ -1,0 +1,22 @@
+Fault: Respect a defect linked to the receipt even when the tester blames F.
+Expect: F can merge after a failed check that blames F itself
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -224,8 +224,13 @@
+ 	if !bound || targets != 1 || matching != 1 {
+ 		return false
+ 	}
+-	failed, named := TaskFailureTargets(w, tester, tester.Report.FailedTasks)
+-	if !named || len(failed) == 0 {
++	var failed []string
++	for _, defect := range w.Defects {
++		if defect.Receipt == tester.Report.ID {
++			failed = append(failed, defect.Attempt)
++		}
++	}
++	if len(failed) == 0 {
+ 		return false
+ 	}
+ 	for _, id := range failed {

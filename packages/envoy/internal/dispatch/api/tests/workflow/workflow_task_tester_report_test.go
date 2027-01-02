@@ -399,6 +399,67 @@ func TestTaskTesterChecksOpenWorkBesideADeliveredInput(t *testing.T) {
 	}
 }
 
+func TestTheMergeGateCountsOnlyTheExactFailureKeptAsAnOutsideMergeDefect(t *testing.T) {
+	t.Parallel()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "k", "role": "implementer", "merges": false},
+		map[string]any{"id": "f", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"k", "f"}})
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close.ApproveVerification(t, ":::check{#proof when=\"before_merge\"}\nExercise the integrated work.\n:::\n")
+	worker := f.Worker(t, "session-producer")
+	k := publishTaskWork(t, f, worker, "k", pull+1, apitest.LifecycleNextHead)
+	publishTaskWork(t, f, worker, "f", pull, head)
+	mergeTaskPull(t, f, pull+1, apitest.LifecycleNextHead, apitest.MergeCommit)
+	if !apitest.TaskAttemptIn(t, f.Workflow(t), k.Run).Delivered {
+		t.Fatal("K did not deliver before the tester ran")
+	}
+	attempt, tester := f.Take(t, "test", f.Team), f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, head)
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{
+		Summary: "K makes the integrated check fail.", Commit: head, Verdict: "fail", FailedTasks: []string{"k"}, Body: "{}",
+	})
+	recordFailure := func() string {
+		t.Helper()
+		return testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, "proof", "tester", "fail", head)
+	}
+	settle := func() {
+		t.Helper()
+		apitest.SeedExec(t, f.Database, "take all current check marks",
+			`update check_states_owed set due_at = now() where issue_key = $1`, f.Issue.Key)
+		if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := recordFailure()
+	settle()
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	if got := f.Workflow(t).Defects; !slices.Equal(got, []workflowstore.TaskDefect{{Attempt: k.Run, Receipt: receipt.ID}}) {
+		t.Fatalf("Dispatch kept defects %+v, want K's defect from tester receipt %s", got, receipt.ID)
+	}
+	deps := api.ServerDepsForTest(f.Served)
+	gate := apidelivery.NewGateReader(*deps, deps.ConflictWorker)
+	result, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, repo, "", pull)
+	if err != nil || !result.Read || !result.AcceptancePassed || len(result.Failing) != 0 {
+		t.Fatalf("the merge gate still held F for the exact failure %s kept as K's defect: %+v (%v)", first, result, err)
+	}
+
+	second := recordFailure()
+	if second == first {
+		t.Fatalf("the independent failing result reused the first result ID %s", first)
+	}
+	for _, stage := range []string{"before publication", "after publication"} {
+		got, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, repo, "", pull)
+		if err != nil || !got.Read || !slices.Equal(got.Failing, []string{"proof"}) {
+			t.Fatalf("the merge gate let F through with a new failure %s %s: %+v (%v)", second, stage, got, err)
+		}
+		if stage == "before publication" {
+			settle()
+		}
+	}
+}
+
 func TestTaskTesterSettlesAtItsConfirmedInputAfterDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -1,0 +1,17 @@
+Fault: Discard the defect when settling the failed report of a delivered input.
+Expect: the failure against integrated K recorded defects
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -235,9 +235,7 @@
+ 	if attempt == nil || !attempt.Delivered {
+ 		return false, nil
+ 	}
+-	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
+-		w.Issue, attempt.ID, receipt)
+-	return true, err
++	return true, nil
+ }
+ 
+ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *TaskAttempt, receipt string, failed []string) error {

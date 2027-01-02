@@ -159,6 +159,17 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if known && workflow != nil && taskResult.accepted && len(results.Failing) != 0 {
+		producer := workflow.MergeProducer(repo, number)
+		defects := workflow.MergeDefectCheckResults(producer, workflow.Pull(repo, number), head)
+		results.Failing = slices.DeleteFunc(results.Failing, func(id string) bool {
+			return len(defects[id]) != 0 && slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool {
+				return check.BlockID == id && check.CI == nil && !docs.CarriesCICheck(docs.CheckAttributesOfBlock(check)) &&
+					check.PassStands.Answer == model.PassStandsNo && check.PassStands.Reason == model.PassSubjectReasonFail &&
+					slices.Equal(check.PassStands.Results, defects[id])
+			})
+		})
+	}
 	if manualResults {
 		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
 	}

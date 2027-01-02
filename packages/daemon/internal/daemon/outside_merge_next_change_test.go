@@ -1,5 +1,3 @@
-//go:build product_gap
-
 package daemon
 
 import (
@@ -161,10 +159,15 @@ Test F with K integrated. If the test fails, name only the failed task.
 				Body string `json:"body"`
 			} `json:"payload"`
 		} `json:"event"`
+		Delivery struct {
+			Mode   string `json:"mode"`
+			Target string `json:"target"`
+		} `json:"delivery"`
 	}
-	if err := json.Unmarshal([]byte(notice.text()), &relayed); err != nil || relayed.Event.Type != "message.created" ||
-		relayed.Event.IssueKey != issue {
-		t.Fatalf("the architect's session received %q, want a message.created event of %s (%v)", notice.text(), issue, err)
+	if err := json.Unmarshal([]byte(notice.text()), &relayed); err != nil || relayed.Event.Type != "comment.created" ||
+		relayed.Event.IssueKey != issue || relayed.Delivery.Mode != "aside" || relayed.Delivery.Target != "session:"+architect.session {
+		t.Fatalf("the architect's session received %q, want an aside delivery of a comment on %s to %s (%v)",
+			notice.text(), issue, architect.session, err)
 	}
 	body := relayed.Event.Payload.Body
 	if !strings.Contains(body, k.start.Run) || !strings.Contains(body, kMerge) {
@@ -190,15 +193,26 @@ Test F with K integrated. If the test fails, name only the failed task.
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
 		mergeable = readTypedPlan(t, client, issue)
 		i := slices.IndexFunc(mergeable.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == mergerID })
-		return i >= 0 && mergeable.Tasks[i].Ready
+		if i < 0 {
+			return false
+		}
+		slot := mergeable.Tasks[i]
+		return slot.Ready || slot.Attempt != ""
 	}) {
-		t.Fatalf("F's merge task %s is not ready after F's retro and the failure against integrated K: checks %+v, tasks %+v",
+		t.Fatalf("F's merge task %s neither became ready nor was taken after F's retro and the failure against integrated K: checks %+v, tasks %+v",
 			mergerID, mergeable.Checks, mergeable.Tasks)
 	}
 	requireOneMergeTaskForF(t, mergeable)
 	takeRefusalPlanGrant(r, client)
-	next := fmt.Sprintf("\n:::plan_task{#fix role=\"implementer\" merges=\"true\" workspace=\"worktree\" fixes_defect=%q}\nFix the defect: %s\n:::\n",
-		received, body)
+	next := fmt.Sprintf(`
+:::plan_task{#fix role="implementer" merges="true" workspace="worktree" fixes_defect=%q}
+Fix the defect: %s
+:::
+
+:::plan_task{#fix-review role="reviewer" attests=%q}
+Review the fix for the defect in K.
+:::
+`, received, body, block+"fix")
 	publishRefusalPlan(r, write, artifact, 2, form+next)
 	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
 		t.Fatalf("the architect's own selection of the next change = %d %s, want 200", status, body)
@@ -206,7 +220,7 @@ Test F with K integrated. If the test fails, name only the failed task.
 	selected := readTypedPlan(t, client, issue)
 	requireNextChangeFixes(t, selected, artifact, failure.ID, "after the architect recorded the next change")
 	implementers := taskRoleRuntimeStarts(r, claim.RoleImplementer)
-	requireFixHeld(r, client, implementers, defect, "while F's merge task has not run")
+	requireFixHeld(r, client, implementers, defect, "before F's merge task reports")
 
 	merger := takeAttestationTask(r, client, mergerID, claim.RoleMerger, fHead, fPull)
 	requireFixHeld(r, client, implementers, defect, "while F's merge task runs")
@@ -220,6 +234,23 @@ Test F with K integrated. If the test fails, name only the failed task.
 	}
 	requireAttestationResult(t, done, mergerID, merged)
 	requireAttestationResult(t, done, "f", fReport)
+	var closeState struct {
+		Blockers []struct {
+			Rule string   `json:"rule"`
+			Keys []string `json:"keys"`
+		} `json:"blockers"`
+	}
+	r.person(http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, http.StatusOK, &closeState)
+	defectBlocksClose := false
+	for _, blocker := range closeState.Blockers {
+		if blocker.Rule == "CLOSE_DEFECT_OPEN" && slices.Contains(blocker.Keys, failure.ID) {
+			defectBlocksClose = true
+			break
+		}
+	}
+	if !defectBlocksClose {
+		t.Fatalf("verified Close does not wait for K's defect %s after F's protected merge: %+v", failure.ID, closeState.Blockers)
+	}
 
 	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
 		return typedPlanSlot(t, readTypedPlan(t, client, issue), "fix").Attempt != ""
