@@ -129,7 +129,7 @@ test("the page and the headless engine write the same text for each stored docum
     { blockSchema: serverBlockSchema }
   );
   expect(otherwise).toEqual([]);
-}, 60_000);
+});
 
 test("a paragraph whose trial reading fails is written with its escapes", () => {
   const document = engine.parseMarkdown("a [b] **c**");
