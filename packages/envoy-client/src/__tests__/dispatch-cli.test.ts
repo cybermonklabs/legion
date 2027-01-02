@@ -3388,6 +3388,7 @@ describe("the dispatch CLI", () => {
       launch: 1,
       session: "shared-worker",
       waiting_on: "checks/prepare",
+      shown_waiting_on: "checks/prepare, as shown",
       wake_at: "2027-01-01T04:00:00Z",
       declared_at: "2027-01-01T02:01:00Z",
       own_job: false,
@@ -3400,6 +3401,7 @@ describe("the dispatch CLI", () => {
       launch: 2,
       session: "shared-worker",
       waiting_on: "checks/document",
+      shown_waiting_on: "checks/document, as shown",
       wake_at: "2027-01-01T05:00:00Z",
       declared_at: "2027-01-01T02:02:00Z",
       own_job: true,
@@ -3410,6 +3412,7 @@ describe("the dispatch CLI", () => {
       id: "20270101-0000-4000-8000-000000000003",
       launch: 1,
       waiting_on: "checks/retired",
+      shown_waiting_on: "checks/retired",
       current: false,
     };
     for (const resolved of [false, true]) {
@@ -3448,7 +3451,7 @@ describe("the dispatch CLI", () => {
             wait.attempt,
             `launch ${wait.launch}`,
             wait.session,
-            wait.waiting_on,
+            wait.shown_waiting_on,
             wait.wake_at,
             wait.declared_at,
             job,

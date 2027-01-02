@@ -15,7 +15,7 @@ const issue = issueReadBody("ABC-1", [
   "reach",
 ]) as unknown as Parameters<typeof issueSummary>[0];
 
-function answers(native: string, retained: string) {
+function answers(native: string, retained: string, shown: string | undefined) {
   const legion = {
     legion: {
       configured: true,
@@ -49,6 +49,7 @@ function answers(native: string, retained: string) {
             launch: 1,
             session: "waiting-worker",
             waiting_on: native,
+            ...(shown === undefined ? {} : { shown_waiting_on: shown }),
             declared_at: "2027-01-01T02:02:00Z",
             wake_at: "2027-01-01T05:00:00Z",
             current: true,
@@ -60,8 +61,8 @@ function answers(native: string, retained: string) {
   return { legion, workflow };
 }
 
-function readAs(native: string, retained: string): string[] {
-  const { legion, workflow } = answers(native, retained);
+function readAs(native: string, retained: string, shown: string | undefined): string[] {
+  const { legion, workflow } = answers(native, retained, shown);
   return issueSummary(
     issue,
     [],
@@ -90,7 +91,11 @@ function rowOf(lines: readonly string[], heading: string, id: string): string {
 
 describe("dispatch read shows a wait reason as the reader's answer holds it", () => {
   test("a reader who sees the named issue reads both reasons whole", () => {
-    const lines = readAs(`Waiting on ${HIDDEN} to merge`, `Waiting on dispatch://${HIDDEN}`);
+    const lines = readAs(
+      `Waiting on ${HIDDEN} to merge`,
+      `Waiting on dispatch://${HIDDEN}`,
+      `Waiting on ${HIDDEN} to merge`
+    );
     expect(rowOf(lines, "Task waits:", NATIVE_ID)).toContain(
       JSON.stringify(`Waiting on ${HIDDEN} to merge`)
     );
@@ -101,9 +106,22 @@ describe("dispatch read shows a wait reason as the reader's answer holds it", ()
   });
 
   test("a reader who may not see the named issue reads both rows with the reasons withheld", () => {
-    const lines = readAs(WITHHELD, WITHHELD);
+    const lines = readAs(WITHHELD, WITHHELD, WITHHELD);
     expect(rowOf(lines, "Task waits:", NATIVE_ID)).toContain(JSON.stringify(WITHHELD));
     expect(rowOf(lines, "Retained waits:", RETAINED_ID)).toContain(JSON.stringify(WITHHELD));
+    expect(lines.join("\n")).not.toContain(HIDDEN);
+  });
+
+  test("a workflow answer without shown_waiting_on prints the native reason withheld, never its waiting_on", () => {
+    const lines = readAs(`Waiting on ${HIDDEN} to merge`, "Waiting on the test results", undefined);
+    expect(rowOf(lines, "Task waits:", NATIVE_ID)).toContain(JSON.stringify(WITHHELD));
+    expect(lines.join("\n")).not.toContain(HIDDEN);
+  });
+
+  test("a workflow answer prints the native shown_waiting_on in place of its waiting_on", () => {
+    const shown = "Waiting on a build result";
+    const lines = readAs(`Waiting on ${HIDDEN} to merge`, "Waiting on the test results", shown);
+    expect(rowOf(lines, "Task waits:", NATIVE_ID)).toContain(JSON.stringify(shown));
     expect(lines.join("\n")).not.toContain(HIDDEN);
   });
 });

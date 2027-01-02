@@ -518,6 +518,8 @@ function checkInSection(read: CheckInRead): string[] {
   return read.check_in === null ? [] : [`Check-in: ${checkInLine(read.check_in)}`];
 }
 
+const WAIT_REASON_WITHHELD = "Wait reason withheld";
+
 function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined): string[] {
   if (read === undefined) return [];
   if (typeof read === "string") return [`Task waits: ${read}`];
@@ -526,7 +528,7 @@ function taskWaitLines(read: IssueWorkflowSnapshot | string | undefined): string
     if (!current || wait == null) continue;
     const job = wait.own_job === undefined ? "" : ` · own job: ${wait.own_job ? "yes" : "no"}`;
     lines.push(
-      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · wait ${wait.id} · ${oneLineJson(wait.waiting_on)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
+      `- ${wait.task_key} · attempt ${wait.attempt} · launch ${wait.launch} · session ${wait.session} · wait ${wait.id} · ${oneLineJson(wait.shown_waiting_on ?? WAIT_REASON_WITHHELD)} · declared ${wait.declared_at} · due ${wait.wake_at}${job}`
     );
   }
   return lines.length === 0 ? lines : ["Task waits:", ...lines];
