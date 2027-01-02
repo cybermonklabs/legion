@@ -1,0 +1,15 @@
+# nats-calls-first-list-stays-open: the record says after the first list of a move that this list is still to come.
+# package: ./internal/catchup/calls/
+# must fail: TestTheFirstListAfterAMoveSetsThePlaceFirst
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -278,9 +278,6 @@
+ 	list := r.bodies[entry.WriteID]
+ 	known := r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID
+ 	edit := func(record *stores.Session) error {
+-		if list.CameBy != nil && *list.CameBy == record.PlaceSetFor {
+-			record.FirstListOpen = false
+-		}
+ 		if known {
+ 			return nil
+ 		}

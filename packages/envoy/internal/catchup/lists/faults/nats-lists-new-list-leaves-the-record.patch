@@ -1,0 +1,14 @@
+# nats-lists-new-list-leaves-the-record: a new list that changes nothing in the record does not write it, so the record ends before the list and a call that read it earlier is not refused.
+# package: ./internal/catchup/lists/
+# must fail: TestEachNewListWritesTheRecord
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -298,7 +298,7 @@
+ 		numbers.MaybeUpTo = mailrules.MailboxSeq{MailboxID: r.Mailboxes.Name, Seq: r.Mailboxes.Info.State.LastSeq}
+ 		return forms.PutNumbers(record, numbers)
+ 	}
+-	if err := k.tell(ctx, c, r, gap, edit, !known); err != nil {
++	if err := k.tell(ctx, c, r, gap, edit, false); err != nil {
+ 		return err
+ 	}
+ 	kept, err := forms.Kept(entry, list)
