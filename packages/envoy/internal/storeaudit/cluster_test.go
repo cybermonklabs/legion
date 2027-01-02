@@ -16,14 +16,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 const (

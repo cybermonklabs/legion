@@ -505,7 +505,7 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 	apitest.SeedPeople(t, database, "bob")
 	read := func(login string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 20), nil, login)
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 20), nil, login)
 		}
 	}
 	return []apitest.GateRow{

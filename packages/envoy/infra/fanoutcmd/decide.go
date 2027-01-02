@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	// hubServers is how many servers each set has in Kubernetes, and how many a cluster has elsewhere.
 	hubServers = 3
 	// turnsLimit is the time that all turns of a run may take.
 	turnsLimit = 30 * time.Minute
@@ -59,13 +60,14 @@ func (n note) at(answer signkey.Answer, servers []string) []string {
 	return slices.DeleteFunc(slices.Clone(servers), func(server string) bool { return n.answers[server] != answer })
 }
 
-// stays says why n must stay, and is empty for a note that each of servers proves in the same way.
-// lacking are the keys of the entries of topology.LackingServers that count for these servers.
-func (n note) stays(servers, lacking []string) string {
+// stays says why n must stay, and is empty for a note that each of servers proves in the same way. needs is
+// how many servers the check has to ask. lacking are the keys of the entries of topology.LackingServers that
+// count for these servers.
+func (n note) stays(needs int, servers, lacking []string) string {
 	wrong, unknown := n.at(signkey.Wrong, servers), n.at(signkey.Unknown, servers)
 	switch {
-	case len(servers) != hubServers:
-		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", hubServers, len(servers))
+	case len(servers) != needs:
+		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", needs, len(servers))
 	case len(wrong) == len(servers):
 		return "no server has the noted messages, so the way on is a recovery without a restore, under new identities"
 	case len(wrong) != 0:
