@@ -136,8 +136,8 @@ function readHeld(root) {
 // comparing and writing under the store's list lock, so a reader that fetched an older revision never puts it back over
 // a newer one that another reader wrote meanwhile. Returns the held list after.
 async function holdList(root, list) {
-  fs.mkdirSync(root, { recursive: true });
   try {
+    fs.mkdirSync(root, { recursive: true });
     return await withLock(
       path.join(root, "sources.json.lock"),
       async () => {

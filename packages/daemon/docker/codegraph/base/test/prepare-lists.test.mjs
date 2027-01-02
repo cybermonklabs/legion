@@ -111,3 +111,12 @@ test("a bucket read that does not answer within the time limit gives the held li
   assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
   assert.equal(got.revision, 4);
 });
+
+test("a store the pod cannot write still gives the bucket's list", async () => {
+  const blocker = path.join(tmpdir(), "a-file");
+  fs.writeFileSync(blocker, "");
+  const e = env({ CODEGRAPH_BASES_STORE: path.join(blocker, "store") });
+  await publishList(e, "west", revision(8));
+  const got = await refreshSources(e);
+  assert.deepEqual([got.from, got.sources.revision], ["bucket", 8]);
+});
