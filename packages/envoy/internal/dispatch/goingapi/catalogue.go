@@ -557,7 +557,7 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				"which the bar does not compare with what the write sends", operation.Name)
 		case operation.Pull.Takes() && (!operation.Writes() || operation.Since.Kept() || operation.Pull.Repo == "" || operation.Pull.Number == ""):
 			return Catalogue{}, fmt.Errorf("%s takes the head of a pull request, and it is no write, reads its record by a Since read, "+
-				"or names no members that name the pull request: %+v", operation.Name, operation.Head)
+				"or names no members that name the pull request: %+v", operation.Name, operation.Pull)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
