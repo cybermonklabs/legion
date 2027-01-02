@@ -52,3 +52,7 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 
 ## 09:55Z
 - Run eebd (read-back) at d25a01fdeb: the four migrate sets beside v102.6.0 and v102.0.0 exit 0; every write answered during the step is stored, and a read-only token got 403 each time. The two kept sets exit 1 on ONE line, my own slip: the load moves a card between two neighbours of rank M, and the rule gives each issue of rank M from `before` on a new rank, so the card that had M reads O. Repaired: the rank after the load is read in both builds, compared with the events of a renumbering and with the order, and then with what the older build alone reads. Kept sets run again (LOGTAG=kept2, ONLY_KEPT=1).
+- Launch ecf3 of the second kept run never started (sign-in killed in a busy pod). Its successor: see the newest run id at d25a01fdebef. Expected: two kept sets exit 0, RANK: and ALONE: lines. Then: fresh reader, record, handoff.
+
+## 09:56Z
+- Repeat of the two kept sets: 20270102T095256Z-d25a01fdebef-17e5, job builds/legion-rt-ck645, runs at d25a01fdeb beside v102.6.0 and v102.0.0. Put this id at @RBRUN in result/run.final only when both sets exit 0. ReadBackReader (fresh reader) still reads. result/report.final is the handoff report. Record: dl10507/record.sh, here as record.sh.
