@@ -1229,6 +1229,17 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     }).toEqual({ row: true, followed: [true, true] })
   })
 
+  test("is answered as followed where the other process left the topic before it, and this one has not read that yet", async () => {
+    const { scheduler, first, one, second, two, end } = await bothFollow()
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    expect({ answer, end: await end() }).toEqual({
+      answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+      end: { row: true, followed: [true, true] },
+    })
+  })
+
   test("is refused where the other process left the topic after it and before its answer", async () => {
     const { scheduler, first, one, second, two, begin, fail, end } = await bothFollow()
     const beforeItsRegistration = Promise.withResolvers<undefined>()
