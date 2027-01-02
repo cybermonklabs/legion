@@ -392,9 +392,10 @@ func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIss
 // the real store lists each actor whose owner record holds its UID, named by the actor issuer of
 // caller_records and that UID: a P0 issue's actor high, a P2 issue's normal, the actor of a P2 child
 // of a P0 parent high, and the controller's actor high with no issue. A record reserved with no UID
-// and a record whose delete the daemon intends list nothing. An issue's move to P0 reaches the same
-// actor's entry through the issue's gateway-class row, within half the keeper's own period, so the
-// move does not wait for the keeper's next periodic pass.
+// and a record whose delete the daemon intends list nothing. An issue's move to P0 makes the same
+// actor's entry high, and its move back to P2 makes it normal again, each through the issue's
+// gateway-class row, within half the keeper's own period, so neither move waits for the keeper's next
+// periodic pass.
 func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActorIssuer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,6 +469,15 @@ func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActor
 	r.awaitWithin(t, "LEGION-209's move to P0, through its gateway-class row, to make the same actor's entry high", callerrecord.DefaultEvery/2,
 		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
 		callerEntry{"uid-actor-LEGION-209", "high", "LEGION-209"},
+		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-actor-controller", "high", ""},
+	)
+
+	p2.Priority = record.P2
+	r.standAt(t, p2)
+	r.awaitWithin(t, "LEGION-209's move back to P2, through its gateway-class row, to make the same actor's entry normal", callerrecord.DefaultEvery/2,
+		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-actor-LEGION-209", "normal", "LEGION-209"},
 		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
 		callerEntry{"uid-actor-controller", "high", ""},
 	)
