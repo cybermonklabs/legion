@@ -186,7 +186,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 				config.ConnConfig.Tracer = trace
 			})
 			filled := startAttemptKeyCall(t, ctx, traced.FillWorkflowTaskAttemptKeys)
-			writerPID := store.BackendPID(writer)
+			writerPID := store.ConnForTest(writer).PgConn().PID()
 			refusal := testwait.UntilBeforeAnswer(t, "the busy batch to roll back", "the fill", filled, func() (*pgconn.PgError, bool) {
 				var blocked bool
 				if err := old.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
@@ -478,7 +478,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter table public.workflow_task_attempts owner to %[1]s;
 		alter table public.workflow_task_attempt_keys owner to %[1]s;
 		alter table public.workflow_task_attempt_keys_fill owner to %[1]s;
-		grant select on public.projects, public.workflow_step_fill to %[1]s;
+		grant select on public.moved_posts_copy, public.projects, public.workflow_step_fill to %[1]s;
 		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
 	exec(t, admin, "grant select on public.release_pass_receipts, public.key_fills to "+role)
 	exec(t, admin, `
@@ -487,6 +487,9 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
 	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassMovedPostWritersCopy, attemptKeysRelease); err != nil {
+		t.Fatal(err)
+	}
+	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassPersonNodesFill, attemptKeysRelease); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.FillWorkflowStepOrder(t.Context()); err != nil {
@@ -657,7 +660,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 		var pid uint32
 		if err := database.Pool.QueryRow(ctx, `select coalesce((select pid from pg_stat_activity
 			where datname = current_database() and application_name = $1 and $2::integer = any(pg_blocking_pids(pid))), 0)`,
-			attemptKeysMigrator, store.BackendPID(holder)).Scan(&pid); err != nil {
+			attemptKeysMigrator, store.ConnForTest(holder).PgConn().PID()).Scan(&pid); err != nil {
 			t.Fatalf("read the backfill's blocker: %v", err)
 		}
 		return pid, pid != 0
@@ -667,7 +670,7 @@ func waitForAttemptKeyFill(t *testing.T, ctx context.Context, database *store.St
 func requireAttemptKeyWait(t *testing.T, holder pgx.Tx, migratorPID uint32, filled <-chan error) {
 	t.Helper()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, migratorPID, filled); early {
-		t.Fatalf("backfill finished before waiting for backend %d: %v", store.BackendPID(holder), err)
+		t.Fatalf("backfill finished before waiting for backend %d: %v", store.ConnForTest(holder).PgConn().PID(), err)
 	}
 }
 

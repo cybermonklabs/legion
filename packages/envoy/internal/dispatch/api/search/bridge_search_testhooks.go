@@ -16,6 +16,12 @@ import (
 
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
 
+const SearchIndexGiveBackCallsForTest = searchIndexGiveBackCalls
+
+const SearchIndexGiveBackLongLineForTest = searchIndexGiveBackLongLine
+
+const SearchIndexGiveBackSyncLineForTest = searchIndexGiveBackSyncLine
+
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
 
 const SearchIndexCompactionPausedLineForTest = searchIndexCompactionPausedLine
@@ -26,25 +32,41 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
 const SearchIndexStepLineForTest = searchIndexStepLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
 func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, true)
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true})
 }
 
-func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, false)
+func NewSearchIndexCompactionInStepsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
 }
+
+var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
+type SearchIndexRoundForTest = searchIndexRound
+
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
 
 const (
 	SearchPagesWarmLineForTest        = searchPagesWarmLine
@@ -106,11 +128,7 @@ type SearchOpenedHitForTest = searchOpenedHit
 
 type SearchPipelineInputsForTest = searchPipelineInputs
 
-var SearchPipelineVersionForTest = SearchPipelineVersion
-
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
-
-var SweepSearchRecordsForTest = SweepSearchRecords
 
 const SearchDegradedMetricForTest = searchDegradedMetric
 
@@ -118,16 +136,8 @@ var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 
-var (
-	RegisterSearchDegradedForTest = RegisterSearchDegraded
-
-	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
-)
-
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-const SearchTermModeFullForTest = SearchTermModeFull
 
 const SearchTermModeStepForTest = searchTermModeStep
 
@@ -140,3 +150,7 @@ const SearchTermModeStepForTest = searchTermModeStep
 var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
+
+var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL

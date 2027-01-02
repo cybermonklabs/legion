@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -57,10 +58,6 @@ type Gaps struct {
 	// records it and refuses another file of that version, so no file may take it again
 	// (cmd/edited-migrations keeps it taken too), and the next file takes the number after it.
 	Withdrawn []int
-	// Pending versions are held by a migration of a change that has not merged yet, which the owner
-	// of the set's numbers gave that number: the set may go on past one without its file, and the
-	// file may take it when that change merges.
-	Pending []int
 }
 
 // CheckNumberedOneToN holds a numbered set to the rule pgmigrate.Load states: every version from 1
@@ -74,10 +71,6 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 	for _, version := range gaps.Withdrawn {
 		gone[version] = true
 	}
-	pending := make(map[int]bool, len(gaps.Pending))
-	for _, version := range gaps.Pending {
-		pending[version] = true
-	}
 	next := 1
 	for _, migration := range migrations {
 		if gone[migration.Version] {
@@ -85,7 +78,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 				"migration %s is numbered %d, which stays taken by a migration this set withdrew: a database that ran that one records the version and refuses another file of it; take the next free number on main",
 				migration.Name, migration.Version)
 		}
-		for gone[next] || (pending[next] && migration.Version != next) {
+		for gone[next] {
 			next++
 		}
 		if migration.Version != next {
@@ -113,6 +106,11 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	for _, table := range outside {
 		known[table] = true
 	}
+	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
+		for _, match := range createTable.FindAllStringSubmatch(newest.SQL, -1) {
+			known[strings.ToLower(match[1])] = true
+		}
+	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -132,6 +130,16 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	return nil
 }
 
+// Through selects the versions of migrations up to target, and with them the newest baseline where
+// migrations holds no file of what it covers: an empty database can start from nothing else.
+func Through(migrations []pgmigrate.Migration, target int) func(version int) bool {
+	start := target
+	if newest, ok := pgmigrate.NewestBaseline(migrations); ok && len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
+		start = newest.Version
+	}
+	return func(version int) bool { return version <= target || version == start }
+}
+
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
@@ -144,6 +152,18 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 		applied_at timestamptz not null default now(),
 		`+pgmigrate.IdentityColumns+`)`); err != nil {
 		return fmt.Errorf("create the replay's migration history: %w", err)
+	}
+	if len(pgmigrate.CoveredWithoutFile(migrations)) > 0 {
+		plan := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt))
+		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := (pgmigrate.Locking{}).ExecBaseline(ctx, tx, *plan.Baseline, nil); err != nil {
+				return err
+			}
+			_, err := pgmigrate.RecordBaseline(ctx, tx, "schema_migrations", migrations, *plan.Baseline)
+			return err
+		}); err != nil {
+			return fmt.Errorf("start the replay from baseline %s: %w", plan.Baseline.Name, err)
+		}
 	}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
@@ -164,15 +184,21 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 }
 
 func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
-	before, err := schemaTables(ctx, conn)
-	if err != nil {
-		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
-	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 	}
 	defer tx.Rollback(ctx)
+	// Pin gives tx the settings that Exec gives it below, so the tables listed before the migration
+	// and the first lock's tables resolve their names under the search_path that the migration runs
+	// under.
+	if err := pgmigrate.Pin(ctx, tx); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	before, err := schemaTables(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
+	}
 	firstLocks, err := pgmigrate.FirstLockTables(ctx, tx, migration.SQL)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -204,8 +230,12 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
+	// Exec applies the migration as a runner does. Its first lock waits for a routine autovacuum,
+	// which PostgreSQL cancels once it holds up the wait longer than deadlock_timeout; the
+	// migration's own LOCK TABLE … NOWAIT alone is refused behind one at once. Each error of Exec
+	// names the migration.
+	if err := (pgmigrate.Locking{}).Exec(ctx, tx, migration, nil); err != nil {
+		return err
 	}
 	rows, err := tx.Query(ctx, `
 		select distinct coalesce(i.indrelid, l.relation), l.mode
@@ -239,8 +269,8 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	return nil
 }
 
-func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error) {
-	rows, err := conn.Query(ctx, "select oid, relname from pg_class where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')")
+func schemaTables(ctx context.Context, tx pgx.Tx) (map[uint32]string, error) {
+	rows, err := tx.Query(ctx, "select oid, relname from pg_class where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')")
 	if err != nil {
 		return nil, err
 	}

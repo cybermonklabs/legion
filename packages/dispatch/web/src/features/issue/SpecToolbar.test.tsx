@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Version } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,7 +7,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { focusedName, tabComesBackTo } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
@@ -16,15 +16,14 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { Version } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SpecToolbar } from "./SpecToolbar";
 
 beforeAll(async () => {

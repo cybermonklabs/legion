@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { AskCard } from "./AskCard";
 
 export function installAskCardApiMocks() {
@@ -24,7 +24,7 @@ export function installAskCardApiMocks() {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     });
-    getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   });
 
   afterEach(() => {

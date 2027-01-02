@@ -98,9 +98,9 @@ type Requester interface {
 }
 
 // JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
-// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
-// since their answer that the subject holds nothing is true of that store at that number alone. The ID
-// is empty where the stream names none.
+// is given the store and last number of each index in which LastValue, ReadSubject or ReadSubjectIndex
+// looks a subject up, since their answer that the subject holds nothing is true of that store at that
+// number alone. The ID is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
@@ -210,6 +210,12 @@ func LeaderReturnedNoMessage(err error) bool {
 	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
 		return true
 	}
+	return LeaderFailedToRead(err)
+}
+
+// LeaderFailedToRead reports whether err is the error of the leader's store (500 with err_code 10051) on the read of
+// a message. The message can be there, so one list without it can be the answer to another request.
+func LeaderFailedToRead(err error) bool {
 	var stored *nats.APIError
 	if errors.As(err, &stored) {
 		return stored.Code == http.StatusInternalServerError && stored.ErrorCode == streamReadFailed

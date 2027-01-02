@@ -66,7 +66,9 @@ const (
 	jobOwedIndexBuild
 	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
+	jobSearchIndexWriteOut
 	jobSearchPagesWarm
+	jobSearchIndexReport
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -76,10 +78,12 @@ const (
 	jobCompactionSweep
 	jobDisplayTreeFill
 	jobVersionPass
+	jobGraphCopy
 	jobVersionWords
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
+	jobObjectNodes
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
@@ -133,7 +137,7 @@ var jobs = [...]struct {
 	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
 	jobPprof:                          {"pprof", roles.All, nil, nil},
 	jobNATSStreamPresence:             {"NATS stream presence", roles.All, nil, nil},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", apiRole | workerRole, nil, nil},
 	jobGitHubCallReceipts:             {"GitHub call receipts", roles.All, nil, nil},
 	jobCallerShares:                   {"caller shares", roles.All, nil, nil},
 	jobCommitStamps:                   {"commit stamps", roles.All, nil, nil},
@@ -167,8 +171,10 @@ var jobs = [...]struct {
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
-	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
+	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction", "search-index-compaction-end"}},
+	jobSearchIndexWriteOut:            {"search index write-out", workerRole, nil, []string{"search-index-write-out"}},
 	jobSearchPagesWarm:                {"search pages warm-up", workerRole, nil, []string{"search-pages-warm"}},
+	jobSearchIndexReport:              {"search index report", workerRole, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
@@ -178,10 +184,12 @@ var jobs = [...]struct {
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
+	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
 	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
-	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
+	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease, docs.MovedPostsLease}},
+	jobObjectNodes:                    {"object nodes", workerRole, []string{"object nodes"}, []string{docs.ObjectNodesLease}},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
@@ -196,7 +204,7 @@ var jobs = [...]struct {
 	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
 	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
-	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
+	jobArchitectureImport:             {"architecture import", workerRole, nil, nil},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile", delivery.PullReplayLease}},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},

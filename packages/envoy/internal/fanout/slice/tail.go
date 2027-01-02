@@ -2,7 +2,6 @@ package slice
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -19,17 +18,15 @@ type seenCopy struct {
 }
 
 func (c *core) hold(taken time.Time) {
-	ctx, cancel := context.WithCancel(c.ctx)
-	c.endMail = cancel
-	c.workers.Add(1)
-	go c.readMail(ctx, c.front.p.MailboxSeq+1)
+	c.readMailFrom(c.front.p.MailboxSeq + 1)
 	time.AfterFunc(c.cfg.Hold-time.Since(taken), func() { c.r.queue.put(c.holdOver) })
 }
 
-func (c *core) readMail(ctx context.Context, next uint64) {
+func (c *core) readMail(in *reading, next uint64) {
 	defer c.workers.Done()
+	ctx := in.ctx
 	for {
-		if err := c.mailFrom(ctx, &next); err != nil && ctx.Err() == nil {
+		if err := c.mailFrom(in, &next); err != nil && ctx.Err() == nil {
 			slog.WarnContext(ctx, "fanout: a slice's reading of the mailboxes is tried again", "slice", c.cfg.Slice, "next", next, "error", err)
 		}
 		select {
@@ -40,7 +37,8 @@ func (c *core) readMail(ctx context.Context, next uint64) {
 	}
 }
 
-func (c *core) mailFrom(ctx context.Context, next *uint64) error {
+func (c *core) mailFrom(in *reading, next *uint64) error {
+	ctx := in.ctx
 	store, err := storeOf(ctx, c.d.Mailboxes, native.MailboxStream)
 	if err != nil {
 		return err
@@ -74,7 +72,7 @@ func (c *core) mailFrom(ctx context.Context, next *uint64) error {
 				return ctx.Err()
 			}
 			*next = seq + 1
-			c.r.queue.put(func() { c.found(seq, entry) })
+			c.r.queue.put(func() { c.found(in, seq, entry) })
 		}
 	}
 	return nil
@@ -102,8 +100,11 @@ func (c *core) mailAt(ctx context.Context, raw *nats.RawStreamMsg) (mailEntry, e
 	return mailEntry{session: name, entry: entry}, err
 }
 
-func (c *core) found(seq uint64, mail mailEntry) {
+func (c *core) found(in *reading, seq uint64, mail mailEntry) {
 	<-c.mailRoom
+	if c.mail != in {
+		return
+	}
 	defer c.mailThrough(seq)
 	if mail.session == "" {
 		return
@@ -182,7 +183,7 @@ func (c *core) mailThrough(seq uint64) {
 	c.front.mail = max(c.front.mail, seq)
 	if c.holdEnds && c.front.holding && c.front.mail >= c.holdLast {
 		c.front.endHold()
-		c.endMail()
+		c.mail.end()
 	}
 }
 
@@ -190,7 +191,7 @@ func (c *core) holdOver() {
 	c.work(func(ctx context.Context) func() {
 		store, err := storeOf(ctx, c.d.Mailboxes, native.MailboxStream)
 		if err == nil && store.id != c.stores.Mailboxes.Now.Stream {
-			err = errors.New("the mailboxes have a new identity")
+			return func() { c.stop(ErrStoreChanged) }
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: the end of a slice's hold is asked for again", "slice", c.cfg.Slice, "error", err)

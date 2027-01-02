@@ -30,13 +30,14 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.NativeSession("ses_a", strings.Repeat("a", 64))
 	require.NoError(t, err)
-	roleServiceWithLiveMail := natsgrant.RoleService()
-	roleServiceWithLiveMail.Publish = append(slices.Clone(roleServiceWithLiveMail.Publish), "envoy.live.session.>")
+	program, err := natsgrant.Program("program_a", strings.Repeat("a", 64))
+	require.NoError(t, err)
 	return map[string]natsgrant.Permissions{
 		natslayout.KindSession:     session,
+		natslayout.KindProgram:     program,
 		natsgrant.KindCatchupStore: natsgrant.CatchupStore(),
 		natsgrant.KindRoleStorage:  natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
-		natsgrant.KindRoleService:  roleServiceWithLiveMail,
+		natsgrant.KindRoleService:  natsgrant.RoleService(),
 	}
 }
 
@@ -84,11 +85,12 @@ func nativeHoles() []nativeHole {
 	const (
 		mailboxes, leases, succession, store = natslayout.MailboxesAccount, natslayout.RoleLeasesAccount, natslayout.RoleSuccessionAccount, natslayout.StoreAccount
 		sessions, clients, role, fanout      = natslayout.SessionAccount, natslayout.ClientsAccount, natslayout.RoleAccount, natslayout.FanoutAccount
-		readService                          = natslayout.CatchupStoreAccount
+		readService, programs                = natslayout.CatchupStoreAccount, natslayout.ProgramsAccount
 		sessionsMail                         = "notifications.envoy.mailbox.session.>"
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
 		fanoutNext                           = "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_fanout.fanout-rows-0"
+		fanoutPlaces                         = "$KV.envoy_fanout.place.*"
 		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
 		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
@@ -102,6 +104,7 @@ func nativeHoles() []nativeHole {
 	catchupAnswer := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
 	auditRead := natslayout.Occupant{Kind: natsgrant.KindAuditRead, User: natscred.ServiceUser}
 	session := natslayout.Occupant{Kind: natslayout.KindSession}
+	follower := natslayout.Occupant{Kind: natslayout.KindProgram}
 	unknown := natslayout.Occupant{Kind: "example-kind", User: "example-user"}
 	service := func(to, from, subject string) func(*testing.T, *Input) {
 		return func(t *testing.T, in *Input) { importService(t, &in.Layout, to, from, subject) }
@@ -147,7 +150,7 @@ func nativeHoles() []nativeHole {
 		{"a-store-account-takes-a-service", jetStreamAccountImport, service(store, clients, "ordinary.x"), RuleJetStreamAccountImport, "ordinary.x"},
 
 		{"clients-write-a-sessions-mail", classification, service(clients, mailboxes, sessionsMail), RuleClassification, sessionsMail},
-		{"role-mail-without-its-number", classification, service(role, mailboxes, "notifications.envoy.mailbox.role.*.*.*"), RuleClassification, "notifications.envoy.mailbox.role.*.hold.barrier"},
+		{"role-mail-without-its-number", classification, service(role, mailboxes, "notifications.envoy.mailbox.role.*.*.*"), RuleClassification, "notifications.envoy.mailbox.role.0.hold.barrier"},
 		{"clients-write-a-repairs-barrier", routeExclusion, service(clients, mailboxes, bus.MailboxHoldBarrier), RuleRouteExclusion, bus.MailboxHoldBarrier},
 		{"a-stream-into-a-stores-keys", protectedStreamImport, stream(store, clients, "$KV.envoy_role_outcomes.>", natslayout.SameName()), RuleProtectedStreamImport, "$KV.envoy_role_outcomes.>"},
 		{"a-subject-of-no-family", familyCoverage, func(_ *testing.T, in *Input) {
@@ -167,6 +170,7 @@ func nativeHoles() []nativeHole {
 		{"clients-delete-mail", deleteImport, service(clients, mailboxes, mailboxesDelete), RuleDeleteImport, mailboxesDelete},
 		{"the-role-service-reads-a-checkpoint", bookingImport, service(role, store, checkpointKeyGet), RuleBookingImport, checkpointKeyGet},
 		{"clients-read-fan-outs-state", fanoutCrossing, service(clients, store, fanoutStreamGet), RuleFanoutCrossing, fanoutStreamGet},
+		{"clients-write-another-key-than-a-note", fanoutCrossing, service(clients, store, fanoutPlaces), RuleFanoutCrossing, fanoutPlaces},
 		{"clients-hear-the-watch-of-the-leases", leaseWatchCrossing, stream(clients, leases, natsgrant.RoleStorageInbox+".>", natslayout.SameName()), RuleLeaseWatchCrossing, natsgrant.RoleStorageInbox + ".>"},
 
 		{"two-stores-and-somebody-who-writes-one", containmentAccount, service(readService, mailboxes, mailCreate), RuleContainmentAccount, "notifications.envoy.mailbox.role.0.*.*.*"},
@@ -174,15 +178,24 @@ func nativeHoles() []nativeHole {
 		{"another-login-makes-a-store", streamConfigCut, service(role, leases, leasesCreate), RuleStreamConfigCut, leasesCreate},
 		{"one-name-from-two-accounts", deliveryPrefix, stream(role, succession, natsgrant.RoleStorageInbox+".>", natslayout.SameName()), RuleDeliveryPrefix, natsgrant.RoleStorageInbox + ".>"},
 		{"flow-control-without-the-create", flowControlExport, service(fanout, store, "$JS.FC.KV_envoy_fanout.>"), RuleFlowControlExport, "$JS.FC.KV_envoy_fanout.>"},
+		{"a-third-account-asks-the-read-service", deliveryPrefix, stream(clients, fanout, sessionsList, natslayout.SameName()), RuleDeliveryPrefix, sessionsList},
+		{"role-calls-from-two-accounts", deliveryPrefix, stream(clients, programs, sessionsRoleCalls, natslayout.SameName()), RuleDeliveryPrefix, sessionsRoleCalls},
+		{"a-third-account-hears-the-read-service", doubleDelivery, service(clients, fanout, sessionsAnswers), RuleDoubleDelivery, sessionsAnswers},
 		{"one-call-from-two-accounts", doubleDelivery, service(fanout, store, "$JS.API.STREAM.MSG.GET.*"), RuleDoubleDelivery, "$JS.API.STREAM.MSG.GET.*"},
 
 		{"clients-stream-live-mail", liveCrossing, stream(sessions, clients, natslayout.LiveSubjects, natslayout.SameName()), RuleCatchupLiveExport, natslayout.LiveSubjects},
 		{"the-mails-copies-do-not-cross", liveCrossing, func(t *testing.T, in *Input) {
 			dropStream(t, &in.Layout, mailboxes, sessions, natslayout.LiveSubjects)
 		}, RuleCatchupLiveExport, "envoy.live.session.>"},
+		{"the-mails-copies-do-not-cross-to-the-followers", liveCrossing, func(t *testing.T, in *Input) {
+			dropStream(t, &in.Layout, mailboxes, programs, natslayout.LiveSubjects)
+		}, RuleCatchupLiveExport, "envoy.live.session.>"},
+		{"clients-send-a-follower-live-mail", liveCrossing, service(clients, programs, natslayout.LiveSubjects), RuleCatchupLiveExport, natslayout.LiveSubjects},
 		{"the-role-services-stores-offer-live-mail", liveCrossing, service(role, sessions, natslayout.LiveSubjects), RuleCatchupLiveExport, natslayout.LiveSubjects},
 		{"clients-stream-answers", sessionAnswer, stream(sessions, clients, sessionsAnswers, natslayout.SameName()), RuleSessionAnswer, sessionsAnswers},
 		{"clients-stream-answers-under-another-name", sessionAnswer, stream(sessions, clients, "ordinary.x", natslayout.MapTo("_INBOX_envoy.session.ses_a.c.catchup.x")), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
+		{"clients-stream-answers-to-a-follower", sessionAnswer, stream(programs, clients, sessionsAnswers, natslayout.SameName()), RuleSessionAnswer, sessionsAnswers},
+		{"the-role-service-answers-a-follower", sessionAnswer, service(clients, programs, sessionsRoleAnswers), RuleSessionAnswer, sessionsRoleAnswers},
 		{"another-account-answers", sessionAnswer, service(fanout, sessions, sessionsAnswers), RuleSessionAnswer, sessionsAnswers},
 		{"an-answer-by-its-exact-name", sessionAnswer, service(clients, sessions, "_INBOX_envoy.session.ses_a.c.catchup.x"), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
 		{"a-program-sends-a-sessions-call", sessionService, also(auditRead, one("envoy.roles.v1.send.session.>"), nil), RuleSessionService, sessionsRoleCalls},
@@ -192,6 +205,11 @@ func nativeHoles() []nativeHole {
 		{"a-sessions-call-as-a-service", catchupSessionImport, service(sessions, clients, sessionsList), RuleCatchupSessionImport, sessionsList},
 		{"a-sessions-call-into-another-account", catchupSessionImport, stream(readService, sessions, sessionsList, natslayout.SameName()), RuleCatchupSessionImport, sessionsList},
 
+		{"a-follower-asks-the-role-service", catchupSessionImport, stream(clients, programs, sessionsRoleCalls, natslayout.SameName()), RuleCatchupSessionImport, sessionsRoleCalls},
+
+		{"a-follower-asks-the-server", sessionServerCall, also(follower, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
+		{"a-follower-beside-a-store", sessionServerCall, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_outcomes", programs) }, RuleSessionServerCall, "KV_envoy_role_outcomes"},
+		{"the-followers-call-a-store", sessionServerCall, service(programs, mailboxes, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"), RuleSessionServerCall, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
 		{"a-session-asks-the-server", sessionServerCall, also(session, one("$JS.API.INFO"), nil), RuleSessionServerCall, "$JS.API.INFO"},
 		{"a-session-asks-the-system-account", sessionServerCall, also(session, one("$SYS.REQ.USER.INFO"), nil), RuleSessionServerCall, "$SYS.REQ.USER.INFO"},
 		{"a-session-beside-a-store", sessionServerCall, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_outcomes", sessions) }, RuleSessionServerCall, "KV_envoy_role_outcomes"},
@@ -221,6 +239,7 @@ func nativeHoles() []nativeHole {
 			place(&in.Layout, unknown, clients)
 		}, RuleReviewedLogin, "example-kind/example-user"},
 		{"a-login-in-another-account", reviewedLogin, places(natslayout.Occupant{Kind: natslayout.KindBackup, User: "backup-store"}, sessions), RuleReviewedLogin, "backup/backup-store"},
+		{"a-follower-among-the-sessions", reviewedLogin, places(follower, sessions), RuleReviewedLogin, "program/"},
 		{"a-login-without-a-place", userInGlobal, func(_ *testing.T, in *Input) {
 			in.Grants[unknown] = natsgrant.Permissions{Subscribe: one("ordinary.x")}
 		}, RuleUserInGlobal, "example-kind/example-user"},

@@ -1,6 +1,12 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CONTROL_GAP, DragHandle, IconButton, PaletteScope } from "@legion/design/ui";
+import {
+  CONTROL_GAP,
+  DragHandle,
+  IconButton,
+  PaletteScope,
+  usePopupLayer,
+} from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type MouseEvent,
@@ -18,27 +24,13 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { remPixels } from "../../lib/rem-pixels";
-import {
-  backdrop50,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  railAccentHoverText,
-  railAccentText,
-  railActiveBg,
-  railBadgeBg,
-  railBadgeText,
-  railBg,
-  railBorder,
-  railSecondaryText,
-  railText,
-} from "../../theme/shell-classes";
+import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
@@ -46,6 +38,7 @@ import {
   isCompactWorkspaceViewport,
   OPEN_AGENT_ATTRIBUTE,
   OPEN_AGENTS_SHEET_ATTRIBUTE,
+  openAgentsSheet,
 } from "./workspace-focus";
 import {
   DEFAULT_COLUMN_WIDTH,
@@ -80,14 +73,7 @@ export function WorkspaceEmptyLine({
       tabIndex={inColumn ? -1 : undefined}
     >
       Open an agent from{" "}
-      <Link
-        className={
-          inColumn
-            ? `underline ${railAccentText} ${railAccentHoverText}`
-            : `underline ${linkText} ${linkHoverText}`
-        }
-        to="/agents"
-      >
+      <Link className={`underline ${linkText} ${linkHoverText}`} to="/agents">
         Agents
       </Link>{" "}
       or the sidebar.
@@ -97,12 +83,14 @@ export function WorkspaceEmptyLine({
 
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
+  const { zIndex } = usePopupLayer();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={60}>
+    <DragOverlay dropAnimation={null} style={{ zIndex }}>
       {typeof sessionId === "string" ? (
         <div
-          className={`pointer-events-none max-w-60 rounded-md border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          className="pointer-events-none max-w-60 rounded-md border border-border bg-surface p-2 text-sm text-text shadow-lg"
+          data-palette="rail"
           data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
@@ -148,7 +136,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? "bg-surface-hover" : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
@@ -181,7 +169,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-xs not-any-pointer-coarse:mr-1 ${railBadgeBg} ${railBadgeText}`}
+              className="inline-flex min-h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs text-on-primary not-any-pointer-coarse:mr-1"
               title={unreadRepliesLabel(unread)}
             >
               {unread}
@@ -206,7 +194,7 @@ function OpenAgentRow({
           <IconButton icon="close" label={`Close ${name}`} onClick={() => onClose(sessionId)} />
         </div>
       </div>
-      <div className={`pb-1 pl-1 text-xs xl:any-pointer-coarse:pt-2 ${railSecondaryText}`}>
+      <div className="pb-1 pl-1 text-xs text-text-muted xl:any-pointer-coarse:pt-2">
         <span>{state}</span>
         {pane === undefined ? null : <span> · {PANE_LABELS[pane]}</span>}
       </div>
@@ -293,14 +281,6 @@ export function OpenAgentsColumn({
       onSheetClose();
     }
   };
-  const dialog = useDialog<HTMLElement>({
-    initialFocusRef: toggle,
-    onClose: onSheetClose,
-    open: sheetShown,
-    restoreFocusTo: () =>
-      !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null,
-  });
-
   const selectedRow = (): string | undefined => {
     if (!rowsShown) {
       const selected = virtualRow.current;
@@ -430,8 +410,7 @@ export function OpenAgentsColumn({
       ? rowKeys.map((key) => ({
           ...key,
           when: () =>
-            dialog.containerRef.current?.contains(document.activeElement) === true &&
-            key.when?.() !== false,
+            openAgentsSheet()?.contains(document.activeElement) === true && key.when?.() !== false,
         }))
       : []
   );
@@ -447,7 +426,8 @@ export function OpenAgentsColumn({
     body = (
       <aside
         aria-label="Collapsed open agents"
-        className={`fixed inset-y-0 right-0 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className="fixed inset-y-0 right-0 hidden w-14 justify-center border-l border-border bg-surface p-2 text-text xl:flex"
+        data-palette="rail"
         data-testid="open-agents-rail"
       >
         <IconButton
@@ -498,29 +478,28 @@ export function OpenAgentsColumn({
       </>
     );
     body = compact ? (
-      <>
-        {}
-        <div
-          aria-hidden="true"
-          className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
-          onClick={onSheetClose}
-        />
-        <aside
-          aria-label="Open agents"
-          aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
-          data-testid="open-agents-sheet"
-          ref={dialog.containerRef}
-          role="dialog"
-          {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
-        >
-          {contents}
-        </aside>
-      </>
+      <AppDialog
+        backdrop={50}
+        className="flex flex-col p-2"
+        data-testid="open-agents-sheet"
+        initialFocusRef={toggle}
+        label="Open agents"
+        onClose={onSheetClose}
+        padded={false}
+        placement="right"
+        restoreFocusTo={() =>
+          !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null
+        }
+        width="xs"
+        {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
+      >
+        {contents}
+      </AppDialog>
     ) : (
       <aside
         aria-label="Open agents"
-        className={`relative hidden min-h-0 shrink-0 flex-col rounded-lg border p-1 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className="relative hidden min-h-0 shrink-0 flex-col rounded-lg border border-border bg-surface p-1 text-text xl:flex"
+        data-palette="rail"
         data-testid="open-agents-column"
         ref={column}
         style={{ width, maxWidth: split ? splitColumnMaxWidth : undefined }}

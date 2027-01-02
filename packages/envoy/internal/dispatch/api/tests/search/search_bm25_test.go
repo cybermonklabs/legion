@@ -301,7 +301,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`x(OR)y`, `x y`, `'x' | 'y'`, []string{"or"}},
 	}
 	for _, c := range cases {
-		engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+		engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
@@ -363,7 +363,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			}
 		}
 		if len(c.refused) > 0 {
-			engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
@@ -495,7 +495,7 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 
 func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
 	t.Helper()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, queryText)
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, queryText)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}

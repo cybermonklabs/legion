@@ -5,7 +5,7 @@
 # must fail: TestAFirstWriteAsksForTheStoreAfterItsKey/made_anew_with_a_marker
 --- a/packages/envoy/internal/catchup/stores/records.go
 +++ b/packages/envoy/internal/catchup/stores/records.go
-@@ -127,6 +127,16 @@
+@@ -141,6 +141,16 @@
  	if err := s.sameConnection(at.connection); err != nil {
  		return RecordWrite{}, err
  	}
@@ -20,29 +20,29 @@
 +		return RecordWrite{}, bus.ErrStreamWentBack
 +	}
  	revision, held := at.Value.Seq, false
- 	if revision == 0 {
- 		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
-@@ -135,13 +145,6 @@
+ 	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+ 	if revision == 0 && !absent {
+@@ -149,13 +159,6 @@
+ 			return RecordWrite{}, err
  		}
  		revision, held = found.Seq, found.Listed && !found.Marker
- 	}
+-	}
 -	info, err := s.recordsInfo(ctx)
 -	if err != nil {
 -		return RecordWrite{}, err
 -	}
 -	if at.StoreID == "" || at.StoreID != info.ID {
 -		return RecordWrite{}, bus.ErrStreamIdentityChanged
--	}
+ 	}
  	if held {
  		current, err := s.ReadRecord(ctx, at.Key)
- 		if err != nil {
-@@ -153,9 +156,6 @@
+@@ -167,9 +170,6 @@
+ 		}
  		own := !deleting && !current.Value.Marker && bytes.Equal(current.Value.Data, value)
  		return RecordWrite{WriteOutcome: writeOutcome(jetstream.ErrKeyRevisionMismatch, own, priorUnanswered), Revision: current.Value.Seq, StoreID: at.StoreID, Current: current, WriteError: bus.ErrSubjectExists}, nil
- 	}
+-	}
 -	if revision > info.State.LastSeq {
 -		return RecordWrite{}, bus.ErrStreamWentBack
--	}
+ 	}
  	publishing, cancel, err := publishContext(ctx, publishTimeout)
  	if err != nil {
- 		return RecordWrite{}, err

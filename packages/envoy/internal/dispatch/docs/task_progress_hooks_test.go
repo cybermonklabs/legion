@@ -444,7 +444,8 @@ func TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees(t *testing.T) {
 		t.Fatalf("hold %s: %v", held, err)
 	}
 	fake := clocktest.New(time.Now())
-	service, _ := hookedTaskProgressService(t, database, Deps{Clock: fake, NoCompactionQueue: true})
+	service, _ := hookedTaskProgressService(t, database, Deps{Clock: fake})
+	service.ShutCompactionQueueForTest()
 
 	loop := runTaskProgressLoop(t, service)
 	stepPassRetries(t, fake)

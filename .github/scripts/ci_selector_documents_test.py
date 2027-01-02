@@ -89,8 +89,7 @@ class ApiDocumentTest(RequiredFixture):
     def setUp(self):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
-        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test',
-                      '//packages/pi-legion:typecheck']
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')
@@ -144,7 +143,7 @@ class ApiDocumentTest(RequiredFixture):
                                  self.selected(f'{self.contracts}/{path}', '{}', self.packages))
 
     def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
-        self.assertEqual([self.schemas],
+        self.assertEqual(sorted([self.schemas]),
                          self.selected(self.contracts + '/fixtures/new.json', '{}', ['packages/pi-legion']))
 
     def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):

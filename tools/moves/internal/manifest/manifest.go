@@ -44,6 +44,7 @@ type Manifest struct {
 	Module        string            `json:"module,omitempty"`
 	Replace       []string          `json:"replace,omitempty"`
 	Ignore        []string          `json:"ignore,omitempty"`
+	Moves         map[string]string `json:"moves,omitempty"`
 	NonGoTargets  []string          `json:"non_go_targets,omitempty"`
 	Symbols       map[string]string `json:"symbols,omitempty"`
 	SymbolsScope  SymbolsScope      `json:"symbols_scope,omitempty"`
@@ -128,7 +129,7 @@ func Parse(data []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("module: %w", err)
 		}
 	} else {
-		for _, field := range []string{"module", "replace", "ignore"} {
+		for _, field := range []string{"module", "replace", "ignore", "moves"} {
 			if _, present := fields[field]; present {
 				return Manifest{}, fmt.Errorf("%s is only accepted by module_merge", field)
 			}
@@ -137,6 +138,7 @@ func Parse(data []byte) (Manifest, error) {
 	if len(m.Writes) == 0 {
 		return Manifest{}, errors.New("writes is empty: a move names every path it writes")
 	}
+	from, to := m.Folders()
 	for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
 		if len(paths) == 0 && !(field == "destinations" && m.Kind == ModuleMerge) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
@@ -171,19 +173,18 @@ func Parse(data []byte) (Manifest, error) {
 		if len(m.Sources) != len(m.Destinations) {
 			return Manifest{}, fmt.Errorf("a file_rename pairs sources with destinations, and it has %d sources and %d destinations", len(m.Sources), len(m.Destinations))
 		}
-		for i, source := range m.Sources {
-			if destination := m.Destinations[i]; Under(destination, source) {
-				return Manifest{}, fmt.Errorf("destinations: %s is %s or under it, so the move would not be the same on a tree it already moved", refuse.Path(destination), refuse.Path(source))
+		if err := checkPairs("sources", from, "destinations", to); err != nil {
+			return Manifest{}, err
+		}
+	}
+	if m.Kind == ModuleMerge {
+		for _, p := range slices.Concat(from, to) {
+			if err := CheckPath(p); err != nil {
+				return Manifest{}, fmt.Errorf("moves: %w", err)
 			}
 		}
-		for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
-			for i, a := range paths {
-				for _, b := range paths[i+1:] {
-					if Under(a, b) || Under(b, a) {
-						return Manifest{}, fmt.Errorf("%s: %s and %s overlap, so one path would move twice", field, refuse.Path(a), refuse.Path(b))
-					}
-				}
-			}
+		if err := checkPairs("moves", from, "moves", to); err != nil {
+			return Manifest{}, err
 		}
 	}
 	if err := validatePatchFields(m, fields); err != nil {
@@ -193,6 +194,40 @@ func Parse(data []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	return m, nil
+}
+
+func checkPairs(fromField string, from []string, toField string, to []string) error {
+	for i, source := range from {
+		if Under(to[i], source) {
+			return fmt.Errorf("%s: %s is %s or under it, so the move would not be the same on a tree it already moved", toField, refuse.Path(to[i]), refuse.Path(source))
+		}
+	}
+	for _, side := range []struct {
+		field string
+		paths []string
+	}{{fromField, from}, {toField, to}} {
+		for i, a := range side.paths {
+			for _, b := range side.paths[i+1:] {
+				if Under(a, b) || Under(b, a) {
+					return fmt.Errorf("%s: %s and %s overlap, so one path would move twice", side.field, refuse.Path(a), refuse.Path(b))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Folders are the paths that the map moves whole, each destination at its source's index.
+func (m Manifest) Folders() (sources, destinations []string) {
+	switch m.Kind {
+	case FileRename:
+		return m.Sources, m.Destinations
+	case ModuleMerge:
+		for _, source := range slices.Sorted(maps.Keys(m.Moves)) {
+			sources, destinations = append(sources, source), append(destinations, m.Moves[source])
+		}
+	}
+	return sources, destinations
 }
 
 func Under(p, dir string) bool {
@@ -410,4 +445,19 @@ func mayMatch(patterns, paths []string) []string {
 		}
 	}
 	return kept
+}
+
+// MaySharePath answers false only where no path matches a pattern of each list.
+func MaySharePath(a, b []string) bool {
+	start := func(p string) string {
+		if IsGlob(p) {
+			return p[:strings.IndexAny(p, `*?[\`)]
+		}
+		return p + "/"
+	}
+	return slices.ContainsFunc(a, func(p string) bool {
+		return slices.ContainsFunc(b, func(q string) bool {
+			return strings.HasPrefix(start(p), start(q)) || strings.HasPrefix(start(q), start(p))
+		})
+	})
 }

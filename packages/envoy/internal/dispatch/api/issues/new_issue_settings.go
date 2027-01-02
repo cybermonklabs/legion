@@ -38,12 +38,11 @@ func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, err
 }
 
 func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return core.NewIssueSettings{}, err
 	}
 	var set core.NewIssueSettings
-	err = store.AsOwnerIn(r.Context(), pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
 		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -62,8 +61,9 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2")+` and `+access.SessionLoginClause("$1::text", "$2"),
-		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	})
 	stop()
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
@@ -116,8 +116,13 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func newIssueSessionShown(sessionExpr, viewer string) string {
+	return `((` + access.SessionClause(sessionExpr, viewer) + ` or ` + access.AddressedSessionClause(sessionExpr, viewer) + `) and ` +
+		access.SessionLoginClause(sessionExpr, viewer) + `)`
+}
+
 func keptNewIssueSession(configured, sent, viewer string) string {
-	return `case when ` + sent + ` = '' and not ` + access.SessionClause(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
+	return `case when ` + sent + ` = '' and not ` + newIssueSessionShown(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
 }
 
 func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {

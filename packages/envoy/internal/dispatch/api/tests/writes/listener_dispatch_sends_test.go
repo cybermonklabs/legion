@@ -3,7 +3,6 @@
 package writes_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -210,26 +209,10 @@ func (rig *dispatchSendRig) ownDispatch(t *testing.T, title string, configure fu
 	return own, own.issueKey(t, title)
 }
 
-func rigRequest(t *testing.T, method, target string, body any, header, value string) *http.Request {
-	t.Helper()
-	var data []byte
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode the %s %s body: %v", method, target, err)
-		}
-		data = encoded
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(header, value)
-	return request
-}
-
 func (rig *dispatchSendRig) Request(t *testing.T, method, target string, body any, header, value string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	rig.dispatch.ServeHTTP(recorder, rigRequest(t, method, target, body, header, value))
+	rig.dispatch.ServeHTTP(recorder, apitest.RigRequest(t, method, target, body, header, value))
 	return recorder
 }
 
@@ -245,7 +228,7 @@ func (rig *dispatchSendRig) AsSession(t *testing.T, method, target string, body 
 
 func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any, prefer ...string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := rigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
+	request := apitest.RigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	request.Header["Prefer"] = prefer
 	recorder := httptest.NewRecorder()
@@ -318,7 +301,7 @@ func (rig *dispatchSendRig) Mention(t *testing.T, issueKey, sessionID, body stri
 		t.Fatalf("comment mentioning %s: status=%d body=%s", sessionID, created.Code, created.Body.String())
 	}
 	comment := decodeRigBody[rigComment](t, created)
-	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, mentionTry, done, comment.ID, "session:"+sessionID)
+	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, done, comment.ID, "session:"+sessionID)
 }
 
 type relayTry struct {
@@ -343,32 +326,30 @@ func (try relayTry) String() string {
 		try.attempt.State, session, failure, try.claimed, try.tries, last)
 }
 
-var (
-	messageTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from message_deliveries d
-		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
-		where d.message_id = $1 and d.attempt = 1`
-	mentionTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from comment_deliveries d
-		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
-		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
-)
+var mentionTry = `
+	select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+	from comment_deliveries d
+	join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
 
 func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
 
 func settled(try relayTry) bool { return try.attempt.State != "pending" }
 
-func (rig *dispatchSendRig) awaitTry(t *testing.T, what, query string, done func(relayTry) bool, args ...any) relayTry {
+func (rig *dispatchSendRig) awaitTry(t *testing.T, what string, done func(relayTry) bool, post, target string) relayTry {
+	t.Helper()
+	return rig.awaitAttempt(t, what, 1, done, post, target)
+}
+
+func (rig *dispatchSendRig) awaitAttempt(t *testing.T, what string, number int, done func(relayTry) bool, post, target string) relayTry {
 	t.Helper()
 	var try relayTry
 	testwait.Until(t, what, func() (string, bool) {
 		try = relayTry{}
-		if err := rig.database.Pool.QueryRow(t.Context(), query, args...).Scan(
+		if err := rig.database.Pool.QueryRow(t.Context(), mentionTry, post, target, number).Scan(
 			&try.attempt.SessionID, &try.attempt.State, &try.attempt.Error, &try.tries, &try.lastError, &try.claimed,
 		); err != nil {
-			t.Fatalf("read the first attempt of %v and its delivery intent: %v", args, err)
+			t.Fatalf("read attempt %d of %s's mention of %s and its delivery intent: %v", number, post, target, err)
 		}
 		return try.String(), done(try)
 	})
@@ -385,7 +366,7 @@ func (rig *dispatchSendRig) Claim(t *testing.T, key, sessionID, title string) *h
 func (rig *dispatchSendRig) awaitBroadcastDeliveries(t *testing.T, broadcastID string) {
 	t.Helper()
 	testwait.Until(t, "every recipient of broadcast "+broadcastID+" to have a settled attempt", func() (string, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/broadcasts/"+broadcastID, nil)
+		read := rig.asHuman(t, http.MethodGet, "/api/v2/broadcasts/"+broadcastID, nil)
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the broadcast: status=%d body=%s", read.Code, read.Body.String())
 		}
@@ -424,7 +405,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	planner := rig.server.Register(t, "ses_planner", "Planner", rigCapabilities...)
 	tester := rig.server.Register(t, "ses_tester", "Tester", rigCapabilities...)
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{planner.ID, tester.ID},
 	})
 	if response.Code != http.StatusCreated {
@@ -505,7 +486,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	})
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
 
-	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{"ses_planner", "ses_tester"},
 	})
 	if response.Code != http.StatusServiceUnavailable {
@@ -593,13 +574,13 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		message := decodeRigBody[struct {
 			ID string `json:"id"`
 		}](t, response)
-		attempt := rig.awaitTry(t, "the relay to settle the message to "+session, messageTry, settled, message.ID)
+		attempt := rig.awaitTry(t, "the relay to settle the message to "+session, settled, message.ID, "session:"+session)
 		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != session || attempt.tries != 0 {
 			t.Fatalf("the message's attempt: %s; want it queued for %s on the relay's first try with no failure", attempt, session)
 		}
 		queued := rig.server.LastStored(t, subject)
 		if queued.Topic != subject || queued.Source != "dispatch" ||
-			queued.DedupeKey != contracts.AgentSendDedupeKey(session, message.ID+":"+rigDeliveryMode) ||
+			queued.DedupeKey != contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, rigDeliveryMode, 1)) ||
 			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
 			t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
 		}
@@ -617,11 +598,12 @@ type rigMessage struct {
 		State     string  `json:"state"`
 		Error     *string `json:"error"`
 	} `json:"deliveries"`
+	target string
 }
 
 func roleMessageRequest(t *testing.T, key, role, body string) *http.Request {
 	t.Helper()
-	return rigRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
+	return apitest.RigRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
 		map[string]any{"body": body, "target": "role:" + role, "delivery": rigDeliveryMode}, identity.UserHeader, rigHuman)
 }
 
@@ -634,6 +616,7 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 	if len(message.Deliveries) != 1 {
 		t.Fatalf("the message to role:%s has attempts %+v, want one", role, message.Deliveries)
 	}
+	message.target = "role:" + role
 	return message
 }
 
@@ -648,7 +631,7 @@ func (rig *dispatchSendRig) roleMessage(t *testing.T, key, role, body string) ri
 
 func (rig *dispatchSendRig) readRoleMessage(t *testing.T, message *rigMessage, what string, done func(relayTry) bool) {
 	t.Helper()
-	try := rig.awaitTry(t, what, messageTry, done, message.ID)
+	try := rig.awaitTry(t, what, done, message.ID, message.target)
 	delivery := &message.Deliveries[0]
 	delivery.SessionID, delivery.State, delivery.Error = "", try.attempt.State, try.attempt.Error
 	if try.attempt.SessionID != nil {
@@ -708,32 +691,39 @@ func (rig *dispatchSendRig) releasedBeforeSend(t *testing.T, key, role, body str
 }
 
 func (rig *dispatchSendRig) settleForTest(t *testing.T, message rigMessage) {
-	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update message_deliveries set state = 'failed', error = 'ended by the test'
-		where message_id = $1 and attempt = 1 and state = 'pending'`, message.ID); err != nil {
+	ended, err := rig.database.Pool.Exec(context.Background(), `
+		update comment_deliveries set state = 'failed', error = 'ended by the test'
+		where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'`, message.ID, message.target)
+	if err != nil {
 		t.Errorf("end message %s's pending attempt: %v", message.ID, err)
+	} else if ended.RowsAffected() != 1 {
+		t.Errorf("ended %d pending attempts of message %s, want its attempt 1", ended.RowsAffected(), message.ID)
 	}
 }
 
 func (rig *dispatchSendRig) resumeAfter(t *testing.T, message rigMessage, age time.Duration, untilSettled bool) []watchedSend {
 	t.Helper()
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		update message_deliveries set created_at = now() - make_interval(secs => $2)
-		where message_id = $1 and attempt = 1`, message.ID, age.Seconds()); err != nil {
+	moved, err := rig.database.Pool.Exec(t.Context(), `
+		update comment_deliveries set created_at = now() - make_interval(secs => $3)
+		where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target, age.Seconds())
+	if err != nil {
 		t.Fatalf("move message %s's attempt back by %s: %v", message.ID, age, err)
 	}
+	if moved.RowsAffected() != 1 {
+		t.Fatalf("moved %d attempts of message %s back by %s, want its attempt 1", moved.RowsAffected(), message.ID, age)
+	}
 	before := len(rig.sends.Answered())
-	moved := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", messageTry, func(relayTry) bool { return true }, message.ID)
-	rig.awaitTry(t, "the relay's next try of message "+message.ID, messageTry, func(try relayTry) bool {
-		return settled(try) || (!untilSettled && try.tries > moved.tries)
-	}, message.ID)
+	left := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", func(relayTry) bool { return true }, message.ID, message.target)
+	rig.awaitTry(t, "the relay's next try of message "+message.ID, func(try relayTry) bool {
+		return settled(try) || (!untilSettled && try.tries > left.tries)
+	}, message.ID, message.target)
 	return rig.sends.Answered()[before:]
 }
 
 func (rig *dispatchSendRig) attemptOf(t *testing.T, message rigMessage) (state string, failure *string) {
 	t.Helper()
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select state, error from message_deliveries where message_id = $1 and attempt = 1`, message.ID,
+		select state, error from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target,
 	).Scan(&state, &failure); err != nil {
 		t.Fatalf("read message %s's attempt: %v", message.ID, err)
 	}
@@ -1012,7 +1002,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					t.Fatalf("delete role claim before send: %v", err)
 				}
 				requireNotKept(t, rig.sends.Answered()[before:before+1], role)
-				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", mentionTry, tried, comment.ID, "role:"+role)
+				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", tried, comment.ID, "role:"+role)
 				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
 					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
 				}
@@ -1029,13 +1019,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 					next := rig.register(t, "ses_"+role+"_b", "Holder B")
 					rig.server.Claim(t, next.ID, role)
 					receivedOnce(t, next, role, next.Heard(t, []string{body}), body)
-					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, mentionTry, settled, comment.ID, "role:"+role)
+					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, settled, comment.ID, "role:"+role)
 					if got := sent.attempt; got.State != "sent" || got.Error != nil {
 						t.Fatalf("after B claims the role: %s; want sent", sent)
 					}
 					return
 				}
-				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", mentionTry, settled, comment.ID, "role:"+role)
+				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", settled, comment.ID, "role:"+role)
 				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
 					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
 				}
@@ -1248,7 +1238,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		wantState = "pending"
 		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
 	} else {
-		try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
+		try := dispatch.awaitTry(t, "the direct Send to settle", settled, message.ID, "session:"+sessionID)
 		if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
 			t.Fatalf("direct Send: %s, want sent to %s", try, sessionID)
 		}
@@ -1256,9 +1246,9 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 
 	var settledEnvelopeID *string
 	if err := database.Pool.QueryRow(t.Context(), `
-		update message_deliveries
+		update comment_deliveries
 		set created_at = now() - $3::bigint * interval '1 millisecond'
-		where message_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
+		where comment_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
 		  and state = $4
 		returning envelope_id
 	`, message.ID, sessionID, (time.Minute + time.Second).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
@@ -1304,10 +1294,12 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	if stored.EventID != envelopeID {
 		t.Fatalf("the listener enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
 	}
-	if request.Source != "dispatch" || request.Message != body || request.IdempotencyKey != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
+	target := "session:" + sessionID
+	wantKey := model.CommentMentionIdempotencyKey(message.ID, target, "steer", 1)
+	if request.Source != "dispatch" || request.Message != body || request.IdempotencyKey != wantKey || request.Role != "" || request.ConnectedOnly ||
 		*request.DirectSend != (listenerwire.DirectSend{MessageID: message.ID, Attempt: 1}) {
-		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
-			request, *request.DirectSend, body, message.ID, message.ID)
+		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, saying %q, under %s, for no role, to a stopped session too, naming attempt 1 of %s",
+			request, *request.DirectSend, body, wantKey, message.ID)
 	}
 	// encoding/json takes a key in any case and the listener does not, so the keys are compared.
 	payload := core.DerefForTest(request.Payload)
@@ -1321,9 +1313,10 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	if err := json.Unmarshal(frame["delivery"], &delivery); err != nil {
 		t.Fatalf("decode the delivery of Dispatch's Send %s: %v", payload, err)
 	}
-	if keys := slices.Sorted(maps.Keys(delivery)); !slices.Equal(keys, []string{"attempt", "mode"}) ||
-		string(delivery["attempt"]) != "1" || string(delivery["mode"]) != `"steer"` {
-		t.Fatalf("the delivery of Dispatch's Send is %s, want attempt 1 and mode steer alone", frame["delivery"])
+	if keys := slices.Sorted(maps.Keys(delivery)); !slices.Equal(keys, []string{"attempt", "comment_id", "mode", "target"}) ||
+		string(delivery["attempt"]) != "1" || string(delivery["mode"]) != `"steer"` ||
+		string(delivery["comment_id"]) != `"`+message.ID+`"` || string(delivery["target"]) != `"`+target+`"` {
+		t.Fatalf("the delivery of Dispatch's Send is %s, want attempt 1, mode steer, the post %s and the target %s alone", frame["delivery"], message.ID, target)
 	}
 	var event struct {
 		Payload struct {
@@ -1384,11 +1377,11 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	}
 	var events int
 	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1
+		select count(*) from events where type = 'comment.accepted' and payload ->> 'comment_id' = $1
 	`, message.ID).Scan(&events); err != nil {
 		t.Fatalf("count the Send's acceptance events: %v", err)
 	}
 	if events != 1 {
-		t.Fatalf("message.accepted events for the Send = %d, want one", events)
+		t.Fatalf("comment.accepted events for the Send = %d, want one", events)
 	}
 }

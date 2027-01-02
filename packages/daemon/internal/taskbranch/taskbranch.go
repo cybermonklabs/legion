@@ -18,7 +18,8 @@ import (
 )
 
 // Launch is what the daemon recorded of one launch of a task of the issue. Branch is nil until a
-// brief names one and empty where the brief named the head branch of a pull request. A launch that
+// brief names one and empty where the brief named the head branch of a pull request or is still to
+// come although the launch has its process. A launch that
 // takes over the process of a lost session has the branch of the launch before it from the start.
 // RanBefore says that the launch ran before the daemon named branches, so its agent chose its branch.
 type Launch struct {
@@ -48,7 +49,7 @@ func Of(issue, id string, generation int64) string {
 
 // ProducesWork reports whether a task pushes work that a pull request delivers.
 func ProducesWork(task dispatch.WorkflowTask) bool {
-	return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
+	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
 
 // Choose names the branch of attempt from the launches recorded for the tasks of its issue, in

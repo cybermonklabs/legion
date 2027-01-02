@@ -12,18 +12,23 @@ import {
   present,
   readAnswer,
   readSessionMailPageGap,
+  readTopicReason,
   type SessionCallAnswer,
   type SessionMailPageGap,
+  type SessionTopicRefusalReason,
   sessionMailPageGapText,
   storeId,
   takenOff,
   texts,
   textsText,
+  topicReasonText,
   word,
   words,
 } from "./envoy-native-session-call";
 import { isContextId, isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
+
+export type { SessionTopicRefusalReason } from "./envoy-native-session-call";
 
 /**
  * The call `list`, by which a session says what it follows, on `envoy.catchup.v1.list.session.<session>.<context>`
@@ -99,11 +104,11 @@ export interface SessionListBase {
  * `start` is true for a program's first list, which has the `presence` of the session.
  * `saved` are the topics of an earlier answer that the host has saved now.
  * `new_session` is true from a program that starts the session for the
- * first time, on an empty conversation and with no earlier start in its record, whoever made the session's
- * id. `replaces` are the sessions that this one replaced, the newest first and at most
- * `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without it where the session names one again
- * after `try_again`. An empty one is not the same as none: only a request that has it gets `replaced` in its
- * answer.
+ * first time, on an empty conversation and with no earlier start in its record, or with none after which
+ * Envoy stored a list for it, whoever made the session's id. `replaces` are the sessions that this one
+ * replaced, the newest first and at most `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without
+ * it where the session names one again after `try_again`. An empty one is not the same as none: only a
+ * request that has it gets `replaced` in its answer.
  * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it,
  * and 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So
  * does `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.
@@ -178,10 +183,8 @@ export interface SessionListLacks {
  * A topic of the request, or of the path before, that is not followed, and the one to follow in its place,
  * where there is one.
  */
-export interface SessionTopicRefusal {
+export interface SessionTopicRefusal extends SessionTopicRefusalReason {
   readonly topic: string;
-  readonly reason: string;
-  readonly instead?: string;
 }
 
 /** Topics of the request, or of the path before, that cannot be judged now. */
@@ -438,12 +441,7 @@ function readResult(reader: RecordReader): SessionListResult {
     added: texts(reader, "added"),
     refused: reader.array("refused").map((value, i) => {
       const topic = RecordReader.of(`${reader.what} refused ${i}`, value);
-      if (topic.has("instead") && topic.string("instead") === "") topic.fail("instead is empty");
-      return {
-        topic: topic.string("topic"),
-        reason: word(topic, "reason"),
-        ...(topic.has("instead") ? { instead: topic.string("instead") } : {}),
-      };
+      return { topic: topic.string("topic"), ...readTopicReason(topic) };
     }),
     ...readLater(reader),
     ...(reader.has("replaced")
@@ -538,12 +536,8 @@ function resultText(result: SessionListResult): string {
           [
             "refused",
             list(
-              result.refused.map(({ topic, reason, instead }) =>
-                objectText([
-                  ["topic", quoted(topic)],
-                  ["reason", quoted(reason)],
-                  ...present("instead", instead, quoted),
-                ])
+              result.refused.map((refusal) =>
+                objectText([["topic", quoted(refusal.topic)], ...topicReasonText(refusal)])
               )
             ),
           ],

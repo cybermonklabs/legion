@@ -32,11 +32,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -88,8 +90,16 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 // (storetest.RunBesideFrom).
 func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
 	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
-		return storetest.RunBesideFrom(run, from, filled, beside())
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{Filled: beside()})
 	}, first)
+}
+
+// RunTestsBesideFrom is RunTests, except that it also makes the OpenFrom templates that beside names
+// beside the package's parallel tests, as RunTestsBeside makes its Filled ones.
+func RunTestsBesideFrom(m *testing.M, beside ...storetest.From) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{From: beside})
+	})
 }
 
 func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
@@ -144,7 +154,7 @@ func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From,
 	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests")
 	} else {
 		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
@@ -175,8 +185,8 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
-	// Register is nil for a server of package api's table alone. This package imports no module
-	// list, so a test of the composed routes gives the mount of the composition.
+	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
+	// other routes gives a mount of its own.
 	Register            RegisterServer
 	TestHooks           bool
 	TestHookProcessID   func() string
@@ -187,13 +197,14 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
-	RecipientsAtCommit     bool
+	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
 	IdentityCacheOff       bool
 	EnvoyURL               string
+	EnvoyDirectory         func(*envoy.Client) envoy.Directory
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -209,6 +220,7 @@ type TestServerOptions struct {
 	LiveSocketPingClock    clock.Clock
 	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
+	GoingClaimClock        clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
 	CheckInClock           checkins.Clock
@@ -216,6 +228,7 @@ type TestServerOptions struct {
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -342,8 +355,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsAtCommit {
-		broker.RecordRecipients()
+	if options.RecipientsByLookup {
+		broker.LeaveRecipients()
 	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
@@ -394,6 +407,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
+		EnvoyDirectory:         options.EnvoyDirectory,
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),
@@ -409,6 +423,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,
@@ -431,6 +446,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
+	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
 	if options.CheckInClock != nil {
@@ -454,10 +470,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	register := options.Register
 	if register == nil {
-		register = api.RegisterForTest
+		register = app.MountForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
+	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -505,16 +522,16 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	})
 }
 
-// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// RegisterJoined registers a server on mux with deps for the rest of the test, as app.MountForTest does on
 // the test's context, and waits out its background work at the test's end (waitBackgroundOf).
 func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 	t.Helper()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
-	deps.System, deps.Requests = cmp.Or(deps.System, deps.Store), cmp.Or(deps.Requests, deps.Store)
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
@@ -537,6 +554,7 @@ func JoinOf(served *api.ServerForTest) func() {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	AwaitArchitectureImports(t, srv)
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -808,6 +826,16 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 		}
 	}
 	return nil, false
+}
+
+// AwaitArchitectureImports waits for a source import that is still running.
+func AwaitArchitectureImports(t testing.TB, srv *api.ServerForTest) {
+	t.Helper()
+	importer := api.ServerDepsForTest(srv).Architecture
+	if importer.Idle() {
+		return
+	}
+	testwait.Returns(t, "the architecture importer's imports to end", importer.Wait)
 }
 
 func AnotherProcess(t *testing.T, database *store.Store) http.Handler {

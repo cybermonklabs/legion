@@ -62,7 +62,7 @@ func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-marking-writer', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'a-marking-writer', 'ask', $1, 'mentions')`, w.ids.ask)
 	clk := clocktest.New(time.Now())
 	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, manifest: "another build's", fillAfter: clk.Now().Add(-time.Minute)}
 	ctx, cancel := context.WithCancel(w.ctx)
@@ -175,7 +175,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	holderPID := int32(store.BackendPID(holder))
+	holderPID := int32(storetest.ConnOf(holder).PgConn().PID())
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}

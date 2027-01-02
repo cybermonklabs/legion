@@ -1,0 +1,14 @@
+# nats-wake-advisories-flow-control-widened: the wake-advisories grant answers the flow control of every stream, not of the notification stream alone.
+# package: ./natsgrant/
+# must fail: TestTheWakeAdvisoriesGrantPublishesNoOtherJetStreamCall
+--- a/packages/envoy/natsgrant/wake_advisories.go
++++ b/packages/envoy/natsgrant/wake_advisories.go
+@@ -147,7 +147,7 @@ func WakeAdvisories(jetStreamWord string, readers []string) (Permissions, error)
+ 	for _, consumer := range pool {
+ 		publish = append(publish, consumer.CreateSubject())
+ 	}
+-	publish = append(publish, jsFlow+bus.Stream+".>")
++	publish = append(publish, jsFlow+">")
+ 	subscribe := []string{WakeAdvisoriesInbox(jetStreamWord) + ".>"}
+ 	for index, reader := range readers {
+ 		if !native.ValidSubjectToken(reader) || strings.ContainsAny(reader, `/\`) {

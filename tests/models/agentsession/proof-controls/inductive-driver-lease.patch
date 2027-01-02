@@ -1,7 +1,7 @@
 # driverFenced leaves an idle driver with an epoch beyond the model bound.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -374,6 +374,6 @@
+@@ -405,6 +405,6 @@ module protocol {
    action driverFenced(d: str): bool = all {
      drvPhase.get(d) != "idle",
      not(fenceOk(drvEpoch.get(d))),

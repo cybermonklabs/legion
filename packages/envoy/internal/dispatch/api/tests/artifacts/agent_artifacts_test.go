@@ -83,18 +83,20 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 	}
 
 	issue := testserver.FileIssue(t, handler)
-	if message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+	message := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 		"body": "Here:\n\n![shot.png](dispatch://agent/" + apitest.AgentSession + "/artifact/shot-png@v1)",
-	}, "alice"); message.Code != http.StatusCreated {
+	}, "alice")
+	if message.Code != http.StatusCreated {
 		t.Fatalf("post message: status=%d body=%s", message.Code, message.Body.String())
 	}
+	posted := apitest.DecodeBody[model.Message](t, message)
 	backlinks := apitest.GraphEdges(t, handler, url.Values{"to": {"dispatch://agent/" + apitest.AgentSession + "/artifact/shot-png"}})
 	if backlinks.Node.ID != artifact.ID || backlinks.Node.Ref != "dispatch://agent/"+apitest.AgentSession+"/artifact/shot-png" {
 		t.Fatalf("node = %+v, want artifact %s addressed under the session", backlinks.Node, artifact.ID)
 	}
 	if len(backlinks.Edges) != 1 || backlinks.Edges[0].Kind != "mentions" || backlinks.Edges[0].Node.Kind != "block" ||
-		backlinks.Edges[0].Node.Parent == nil || backlinks.Edges[0].Node.Parent.Kind != "message" {
-		t.Fatalf("edges = %+v, want the message's one mention, from its block", backlinks.Edges)
+		backlinks.Edges[0].Node.Parent == nil || backlinks.Edges[0].Node.Parent.Kind != "comment" || backlinks.Edges[0].Node.Parent.ID != posted.ID {
+		t.Fatalf("edges = %+v, want the message's one mention, from a block of its comment %s", backlinks.Edges, posted.ID)
 	}
 }
 
@@ -114,7 +116,7 @@ func TestEveryArtifactSlugReadsBackAsItsArtifact(t *testing.T) {
 			"![" + name + "](dispatch://CORE-1/artifact/" + slug + "@v1)",
 			"![" + name + "](dispatch://agent/" + apitest.AgentSession + "/artifact/" + slug + "@v1)",
 		} {
-			refs := text.Extract(reference, text.Origins{})
+			refs := text.Refs(text.ExtractAt(reference, text.Origins{}))
 			if len(refs) != 1 || refs[0].Kind != "artifact" || refs[0].ID != slug {
 				t.Errorf("model.ArtifactSlug(%q) = %q, and %s reads as %#v; want that artifact", name, slug, reference, refs)
 			}

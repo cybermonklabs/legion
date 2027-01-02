@@ -224,7 +224,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     It imports `foldAnchor` from `./fold-anchor`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     `@legion/proof-editor/fold-anchor` exports that DOM-only helper and attribute directly from `src/fold-anchor.ts`, without loading the display schema or editor modules.
     It imports `revealFoldsAt` from `./outliner-folds`, and `focusMark` and `focusBlock` call it on their element before scrolling, so selecting a margin card opens every fold that hides its text.
-    `focusMark` and `focusBlock` take a new options argument, `{ reveal?: boolean }`, true by default; with `reveal: false` they call no `revealFoldsAt`, and both scroll to their element's fold anchor (`foldAnchor`) in place of the element, so a host's refocus leaves a fold the reader closed again closed and scrolls to that fold.
+    `focusMark` and `focusBlock` take a new options argument, `{ reveal?: boolean }`, true by default; with `reveal: false` they call no `revealFoldsAt`, and both scroll to their element's fold anchor (`foldAnchor`) in place of the element, or to the table frame that 105 names, so a host's refocus leaves a fold the reader closed again closed and scrolls to that fold.
     They answer a `boolean` in place of `void`: false where they find no element, at the early return they already had, and true after the pulse, so a host can tell a refocus that first finds its target, which reveals, from one that follows a focus that found it, which does not; their doc comments on the handle say so.
     `src/lib.css` imports `./outliner.css`.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
@@ -253,7 +253,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
-72. `src/lib.ts` installs `caretBeforeEnterPlugin` from `./caret-before-enter`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
+72. `src/lib.ts` installs `caretBeforeInputPlugin` from `./caret-before-input`, and right after it `caretOnFocusPlugin` from `./caret-on-focus`.
     Behind them it installs `breakBeforeTheLastKeymap` from `./break-before-the-last`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
@@ -355,6 +355,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
 94. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
+    The construction's `closeLinkBox` calls the function of that name from `./link-box`, legion's own, for a view that outlives its page.
 
 95. The headless engine without Milkdown's editor.
     `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
@@ -406,10 +407,19 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
      The doc comment on `createBlockIdsPlugin` (`./block-ids-plugin.ts`) says how the editor reads an edit for that rule, and `src/block-id-transfers.ts`, legion's own, holds the rules of a paste, a drop and a cut.
 
 103. `src/lib.ts` installs `transfersPlugin` from `./transfers`, legion's own, which decides once how each paste, drop and cut came, right before `blockIdPlugins`, with a comment saying why: its paste and drop handlers run before every later plugin's.
+    It leaves Milkdown's `syncListOrderPlugin` out of `commonmarkPreset`, and installs `copiedItemsPlugin` from `./copied-items`, legion's own, right after `clipboardPastePlugin`.
+    That stands before `blockIdPlugins`, because it turns only a list with no block id yet into a numbered one.
 
 104. `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
     View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
     A heading fold hides its paragraph's host until the heading opens again.
+
+105. `src/lib.ts` takes `tableFrames` and installs the table and header node views from legion's own `./table-frames`, with the table scroller's label.
+     It exports `EditorTableFrame` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
+     It places margin marks from a hidden source row at the table's frame, through `shownTableAnchor` from legion's own `./table-rows`.
+     With `reveal`, `focusMark` and `focusBlock` call `revealTableRowsAt` from `./table-rows` on their element, which shows every row of a table whose first page hides that row, and then scroll to `shownTableAnchor` of the element, which is the table's frame while a sort, a search, a filter or a page the reader chose still hides the row.
+     `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
+     `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
 
 ## The two micromark copies
 

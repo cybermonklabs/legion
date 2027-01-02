@@ -1,10 +1,9 @@
+import type { AskApproval } from "@legion/contracts";
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
-
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import type { AskApproval } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -186,7 +187,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	pointerTo := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
-		return apitest.DecodeBody[issues.PointerWrittenForTest](t, response).To.Address
+		return apitest.DecodeBody[nodes.PointerWrittenForTest](t, response).To.Address
 	}
 	riskAddress := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
@@ -693,7 +694,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			return err
 		})
 		apitest.RequireTaken(t, "the other session's read of the lens once its kind is gone", read(t, other, lensAddress(t, first)), http.StatusOK)
-		apitest.RequireRefusedNaming(t, "the other session's fresh lens of the gone kind", other(t, http.MethodPost, path, "", body),
+		apitest.RequireRefused(t, other(t, http.MethodPost, path, "", body),
 			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), kind)
 		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body), kind)
 	})

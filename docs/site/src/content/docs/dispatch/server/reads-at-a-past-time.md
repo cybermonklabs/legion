@@ -55,7 +55,7 @@ These tables decide who may read, as it stands now:
 - `item_person_mentions` decides which logins a limited member can see in the answer.
 
 - `graph_nodes` gives only a node's visibility (`refs.VisibleKind`, `refs.VisibleEnd`), because the store keeps no history of it.
-  For a direct message it also gives the parties and the writer, so that `access.DirectMessageClause` decides whether the caller may read it today.
+  For a direct message it also gives the parties and the writer, so that `access.DirectPostClause` decides whether the caller may read it today.
 
 These tables hold content, and a read at a cut uses only the rows that the cut allows:
 
@@ -75,9 +75,9 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
   A session's answers also take the intents that their post's own write created at or before the cut, whose attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
-  For a message, the receipts of attempts that a Retry in another mode replaced do not count there.
+  The receipts of attempts that a Retry in another mode replaced do not count there.
   Such an intent names the event that its write appended beside it, and shares that event's `created_at`.
-  Where the attempt's shadow has no delivery mode, a listed message's mode comes from the newest intent of that post and target created by the cut, whoever wrote it.
+  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest intent of that post and target created by the cut, whoever wrote it.
 
 - `event_recipients`: the rows of an event that the cut holds, each where the write wrote it at the event's commit (`at_commit`), or else where the event's `published_at` is at or before the cut (`recipientsArm` in `sessionanswers`).
   The outbox's lookup path or the catch-up pass can write such a row after the cut, and nothing deletes a row that a read can list.
@@ -92,6 +92,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
   No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+  A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
+  Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
@@ -99,8 +101,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
   A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
 
-- `text_trees`: the tree of a text that the read shapes, by that text's sum.
-  A tree is a function of its text alone, so it is as true to the cut as its text.
+- `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.
+  A tree is made from its text and that schema, so a read at a past time shows the words of that time in today's schema.
 
 ## Read-only tokens with a cut
 
@@ -123,6 +125,8 @@ Production's Cloud SQL runs with JIT off too, so a time measured with JIT on inc
 A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
 pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
+A moved post at a cut is its comment: the comments shadow reads that post's `message.*` events through `events_message_state` beside its own `comment.*` events (`commentStates`, `asof/shadows_posts.go`), and no shadow reads a message table.
+The keyword table's versions of kind `message`, which a build before this one wrote of a post that was a message, read as the versions of the comment with that id (`store.TextVersionKinds`).
 Write each shadow `NOT MATERIALIZED`, so that PostgreSQL pushes the statement's own filters into it and drops the columns that the statement does not read.
 A materialized shadow is read once, but for every row of its table and with every column.
 On a copy of production's event log, the issue listing took 6.7 s against 8.5 s with the `issues` shadow materialized, one issue's row 0.15 s against 7.5 s, and an issue's asks 0.4 s against 11 s.
@@ -153,10 +157,10 @@ A row's time can be a server's clock, and an event's is the database's, so the p
 The pick of the documents allows the same hour for another reason.
 A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
 A document whose transaction had run for more than an hour is found only from an hour before its row's time on, not from its first version's time.
-The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
+The two reads of a session's answers, `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`, pick the comments with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
-The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
+The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts`; an attempt of a moved post that a build before release 1 made has its receipt in a `message.delivery` event, which `events_message_copy` finds.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
 The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).

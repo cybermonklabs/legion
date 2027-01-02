@@ -103,7 +103,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				path = "/api/v1/issues/" + host.Key + "/asks"
 				body = map[string]any{"question": question}
 			case "the new ask block":
-				path = "/api/v1/artifacts/" + host.PrimaryArtifactID + "/edits"
+				path = "/api/v2/artifacts/" + host.PrimaryArtifactID + "/edits"
 				body = apitest.InsertAtEnd(":::ask{#window}\n" + blockQuestion + "\n:::")
 			}
 			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "alice")
@@ -186,7 +186,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 					t.Fatalf("committed document = %q, want the new ask block's question %q", markdown, blockQuestion)
 				}
 			}
-			if suggestions == nil || suggestions.Outcome != searchkit.RelatedFoundForTest || suggestions.Search != searchkit.RelatedKeywordsOnlyForTest ||
+			if suggestions == nil || suggestions.Outcome != searchkit.RelatedFound || suggestions.Search != searchkit.RelatedKeywordsOnly ||
 				suggestions.SearchNote != note || !slices.Contains(apitest.RelatedOwnerKeys(suggestions.Related), target) {
 				t.Fatalf("%s: suggestions = %+v, want %s found by keywords only with the note %q", what, suggestions, target, note)
 			}
@@ -195,7 +195,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				t.Fatalf("%s: related_checks = %+v, want one row", what, rows)
 			}
 			row := rows[0]
-			if row.Outcome != searchkit.RelatedFoundForTest || core.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnlyForTest || core.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeoutForTest {
+			if row.Outcome != searchkit.RelatedFound || core.DerefForTest(row.Search) != searchkit.RelatedKeywordsOnly || core.DerefForTest(row.Reason) != searchkit.RelatedReasonMeaningTimeout {
 				t.Fatalf("%s: related_checks row = %+v, want found by keywords_only for meaning_timeout", what, row)
 			}
 			if row.MeaningMS == nil || *row.MeaningMS != 200 || row.TotalMS != 200 {

@@ -17,8 +17,9 @@ import (
 )
 
 type bootConfig struct {
-	RoleDelivery string
-	RoleCaller   dispatchenvoy.RoleCaller
+	RoleDelivery    string
+	RoleCaller      dispatchenvoy.RoleCaller
+	SessionDelivery string
 	bootTestSettings
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
@@ -95,6 +96,7 @@ type bootConfig struct {
 	deploysBootConfig
 	documentsBootConfig
 	versionsBootConfig
+	tableCopiesBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
@@ -113,7 +115,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
-	RecipientsAtCommit  bool
+	RecipientsByLookup  bool
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

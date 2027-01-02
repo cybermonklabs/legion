@@ -91,10 +91,10 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	}
 }
 
-func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKindsForTest) {
+func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
@@ -141,7 +141,7 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	(*searchkit.SearchParametersKindsForTest(&ofComments)) = comments
-	for _, parameters := range []searchkit.SearchParametersForTest{every, ofComments} {
+	for _, parameters := range []searchkit.SearchParameters{every, ofComments} {
 		name := fmt.Sprintf("the read of kinds %v", searchkit.SearchKindsRankedForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (format json) ", testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 		requireWordsReadByTheFunction(t, name, plan)

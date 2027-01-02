@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const CommitPullReadStaleAfter = 5 * time.Minute
@@ -362,6 +363,11 @@ func CommitPullShare(installation int64) githubsend.Share {
 	return githubsend.Share{Key: fmt.Sprintf("commit-pulls:%d", installation), Limit: CommitPullReadsPerHour, Window: CommitPullWindow}
 }
 
+func lockSendShares(ctx context.Context, tx pgx.Tx, keys []string) error {
+	_, err := advisorystore.LockGitHubSendAllowances(keys).Exec(ctx, tx)
+	return err
+}
+
 // countCommitPullRead takes one permit from installation's commit-pulls budget for a request of a
 // read the budget did not refuse, however many permits the budget holds. Where from is not zero, it
 // gives back one permit installation's budget charged in minute from in the same transaction, so
@@ -398,7 +404,7 @@ func takeCommitPullPermit(
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+	if err := githubsend.Lock(ctx, tx, lockSendShares, share.Key); err != nil {
 		return time.Time{}, false, err
 	}
 	if started {
@@ -422,14 +428,14 @@ func takeCommitPullPermit(
 
 func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, minute time.Time, started bool, from time.Time) (bool, error) {
 	if started {
-		if err := githubsend.Count(ctx, tx, minute, githubsend.Use{Share: share}); err != nil {
+		if err := githubsend.Count(ctx, tx, lockSendShares, minute, share); err != nil {
 			return false, err
 		}
-	} else if refused, err := githubsend.Take(ctx, tx, minute, githubsend.Use{Share: share}); err != nil || len(refused) > 0 {
+	} else if refused, err := githubsend.Take(ctx, tx, lockSendShares, minute, share); err != nil || len(refused) > 0 {
 		return false, err
 	}
 	if !from.IsZero() {
-		if err := githubsend.GiveBack(ctx, tx, from, githubsend.Use{Share: share}); err != nil {
+		if err := githubsend.GiveBack(ctx, tx, lockSendShares, from, share); err != nil {
 			return false, err
 		}
 	}
@@ -444,7 +450,7 @@ func returnCommitPullPermit(ctx context.Context, pool *store.Pool, installation 
 		return fmt.Errorf("begin a return to the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := githubsend.GiveBack(ctx, tx, minute, githubsend.Use{Share: CommitPullShare(installation)}); err != nil {
+	if err := githubsend.GiveBack(ctx, tx, lockSendShares, minute, CommitPullShare(installation)); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

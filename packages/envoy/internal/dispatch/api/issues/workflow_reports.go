@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,8 +54,11 @@ type runReportWrite struct {
 	open                 bool
 	events               []model.Event
 	defaultHead          taskLaunchHead
+	outsideWindowHead    taskLaunchHead
 	readGitHub           bool
 	review               reviewLaunchProof
+	at                   time.Time
+	directTask           bool
 }
 
 func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
@@ -91,15 +95,19 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	}
 	answer, events, err := s.commitRunReport(prepared, daemonOnly, run)
 	if err != nil {
+		var refusal *apicode.Refused
+		if errors.As(err, &refusal) && refusal.Code == apicode.RunReportPullIdentityUnavailable {
+			s.rememberPendingRunReport(prepared, refusal)
+		}
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refused, ok := answer.(runReportRefusal); ok {
-		core.WriteError(w, r, refused.code, refused.message)
 		return
 	}
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
+	}
+	if refused, ok := answer.(runReportRefusal); ok {
+		core.WriteError(w, r, refused.code, refused.message)
+		return
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
@@ -131,8 +139,7 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
 		return nil, nil, legionkit.ErrReportDaemon
 	}
-	err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
+	err = store.LockOwnersAndRead(ctx, tx, legionkit.TaskTakeOwners(target.Issue, teamIssue), store.IssueProjectAndOpenSQL, []any{target.Issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -152,6 +159,7 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, legionkit.ErrReportDaemon
 	}
+	write.at = s.Clock().Now().UTC()
 	answer, err := run(&write)
 	if err != nil {
 		return nil, nil, err
@@ -348,7 +356,8 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 
 //carry:part workflow_report_launches.go
 
-func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, input report.Submission, session string) (model.Actor, error) {
+func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, input report.Submission, launch workflowstore.RunLaunch) (model.Actor, error) {
+	session := launch.Session
 	if session == "" {
 		return model.Actor{}, core.ErrReportSession
 	}
@@ -358,8 +367,8 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		}
 		return model.Actor{Kind: "session", ID: session, Act: &model.ActorAct{Session: writer.Actor.ID, SessionProven: true}}, nil
 	}
-	if writer.Caller.ID != session {
-		return model.Actor{}, core.ErrReportSession
+	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil {
+		return model.Actor{}, err
 	}
 	if decoded, ok := core.DecodedV2(r); ok {
 		for name := range decoded.Members {
@@ -406,21 +415,34 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return core.Errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
 	stop := core.AuthTimeOf(ctx).Span()
-	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	launch, err := readReportSubmissionLaunch(ctx, pool, writer, project, target, int64(input.Launch))
 	stop()
-	if errors.Is(err, legionkit.ErrReportMissing) {
-		err = missingReport(ctx, writer, project, legionkit.ErrReportMissing)
-	}
 	if err != nil {
 		return err
 	}
-	if _, err := reportSubmitter(r, writer, project, input, launch.Session); err != nil {
+	if _, err := reportSubmitter(r, writer, project, input, launch); err != nil {
 		return err
 	}
 	if !launch.DurableReports {
 		return errReportWriteRoute
 	}
+	if launch.WorkerKey != nil && !writer.ProvesProjectDaemon(project) {
+		binding, err := core.RunReportUUID("binding_id", input.BindingID)
+		if err != nil {
+			return err
+		}
+		if binding != launch.BindingID {
+			return core.ErrReportSession
+		}
+	}
 	return nil
+}
+
+func reportPredecessor(input report.Submission) (string, error) {
+	if input.AfterReceipt == "" {
+		return "", nil
+	}
+	return core.RunReportUUID("after_receipt", input.AfterReceipt)
 }
 
 func missingReport(ctx context.Context, writer core.IssueWriter, project string, missing error) error {
@@ -455,10 +477,10 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	return project, nil
 }
 
-func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, target core.RunReportTarget, number int64) (workflowstore.RunLaunch, error) {
+func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, writer core.IssueWriter, project string, target core.RunReportTarget, number int64) (workflowstore.RunLaunch, error) {
 	launch, err := workflowstore.ReadRunLaunch(ctx, q, target.Issue, target.Run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = legionkit.ErrReportMissing
+		err = missingReport(ctx, writer, project, core.Errorf(apicode.RunReportMissing, "no launch %d for run %s on this issue", number, target.Run))
 	}
 	return launch, err
 }
@@ -486,22 +508,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	afterReceipt := input.AfterReceipt
-	if afterReceipt != "" {
-		afterReceipt, err = core.RunReportUUID("after_receipt", afterReceipt)
-		if err != nil {
-			return nil, err
-		}
-	}
-	ctx := r.Context()
-	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.RunReportTarget, int64(input.Launch))
-	if err != nil {
-		return nil, err
-	}
 	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
-	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
+	ctx, project := r.Context(), write.executingProject()
+	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.writer, project, write.RunReportTarget, int64(input.Launch))
+	if err != nil {
+		return nil, err
+	}
+	author, err := reportSubmitter(r, write.writer, project, input, launch)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +524,18 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		return nil, errReportWriteRoute
 	}
 	if binding != launch.BindingID {
+		if launch.WorkerKey != nil && !write.writer.ProvesProjectDaemon(project) {
+			return nil, core.ErrReportSession
+		}
 		return write.keepRefusal(launch.Number, core.ErrReportStale)
+	}
+	write.directTask = launch.Placement != nil && !write.writer.ProvesProjectDaemon(project)
+	afterReceipt, err := reportPredecessor(input)
+	if err != nil {
+		if write.directTask {
+			return write.keepRefusal(launch.Number, err)
+		}
+		return nil, err
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
@@ -528,7 +554,11 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			renamedResult = true
 		}
 		if (output.RepositoryID == 0) != (output.PullID == 0) || output.RepositoryID < 0 || output.PullID < 0 {
-			return nil, core.Errorf(apicode.RunReportInput, "the result pull request's repository_id and pull_id must be positive and supplied together")
+			refusal := core.Errorf(apicode.RunReportInput, "the result pull request's repository_id and pull_id must be positive and supplied together")
+			if write.directTask {
+				return write.keepRefusal(launch.Number, refusal)
+			}
+			return nil, refusal
 		}
 	}
 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
@@ -631,7 +661,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
-	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
+	needsPullIdentity := taskReport != nil && taskReport.task.ProducesWork()
 	identity, err := write.reportPullIdentity(input.PullRequest, launch, needsPullIdentity, renamedResult)
 	if err != nil {
 		return write.keepRefusal(launch.Number, err)
@@ -670,7 +700,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
-			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
+			taskReport.workflow.TaskForAttempt(taskReport.attempt).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
@@ -709,7 +739,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, author model.Actor, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+	if task.Decision != report.TaskWaiting || !task.workflow.TaskForAttempt(task.attempt).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}

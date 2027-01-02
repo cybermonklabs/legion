@@ -5,6 +5,7 @@ package event
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -18,17 +19,38 @@ import (
 // builds, set by the log when it commits. Epoch is the writer's lease epoch on a fenced write, 0 on
 // a gateway input, and the Run epoch on an executor's result, kept for the record. Body is JSON
 // that already keeps the text rule (New); Raw holds exact bytes the body cannot, such as a model
-// reply's provider output or an output chunk.
+// reply's provider output or an output chunk. A writer sets Raw; a read of the log leaves it nil
+// and sets RawSize to its length, since most readers never use the bytes, which the log's Raw
+// reads.
 type Event struct {
 	Session uuid.UUID
 	Seq     int64
 	Kind    Kind
+	Version int
 	At      time.Time
 	Author  Author
 	Actor   Actor
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
+	RawSize int
+}
+
+// ErrUnsupportedLayout means the reader does not support this event kind or version.
+var ErrUnsupportedLayout = errors.New("event layout unsupported by this reader")
+
+// CheckLayout refuses an event whose meaning this binary cannot interpret.
+func (e Event) CheckLayout() error {
+	if !e.Kind.Valid() {
+		return fmt.Errorf("%w: seq %d has unknown log kind %q", ErrUnsupportedLayout, e.Seq, e.Kind)
+	}
+	if e.Kind == KindOutputChunk {
+		return fmt.Errorf("event seq %d: an output chunk is not an ordered event", e.Seq)
+	}
+	if e.Version != 0 {
+		return fmt.Errorf("%w: seq %d (%s) has unsupported version %d", ErrUnsupportedLayout, e.Seq, e.Kind, e.Version)
+	}
+	return nil
 }
 
 // Kind names what an event records; the log's events.kind column holds it.

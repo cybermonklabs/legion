@@ -37,10 +37,16 @@ export function uncoveredSpan(panel: Element, control: Element): Span {
   return { bottom, top };
 }
 
+export function nearestClip(from: Element, stop: Element | null = null): HTMLElement | null {
+  for (let box = from.parentElement; box !== null && box !== stop; box = box.parentElement) {
+    if (CLIPS.test(getComputedStyle(box).overflowY)) return box;
+  }
+  return null;
+}
+
 export function scrollPanelToShow(panel: HTMLElement, control: Element): void {
   let { bottom, top } = control.getBoundingClientRect();
-  for (let box = control.parentElement; box !== null && box !== panel; box = box.parentElement) {
-    if (!CLIPS.test(getComputedStyle(box).overflowY)) continue;
+  for (let box = nearestClip(control, panel); box !== null; box = nearestClip(box, panel)) {
     const cut = shownSpan(box);
     top = Math.max(top, cut.top);
     bottom = Math.min(bottom, cut.bottom);

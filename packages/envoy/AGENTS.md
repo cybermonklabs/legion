@@ -51,6 +51,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
+- A program that stores messages in the log sends a new form of message name or text on a stack only once fan-out runs there with a release that reads that form.
+  Fan-out writes a gap instead of the copy for a message it cannot read, and never tries that message again.
+
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
@@ -105,7 +108,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
 
   - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
-    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
+    Compare `AdmittedCallerOf` (`internal/dispatch/api/core/sightkit/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
     Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
@@ -123,7 +126,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
-    Compare `keyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
+    Compare `KeyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `MarkRequestKeyCommitted` (`internal/dispatch/api/core/requestkit/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.

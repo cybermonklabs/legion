@@ -72,6 +72,7 @@ go_library(
         "carry_fallback.go",
         "changed_reading.go",
         "code_text.go",
+        "container_children.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
@@ -89,6 +90,7 @@ go_library(
         "display_tree_version_testhooks.go",
         "doc.go",
         "edit_ledgers.go",
+        "edited_read.go",
         "elements.go",
         "elements_testhooks.go",
         "emphasis.go",
@@ -184,6 +186,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "text_scan.go",
         "token.go",
         "torn_words.go",
         "tree_work_testhooks.go",
@@ -263,6 +266,7 @@ go_test(
         "code_block_lines_agreement_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
+        "container_children_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_stages_hooks_test.go",
@@ -288,12 +292,14 @@ go_test(
         "display_json_test.go",
         "display_links_test.go",
         "display_places_test.go",
+        "display_schema_install_test.go",
         "display_test.go",
         "display_tree_builds_hooks_test.go",
         "display_tree_decode_test.go",
         "display_tree_version_test.go",
         "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
+        "edited_read_test.go",
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
@@ -310,6 +316,7 @@ go_test(
         "flanking_test.go",
         "flattened_text_test.go",
         "footnote_referring_test.go",
+        "footnoted_reading_test.go",
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",
@@ -902,6 +909,12 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/ask-block-scanner.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 # keep

@@ -131,3 +131,59 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	s.BaseSHA = "new-base"
 	checkConflict(MergeableUnknown)
 }
+
+// endUnreadStacks marks a pull request whose stack is unread now and has been unread at every
+// judgement since a time the wait or more ago, and wakes the pass when the next such wait ends. A
+// stack that is read now, or one with no time, gets no mark, and a mark from before goes where its
+// stack is read now. The snapshot it reads stays as it was.
+func TestEndUnreadStacksMarksAStackUnreadForTheWait(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	const wait = GitHubReadBound
+	unread := func(n int) PullRequest { return PullRequest{Number: n, Unread: []string{UnreadStack}} }
+	read := PullRequest{Number: 4, StackKnown: true, StackUnreadEnded: true}
+	s := Snapshot{PullRequests: []PullRequest{unread(1), unread(2), unread(3), read}}
+	since := map[int]time.Time{1: now.Add(-wait), 2: now.Add(-wait + time.Minute), 4: now.Add(-2 * wait)}
+	got, wake := endUnreadStacks(s, since, now, wait)
+	want := map[int]bool{1: true, 2: false, 3: false, 4: false}
+	for _, p := range got.PullRequests {
+		if p.StackUnreadEnded != want[p.Number] {
+			t.Errorf("#%d: StackUnreadEnded = %v, want %v", p.Number, p.StackUnreadEnded, want[p.Number])
+		}
+	}
+	if !wake.Equal(now.Add(time.Minute)) {
+		t.Errorf("wake = %s, want %s, when the wait of #2 ends", wake, now.Add(time.Minute))
+	}
+	if s.PullRequests[0].StackUnreadEnded || !s.PullRequests[3].StackUnreadEnded {
+		t.Errorf("endUnreadStacks changed the snapshot it read: %+v", s.PullRequests)
+	}
+	if _, wake := endUnreadStacks(s, nil, now, wait); !wake.IsZero() {
+		t.Errorf("wake = %s with no stack unread at a judgement, want none", wake)
+	}
+}
+
+// A judgement keeps, for each pull request whose stack is unread now, the time from which its stack
+// has been unread at every judgement, whatever the age of the last judgement, since a pass judges
+// every window that changed (unreadStacksSince): the time stays while the stack stays unread. A stack
+// unread for the first time gets the judgement's time. A stack read now, also one whose verdict still
+// lists it because its chain is broken, and a pull request the snapshot does not hold, lose their
+// time, so a later failure of the read starts a new wait.
+func TestTheTimeAStackIsUnreadFromLastsWhileItStaysUnread(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	from := now.Add(-time.Hour)
+	s := Snapshot{PullRequests: []PullRequest{
+		{Number: 1, Unread: []string{UnreadStack}, StackUnreadEnded: true},
+		{Number: 2, Unread: []string{UnreadStack}},
+		{Number: 4, StackKnown: true},
+	}}
+	prior := map[int]time.Time{1: from, 4: from, 9: from}
+	want := map[int]time.Time{1: from, 2: now}
+	if got := unreadStacksSince(s, prior, now); !reflect.DeepEqual(got, want) {
+		t.Errorf("unreadStacksSince = %v, want %v", got, want)
+	}
+	s.PullRequests = s.PullRequests[2:]
+	if got := unreadStacksSince(s, prior, now); got != nil {
+		t.Errorf("unreadStacksSince with every stack read = %v, want none", got)
+	}
+}
