@@ -231,6 +231,9 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		if len(removed) > 0 {
 			log.Info("tmux runtime: removed variables the pane environment does not carry", "removed", removed)
 		}
+		if err := rt.LearnPaneRegistrar(ctx); err != nil {
+			return nil, err
+		}
 		return rt, nil
 	}
 }
