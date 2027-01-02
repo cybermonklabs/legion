@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The table `pull_request_window_facts` loses nine columns that held the run of a deployment's own approval check:
+  `approval_check_head`, `approval_check_name`, `approval_check_run_id`, `approval_check_app_id`,
+  `approval_check_conclusion`, `approval_check_completed_at`, `approval_check_answered`, `approval_check_asked` and
+  `approval_check_asked_at`. No release from `legion-envoy-v92.0.0` on reads or writes them, so going back to the
+  rollback floor, `legion-envoy-v102.0.0`, needs no step. Saved SQL that names one of them fails.
+time: 2027-01-02T04:27:02Z
+custom:
+  Issue: INFRA-10510
