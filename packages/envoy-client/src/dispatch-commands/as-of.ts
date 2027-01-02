@@ -75,6 +75,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "runs/*/ended_at": "the end of each run",
   "runs/*/result": "the result of each run",
   "runs/*/report": "the handoff of each run's report",
+  "runs/*/summary": "the text of each run's report",
   "runs/*/rating": "the plan rating of each run",
   "runs/*/rating_reason": "the reason of each run's plan rating",
   referenced_by_count: "how many nodes reference each item now",

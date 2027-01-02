@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/runs` gives each run a `summary`: the text of the run's report. It is `null` for a run
+  without a report, and for a run that Dispatch holds only as a step record. At a past time it is there from the time
+  Dispatch accepted the report. Where the report has no time of its own, the answer leaves `summary` out, as it does
+  `report`, and names it in `Dispatch-As-Of-Absent`.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10468
