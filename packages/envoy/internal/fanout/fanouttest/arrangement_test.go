@@ -86,8 +86,8 @@ func TestTheBusiestHourIsHeldToItsTimesAndTheHoursBeforeTheReturnSayWhyTheyAreNo
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.away || a.Away != c.away {
-			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and with its sessions away and a reason for no time bar: %v", c.name, a, c.span, c.bars, c.away)
+		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.away || a.Away != c.away || a.JudgeQuiet == c.away {
+			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and with its sessions away, a reason for no time bar and its quiet copies not judged: %v", c.name, a, c.span, c.bars, c.away)
 		}
 	}
 }
@@ -266,15 +266,17 @@ func messageAt(seq uint64, at time.Duration, subject string, to ...int32) Replay
 func TestALoadWhoseSessionsAreAwayIsOwedByTheListsAtItsStart(t *testing.T) {
 	records := []ReplayRecord{
 		listAt(0, "stays", ListKind, issueTopic+"DEMO.>"), listAt(0, "changes", ListKind, issueTopic+"DEMO.DEMO-1.>"), listAt(0, "ends", ListKind, issueTopic+"DEMO.>"),
+		listAt(0, "returns", ListKind, issueTopic+"RETURN.>"), listAt(30*time.Minute, "returns", OwnEndKind),
 		messageAt(1, 61*time.Minute, issueTopic+"DEMO-1.comment.created", 1),
-		listAt(62*time.Minute, "changes", ListKind, issueTopic+"OTHER.>"), listAt(62*time.Minute, "ends", OwnEndKind), listAt(62*time.Minute, "comes", ListKind, issueTopic+"DEMO.>"),
+		listAt(62*time.Minute, "changes", ListKind, issueTopic+"OTHER.>"), listAt(62*time.Minute, "ends", OwnEndKind), listAt(62*time.Minute, "comes", ListKind, issueTopic+"DEMO.>"), listAt(62*time.Minute, "returns", ListKind, issueTopic+"RETURN.>"),
 		messageAt(2, 63*time.Minute, issueTopic+"DEMO.DEMO-1.comment.created", 0, 3),
 		messageAt(3, 64*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 1),
 		messageAt(4, 65*time.Minute, "notifications.agent.ends", 2),
 		messageAt(5, 66*time.Minute, "notifications.agent.comes", 3),
+		messageAt(6, 67*time.Minute, "notifications.agent.returns", 4),
 	}
 	a := Arrangement{Name: "test", From: time.Hour, Span: time.Hour, Sets: 2, Paced: true, NoConditions: true, Away: true}
-	w, err := ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes"}, records...), a)
+	w, err := ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes", "returns"}, records...), a)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,15 +289,15 @@ func TestALoadWhoseSessionsAreAwayIsOwedByTheListsAtItsStart(t *testing.T) {
 			t.Errorf("message %d is for %d sessions and says of %d whether they rested", r.Message.Seq, len(r.Message.To), len(r.Rested))
 		}
 	}
-	if want := [][]int32{{1}, {0, 1, 2}, nil, {2}, nil}; !slices.EqualFunc(to, want, slices.Equal[[]int32]) {
+	if want := [][]int32{{1}, {0, 1, 2}, nil, {2}, nil, nil}; !slices.EqualFunc(to, want, slices.Equal[[]int32]) {
 		t.Errorf("the messages are for %v, want %v: by the three lists at the start, and mail to a session itself where it has one", to, want)
 	}
-	if want := (Away{At: stageDay.Add(time.Hour), LeftOut: 6, DayCopies: 12}); w.Away != want || len(w.Standing) != 3 || w.Lists != 0 {
+	if want := (Away{At: stageDay.Add(time.Hour), LeftOut: 8, DayCopies: 14}); w.Away != want || len(w.Standing) != 3 || w.Lists != 0 {
 		t.Errorf("beside the day: %+v with %d lists at the start and %d later ones, want %+v with 3 and none", w.Away, len(w.Standing), w.Lists, want)
 	}
 	a.Away = false
-	if w, err = ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes"}, records...), a); err != nil || w.Lists != 3 || w.Away != (Away{}) || !slices.Equal(w.Records[len(w.Records)-1].Message.To, []int32{3}) {
-		t.Errorf("with its sessions there: %v, %+v; want the day's own three lists and recipients", err, w)
+	if w, err = ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes", "returns"}, records...), a); err != nil || w.Lists != 4 || w.Away != (Away{}) || !slices.Equal(w.Records[len(w.Records)-1].Message.To, []int32{4}) {
+		t.Errorf("with its sessions there: %v, %+v; want the day's own four lists and recipients", err, w)
 	}
 }
 

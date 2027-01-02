@@ -26,10 +26,9 @@ var ErrAnswer = errors.New("the log failed the load")
 // LoadConfig is how Load writes a window. Began, where it is not nil, hears when the window's first record is due,
 // before that record goes out.
 type LoadConfig struct {
-	// Shared is a log that others write to as well, so Load takes the numbers that it gives.
-	Shared bool
-	// NoLists leaves the sessions' lists to whoever else writes them. It needs Shared.
-	NoLists  bool
+	// Shared is a log that others write to as well, so Load takes the numbers that it gives, and leaves the
+	// sessions' lists to the read service.
+	Shared   bool
 	InFlight int
 	Standing func(ctx context.Context, last uint64) error
 	Began    func(at time.Time)
@@ -82,11 +81,9 @@ func (l *Loaded) EachSeq(sets int, do func(message, set int, seq uint64)) {
 // objects that are not message envelopes.
 func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loaded, error) {
 	switch {
-	case cfg.NoLists && !cfg.Shared:
-		return nil, errors.New("a load without its lists is one beside whoever writes them")
 	case cfg.Shared && !w.Arrangement.NoConditions:
 		return nil, fmt.Errorf("%s names the last number of a subject, which another writer can change", w.Arrangement.Name)
-	case cfg.NoLists:
+	case cfg.Shared:
 		w = w.withoutLists()
 	}
 	if cfg.InFlight <= 0 {
@@ -103,7 +100,7 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.NoLists {
+	if !cfg.Shared {
 		if err := awaitLists(ctx, js); err != nil {
 			return nil, err
 		}
