@@ -14,6 +14,7 @@ import {
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { LegionBlock } from "./LegionBlock";
+import { NoTooltips } from "./NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
@@ -68,7 +69,8 @@ function renderBlock(): void {
       <QueryClientProvider client={client}>
         <LegionBlock issueKey={KEY} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
 }
 
