@@ -266,6 +266,18 @@ _READBACK_BACKLOG = {
     "daemon_readback_backlog_withheld_test": "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter",
 }
 
+_JOINED_ROLE_MESSAGE_PAIRS = {
+    "daemon_joined_role_message_pair_current_current_test": "TestRoleMessagePairCurrentClientCurrentListener",
+    "daemon_joined_role_message_pair_earlier_current_test": "TestRoleMessagePairEarlierClientCurrentListener",
+    "daemon_joined_role_message_pair_earlier_earlier_test": "TestRoleMessagePairEarlierClientEarlierListener",
+    "daemon_joined_role_message_wake_unflagged_test": "TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay",
+}
+
+_JOINED_ROLE_MESSAGE_PAIRS_BUILDS = {
+    "LEGION_TEST_PAIRS_CURRENT_CLIENT": "//scripts:role_message_pairs_current",
+    "LEGION_TEST_PAIRS_EARLIER": "//scripts:role_message_pairs_earlier",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -302,6 +314,7 @@ PART_TESTS = (
     + sorted(_READBACK_BACKLOG.values())
     + sorted(_JOINED_READBACK.values())
     + sorted(_JOINED_PUBLISHERS.values())
+    + sorted(_JOINED_ROLE_MESSAGE_PAIRS.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -1040,6 +1053,41 @@ def daemon_test_parts(daemon_test_env):
                 "x86_64",
             ],
             tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _JOINED_ROLE_MESSAGE_PAIRS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            data = sorted(_JOINED_ROLE_MESSAGE_PAIRS_BUILDS.values()),
+            deadline = 60,
+            env = dict(daemon_test_env, **{
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in _JOINED_ROLE_MESSAGE_PAIRS_BUILDS.items()
+            }),
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "bun",
                 "jj",
                 "tmux",
             ],

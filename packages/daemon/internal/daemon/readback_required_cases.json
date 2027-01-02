@@ -5,6 +5,31 @@
   "//packages/daemon/internal/daemon:daemon_joined_dependency_publishers_test": [
     "TestTheDependencyNoticesOfTheCurrentAndTheEarlierDispatchReloadTheirIssueAndStartIt"
   ],
+  "//packages/daemon/internal/daemon:daemon_joined_role_message_pair_current_current_test": [
+    "TestRoleMessagePairCurrentClientCurrentListener",
+    "TestRoleMessagePairCurrentClientCurrentListener/kept_for_stopped_role",
+    "TestRoleMessagePairCurrentClientCurrentListener/kept_for_ended_session",
+    "TestRoleMessagePairCurrentClientCurrentListener/refused_unkept"
+  ],
+  "//packages/daemon/internal/daemon:daemon_joined_role_message_pair_earlier_current_test": [
+    "TestRoleMessagePairEarlierClientCurrentListener",
+    "TestRoleMessagePairEarlierClientCurrentListener/kept_for_stopped_role",
+    "TestRoleMessagePairEarlierClientCurrentListener/kept_for_ended_session",
+    "TestRoleMessagePairEarlierClientCurrentListener/refused_unkept"
+  ],
+  "//packages/daemon/internal/daemon:daemon_joined_role_message_pair_earlier_earlier_test": [
+    "TestRoleMessagePairEarlierClientEarlierListener",
+    "TestRoleMessagePairEarlierClientEarlierListener/kept_for_stopped_role",
+    "TestRoleMessagePairEarlierClientEarlierListener/kept_for_ended_session",
+    "TestRoleMessagePairEarlierClientEarlierListener/refused_unkept",
+    "TestRoleMessagePairEarlierClientEarlierListener/retention_flags"
+  ],
+  "//packages/daemon/internal/daemon:daemon_joined_role_message_wake_unflagged_test": [
+    "TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay",
+    "TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay/flagged_wake",
+    "TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay/unflagged_wake",
+    "TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay/unflagged_wake_to_stopped_role"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_backlog_notice_test": [
     "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound"
   ],

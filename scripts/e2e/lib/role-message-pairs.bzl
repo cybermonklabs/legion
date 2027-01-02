@@ -1,4 +1,4 @@
-"""The earlier release's listener and a client bundle from each release, for the role-message pairs test.
+"""The earlier release's listener and a client bundle from each release, for the role-message pair tests.
 
 One build unpacks the earlier release's source archive, module proxy and Bun install
 (bazel/dispatch_release_sources.bzl), checks the commit the archive holds, and compiles the
@@ -137,9 +137,10 @@ def role_message_pairs_builds(name, repository, commit, ref, visibility):
         srcs = [
             _DRIVER.removeprefix("scripts/"),
             "//packages/cipher-client:tree",
-            "//packages/contracts:all_files",
+            "//packages/contracts:files_all",
             "//packages/envoy-client:tree",
             "//packages/pi-envoy:tree",
+            "//packages/pi-shared:tree",
         ],
         command = [
             "bash",

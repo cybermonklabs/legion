@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -24,9 +25,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -35,6 +38,7 @@ const (
 	pairsCurrentEnv    = "LEGION_TEST_PAIRS_CURRENT_CLIENT"
 	pairsCommitFlag    = "github.com/sjawhar/envoy/internal/buildversion.commit="
 	pairsQuiet         = 2 * time.Second
+	pairsResumeWait    = 15 * time.Second
 	pairsAnswerWait    = 20 * time.Second
 	pairsLiveIssue     = "pairs-live"
 	pairsStoppedIssue  = "pairs-stopped"
@@ -294,10 +298,33 @@ func (b *pairsBus) wakeFor(t *testing.T, role string, since time.Time) pairsWake
 	return found
 }
 
+func (b *pairsBus) wakesOf(role string, since time.Time) []pairsWake {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var of []pairsWake
+	for _, message := range b.wakes {
+		if message.at.Before(since) {
+			continue
+		}
+		var envelope struct {
+			Payload string `json:"payload"`
+		}
+		var report map[string]json.RawMessage
+		if json.Unmarshal(message.data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &report) != nil {
+			continue
+		}
+		if string(report["role"]) == `"`+role+`"` {
+			of = append(of, pairsWake{message: message, report: report})
+		}
+	}
+	return of
+}
+
 type pairsEnvelope struct {
 	EventID       string `json:"event_id"`
 	Topic         string `json:"topic"`
 	SourceSession string `json:"source_session"`
+	DedupeKey     string `json:"dedupe_key"`
 	Payload       string `json:"payload"`
 	Summary       string `json:"payload_summary"`
 }
@@ -433,6 +460,8 @@ type pairsRun struct {
 	lookup   *notify.HTTPPublisher
 	numbered int
 	began    time.Time
+
+	toStopped, toLive, unretained *pairsOffer
 }
 
 func (p *pairsRun) matchRevisions(offer string) {
@@ -550,7 +579,7 @@ func (p *pairsRun) architect(issue idleRigIssue) idleRigRole {
 	return p.rig.agents.role(issue.key, string(claim.RoleArchitect))
 }
 
-func (p *pairsRun) endLiveSession() {
+func (p *pairsRun) endLiveSession() string {
 	p.t.Helper()
 	token := p.rig.token(p.live)
 	var held api.OperatorClaim
@@ -571,23 +600,33 @@ func (p *pairsRun) endLiveSession() {
 		return claimHeldIn(c, supervise.StateQueued, nil) && c.Session == held.Session && c.Locator == nil
 	})
 	p.rig.awaitNoLiveRoleHolder(string(token))
+	return held.Session
 }
 
 func (p *pairsRun) mark(phase string) {
 	p.t.Logf("%s: %s at %s", p.pairing, phase, time.Since(p.began).Round(time.Millisecond))
 }
 
-func (p *pairsRun) story() {
-	t := p.t
-	t.Helper()
-	p.mark("start")
-	liveRole, stoppedRole := p.rig.token(p.live), p.rig.token(p.stopped)
-	p.endLiveSession()
+func (p *pairsRun) step(name string, body func()) {
+	parent, driven := p.t, p.driver.t
+	passed := parent.Run(name, func(t *testing.T) {
+		p.t, p.driver.t = t, t
+		body()
+	})
+	p.t, p.driver.t = parent, driven
+	p.mark(name + " finished")
+	if !passed {
+		parent.FailNow()
+	}
+}
 
+func (p *pairsRun) keptForStoppedRole() {
+	t := p.t
+	stoppedRole := p.rig.token(p.stopped)
 	stoppedBefore, stoppedClaim := p.architect(p.stopped).Registered, p.rig.api.claim(stoppedRole)
-	toStopped := p.send("retained message to the stopped role", stoppedRole, true, http.StatusAccepted)
-	if answer := idleRigRoleAnswerOf(t, toStopped.published.Body); !answer.Kept {
-		t.Fatalf("%s: the retained message to the stopped role answered %s, want it kept", p.pairing, toStopped.published.Body)
+	p.toStopped = p.send("retained message to the stopped role", stoppedRole, true, http.StatusAccepted)
+	if answer := idleRigRoleAnswerOf(t, p.toStopped.published.Body); !answer.Kept {
+		t.Fatalf("%s: the retained message to the stopped role answered %s, want it kept", p.pairing, p.toStopped.published.Body)
 	}
 	var lastHolder notify.Holder
 	if !testwaitHolds(pairsQuiet, func() bool {
@@ -597,16 +636,20 @@ func (p *pairsRun) story() {
 			c.Locator == nil && c.Generation == stoppedClaim.Generation && lastHolder.State != notify.StateLive
 	}) {
 		c := p.rig.api.claim(stoppedRole)
-		t.Fatalf("%s: after the retained message the stopped role reads claim %s at generation %d (was %d), %d launches (was %d), holder %q in state %q; want it left stopped, unclaimed and not launched",
+		t.Fatalf("%s: after the retained message the stopped role reads claim %s at generation %d (was %d), %d launches (was %d), holder %q in state %q; want it left queued, unlaunched and unheld",
 			p.pairing, c.State, c.Generation, stoppedClaim.Generation, p.architect(p.stopped).Registered, stoppedBefore, lastHolder.Session, lastHolder.State)
 	}
-	p.record(toStopped, p.rig.api.claim(stoppedRole).State, "none", "none", "none")
-	p.mark("stopped role checked")
+	p.record(p.toStopped, p.rig.api.claim(stoppedRole).State, "none", "none", "none")
+}
 
+func (p *pairsRun) keptForEndedSession() {
+	t := p.t
+	liveRole := p.rig.token(p.live)
+	p.endLiveSession()
 	liveBefore := p.architect(p.live).Registered
-	toLive := p.send("retained message to the live role", liveRole, true, http.StatusAccepted)
-	if answer := idleRigRoleAnswerOf(t, toLive.published.Body); !answer.Kept {
-		t.Fatalf("%s: the retained message to the live role answered %s, want it kept", p.pairing, toLive.published.Body)
+	p.toLive = p.send("retained message to the live role", liveRole, true, http.StatusAccepted)
+	if answer := idleRigRoleAnswerOf(t, p.toLive.published.Body); !answer.Kept {
+		t.Fatalf("%s: the retained message to the live role answered %s, want it kept", p.pairing, p.toLive.published.Body)
 	}
 	p.rig.awaitResumed(p.live, liveBefore+1)
 	session := p.architect(p.live).Session
@@ -614,45 +657,96 @@ func (p *pairsRun) story() {
 		t.Fatalf("%s: the woken live architect's claim names session %q, but its launch registered %q", p.pairing, c.Session, session)
 	}
 	p.driver.do(map[string]any{"op": "hold", "session": session, "role": string(liveRole)}, "held")
-	var first pairsLine
-	idleRigEventually(t, "the first input of the woken session "+session, func() bool {
-		inputs := p.driver.inputsOf(session)
-		if len(inputs) > 0 {
-			first = inputs[0]
+	var ahead []pairsLine
+	var original *pairsLine
+	if !testwaitWithin(idleRigAgentWait, func() bool {
+		ahead, original = nil, nil
+		for _, input := range p.driver.inputsOf(session) {
+			if strings.Contains(input.Data, p.toLive.text) {
+				original = &input
+				return true
+			}
+			ahead = append(ahead, input)
 		}
-		return len(inputs) > 0
-	})
-	var delivered pairsEnvelope
-	if err := json.Unmarshal([]byte(first.Data), &delivered); err != nil {
-		t.Fatalf("%s: decode the first input of %s: %v: %s", p.pairing, session, err, first.Data)
+		return false
+	}) {
+		t.Fatalf("%s: the woken session %s took no input holding the original message %q within %s; it took %s",
+			p.pairing, session, p.toLive.text, idleRigAgentWait, pairsSummary(p.driver.inputsOf(session)))
 	}
-	if !strings.Contains(first.Data, toLive.text) || delivered.Topic != notify.RoleTopicPrefix+string(liveRole) {
-		t.Fatalf("%s: the woken session %s took %s on topic %q as its first input, want the original message %q on %s",
-			p.pairing, session, first.Data, delivered.Topic, toLive.text, notify.RoleTopicPrefix+string(liveRole))
+	var delivered pairsEnvelope
+	if err := json.Unmarshal([]byte(original.Data), &delivered); err != nil || delivered.Topic != notify.RoleTopicPrefix+string(liveRole) {
+		t.Fatalf("%s: the original message reached %s as %s (decode error %v), want it on %s", p.pairing, session, original.Data, err, notify.RoleTopicPrefix+string(liveRole))
+	}
+	for _, input := range ahead {
+		row, kind, outbox := pairsOutboxDelivery(input)
+		if !outbox {
+			t.Fatalf("%s: the woken session %s took %s before the original message %q, want the original as its first input",
+				p.pairing, session, pairsSummary(ahead), p.toLive.text)
+		}
+		t.Logf("%s: the %s listener handed the daemon's outbox row %s (%s) to %s ahead of the original message: %s",
+			p.pairing, p.serving.name, row, kind, session, pairsSummary([]pairsLine{input}))
+	}
+	time.Sleep(pairsQuiet)
+	var copies []pairsLine
+	for _, input := range p.driver.inputsOf(session) {
+		if strings.Contains(input.Data, p.toLive.text) {
+			copies = append(copies, input)
+		}
+	}
+	if len(copies) != 1 {
+		t.Fatalf("%s: the woken session %s took the original message %d times within %s of the first, want once: %s",
+			p.pairing, session, len(copies), pairsQuiet, pairsSummary(copies))
 	}
 	if _, holder := p.holder(string(liveRole)); holder.Session != session || holder.State != notify.StateLive {
 		t.Fatalf("%s: the listener names %q (%s) as the live role's holder, want the woken session %s", p.pairing, holder.Session, holder.State, session)
 	}
-	p.record(toLive, p.rig.api.claim(liveRole).State, fmt.Sprintf("registration %d", liveBefore+1), session, delivered.EventID+" "+first.Subject)
-
-	p.mark("live role checked")
+	p.record(p.toLive, p.rig.api.claim(liveRole).State, fmt.Sprintf("registration %d", liveBefore+1), session,
+		fmt.Sprintf("%s %s after %d daemon outbox message(s)", delivered.EventID, original.Subject, len(ahead)))
 	p.driver.do(map[string]any{"op": "drop", "session": session}, "dropped")
-	p.endLiveSession()
-	p.mark("live session ended")
-	unretainedBefore := p.architect(p.live).Registered
-	unretained := p.send("unretained message to the live role", liveRole, false, http.StatusNotFound)
-	if p.earlier {
-		if flag, named := unretained.wake.report["kept"]; named {
-			t.Fatalf("%s: the earlier listener's wake for the 404 names kept=%s, want no retention flag: %s", p.pairing, flag, unretained.wake.message.data)
-		}
+}
+
+func pairsSummary(inputs []pairsLine) string {
+	var lines []string
+	for _, input := range inputs {
+		var envelope pairsEnvelope
+		_ = json.Unmarshal([]byte(input.Data), &envelope)
+		lines = append(lines, fmt.Sprintf("[%s at %s: event %s key %s from %q, %q]", input.Subject, input.at.Format("15:04:05.000"),
+			envelope.EventID, envelope.DedupeKey, envelope.SourceSession, envelope.Summary))
 	}
+	return "[" + strings.Join(lines, " ") + "]"
+}
+
+var pairsOutboxKey = regexp.MustCompile(`(?:^|[.:])legion-outbox:([0-9]+)(?::|$)`)
+
+func pairsOutboxDelivery(input pairsLine) (row, kind string, outbox bool) {
+	var envelope pairsEnvelope
+	if json.Unmarshal([]byte(input.Data), &envelope) != nil {
+		return "", "", false
+	}
+	named := pairsOutboxKey.FindStringSubmatch(envelope.DedupeKey)
+	if named == nil {
+		return "", "", false
+	}
+	var payload struct {
+		Kind string `json:"kind"`
+	}
+	_ = json.Unmarshal([]byte(envelope.Payload), &payload)
+	return named[1], payload.Kind, true
+}
+
+func (p *pairsRun) refusedUnkept() {
+	t := p.t
+	liveRole := p.rig.token(p.live)
+	p.endLiveSession()
+	unretainedBefore := p.architect(p.live).Registered
+	p.unretained = p.send("unretained message to the live role", liveRole, false, http.StatusNotFound)
 	after := p.architect(p.live).Session
 	p.driver.do(map[string]any{"op": "hold", "session": after, "role": string(liveRole)}, "held")
 	taken := len(p.driver.inputsOf(after))
 	var supplied pairsLine
 	if !testwaitHolds(pairsQuiet, func() bool {
 		for _, input := range p.driver.inputsOf(after)[taken:] {
-			if strings.Contains(input.Data, unretained.text) {
+			if strings.Contains(input.Data, p.unretained.text) {
 				supplied = input
 				return false
 			}
@@ -671,14 +765,239 @@ func (p *pairsRun) story() {
 	if now := p.architect(p.live).Registered; now > unretainedBefore {
 		launch = fmt.Sprintf("registration %d", now)
 	}
-	p.record(unretained, p.rig.api.claim(liveRole).State, launch, after, fmt.Sprintf("none from the 404; earlier events handed again %v", others))
+	p.record(p.unretained, p.rig.api.claim(liveRole).State, launch, after, fmt.Sprintf("none from the 404; earlier events handed again %v", others))
 	p.driver.do(map[string]any{"op": "drop", "session": after}, "dropped")
-	p.mark("unretained message checked")
+}
 
-	if p.earlier {
-		t.Logf("%s: the earlier listener's wake for the kept 202 to the live role has %s: %s", p.pairing, toLive.wake.flag(), toLive.wake.message.data)
-		t.Logf("%s: the earlier listener's wake for the kept 202 to the stopped role has %s: %s", p.pairing, toStopped.wake.flag(), toStopped.wake.message.data)
+func (p *pairsRun) retentionFlags() {
+	for _, o := range []*pairsOffer{p.toStopped, p.toLive} {
+		if flag := o.wake.report["kept"]; string(flag) != "true" {
+			p.t.Errorf("%s: the %s listener's wake for the kept 202 of the %s has %s, want kept=true as that release sends it: %s",
+				p.pairing, p.serving.name, o.name, o.wake.flag(), o.wake.message.data)
+		}
 	}
+	if flag, named := p.unretained.wake.report["kept"]; named {
+		p.t.Errorf("%s: the %s listener's wake for the 404 of the %s names kept=%s, want no retention flag: %s",
+			p.pairing, p.serving.name, p.unretained.name, flag, p.unretained.wake.message.data)
+	}
+}
+
+type pairsSetup struct {
+	name                           string
+	earlierClient, earlierListener bool
+}
+
+var (
+	pairsCurrentCurrent = pairsSetup{name: "current client x current listener"}
+	pairsEarlierCurrent = pairsSetup{name: "earlier client x current listener", earlierClient: true}
+	pairsEarlierEarlier = pairsSetup{name: "earlier client x earlier listener", earlierClient: true, earlierListener: true}
+)
+
+func newPairsRun(t *testing.T, setup pairsSetup) *pairsRun {
+	t.Helper()
+	began := time.Now()
+	var client pairsClient
+	var earlierBinary string
+	if setup.earlierClient || setup.earlierListener {
+		earlierDir := pairsBuildDir(t, pairsEarlierEnv)
+		earlierBinary = filepath.Join(earlierDir, "listener")
+		if commit := pairsLdflagCommit(t, earlierBinary); commit != pairsEarlierCommit {
+			t.Fatalf("the earlier listener build carries commit %q, want %s", commit, pairsEarlierCommit)
+		}
+		if setup.earlierClient {
+			if client = pairsReadClient(t, "earlier", earlierDir); client.commit != pairsEarlierCommit {
+				t.Fatalf("the earlier client build carries commit %q, want %s", client.commit, pairsEarlierCommit)
+			}
+		}
+	}
+	if !setup.earlierClient {
+		client = pairsReadClient(t, "current", pairsBuildDir(t, pairsCurrentEnv))
+	}
+
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, noWakeJitter: true,
+		configure: func(cfg *config.Config) { cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 6000, 100 }}, nil, pairsLiveIssue, pairsStoppedIssue)
+	t.Logf("%s: the rig is up at %s", setup.name, time.Since(began).Round(time.Millisecond))
+	bus := watchPairsBus(t, rig.natsURL, rig.js)
+	live := rig.startArchitect(rig.issue(pairsLiveIssue))
+	stopped := rig.startArchitect(rig.issue(pairsStoppedIssue))
+	rig.stopRole(stopped)
+	rig.awaitNoLiveRoleHolder(string(rig.token(stopped)))
+	rig.agents.setPlan(live.key, string(claim.RoleArchitect), idleRigPlan{ListenerElsewhere: true})
+	t.Logf("%s: both architects are ready at %s", setup.name, time.Since(began).Round(time.Millisecond))
+
+	serving := pairsServing{name: "current", binary: testbuild.EnvoyBinary(t, "./cmd/listener"),
+		pid: func() int { return rig.listener.cmd.Process.Pid }}
+	if setup.earlierListener {
+		rig.listener.stop()
+		_ = rig.listener.socket.Close()
+		started := startPairsEarlierListener(t, earlierBinary, rig.natsURL, rig.listener.port)
+		serving = pairsServing{name: "earlier", binary: earlierBinary, commit: pairsEarlierCommit,
+			pid: func() int { return started.cmd.Process.Pid }}
+	}
+	p := &pairsRun{t: t, rig: rig, bus: bus, live: live, stopped: stopped, pairing: setup.name, client: client,
+		serving: serving, earlier: setup.earlierListener, sender: "pairs-sender-" + strings.ReplaceAll(setup.name, " ", "-"),
+		lookup: notify.New(rig.listener.url, ""), began: began}
+	p.driver = startPairsDriver(t, client, rig.listener.url, rig.natsURL)
+	p.mark("ready")
+	return p
+}
+
+func runRoleMessagePair(t *testing.T, setup pairsSetup) {
+	p := newPairsRun(t, setup)
+	p.step("kept_for_stopped_role", p.keptForStoppedRole)
+	p.step("kept_for_ended_session", p.keptForEndedSession)
+	p.step("refused_unkept", p.refusedUnkept)
+	if setup.earlierListener {
+		p.step("retention_flags", p.retentionFlags)
+	}
+	p.driver.stop()
+}
+
+func TestRoleMessagePairCurrentClientCurrentListener(t *testing.T) {
+	runRoleMessagePair(t, pairsCurrentCurrent)
+}
+
+func TestRoleMessagePairEarlierClientCurrentListener(t *testing.T) {
+	runRoleMessagePair(t, pairsEarlierCurrent)
+}
+
+func TestRoleMessagePairEarlierClientEarlierListener(t *testing.T) {
+	runRoleMessagePair(t, pairsEarlierEarlier)
+}
+
+type pairsResume struct {
+	launched       int
+	state          string
+	sameSession    bool
+	forRoleMessage bool
+}
+
+func (p *pairsRun) resumeAfter(what string, before, promptsBefore int, session string) pairsResume {
+	p.t.Helper()
+	if !testwaitWithin(pairsResumeWait, func() bool { return p.architect(p.live).Registered > before }) {
+		c := p.rig.api.claim(p.rig.token(p.live))
+		p.t.Fatalf("%s: the %s started no launch of the ended live architect within %s: claim %s on session %q, %d launches",
+			p.pairing, what, pairsResumeWait, c.State, c.Session, p.architect(p.live).Registered)
+	}
+	var c api.OperatorClaim
+	idleRigEventually(p.t, "the resumed live architect running", func() bool {
+		c = p.rig.api.claim(p.rig.token(p.live))
+		return idleRigWorking(c)
+	})
+	var prompt string
+	idleRigEventually(p.t, "the start words of the resumed live architect", func() bool {
+		if prompts := p.architect(p.live).Prompts; len(prompts) > promptsBefore {
+			prompt = prompts[promptsBefore].Text
+			return true
+		}
+		return false
+	})
+	startWords := workflow.SessionWakeTask(pods.WakeRoleMessage, string(p.rig.token(p.live)))
+	p.t.Logf("%s: the %s resumed the live architect with start words %.300q", p.pairing, what, prompt)
+	return pairsResume{launched: p.architect(p.live).Registered - before, state: string(c.State),
+		sameSession: c.Session == session && p.architect(p.live).Session == session, forRoleMessage: strings.Contains(prompt, startWords)}
+}
+
+func (p *pairsRun) wakeWithoutFlag(sample pairsWake, role claim.Token) uint64 {
+	p.t.Helper()
+	var envelope map[string]any
+	if err := json.Unmarshal(sample.message.data, &envelope); err != nil {
+		p.t.Fatalf("decode the sample wake: %v", err)
+	}
+	report := map[string]json.RawMessage{}
+	for key, value := range sample.report {
+		if key != "kept" {
+			report[key] = value
+		}
+	}
+	now := time.Now()
+	quoted, _ := json.Marshal(string(role))
+	report["role"], report["at"] = quoted, json.RawMessage(fmt.Sprint(now.UnixMilli()))
+	payload, err := json.Marshal(report)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.numbered++
+	id := fmt.Sprintf("pairs-unflagged-%d-%d", now.UnixNano(), p.numbered)
+	for _, key := range []string{"event_id", "source_event_id", "trace_id"} {
+		if _, present := envelope[key]; present || key != "trace_id" {
+			envelope[key] = id
+		}
+	}
+	envelope["dedupe_key"], envelope["issued_at"], envelope["payload"] = "legion.wake."+id, now.UnixMilli(), string(payload)
+	envelope["payload_summary"] = "legion wake: role_message " + string(role)
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	ack, err := p.rig.js.Publish(p.t.Context(), sample.message.subject, raw)
+	if err != nil {
+		p.t.Fatalf("publish the wake without its retention flag: %v", err)
+	}
+	idleRigEventually(p.t, "the daemon's acknowledgement of the wake without its retention flag", func() bool {
+		return wakeAcked(p.t.Context(), p.rig.js, p.rig.cfg.Project, ack.Sequence)
+	})
+	return ack.Sequence
+}
+
+func TestRoleMessageWakeWithoutItsRetentionFlagMovesTheDaemonTheSameWay(t *testing.T) {
+	p := newPairsRun(t, pairsCurrentCurrent)
+	liveRole, stoppedRole := p.rig.token(p.live), p.rig.token(p.stopped)
+	var flagged pairsResume
+	var sample pairsWake
+	p.step("flagged_wake", func() {
+		session := p.endLiveSession()
+		before, prompts := p.architect(p.live).Registered, len(p.architect(p.live).Prompts)
+		o := p.send("retained message to the ended session", liveRole, true, http.StatusAccepted)
+		if string(o.wake.report["kept"]) != "true" {
+			p.t.Fatalf("%s: the listener's wake for the kept 202 has %s, want kept=true to compare against: %s", p.pairing, o.wake.flag(), o.wake.message.data)
+		}
+		sample = o.wake
+		flagged = p.resumeAfter("wake with kept=true", before, prompts, session)
+		if !flagged.forRoleMessage {
+			p.t.Fatalf("%s: the wake with kept=true resumed the live architect as %+v, want it started for the role message", p.pairing, flagged)
+		}
+		p.t.Logf("%s: the wake with kept=true (seq %d) gave %+v", p.pairing, o.wake.message.seq, flagged)
+	})
+	p.step("unflagged_wake", func() {
+		session := p.endLiveSession()
+		before, prompts := p.architect(p.live).Registered, len(p.architect(p.live).Prompts)
+		since := time.Now()
+		seq := p.wakeWithoutFlag(sample, liveRole)
+		got := p.resumeAfter("wake without a retention flag", before, prompts, session)
+		for _, wake := range p.bus.wakesOf(string(liveRole), since) {
+			p.t.Logf("%s: wake of the live role seq %d with %s: %s", p.pairing, wake.message.seq, wake.flag(), wake.message.data)
+		}
+		if got != flagged {
+			p.t.Fatalf("%s: the wake without a retention flag (seq %d) gave %+v, want the same as the wake with kept=true: %+v", p.pairing, seq, got, flagged)
+		}
+		p.t.Logf("%s: the wake without a retention flag (seq %d) gave %+v", p.pairing, seq, got)
+	})
+	p.step("unflagged_wake_to_stopped_role", func() {
+		before, held := p.architect(p.stopped).Registered, p.rig.api.claim(stoppedRole)
+		seq := p.wakeWithoutFlag(sample, stoppedRole)
+		if !testwaitHolds(pairsQuiet, func() bool {
+			c := p.rig.api.claim(stoppedRole)
+			return p.architect(p.stopped).Registered == before && claimHeldIn(c, supervise.StateQueued, nil) &&
+				c.Locator == nil && c.Generation == held.Generation
+		}) {
+			c := p.rig.api.claim(stoppedRole)
+			p.t.Fatalf("%s: after the wake without a retention flag (seq %d) the stopped role reads claim %s at generation %d (was %d) and %d launches (was %d), want it left queued and unlaunched",
+				p.pairing, seq, c.State, c.Generation, held.Generation, p.architect(p.stopped).Registered, before)
+		}
+	})
+	p.driver.stop()
+}
+
+func testwaitWithin(bound time.Duration, condition func() bool) bool {
+	deadline := time.Now().Add(bound)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return condition()
 }
 
 func testwaitHolds(bound time.Duration, condition func() bool) bool {
@@ -690,58 +1009,4 @@ func testwaitHolds(bound time.Duration, condition func() bool) bool {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return condition()
-}
-
-func TestEachClientAndListenerPairCarriesRoleMessagesOnlyToTheWokenRole(t *testing.T) {
-	earlierDir := pairsBuildDir(t, pairsEarlierEnv)
-	earlier := pairsReadClient(t, "earlier", earlierDir)
-	current := pairsReadClient(t, "current", pairsBuildDir(t, pairsCurrentEnv))
-	earlierBinary := filepath.Join(earlierDir, "listener")
-	if commit := pairsLdflagCommit(t, earlierBinary); commit != pairsEarlierCommit || earlier.commit != pairsEarlierCommit {
-		t.Fatalf("the earlier listener build carries commit %q and the earlier client build %q, want %s", commit, earlier.commit, pairsEarlierCommit)
-	}
-
-	began := time.Now()
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, noWakeJitter: true,
-		configure: func(cfg *config.Config) { cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 6000, 100 }}, nil, pairsLiveIssue, pairsStoppedIssue)
-	bus := watchPairsBus(t, rig.natsURL, rig.js)
-	live := rig.startArchitect(rig.issue(pairsLiveIssue))
-	stopped := rig.startArchitect(rig.issue(pairsStoppedIssue))
-	rig.stopRole(stopped)
-	rig.awaitNoLiveRoleHolder(string(rig.token(stopped)))
-	rig.agents.setPlan(live.key, string(claim.RoleArchitect), idleRigPlan{ListenerElsewhere: true})
-	t.Logf("the rig and both architects are ready at %s", time.Since(began).Round(time.Millisecond))
-
-	currentServing := pairsServing{name: "current", binary: testbuild.EnvoyBinary(t, "./cmd/listener"),
-		pid: func() int { return rig.listener.cmd.Process.Pid }}
-	var earlierServing pairsServing
-	for _, pairing := range []struct {
-		name    string
-		client  pairsClient
-		earlier bool
-	}{
-		{"current client x current listener", current, false},
-		{"earlier client x current listener", earlier, false},
-		{"earlier client x earlier listener", earlier, true},
-	} {
-		t.Run(pairing.name, func(t *testing.T) {
-			serving := currentServing
-			if pairing.earlier {
-				if earlierServing.binary == "" {
-					rig.listener.stop()
-					_ = rig.listener.socket.Close()
-					started := startPairsEarlierListener(t, earlierBinary, rig.natsURL, rig.listener.port)
-					earlierServing = pairsServing{name: "earlier", binary: earlierBinary, commit: pairsEarlierCommit,
-						pid: func() int { return started.cmd.Process.Pid }}
-				}
-				serving = earlierServing
-			}
-			run := &pairsRun{t: t, rig: rig, bus: bus, live: live, stopped: stopped, pairing: pairing.name, client: pairing.client,
-				serving: serving, earlier: pairing.earlier, sender: "pairs-sender-" + strings.ReplaceAll(pairing.name, " ", "-"),
-				lookup: notify.New(rig.listener.url, ""), began: began}
-			run.driver = startPairsDriver(t, pairing.client, rig.listener.url, rig.natsURL)
-			run.story()
-			run.driver.stop()
-		})
-	}
 }
