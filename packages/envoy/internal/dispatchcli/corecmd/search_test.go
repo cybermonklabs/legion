@@ -52,8 +52,8 @@ func runReadLeaf(t *testing.T, x *cmdtest.Exec, add func(dispatchcli.Registrar),
 func requireUsageWithoutCall(t *testing.T, x *cmdtest.Exec, err error, want string) {
 	t.Helper()
 	var usage *clikit.CommandError
-	if !errors.As(err, &usage) || usage.Exit != 2 || !strings.Contains(err.Error(), want) {
-		t.Errorf("error = %v, want exit 2 mentioning %q", err, want)
+	if !errors.As(err, &usage) || usage.Exit != 2 || !strings.Contains(usage.Problem.Detail+" "+strings.Join(usage.Problem.Problems, " "), want) {
+		t.Errorf("error = %#v, want exit 2 mentioning %q", usage, want)
 	}
 	if len(x.Calls)+len(x.RawCalls)+len(x.Printed)+x.SessionReads != 0 {
 		t.Errorf("refusal produced requests, identity reads or output: %+v", x)
@@ -95,6 +95,23 @@ func TestSearchRefusesInlineStdinPath(t *testing.T) {
 			err := runReadLeaf(t, x, addSearch, append([]string{"search", "--query", path}, dryRun...)...)
 			requireUsageWithoutCall(t, x, err, "--query-file -")
 		}
+	}
+}
+
+func TestSearchAtCutUsesHistoricalRoute(t *testing.T) {
+	const cut = "2026-10-01T08:00:00Z"
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"search-result-at-cut": {{Body: []byte(`{"results":[{"id":"DSP-2","kind":"issue","owner":{"kind":"issue","key":"DSP-2","status":"todo","title":"Cache miss"},"snippet":"An old cache miss","href":"/issues/DSP-2"}],"total":1,"reachable":1,"limit":20,"offset":0,"query":{},"filters":{}}`)}},
+	}}
+	err := runReadLeaf(t, x, addSearch, "search", "cache", "miss", "--as-of", cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(x.Calls) != 1 || x.Calls[0].Name != "search-result-at-cut" || x.Calls[0].In.Query.Get("as_of") != cut {
+		t.Fatalf("calls = %+v, want only the historical search request with %s", x.Calls, cut)
+	}
+	if len(x.Printed) != 1 || !strings.Contains(x.Printed[0].Text, "An old cache miss") {
+		t.Fatalf("output = %+v, want the historical search hit", x.Printed)
 	}
 }
 

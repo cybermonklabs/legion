@@ -11,12 +11,13 @@ import (
 
 func TestReadDocumentMetadataFollowsText(t *testing.T) {
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-		"list-issue-artifact":          {{Body: []byte(`{"items":[{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec"}],"total":1,"limit":2,"offset":0}`)}},
-		"read-artifact":                {{Body: []byte(`{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec","markdown":"Title\n\nNode: fake\n","token":"sha256:abc","delete_count":0,"version":2}`)}},
-		"list-artifact-version":        {{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)}},
-		"list-artifact-references-in":  {{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)}},
-		"list-artifact-references-out": {{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)}},
-		"list-artifact-comment":        {{Body: []byte(`{"items":[],"total":0,"limit":20,"offset":0}`)}},
+		"list-issue-artifact": {{Body: []byte(`{"items":[{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec"}],"total":1,"limit":2,"offset":0}`)}},
+		"read-artifact":       {{Body: []byte(`{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","kind":"doc","slug":"spec","markdown":"Title\n\nNode: fake\n","token":"sha256:abc","delete_count":0,"version":2}`)}},
+		"list-artifact-reference": {
+			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
+			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
+		},
+		"list-artifact-comment": {{Body: []byte(`{"items":[],"total":0,"limit":20,"offset":0}`)}},
 	}}
 	if err := runReadLeaf(t, x, addRead, "read", "DSP-1/spec"); err != nil {
 		t.Fatal(err)
