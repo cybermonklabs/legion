@@ -315,7 +315,8 @@ async function tryPersonalDoneAsAgent(key: string, project: string, person: stri
 
 // SLOW(>=2s): an approved verification, two deployments, and a signed-in page that closes against real Dispatch.
 test("a person's Close records ordinary Done between production results", async ({ browser }) => {
-  const daemon = process.env.PERSONAL_DONE_DAEMON_TEST_BIN;
+  const daemon =
+    test.info().project.name === "chromium" ? process.env.PERSONAL_DONE_DAEMON_TEST_BIN : undefined;
   if (daemon !== undefined) test.setTimeout(120_000);
   const repo = "acme/personal-done";
   const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice").email : "alice";

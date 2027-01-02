@@ -866,10 +866,15 @@ func recordPersonalDoneProgramDeploy(t *testing.T, rig testserver.CloseRig, prog
 
 func patchPersonalDone(t *testing.T, rig testserver.CloseRig, caller testserver.TourCaller) *httptest.ResponseRecorder {
 	t.Helper()
+	return rig.Serve(personalDoneRequest(t, rig, caller))
+}
+
+func personalDoneRequest(t *testing.T, rig testserver.CloseRig, caller testserver.TourCaller) *http.Request {
+	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 		Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.Issue,
 	}})
-	return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: caller, Body: map[string]any{"status": "done"}}, ""))
+	return rig.Request(t, route, testserver.TourRequest{As: caller, Body: map[string]any{"status": "done"}}, "")
 }
 
 func requirePersonalDoneStanding(t *testing.T, rig testserver.CloseRig, check, commit, answer, reason string) {
@@ -1390,25 +1395,23 @@ func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, github := newPendingPersonalDoneRig(t)
-			atLock, resume := make(chan struct{}), make(chan struct{})
+			read, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			t.Cleanup(release)
-			gate := storetest.NewStatementGate()
-			gate.Arm(func(data pgx.TraceQueryStartData) bool { return locksTheProgramSet(data.SQL) },
-				func(context.Context, *pgx.Conn) {
-					close(atLock)
+			var held atomic.Bool
+			rig.Served.Hooks.AfterCloseSettlement = func(_ context.Context, key string) {
+				if key == rig.Issue && held.CompareAndSwap(false, true) {
+					close(read)
 					<-resume
-				})
-			config := rig.Database.Pool.Config()
-			config.ConnConfig.Tracer = gate
-			_, handler, _ := testserver.OneConnectionServerOn(t, rig.Served.Deps, config)
-			response := patchToDone.start(t, handler, rig.Issue, false)
+				}
+			}
+			response := apitest.StartResultRequest(rig.Handler, personalDoneRequest(t, rig, testserver.TourPerson("alice")))
 			select {
-			case <-atLock:
+			case <-read:
 			case early := <-response:
-				t.Fatalf("personal Done did not reach the deployment lock after reading its checks: %d %s", early.Code, early.Body)
+				t.Fatalf("personal Done answered before settling its sampled checks: %d %s", early.Code, early.Body)
 			case <-testwait.Context(t).Done():
-				t.Fatal("personal Done never reached the deployment lock")
+				t.Fatal("personal Done did not settle after sampling its checks")
 			}
 			row.change(t, rig, github)
 			release()
