@@ -144,3 +144,48 @@ func (s *server) taskWaitClaim(ctx context.Context, token claim.Token) (supervis
 	}
 	return s.supervisor.ClaimOfProject(ctx, token)
 }
+
+// TaskLaunchClaimView names the claim that ran one launch of a task of the issue, so a reader that has the task's waits from
+// Dispatch can name the claim of each.
+type TaskLaunchClaimView struct {
+	Task    string      `json:"task"`
+	Attempt string      `json:"attempt"`
+	Launch  uint64      `json:"launch"`
+	Session string      `json:"session"`
+	Claim   claim.Token `json:"claim"`
+}
+
+func (s *server) includeTaskLaunchClaims(r *http.Request, ctx context.Context, issue *Issue) {
+	if !s.readsNativeTaskWaits(r) {
+		return
+	}
+	claims, err := s.taskLaunchClaims(ctx, issue.Key)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read task launch claims failed")
+		return
+	}
+	issue.TaskLaunchClaims = claims
+}
+
+func (s *server) taskLaunchClaims(ctx context.Context, key string) ([]TaskLaunchClaimView, error) {
+	launches, err := store.TaskWaitLaunchesOf(ctx, s.pool, key)
+	if err != nil {
+		return nil, err
+	}
+	claims := []TaskLaunchClaimView{}
+	held := map[claim.Token]bool{}
+	for _, launch := range launches {
+		known, read := held[launch.Claim]
+		if !read {
+			if _, known, err = s.taskWaitClaim(ctx, launch.Claim); err != nil {
+				return nil, err
+			}
+			held[launch.Claim] = known
+		}
+		if known {
+			claims = append(claims, TaskLaunchClaimView{Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
+				Session: launch.Session, Claim: launch.Claim})
+		}
+	}
+	return claims, nil
+}

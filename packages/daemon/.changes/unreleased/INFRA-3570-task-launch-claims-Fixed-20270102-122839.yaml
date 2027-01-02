@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The retained-waits view of an issue record, which Dispatch reads for `dispatch read --issue`,
+  lists in `taskLaunchClaims` the task, attempt, launch, session and claim of each of the issue's
+  task launches whose claim the daemon holds. The daemon reads the list from its own database and
+  does not ask Dispatch. A caller below contract entry native-task-wait-read does not get the key.
+time: 2027-01-02T12:28:39Z
+custom:
+  Issue: INFRA-3570

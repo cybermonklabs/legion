@@ -1659,6 +1659,12 @@
           },
           "type": "array"
         },
+        "taskLaunchClaims": {
+          "items": {
+            "$ref": "#/definitions/ApiTaskLaunchClaimView"
+          },
+          "type": "array"
+        },
         "taskWaitsUnavailable": {
           "type": "boolean"
         },
@@ -3415,6 +3421,35 @@
         },
         "rounds": {
           "const": 0
+        }
+      },
+      "type": "object"
+    },
+    "ApiTaskLaunchClaimView": {
+      "required": [
+        "task",
+        "attempt",
+        "launch",
+        "session",
+        "claim"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "launch": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
         }
       },
       "type": "object"

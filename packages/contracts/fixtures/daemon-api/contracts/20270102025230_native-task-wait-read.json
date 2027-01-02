@@ -3,6 +3,13 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
+        "taskLaunchClaims",
+        "taskLaunchClaims.*",
+        "taskLaunchClaims.*.attempt",
+        "taskLaunchClaims.*.claim",
+        "taskLaunchClaims.*.launch",
+        "taskLaunchClaims.*.session",
+        "taskLaunchClaims.*.task",
         "taskWaitsUnavailable",
         "waits.*.taskAttempt",
         "waits.*.taskLaunch"
@@ -11,6 +18,13 @@
     {
       "answer": "state",
       "addKeyPaths": [
+        "issues.*.taskLaunchClaims",
+        "issues.*.taskLaunchClaims.*",
+        "issues.*.taskLaunchClaims.*.attempt",
+        "issues.*.taskLaunchClaims.*.claim",
+        "issues.*.taskLaunchClaims.*.launch",
+        "issues.*.taskLaunchClaims.*.session",
+        "issues.*.taskLaunchClaims.*.task",
         "issues.*.taskWaitsUnavailable",
         "issues.*.waits.*.taskAttempt",
         "issues.*.waits.*.taskLaunch"

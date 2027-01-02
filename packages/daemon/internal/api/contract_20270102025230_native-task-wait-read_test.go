@@ -16,6 +16,8 @@ func nativeWaitContractIssue(issue Issue) Issue {
 		Claim: "legion-legion-legion-208-tester", TaskAttempt: "native-attempt", TaskLaunch: 2,
 		WaitingOn: "the integration job", DeclaredAt: at, WakeAt: at.Add(time.Hour)})
 	issue.TaskWaitsUnavailable = true
+	issue.TaskLaunchClaims = []TaskLaunchClaimView{{Task: "tests/check", Attempt: "native-attempt", Launch: 2,
+		Session: "native-session", Claim: "legion-legion-legion-208-tester"}}
 	return issue
 }
 

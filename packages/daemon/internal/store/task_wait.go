@@ -22,6 +22,13 @@ func TaskWaitLaunch(ctx context.Context, pool *Pool, issue, task, attempt string
 	return launches[0], true, nil
 }
 
+// TaskWaitLaunchesOf reads the launches of issue that recorded a session and a claim: the launches whose task may declare a
+// wait.
+func TaskWaitLaunchesOf(ctx context.Context, pool *Pool, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, pool, `where l.issue = $1 and l.session <> '' and l.claim_token <> ''
+		order by l.task_key, l.attempt, l.launch`, issue)
+}
+
 func (l SavedTaskLaunch) TaskWaitProof() report.TaskWaitProof {
 	return report.TaskWaitProof{Task: l.Task, Attempt: l.Attempt, Launch: l.Launch, Session: l.Session,
 		TeamRun: l.TeamRun, BindingID: l.BindingID}
