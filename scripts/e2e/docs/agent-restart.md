@@ -15,6 +15,7 @@ No second notice may come, and nobody else may be told.
 
 The case `frozen-pod` has five runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
+A message to a role or to a session counts as telling somebody, and an event of the daemon about an agent does not.
 
 In `paused`, each process of the launcher's container is paused while a command of the agent runs, the launcher too.
 Kubernetes must mark the launcher's container as not ready within 6 minutes, and the daemon must end the pod within 90 seconds after that.
