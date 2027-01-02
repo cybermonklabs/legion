@@ -434,6 +434,11 @@ func TestLiveLossRetractsFifthExpiryWithoutStoppingTools(t *testing.T) {
 	if h, err := l.Head(ctx, sid); err != nil || h.QuarantineReason == "" {
 		t.Fatalf("missing hold: %q, %v", h.QuarantineReason, err)
 	}
+	_, _, promptErr := l.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "held", Wake: true}), AppendOpts{RequireRunnable: true})
+	var held *Quarantined
+	if !errors.As(promptErr, &held) {
+		t.Fatalf("prompt during expiry hold: %v", promptErr)
+	}
 	if ok, err := l.CanStopToolSession(ctx, sid, last+1); err != nil || ok {
 		t.Fatalf("expiry authorized cleanup: %v, %v", ok, err)
 	}

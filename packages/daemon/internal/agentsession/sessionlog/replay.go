@@ -50,7 +50,7 @@ func (l *PG) OpenReplay(ctx context.Context, sid uuid.UUID, afterSeq *int64) (*R
 		}
 		err := tx.QueryRow(ctx, pg.Read(`select id, head_seq, checkpoint_seq,
 			case when quarantined then coalesce(unreadable_at, 0) else 0 end,
-			case when quarantined then fault_reason else '' end
+			case when `+effectiveQuarantine+` then fault_reason else '' end
 			from sessions where id = $1`, sid)).Scan(&start.Head.ID, &start.Head.HeadSeq,
 			&start.Head.CheckpointSeq, &start.Head.UnreadableAt, &start.Head.QuarantineReason)
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -19,6 +19,12 @@ import (
 const sessionFaultLimit = 3
 const sessionCrashLimit = 5
 
+// A fifth expiry holds admission until retraction or takeover. Keep the legacy
+// cleanup flag clear because older executors use it to stop live tools.
+var effectiveQuarantine = fmt.Sprintf(`(quarantined or coalesce((lease_owner is null
+ and fault_charged_epoch = lease_epoch - 1 and fault_count = fault_charged_count
+ and fault_charged_count >= %d), false))`, sessionCrashLimit)
+
 const driverDecisionRows = `from events where session_id = sessions.id and author = 'driver'
 	and kind not in ('input','close_requested','cancel_requested','compact_requested','workspace_set')
 	and not (kind = 'model_reply' and body ? 'fault')
