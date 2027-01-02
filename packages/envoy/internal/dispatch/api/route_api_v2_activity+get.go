@@ -40,8 +40,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in each of those hours (the work time, model and tool_work, of the issue's agent sessions in the hour " +
 			"over the hour, the hour that holds the request's clock over its part before the clock), their peak, the " +
 			"agent hours, the same per hour and in hours for the waiting part (message_wait, parked, poll_loop) and " +
-			"the unknown part (unknown_tool_kind, unknown_async and any state the reader does not name), which a page " +
-			"draws as its own band and never counts as work, the end of the last hour with work, the agents running " +
+			"the unknown part (unknown_tool_kind, unknown_async, unknown_input and any state the reader does not " +
+			"name), which a page draws as its own band and never counts as work; stalled, interrupted, " +
+			"outside_classifier and no_spans count in no part; the end of the last hour with work, the agents running " +
 			"(with work or unknown time) in the hours that touch the last " +
 			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut by role, and the merges, closes " +
 			"and asks of the issue in the window as marks. hours.scope gives the same agent figures for the whole " +
