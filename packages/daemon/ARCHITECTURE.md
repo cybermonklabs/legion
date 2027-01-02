@@ -656,6 +656,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Without them it waits: for a Sandbox the release left and no release that counts deleted, for an interrupted release that recorded no result, and for a launch recorded after the release started.
   When the claim is over, since its issue left the workflow, the import writes no custody of the captured process, binds none of its deliveries and settles.
   When a launch's claim, of any role, has moved on to another session or a later process, the import records the captured launch ended, so the claim's own launch takes the task.
+  Where the claim gave the captured session up (`claims.abandoned_session`), the import holds the captured launch instead, open and bound to no process, and the roster ends it as a lost session at the time the claim gave the session up.
   A wait that a worker declared before the import can end after it, at its time or when the issues that it waited for finish.
   The daemon then tells only the session that declared the wait, while Dispatch still holds that launch, and it starts no process: a worker that is gone goes on with the next launch that Dispatch gives.
 
