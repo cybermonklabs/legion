@@ -3,7 +3,7 @@
 # must fail: TestAStartWithoutTheWordOfItsMoveNeedsTheRecord
 --- a/packages/envoy/internal/catchup/calls/move.go
 +++ b/packages/envoy/internal/catchup/calls/move.go
-@@ -41,7 +41,7 @@
+@@ -93,7 +93,7 @@
  }
  
  func (r moveRecord) tellsAlone() bool {
@@ -11,4 +11,4 @@
 +	return r.state != moveMissing
  }
  
- func (c *Calls) admit(session string, record moveRecord, request native.SessionListRequest, last listentry.List) error {
+ func (r moveRecord) refuses() error {

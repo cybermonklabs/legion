@@ -3,7 +3,7 @@
 # must fail: TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced/the_storage_login_where_the_log_is
 --- a/packages/envoy/internal/catchup/mail.go
 +++ b/packages/envoy/internal/catchup/mail.go
-@@ -16,7 +16,7 @@
+@@ -17,7 +17,7 @@
  type judgedOn struct{ answer, store, nativeStore uint64 }
  
  func (p *logins) connections() judgedOn {
@@ -11,10 +11,10 @@
 +	return judgedOn{answer: p.answer.connection(), store: 1, nativeStore: p.nativeStore.connection()}
  }
  
- func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+ func (s *Service) serveMail(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 --- a/packages/envoy/internal/catchup/stores/conns.go
 +++ b/packages/envoy/internal/catchup/stores/conns.go
-@@ -51,7 +51,7 @@
+@@ -52,7 +52,7 @@
  }
  
  func (c Conns) reconnects() reconnects {

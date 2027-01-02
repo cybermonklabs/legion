@@ -43,6 +43,25 @@ const (
 	NamesKept  Did = "names_kept"
 )
 
+// Cause is what kept a call from a decision, in the word of envoy_catchup_calls_total. It names no session.
+type Cause string
+
+const (
+	// CauseNoTurn is a wait behind others of its kind that took too long.
+	CauseNoTurn Cause = "no_turn"
+	// CauseMove is a move of the session that is open, has no known state, or has led it to the old path.
+	CauseMove Cause = "move"
+	// CauseOtherWriter is another writer that was first, or that still writes the list.
+	CauseOtherWriter Cause = "other_writer"
+	// CauseOtherIdentity is a store that took the place of another or lost its newest numbers, or an entry that counts in
+	// another log.
+	CauseOtherIdentity Cause = "other_identity"
+	// CauseNotCompared is a store that is new, and to which the comparison of the lists or fan-out has not come yet.
+	CauseNotCompared Cause = "not_compared"
+	// CausePrivateProjects is a list of the private projects that is not read.
+	CausePrivateProjects Cause = "private_projects"
+)
+
 type Settings struct {
 	Clock clock.Clock
 	Found func(c Case, session string)
@@ -70,9 +89,11 @@ func NewKeeper(s Settings) *Keeper {
 
 // TryAgain says that nothing can be decided now. Whatever was written until then is right by itself. Crowded says that
 // others took what the call needed, and Group that it was the wait for a group of the log's numbers that took too long.
+// Cause is set where Err does not tell it.
 type TryAgain struct {
 	Why      string
 	Err      error
+	Cause    Cause
 	GapsFull bool
 	Crowded  bool
 	Group    bool
@@ -89,10 +110,13 @@ func (e *TryAgain) Unwrap() error { return e.Err }
 
 // ErrBeingWritten says that a writing of the list began less than WriterHas ago. After that time whoever meets it
 // finishes it.
-var ErrBeingWritten = &TryAgain{Why: "the list is being written"}
+var ErrBeingWritten = &TryAgain{Why: "the list is being written", Cause: CauseOtherWriter}
 
 // ErrChanged says that another writer was first. The caller settles again.
 var ErrChanged = errors.New("lists: the copy has changed since it was read")
+
+// ErrOtherStore is ErrChanged where a store has taken the place of another since it was read.
+var ErrOtherStore = fmt.Errorf("%w: a store has another identity", ErrChanged)
 
 // ErrLogTakesNothing says that the log itself refused or did not answer, so that the next list has little hope either.
 var ErrLogTakesNothing = errors.New("lists: the log refuses or does not answer")

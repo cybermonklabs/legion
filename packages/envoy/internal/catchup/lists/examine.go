@@ -3,7 +3,6 @@ package lists
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -104,7 +103,7 @@ func (k *Keeper) examineRecords(ctx context.Context, c *call, r *reading, out *E
 		return
 	}
 	if out.RecordUnread == nil && r.CopyAt.StoreID != r.RecordAt.StoreID {
-		out.ListUnread = fmt.Errorf("%w: a store has another identity", ErrChanged)
+		out.ListUnread = ErrOtherStore
 		return
 	}
 	out.ListUnread = k.derive(c, r)

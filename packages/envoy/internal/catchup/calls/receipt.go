@@ -25,13 +25,16 @@ const placeCheckWithin = 2 * time.Second
 var ErrPlaceTooHigh = errors.New("calls: fan-out's row does not name that number yet")
 
 func readAnew[T any](try func() (T, error)) (T, error) {
+	var none T
+	var met error
 	for range readingsAtMost {
-		if got, err := try(); !overtaken(err) {
+		got, err := try()
+		if !overtaken(err) {
 			return got, notCrowded(err)
 		}
+		met = err
 	}
-	var none T
-	return none, &lists.TryAgain{Why: "another writer was first each time", Err: lists.ErrChanged}
+	return none, &lists.TryAgain{Why: "another writer was first each time", Err: met}
 }
 
 // Receipt notes how far a session has handled its mailbox and those of the sessions that it replaced, and answers with

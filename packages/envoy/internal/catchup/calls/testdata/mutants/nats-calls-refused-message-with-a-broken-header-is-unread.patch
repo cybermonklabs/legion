@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
 @@ -192,7 +192,7 @@
- 		return publication{}, lists.ErrChanged
+ 		return publication{}, lists.ErrOtherStore
  	case errors.Is(err, bus.ErrNoMessage) && entry.Header.LogSeq < got.Info.State.FirstSeq:
  		return publication{}, nil
 -	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):

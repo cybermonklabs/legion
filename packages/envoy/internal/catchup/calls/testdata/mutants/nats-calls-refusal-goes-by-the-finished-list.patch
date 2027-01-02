@@ -8,7 +8,7 @@
  			return own, false, err
  		}
 -		if found.turning {
--			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written"}
+-			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written", Cause: lists.CauseOtherWriter}
 -		}
  		at, reads = found.At.State, found.Here
  	}

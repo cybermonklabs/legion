@@ -324,8 +324,8 @@ With `envoy_catchup_answers_refused_total` above 0, the answering login lacks it
 
 A session says by the call `list` what it follows, at its start and with each change.
 While the alert fires, sessions cannot sign in or change what they follow; the lists that are stored go on to count.
-Look at `envoy_catchup_calls_total` by `outcome`.
-`unavailable` is a store that is slow or refuses, a move that is not finished, or one of the cases below, which then has an alert of its own.
+Look at `envoy_catchup_calls_total` by `outcome` and `cause`.
+`unavailable` is a store that is slow or refuses, a move that is not finished, or one of the cases below, which then has an alert of its own: its [`cause`](../cmd/catchup/README.md#outcomes-of-the-calls) says which.
 `no_place` is a sign-in that got no place among those that a replica carries out at one time, or that found none of the 120 reads that all of them have together; `no_group` is one that waited too long for the numbers of the log around its list.
 Both mean that more sessions sign in at one time than the replicas can take.
 `envoy_catchup_calls_dropped_total` rises where a replica does not take the calls as fast as they come.
@@ -363,7 +363,7 @@ The outcomes mean what they mean [for the receipts](#envoy_catchup_receipts_fail
 A session asks by the call `read` for messages that the log holds: those of a topic, or one CI event by its number.
 While the alert fires, sessions cannot look back; their mail goes on.
 Look at `envoy_catchup_calls_total{call="read"}` by `outcome`; what [the mail's alert](#envoy_catchup_mail_failed) says of the outcomes holds here too.
-`unavailable` is also a search that did not get past its first number within 15 seconds: look at `envoy_catchup_text_seconds{call="read"}` and at how busy the leader of `ENVOY_NOTIFICATIONS` is.
+`unavailable` with the cause `out_of_time` is also a search that did not get past its first number within 15 seconds: look at `envoy_catchup_text_seconds{call="read"}` and at how busy the leader of `ENVOY_NOTIFICATIONS` is.
 `busy` does not count: each of the twelve readers of the log was in use, or the session had a search, or a CI event by its number, under way.
 
 ### envoy_catchup_list_foreign

@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -22,14 +23,14 @@ type readAnswer struct {
 	one  *native.SessionReadOneResult
 }
 
-func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outcome string, cause lists.Cause) {
 	judged := p.connectionsUnlessEnded(ctx)
 	ctx, end := context.WithCancel(ctx)
 	defer end()
 	defer context.AfterFunc(s.running, end)()
 	var searched sync.Once
 	cleanup := search.Cleanup(func(context.Context) {})
-	outcome = serveCall(ctx, s, p, msg, callForm[native.SessionReadRequest, readAnswer]{
+	outcome, cause = serveCall(ctx, s, p, msg, callForm[native.SessionReadRequest, readAnswer]{
 		verb:   native.SessionCallVerbRead,
 		decode: native.DecodeSessionReadRequest,
 		id:     func(request native.SessionReadRequest) string { return request.RequestID },
@@ -50,7 +51,7 @@ func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outc
 	})
 	searched.Do(func() {})
 	s.cleanUp(p, cleanup)
-	return outcome
+	return outcome, cause
 }
 
 func (s *Service) readPage(ctx context.Context, p *logins, caller calls.Caller, request native.SessionReadRequest) (readAnswer, search.Cleanup, error) {

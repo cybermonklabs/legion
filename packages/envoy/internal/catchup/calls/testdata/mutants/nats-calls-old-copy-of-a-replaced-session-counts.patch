@@ -9,6 +9,6 @@
  		}
 -	} else if r.Copy.RecordsID != r.CopyAt.StoreID {
 +	} else if ctx.Err() != nil {
- 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup}
+ 		return &TryAgain{Why: "the session's list is not known since the records are new", Err: ErrBackup, Cause: CauseNotCompared}
  	}
  	return k.derive(c, r)

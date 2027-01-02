@@ -84,7 +84,11 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	case native.SessionRefuseStatusNotHere:
 		return decision.Status, nil
 	case "later":
-		return "", &lists.TryAgain{Why: "the refused copy cannot be judged now"}
+		again := &lists.TryAgain{Why: "the refused copy cannot be judged now"}
+		if facts.CopyState == "present" {
+			again.Cause = lists.CausePrivateProjects
+		}
+		return "", again
 	}
 
 	sent, err := c.sent(ctx, own.State, entry)
@@ -123,7 +127,7 @@ func (c *Calls) mailboxOf(ctx context.Context, store *stores.Store, own lists.St
 			return own, false, err
 		}
 		if found.turning {
-			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written"}
+			return own, false, &lists.TryAgain{Why: "a list on the way of the refused copy is being written", Cause: lists.CauseOtherWriter}
 		}
 		at, reads = found.At.State, found.Here
 	}
@@ -141,6 +145,8 @@ func (c *refuseCall) look(ctx context.Context, own, at lists.State, facts *mailr
 	}
 	facts.CopyState = ""
 	switch got.Found {
+	case chains.NoAnswer:
+		return entry, &lists.TryAgain{Why: "the refused copy cannot be judged now", Err: ErrCopyUnanswered}
 	case chains.Foreign:
 		facts.CopyState = "present"
 	case chains.Below:
@@ -185,7 +191,7 @@ func (c *refuseCall) sent(ctx context.Context, own lists.State, entry copies.Ent
 	got, err := c.store.ReadLog(ctx, entry.Header.LogSeq)
 	switch {
 	case got.Info.ID != "" && got.Info.ID != own.Log.Info.ID:
-		return publication{}, lists.ErrChanged
+		return publication{}, lists.ErrOtherStore
 	case errors.Is(err, bus.ErrNoMessage) && entry.Header.LogSeq < got.Info.State.FirstSeq:
 		return publication{}, nil
 	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):

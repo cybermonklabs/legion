@@ -9,6 +9,6 @@
  	}
 -	if now.Name != beside.Mailboxes.Name {
 +	if now.Name == "" {
- 		return fmt.Errorf("%w: the mailboxes have another identity", ErrChanged)
+ 		return ErrOtherStore
  	}
  	return nil

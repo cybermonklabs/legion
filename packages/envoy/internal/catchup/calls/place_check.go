@@ -44,7 +44,7 @@ func (c *Calls) placeIsWrong(ctx context.Context, page *stores.MailboxPage, at l
 	case chains.Foreign, chains.Absent, chains.Nowhere:
 		return true, nil
 	case chains.NoAnswer:
-		return false, errors.New("calls: the entry at the place was not read")
+		return false, ErrCopyUnanswered
 	}
 	return false, nil
 }

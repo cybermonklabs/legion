@@ -205,6 +205,7 @@ func TestAStopEndsASearchAndDeletesItsReaders(t *testing.T) {
 	require.NotNil(t, answer.Refusal)
 	require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
 	testwait.Receive(t, "the readers to be deleted", cleaned)
+	b.awaitMetric(t, `envoy_catchup_calls_total{call="read",outcome="unavailable",cause="other"}`, 1)
 }
 
 func TestAStoredPageGoesOutOnlyOnItsConnections(t *testing.T) {

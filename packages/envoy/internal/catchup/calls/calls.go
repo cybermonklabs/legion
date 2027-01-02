@@ -93,8 +93,14 @@ const (
 	ReadLater Fate = "read_later"
 )
 
-// ErrBusy means that the session has a call of the same kind under way.
-var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+var (
+	// ErrBusy means that the session has a call of the same kind under way.
+	ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+	// ErrCopyUnanswered means that no server has answered for a copy in its time, or that only another replica can read it.
+	ErrCopyUnanswered = errors.New("calls: no server has answered for the copy")
+	// ErrTwoLogs means that the handovers on a session's way count in two logs, so that their numbers give no order.
+	ErrTwoLogs = errors.New("calls: the handovers on the session's way count in two logs")
+)
 
 type Calls struct {
 	settings Settings

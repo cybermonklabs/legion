@@ -46,7 +46,7 @@ func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State
 	attempt := mailrules.BeginListWrite(facts)
 	if attempt.Above > r.Log.Info.State.LastSeq {
 		k.settings.Found(NumberWentBack, r.Session)
-		return State{}, &TryAgain{Why: "the log has not grown back to a number that somebody knows"}
+		return State{}, &TryAgain{Why: "the log has not grown back to a number that somebody knows", Cause: CauseOtherIdentity}
 	}
 	list := next.List
 	if next.Why == Renewal {
@@ -169,7 +169,7 @@ func (k *Keeper) finish(ctx context.Context, c *call, r *reading, again bool) er
 			return err
 		}
 	}
-	return &TryAgain{Why: "the log refuses the list again and again"}
+	return &TryAgain{Why: "the log refuses the list again and again", Cause: CauseOtherWriter}
 }
 
 func (k *Keeper) takeUp(ctx context.Context, c *call, r *reading) error {
@@ -250,7 +250,7 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 		return send, ErrChanged
 	case send.LogBehind != 0:
 		k.settings.Found(NumberWentBack, r.Session)
-		return send, &TryAgain{Why: "the log has not grown back to a number that somebody knows"}
+		return send, &TryAgain{Why: "the log has not grown back to a number that somebody knows", Cause: CauseOtherIdentity}
 	case !send.Send:
 		return send, ErrBeingWritten
 	}
@@ -268,7 +268,7 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 			return false, err
 		}
 		if !placed {
-			return false, &TryAgain{Why: "fan-out has not come into this log everywhere"}
+			return false, &TryAgain{Why: "fan-out has not come into this log everywhere", Cause: CauseNotCompared}
 		}
 	}
 	decision, err := k.sending(c, r, false)
