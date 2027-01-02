@@ -71,8 +71,8 @@ judge() {
       if type == "object" and (.code | id) and (.error | id) then [.code, (.error | gsub("[\n\r\t]"; "") | sub(" +$"; ""))] else null end;
     def told_reason:
       [split("\n")[]
-        | select(startswith("dispatch report: refused ") or startswith("A report that you saved was refused."))
-        | (capture("^dispatch report: refused [(][45][0-9]{2}[)]: (?<code>[A-Z][A-Z0-9_]*): (?<error>.+)$") | [.code, .error])
+        | select(contains("dispatch report: refused ") or startswith("A report that you saved was refused."))
+        | (capture("dispatch report: refused [(][45][0-9]{2}[)]: (?<code>[A-Z][A-Z0-9_]*): (?<error>.+)$") | [.code, .error])
           // (capture("^A report that you saved was refused[.] The answer has the status [45][0-9]{2}: (?<body>.*)$") | .body
             | try (fromjson | reason) catch null)
           // null] |
@@ -283,7 +283,7 @@ judge_late() {
       ($first[] | select(.at < $at + 1770) | "the architect heard at \(.at | floor | todate), before 30 minutes after the save at \($saved.saved_at)"),
       ($first[] | select(.text | test("The last try: [^ ]") | not) | "the message to the architect does not give the last error"),
       (if $second != [] then "a second message about the report came after the daemon restarted" else empty end),
-      (if all($printed[0][]; contains("\"key\":\"\($saved.key)\"") and test("(^|\n)dispatch report: (?!refused [(])") | not)
+      (if all($printed[0][]; contains("\"key\":\"\($saved.key)\"") and test("dispatch report: (?!refused [(])") | not)
         then "dispatch report did not print the error when it saved the report" else empty end),
       if $case == "no-answer" then
         (if ($receipts | length) != 1 then "Dispatch has \($receipts | length) reports after the fault, want one" else empty end),
@@ -587,6 +587,7 @@ self_test() {
   expect refused "$why" seen.json "[$(report k "$no"),$(report l "$longer")]" told.json "$(told "$(shown "$longer")" "$prompt$longer")"
   expect refused "" seen.json "[$(report k "$punct")]" told.json "$(told "$prompt$punct"$'\n\nThe report is still in the file `x`. Do not do the work again.')"
   expect refused "" told.json "$(told $'{"saved":true}\n'"$(shown "$no")"$'\n')"
+  expect refused "" told.json "$(told "rc=1 $(shown "$no")")"
   expect refused "$why" told.json "$(told "$(shown "$no2")"$'\n'"$no")"
   expect refused "$why" told.json "$(told "$prompt"'not JSON'"$no")"
   expect refused "$why" told.json "$(told "$(shown "$no")$no2")"
@@ -721,14 +722,14 @@ self_test() {
   same "another program" "$(program_in 'b' <<<"[$codex,$claude]")" codex
   same "no program" "$(program_in 'b' <<<"[$claude]")" ''
   said() { jq -cn --arg kind "$1" --arg id "$2" --arg text "$3" '{$kind, $id, $text}'; }
-  local ask refusal='A report that you saved was refused. The answer has the status 400: {"code":"X"}'
+  local given=$'Work on task X-1/plan-md#first@1 of X-1 as implementer.\n\nDo it.' ask refusal='A report that you saved was refused. The answer has the status 400: {"code":"X"}'
   ask=$(said call 1 '{"command":"dispatch task start"}')
   start() { if got_task <<<"[$1]"; then echo yes; else echo no; fi; }
-  same "a task" "$(start "$ask,$(said result 1 'Do it.')")" yes
+  same "a task" "$(start "$ask,$(said result 1 "$given")")" yes
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
   same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
-  same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
+  same "the result of another command" "$(start "$ask,$(said result 2 "$given")")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
     "$(told "$refusal" "$first$no" | jq -c .)"
@@ -752,9 +753,9 @@ self_test() {
   }
   waited() { said result "$1" $'## Completed (1)\n\n### dispatch-report [bash] — completed\nIntent: x\n```\n'"$2"$'\n```\n'; }
   same "a refusal that the agent waited for" "$(talked "$(said result 1 "$job"),$(waited 2 "$first$no")" told_in | jq '.worker | length')" 1
-  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "Do it.")")" yes
+  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "$given")")" yes
   same "a start in the background" "$(talked_start "$ask,$(said result 1 "$job")")" no
-  same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"Do it.")")" yes
+  same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"$given")")" yes
   same "the agent runs" "$(for each in "omp omp" " omp" "omp claude-code" "claude-code claude-code"; do disk_of "${each% *}" "${each#* }" <<<'{"pod":"p","reports":[]}'; done | jq -s -c 'map(.agent)')" '[true,false,false,true]'
   opens() { if stays_open <<<"[$1]"; then echo yes; else echo no; fi; }
   local open='{"msg":"an ended task launch stays open in Dispatch","reason":"its launcher sends 1 reports that have no answer yet"}'
@@ -990,6 +991,7 @@ self_test() {
     late "$each" "" published-before.json "$(published 2100 "$(message 1860 unanswered/k 500)" "$(message 1870 unanswered/k)")"
     late "$each" "a second message about the report came after the daemon restarted" published-after.json "$(published 2460 "$(message 1860 unanswered/k)" "$(message 2200 unanswered/k2)")"
     late "$each" "did not print the error" printed.json '[]'
+    late "$each" "" printed.json "$(jq -cn --arg text "08:54:26 rc=0 $printed" '[$text]')"
     late "$each" "did not print the error" printed.json "$(jq -cn --arg text "${printed/'"k"'/'"l"'}" '[$text]')"
     late "$each" "did not print the error" printed.json "$(jq -cn --arg text '{"key":"k","saved":true,"sent":true,"status":400}'$'\n''dispatch report: refused (400): REPORT_INVALID' '[$text]')"
     late "$each" "" printed.json "$(jq -cn --arg text "$printed" '["other", $text]')"
@@ -1017,7 +1019,7 @@ self_test() {
     put later '[{"id":"a","launches":2,"receipt":"r2","from":2,"status":"applied","facts":["other words","","c",3]}]'
     put disk-during '{"pod":"p","reports":[{"key":"k","attempt":"a","launch":1,"facts":["s","","c",3],"answer":null}]}'
     put seen '[{"key":"k","answer":null},{"key":"k","answer":"{\"id\":\"r1\",\"status\":\"historical\"}"}]'
-    put starts '[{"text":"Do it.","refused":null},{"text":"An earlier start of this work saved a report that does not count. It is in the file `/s/saved/k.json`; x","refused":null}]'
+    put starts '[{"text":"$given","refused":null},{"text":"An earlier start of this work saved a report that does not count. It is in the file `/s/saved/k.json`; x","refused":null}]'
     put pod-before pod-after '{"uid":"p"}'
     put matched '{"pod":2,"report":1,"daemon":1}'
     while [ $# -gt 0 ]; do printf '%s\n' "$2" >"$work/$1"; shift 2; done
@@ -1042,7 +1044,7 @@ self_test() {
   ended "a second attempt started" later.json "${next%]},{\"id\":\"b\",\"launches\":1,\"receipt\":null}]"
   ended "0 agents started after" later.json '[{"id":"a","launches":1,"receipt":null}]'
   ended "2 agents started after" later.json "${next/'"launches":2'/'"launches":3'}"
-  ended "the next agent did not get the file" starts.json '[{"text":"Do it.","refused":null},{"text":"Do it.","refused":null}]'
+  ended "the next agent did not get the file" starts.json '[{"text":"$given","refused":null},{"text":"$given","refused":null}]'
   ended "the next agent did not get the file" starts.json '[{"text":"An earlier start of this work saved a report that does not count. It is in the file `/s/saved/l.json`","refused":null}]'
   ended "Dispatch has 0 reports" later.json '[{"id":"a","launches":2,"receipt":null}]'
   ended "the next agent as returned" later.json "${next/applied/returned}"

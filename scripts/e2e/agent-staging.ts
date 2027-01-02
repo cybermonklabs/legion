@@ -1034,31 +1034,28 @@ function programsIn(processes: Process[]) {
     );
     const claude = own.some((each) => each.claude);
     const codex = !claude && own.some((each) => each.codex);
-    const leadsToOmp = (each: Process): boolean =>
-      each.name === "omp" || below(each.pid).some(leadsToOmp);
-    const omp: Process[] = [];
-    for (let next = claude || codex ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
-      const direct = omp.length > 0 ? next.filter(({ name }) => name === "omp") : [];
+    const name = claude ? "claude" : "omp";
+    const leads = (each: Process): boolean =>
+      each.name === name || (claude && each.word.endsWith(adapter)) || below(each.pid).some(leads);
+    const chain: Process[] = [];
+    for (let next = codex ? [] : tops.filter(leads); next.length > 0; ) {
+      const direct = chain.length > 0 ? next.filter((each) => each.name === name) : [];
       const [oldest] = (direct.length > 0 ? direct : next).sort((a, b) => a.pid - b.pid);
-      omp.push(oldest);
-      next = oldest.name === "omp" ? [] : below(oldest.pid).filter(leadsToOmp);
+      chain.push(oldest);
+      next = oldest.name === name ? [] : below(oldest.pid).filter(leads);
     }
-    const program = omp.length > 0 ? omp : [...tops];
-    if (claude && !tops.some(({ name }) => name === "claude"))
-      for (const each of program)
-        if (each.name !== "claude")
-          program.push(...below(each.pid).filter(({ name }) => name === "claude"));
+    const program = chain.length > 0 ? chain : tops;
     const known = own.find((each) => each.role !== "") ?? own[0];
     return {
       role: known.role,
       agent,
-      program: claude
-        ? "claude-code"
-        : codex
-          ? "codex"
-          : omp.length > 0
-            ? "omp"
-            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+      program: codex
+        ? "codex"
+        : chain.length > 0
+          ? claude
+            ? "claude-code"
+            : "omp"
+          : [...new Set(tops.map((each) => each.name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -2098,8 +2095,6 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return settingOfDaemon();
     case "starts":
       return startsOf(issue);
-    case "comments":
-      return commentsTo(issue, role);
     case "reports":
       return reportsOf(issue);
     case "daemon":
@@ -2118,25 +2113,37 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
 }
 
 type Comment = {
-  issue_key: string;
   created_at: string;
   body: string;
-  deliveries: { attempt: number; state: string; error?: string | null }[];
+  reply_to: string | null;
+  mentions: { target: string }[];
+  deliveries: {
+    attempt: number;
+    session_id: string | null;
+    state: string;
+    error?: string | null;
+  }[];
 };
-function commentsIn(page: { items: Comment[]; total: number }, issue: string) {
-  if (page.total > page.items.length) throw new Error("the agent has more comments than one page");
+function commentsIn(page: { items: Comment[]; total: number }, session: string) {
+  if (page.total > page.items.length) throw new Error("the issue has more comments than one page");
   return page.items
-    .filter((comment) => comment.issue_key === issue)
+    .map((comment) => ({
+      ...comment,
+      named: comment.mentions.some(({ target }) => target === `session:${session}`),
+      deliveries: comment.deliveries.filter(({ session_id: to }) => to === session),
+    }))
+    .filter(
+      ({ reply_to: to, named, deliveries }) => to === null && (named || deliveries.length > 0)
+    )
     .map(({ created_at: at, body: text, deliveries }) => {
       const last = deliveries.toSorted((a, b) => a.attempt - b.attempt).at(-1);
       return { at, text, state: last?.state ?? null, error: last?.error ?? null };
     });
 }
 async function commentsOf(issue: string, role: string) {
-  const session = await holderOf(issue, role);
-  if (!session) throw new Error(`there is no session of the ${role}`);
-  const path = `/api/v2/agents/${encodeURIComponent(session)}/comments?limit=200`;
-  return commentsIn(JSON.parse(await dispatch("api", "--path", path)), issue);
+  const session = await sessionOfRole(issue, role);
+  const path = `/api/v2/issues/${issue}/comments?limit=200`;
+  return commentsIn(JSON.parse(await dispatch("api", "--path", path)), session);
 }
 
 async function holderOf(issue: string, role: string): Promise<string | undefined> {
@@ -2152,18 +2159,6 @@ async function sessionOfRole(issue: string, role: string): Promise<string> {
       .findLast((session) => session !== null) ?? (await holderOf(issue, role));
   if (!found) throw new Error(`there is no session of the ${role}`);
   return found;
-}
-
-async function commentsTo(issue: string, role: string) {
-  const to = `session:${await sessionOfRole(issue, role)}`;
-  const path = `/api/v2/issues/${issue}/comments?limit=200`;
-  const { items } = JSON.parse(await dispatch("api", "--path", path)) as {
-    items: { body: string; deliveries: { target: string; state: string }[] }[];
-  };
-  return items.flatMap(({ body, deliveries }) => {
-    const last = deliveries.findLast(({ target }) => target === to);
-    return last ? [{ text: body, state: last.state }] : [];
-  });
 }
 
 async function say(issue: string, text: string, role: string) {
@@ -2561,24 +2556,35 @@ async function selfTest() {
     payload: '{"reason":"no final answer yet"}',
     dedupe_key: "k-copy",
   });
-  const written = { issue_key: "T-1", created_at: "t", body: "b" };
-  const failed = { attempt: 1, state: "failed", error: "no" };
+  const mine = { session_id: "s" };
+  const written = {
+    created_at: "t",
+    body: "b",
+    reply_to: null,
+    mentions: [{ target: "session:s" }],
+  };
+  const failed = { ...mine, attempt: 1, state: "failed", error: "no" };
   same(
     "the comments to an agent",
     commentsIn(
       {
         items: [
-          { ...written, deliveries: [{ attempt: 2, state: "sent", error: null }, failed] },
+          { ...written, deliveries: [{ ...mine, attempt: 2, state: "sent", error: null }, failed] },
           { ...written, deliveries: [] },
-          { ...written, issue_key: "T-2", deliveries: [failed] },
+          { ...written, deliveries: [{ ...failed, session_id: "other" }] },
+          { ...written, mentions: [{ target: "role:r" }], deliveries: [failed] },
+          { ...written, mentions: [{ target: "session:other" }], deliveries: [] },
+          { ...written, reply_to: "first", deliveries: [failed] },
         ],
-        total: 3,
+        total: 6,
       },
-      "T-1"
+      "s"
     ),
     [
       { at: "t", text: "b", state: "sent", error: null },
       { at: "t", text: "b", state: null, error: null },
+      { at: "t", text: "b", state: null, error: null },
+      { at: "t", text: "b", state: "failed", error: "no" },
     ]
   );
   const pod1 = { from: "pod-1", own: true };
@@ -3056,6 +3062,17 @@ async function selfTest() {
   });
   const pidsOf = (...processes: Process[]) => programsIn(processes).map((each) => each.pids);
   const plain = { claude: false };
+  const relayed = [
+    tree(5, 1, "legion"),
+    tree(6, 5, "node", { word: `/opt/x${adapter}` }),
+    tree(7, 6, "claude"),
+    tree(8, 7, "bun"),
+    tree(9, 7, "claude"),
+    tree(10, 1, "agent-secrets"),
+    tree(11, 1, "legion"),
+    tree(12, 1, "envoy-agent"),
+  ];
+  const outlived = relayed.filter(({ pid }) => pid > 9);
   const underLegion = [
     tree(8, 1, "legion", plain),
     tree(9, 8, "omp", plain),
@@ -3071,10 +3088,18 @@ async function selfTest() {
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
       pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
       pidsOf(...underLegion),
+      pidsOf(...relayed),
+      pidsOf(...relayed.filter(({ pid }) => pid !== 7 && pid !== 9)),
+      pidsOf(...outlived),
       programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
+      programsIn(relayed)[0].program,
+      programsIn(outlived)[0].program,
     ],
-    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+    [
+      ...[[[5, 6]], [[6]], [[8, 9]], [[5, 6, 7]], [[5, 6]], [[10, 11]]],
+      ...["omp", "claude-code", "claude-code", "agent-secrets, legion"],
+    ]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
