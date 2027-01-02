@@ -1,6 +1,7 @@
 package sightkit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -408,6 +409,15 @@ func SelectedPlanFault(ctx context.Context, q store.Queryer, plan workflowstore.
 		return err
 	}
 	return refusal
+}
+
+// IssueDocumentFault is err, which a write of the documents of issue met, as the caller of the request may read it.
+// A caller who does not see that issue gets a refusal with the same code, in words that hold nothing of its documents.
+func IssueDocumentFault(ctx context.Context, issue string, err error) error {
+	if IssueKeySeen(ctx)(issue) {
+		return err
+	}
+	return cmp.Or(unseenDocumentFault("it belongs to an issue that you cannot read", err), err)
 }
 
 func unseenDocumentFault(document string, err error) error {
