@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agenthistory",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -226,7 +227,7 @@ go_sliced_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shards = 110,  # keep
+    shards = 109,  # keep
     skip = PART_TESTS + TASK_LIFECYCLE_TESTS,  # keep
     tags = [
         "cpu:10",
@@ -408,6 +409,7 @@ go_sliced_test(
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
