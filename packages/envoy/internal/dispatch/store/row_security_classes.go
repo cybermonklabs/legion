@@ -410,6 +410,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
 	"person_node_notes":                    {Class: RowSecurityServer, Holds: "a person, a session and an item, until the write that names them commits", Requests: true},
+	"project_deletions":                    {Class: RowSecurityServer, Holds: "the key of a deleted project, and who deleted it", Requests: true},
 	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested"},
 	"pull_request_closes":                  {Class: RowSecurityServer, Holds: "a repository, a pull request and its issue"},
 	"pull_request_commit_read_heads":       {Class: RowSecurityServer, Holds: "a repository and a pull request", Requests: true},

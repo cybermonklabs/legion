@@ -189,7 +189,11 @@ func ProjectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 }
 
 func ProjectCreateRefusal(err error) error {
+	var deleted *access.DeletedError
 	switch {
+	case errors.As(err, &deleted):
+		return core.Errorf(apicode.ProjectExists, "%s was deleted on %s. Restore it, or choose another key.",
+			deleted.Key, deleted.Deletion.DeletedAt.UTC().Format(core.DeletionDay))
 	case errors.Is(err, access.ErrProjectExists):
 		return core.Errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
 	case errors.Is(err, access.ErrRankOrderHeld):

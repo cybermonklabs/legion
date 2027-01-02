@@ -156,6 +156,7 @@ type IssueReadV2Query struct {
 
 type IssueReadV2 struct {
 	model.Issue
+	ProjectDeletion      *model.ProjectDeletion           `json:"project_deletion,omitempty"`
 	Blocks               *[]string                        `json:"blocks,omitempty"`
 	PlanNeeds            *[]model.IssuePlanNeed           `json:"plan_needs,omitempty"`
 	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`

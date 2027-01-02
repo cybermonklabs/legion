@@ -45,6 +45,9 @@ func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) er
 	}
 	switch {
 	case exists:
+		if err := Live(ctx, q, key); err != nil {
+			return fmt.Errorf("%w: %w", ErrProjectExists, err)
+		}
 		return fmt.Errorf("%w: %s", ErrProjectExists, key)
 	case ranked && !again:
 		return fmt.Errorf("%w: %s", ErrRankOrderHeld, key)

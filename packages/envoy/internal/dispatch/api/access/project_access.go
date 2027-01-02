@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -229,7 +230,7 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 	}
 	if viewer.Restricted || !s.AdminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
 		core.WriteError(w, r, apicode.ProjectOwnerRequired,
-			"only the project's owner or an administrator of this Dispatch changes who may see it")
+			"only the project's owner or an administrator of this Dispatch changes who may see it, deletes it or restores it")
 		return false
 	}
 	return true
@@ -266,6 +267,12 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
+	err = core.DeletedProjectRefusal(err)
+	if errors.Is(err, access.ErrProjectInUse) {
+		core.WriteError(w, r, apicode.ProjectInUse, fmt.Sprintf("%s cannot be deleted yet. Legion still works on it. "+
+			"Stop its daemon, then clear its address in the project's settings.", r.PathValue("key")))
+		return
+	}
 	for _, refusal := range []struct {
 		match error
 		code  apicode.Code

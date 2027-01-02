@@ -679,6 +679,9 @@ func (s *Server) openIssueCreate(
 	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {
 		return opened, err
 	}
+	if err := core.LiveProject(ctx, tx, input.Project); err != nil {
+		return opened, err
+	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
 	return opened, boardrank.Lock(ctx, tx, input.Project)
 }

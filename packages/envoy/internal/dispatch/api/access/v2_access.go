@@ -11,6 +11,7 @@ var (
 	accessOwnerRefusal      = apicode.Refusal{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed}
 	defaultAssigneeRefusal  = apicode.Refusal{Condition: apicode.DefaultAssigneeNotOwner, Code: apicode.AssigneeNotAllowed}
 	accessListFullRefusal   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
+	projectInUseRefusal     = apicode.Refusal{Condition: apicode.ProjectHasLegionAddress, Code: apicode.ProjectInUse}
 	privateSwitchRefusal    = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
 	privateListRefusal      = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 	restrictedMemberRefusal = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}

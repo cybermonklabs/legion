@@ -9,7 +9,7 @@ var (
 )
 
 var (
-	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists, or a delivery-rank setting is already stored for the key.")
+	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists, also where it was deleted, or a delivery-rank setting is already stored for the key.")
 	ProjectNotFound = both("PROJECT_NOT_FOUND", http.StatusNotFound, "No project has the key the request names, or the caller cannot see it.")
 
 	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden, "The credential names a project and the request falls outside it: for example the write belongs to a project the credential does not cover or to none, or the request lists Legion admission blocks.")
@@ -20,7 +20,7 @@ var (
 var (
 	ProjectAccessInput = v2Only("PROJECT_ACCESS_INPUT", http.StatusBadRequest, "An access write names neither an owner nor a visibility, a visibility other than public or private, or a person by no email.")
 
-	ProjectOwnerRequired = v2Only("PROJECT_OWNER_REQUIRED", http.StatusForbidden, "Only the project's owner, as a full member, or an administrator of this Dispatch changes who may see the project.")
+	ProjectOwnerRequired = v2Only("PROJECT_OWNER_REQUIRED", http.StatusForbidden, "Only the project's owner, as a full member, or an administrator of this Dispatch changes who may see the project, deletes it or restores it.")
 
 	OwnerNotAllowed = v2Only("OWNER_NOT_ALLOWED", http.StatusBadRequest, "The new owner is not a full member who has signed in.")
 
@@ -42,6 +42,11 @@ var (
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers.")
 	PrivacyStoreRequired  = v2Only("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
 	PrivacyRevisionStale  = v2Only("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
+)
+
+var (
+	ProjectDeleted = both("PROJECT_DELETED", http.StatusConflict, "The project was deleted, so nothing in it changes until a person restores it. The message names who deleted it and when.")
+	ProjectInUse   = v2Only("PROJECT_IN_USE", http.StatusConflict, "Legion still works on the project: the address of its daemon is set. Stop the daemon and clear the address, then delete the project.")
 )
 
 var (

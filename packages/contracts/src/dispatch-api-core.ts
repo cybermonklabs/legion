@@ -474,6 +474,8 @@ export const ProjectAccessChangedEventPayloadSchema = /* @__PURE__ */ lazySchema
           "group_added",
           "group_removed",
           "slack_channels",
+          "deleted",
+          "restored",
         ]),
         visibility: z.enum(["public", "private"]).optional(),
         rank_revision: z.number().int().nonnegative().optional(),

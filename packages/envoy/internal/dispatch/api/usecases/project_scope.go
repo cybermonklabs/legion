@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -86,6 +87,49 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 		}
 		handler(w, viewed)
 	}
+}
+
+// RefusesDeletedProject reports whether a request at route writes to the project that its path names or
+// to something in it, and so is refused while the project is deleted. The delete and the restore
+// of the project decide for themselves. A session's or a person's own record about an item, such as a mark
+// that it was read, is no write to the item's project. An issue create names its project in
+// its body and is refused under the project's lock (issuekit).
+func RefusesDeletedProject(route core.ApiRoute) bool {
+	switch route.Method + " " + route.Pattern {
+	case "DELETE /api/v2/projects/{key}", "POST /api/v2/projects/{key}/restores":
+		return false
+	}
+	return requestkit.RouteWrites(route) && (route.Scope == routing.ScopeProject || route.Scope == routing.ScopeDeployment) &&
+		(route.ProjectOf != routing.ProjectPathNone || route.Hooks.Project != nil)
+}
+
+// GateDeletedProject refuses a write to a deleted project (RefusesDeletedProject). It stands outside the
+// keyed layer, so a refused write claims no idempotency key and the same request goes through after a restore.
+func (s *Server) GateDeletedProject(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	mounted := route
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := s.deletedProjectRefusal(r.Context(), s.Database(), &mounted, r); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		handler(w, r)
+	}
+}
+
+func (s *Server) deletedProjectRefusal(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues) error {
+	resolve, addressed := s.projectResolverFor(*route)
+	if !addressed {
+		return nil
+	}
+	ctx = asof.WithoutCut(ctx)
+	project, _, err := resolve(ctx, q, path)
+	if err != nil {
+		return fmt.Errorf("read the project of the write's target: %w", err)
+	}
+	if project == "" {
+		return nil
+	}
+	return core.LiveProject(ctx, q, project)
 }
 
 // HeldToItsProject reports whether the kind of token holds its write at route to the one project that it names,
